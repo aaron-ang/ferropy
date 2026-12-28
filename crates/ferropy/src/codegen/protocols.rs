@@ -13,6 +13,7 @@ use ruff_python_ast::{ExprSubscript, StmtAugAssign};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::operands::Operand;
+use super::state::Kind;
 use super::{
     Emitter, Unsupported,
     expr::{self, Typed, discard},
@@ -438,6 +439,51 @@ impl Emitter<'_, '_> {
         })
     }
 
+    // Call the `__enter__` of the manager at `object`, which gives the value
+    // that a `with` statement binds. Its type is `Value`, since the managers of a
+    // family can enter with values of different types.
+    pub(super) fn object_enter(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+        let result = RustType::Value;
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has an `__enter__` to call")
+        };
+        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+            let Some(called) =
+                scope.method_call(range, Dunder::Enter, concrete, &handle, Vec::new())?
+            else {
+                return scope.undeclared_class(&range, result);
+            };
+            Ok((scope.converted(called, result, range.start())?, result))
+        })
+    }
+
+    // Call the `__exit__` of the manager at `object` with `arguments`, and
+    // give whether it suppresses an exception: its result is `True` only when
+    // it returns `True`, and `False` when it returns `None`.
+    pub(super) fn object_exit(
+        &mut self,
+        range: TextRange,
+        (code, ty): Typed,
+        arguments: &[Typed],
+    ) -> Result<Typed> {
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has an `__exit__` to call")
+        };
+        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+            let Some(called) =
+                scope.method_call(range, Dunder::Exit, concrete, &handle, arguments.to_vec())?
+            else {
+                return scope.undeclared_class(&range, RustType::Bool);
+            };
+            let suppresses = if called.1 == RustType::None {
+                discard(&called.0, quote!(false))
+            } else {
+                scope.converted(called, RustType::Bool, range.start())?
+            };
+            Ok((suppresses, RustType::Bool))
+        })
+    }
+
     // Report whether every class of the family at `index` returns the same
     // iterator type from `__iter__`, so that one emitted call serves all of them.
     fn iterators_agree(&mut self, index: usize) -> bool {
@@ -647,11 +693,20 @@ impl Emitter<'_, '_> {
         let Some(sig) = self.method_signature(owner, concrete, name, Role::Method) else {
             return Ok(None);
         };
-        let arguments = arguments
+        // Arguments beyond the named parameters go into the `*args` tuple.
+        let variadic = sig.variadic(Kind::Variadic);
+        let fixed = variadic.map_or(sig.params.len() - 1, |index| index - 1);
+        let mut positional = arguments;
+        let rest = positional.split_off(fixed.min(positional.len()));
+        let mut arguments: Vec<Typed> = positional
             .into_iter()
             .zip(&sig.params[1..])
             .map(|(value, &param)| expr::specialized(value, RustType::Value, param))
             .collect();
+        if variadic.is_some() {
+            let items: Vec<TokenStream> = rest.into_iter().map(expr::boxed).collect();
+            arguments.push((quote!(PyTuple::new(vec![#(#items),*])), RustType::Tuple));
+        }
         self.accessor(range.start(), sig, receiver, concrete, arguments)
             .map(Some)
     }

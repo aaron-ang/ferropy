@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::differential;
+use crate::{differential, support::Program};
 
 #[test]
 fn truth_and_length_of_objects_call_their_methods() {
@@ -35,6 +35,28 @@ fn starred_arguments_iterate_objects_when_python_does() {
 #[test]
 fn iteration_errors_leave_the_iterator_as_its_methods_left_it() {
     differential::compare(include_str!("../fixtures/iteration_errors.py"));
+}
+
+#[test]
+fn calls_of_objects_call_their_methods() {
+    differential::compare_since("3.12", include_str!("../fixtures/call_methods.py"));
+}
+
+#[test]
+fn objects_of_other_modules_are_called() {
+    differential::compare(Program::fixture("call_modules", "input.py"));
+}
+
+#[test]
+fn an_error_from_call_propagates_out_of_the_call() {
+    differential::compare_error(indoc! {"
+        class Failing:
+            def __call__(self, n: int) -> int:
+                raise ValueError('bad', n)
+
+
+        print(Failing()(1))
+    "});
 }
 
 #[test]
@@ -89,4 +111,207 @@ fn rejects_iteration_over_objects_without_iter() {
     input.py:20:11: error[unsupported-syntax] `in` on an object of `Plain`, which has no `__contains__` or `__iter__` is not supported
     input.py:21:18: error[not-iterable] Object of type `Listy` is not iterable
     ");
+}
+
+#[test]
+fn rejects_calls_of_objects_that_need_a_function() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Callable
+
+
+        class Fact:
+            def __call__(self, n: int) -> int:
+                return n
+
+
+        class Deco:
+            @staticmethod
+            def __call__(n: int) -> int:
+                return n
+
+
+        def apply(f: Callable[[int], int]) -> int:
+            return f(1)
+
+
+        def make() -> Callable[[int], int]:
+            return Fact()
+
+
+        f = Fact()
+        print(f.__call__(1))
+        print(callable(f))
+        print(sorted([1, 2], key=Fact()))
+        print(apply(Fact()))
+        g: Callable[[int], int] = Fact()
+        print(g(1), make()(2), Deco()(3))
+    "}), @"
+    input.py:11:9: error[unsupported-syntax] decorator on `__call__` is not supported
+    input.py:20:12: error[unsupported-operation] an object where a `Callable` is expected is not supported
+    input.py:24:7: error[unsupported-syntax] attribute `__call__` is not supported yet
+    input.py:25:7: error[unsupported-operation] builtin `callable` is not supported yet
+    input.py:26:26: error[unsupported-operation] an object where a `Callable` or a `key` function is expected is not supported
+    input.py:27:13: error[unsupported-operation] an object where a `Callable` or a `key` function is expected is not supported
+    input.py:28:27: error[unsupported-syntax] an object where a `Callable` is expected is not supported
+    ");
+}
+
+#[test]
+fn with_statements_over_objects_call_their_methods() {
+    differential::compare(include_str!("../fixtures/with_statements.py"));
+}
+
+#[test]
+fn with_statements_call_inherited_and_replaced_exit_methods() {
+    differential::compare(include_str!("../fixtures/with_protocols.py"));
+}
+
+#[test]
+fn an_exception_leaving_a_with_statement_propagates() {
+    differential::compare_error(include_str!("../fixtures/with_errors.py"));
+}
+
+#[test]
+fn rejects_with_statements_outside_the_supported_protocol() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Counts:
+            def __enter__(self) -> None:
+                pass
+
+            def __exit__(self, kind: int, error: object, trace: object) -> int:
+                return 0
+
+
+        class Short:
+            def __enter__(self) -> None:
+                pass
+
+            def __exit__(self, kind: object) -> None:
+                pass
+
+
+        class Mixed:
+            def __enter__(self) -> None:
+                pass
+
+            def __exit__(self, kind: type[BaseException] | None, *args: object) -> None:
+                pass
+
+
+        class Values:
+            def __enter__(self) -> None:
+                pass
+
+            def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: object) -> None:
+                cause = kind or None
+                print(trace, kind is None)
+                kind = None
+
+
+        class Suppresses(Values):
+            def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: object) -> bool:
+                return True
+
+
+        def use(values: Values) -> None:
+            with open('f'):
+                pass
+            values.__exit__(None, None, None)
+
+
+        use(Suppresses())
+    "}), @"
+    input.py:5:30: error[unsupported-syntax] `__exit__` parameter whose annotation is not `type[BaseException] | None`, `TracebackType | None`, `BaseException | None`, `Exception | None` or `object` is not supported
+    input.py:5:68: error[unsupported-syntax] `__exit__` that does not return `bool` or `None` is not supported
+    input.py:13:9: error[unsupported-syntax] `__exit__` with parameters other than the 4 that Python passes by position is not supported
+    input.py:21:9: error[unsupported-syntax] `__exit__` with parameters other than the 4 that Python passes by position is not supported
+    input.py:30:17: error[unsupported-syntax] reading `kind`, a parameter of `__exit__` that has no type of its own, other than to test it or pass it to `super().__exit__` is not supported
+    input.py:31:15: error[unsupported-syntax] reading `trace`, a parameter of `__exit__` that has no type of its own, other than to test it or pass it to `super().__exit__` is not supported
+    input.py:32:9: error[unsupported-syntax] reading `kind`, a parameter of `__exit__` that has no type of its own, other than to test it or pass it to `super().__exit__` is not supported
+    input.py:36:9: error[incompatible-method-override] Invalid override of method `__exit__`: Definition is incompatible with `Values.__exit__`
+    input.py:41:10: error[unsupported-syntax] a `with` statement over a value that is not an object of the program's classes is not supported
+    input.py:43:5: error[unsupported-syntax] attribute `__exit__` is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_names_and_types_that_a_suppressed_exception_leaves() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Fails:
+            def __str__(self) -> str:
+                raise ValueError("fails")
+
+
+        class Suppresses:
+            def __enter__(self) -> None:
+                pass
+
+            def __exit__(self, *args: object) -> bool:
+                return True
+
+
+        def unbound() -> int:
+            with Suppresses():
+                size = len("abc")
+            return size
+
+
+        def retyped(fails: Fails) -> str:
+            value: int | str = "before"
+            with Suppresses():
+                value = 5
+                text = f"{fails}"
+                value = "after"
+            return value + "!"
+
+
+        class Named:
+            def __init__(self, first: int, name: str, last: str) -> None:
+                self.name = name
+
+            def __enter__(self) -> None:
+                pass
+
+            def __exit__(self, *args: object) -> None:
+                pass
+
+
+        def entered(fails: Fails) -> str:
+            value: int | str = "before"
+            with Suppresses(), Named((value := 5), f"{fails}", (value := "after")):
+                print("body")
+            return value + "!"
+
+
+        print(unbound(), retyped(Fails()), entered(Fails()))
+    "#}), @"
+    input.py:17:12: error[possibly-unbound] reading `size` before every path assigns it is not supported
+    input.py:26:12: error[unsupported-syntax] reading `value` where a `with` statement that ends early can leave another type is not supported yet
+    input.py:44:12: error[unsupported-syntax] reading `value` where a `with` statement that ends early can leave another type is not supported yet
+    ");
+}
+
+#[test]
+fn with_statements_bind_what_the_manager_enters_with() {
+    differential::compare(include_str!("../fixtures/with_binding.py"));
+}
+
+#[test]
+fn with_statements_nest_inside_generators_and_try_clauses() {
+    differential::compare(include_str!("../fixtures/with_nesting.py"));
+}
+
+#[test]
+fn with_statements_accept_the_usual_exit_parameter_annotations() {
+    differential::compare(include_str!("../fixtures/with_annotations.py"));
+}
+
+#[test]
+fn with_statements_leave_the_names_and_types_that_python_does() {
+    differential::compare(include_str!("../fixtures/with_flow.py"));
+}
+
+#[test]
+fn with_statements_release_the_entered_value_and_the_manager() {
+    differential::compare(include_str!("../fixtures/with_releases.py"));
 }

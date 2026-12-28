@@ -4,7 +4,7 @@ import pickle
 import sys
 
 import shapes
-from shapes import Bag, Countdown, IntStack, Shelf, Stack, Vec
+from shapes import Bag, Countdown, Guard, IntStack, Scale, Shelf, Stack, Vec
 
 interpreted = []
 
@@ -65,8 +65,19 @@ def iteration():
     print(first, rest, dict(zip(Shelf(["k"]), Countdown(1))))
 
 
+def calls():
+    scale = Scale(3)
+    print(scale(2), scale(2, shift=5), shapes.scaled(scale, 4), callable(scale))
+    guard = Guard()
+    with guard as log:
+        log.append("body")
+    with guard:
+        raise ValueError("suppressed")
+    print(guard.log)
+
+
 sys.setprofile(trace)
-for check in (operators, protocols, generics, iteration):
+for check in (operators, protocols, generics, iteration, calls):
     check()
 sys.setprofile(None)
 if "FERROPY_EXTENSION" in os.environ:

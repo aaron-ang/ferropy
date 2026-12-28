@@ -16,7 +16,7 @@ use super::loops::Exits;
 use super::scope::Local;
 use super::{Crate, Unsupported, finals, functions};
 use crate::analysis::{
-    aliases::InferredType, classes::Classes, ownership::Operations, rebinding::Rebound,
+    aliases::InferredType, classes::Classes, managers, ownership::Operations, rebinding::Rebound,
 };
 use crate::diagnostics;
 use crate::program::{Module, Program};
@@ -370,6 +370,11 @@ impl<'db> Emitter<'_, 'db> {
         let ty = node
             .inferred_type(&self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;
+        // Only the parameters of an `__exit__` method can have such a type.
+        let in_class = self.defining.or(self.class).is_some();
+        if in_class && managers::opaque_type(&self.model, ty) {
+            return Ok(RustType::Exception.optional());
+        }
         self.rust_type(ty)
             .with_context(|| self.location(node.start()))
     }

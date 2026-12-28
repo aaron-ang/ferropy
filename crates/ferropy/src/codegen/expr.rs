@@ -435,6 +435,16 @@ impl Emitter<'_, '_> {
                 false,
             ));
         }
+        if matches!(target, RustType::Callable(_) | RustType::Function)
+            && matches!(found, RustType::Object(_))
+        {
+            return Err(Unsupported::error(
+                &TextRange::empty(at),
+                "unsupported-operation",
+                "an object where a `Callable` is expected",
+                false,
+            ));
+        }
         convert(value, target).ok_or_else(|| {
             if target == Bool || target == Bool.optional() {
                 let target = if target == Bool {

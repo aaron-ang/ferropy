@@ -139,6 +139,12 @@ pub(crate) enum Dunder {
     Iter,
     #[strum(serialize = "__next__")]
     Next,
+    #[strum(serialize = "__call__")]
+    Call,
+    #[strum(serialize = "__enter__")]
+    Enter,
+    #[strum(serialize = "__exit__")]
+    Exit,
 }
 
 /// What a method does, which the predicates of [`Dunder`] answer for.
@@ -182,6 +188,11 @@ enum Kind {
     /// `__iter__` and `__next__`, which a loop, a conversion or the runtime
     /// calls to take the items of an object.
     Iteration,
+    /// `__call__`, which a call of an object calls with the arguments of the call.
+    Call,
+    /// `__enter__` and `__exit__`, which a `with` statement calls. The runtime
+    /// does not call them.
+    Context,
 }
 
 impl Dunder {
@@ -241,6 +252,8 @@ impl Dunder {
             Self::Format => Kind::Format,
             Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
             Self::Iter | Self::Next => Kind::Iteration,
+            Self::Call => Kind::Call,
+            Self::Enter | Self::Exit => Kind::Context,
         }
     }
 
@@ -263,7 +276,9 @@ impl Dunder {
             | Kind::Convert
             | Kind::Round
             | Kind::Format
-            | Kind::Iteration => false,
+            | Kind::Iteration
+            | Kind::Call
+            | Kind::Context => false,
         }
     }
 
@@ -284,7 +299,9 @@ impl Dunder {
             | Kind::Convert
             | Kind::Round
             | Kind::Format
-            | Kind::Iteration => false,
+            | Kind::Iteration
+            | Kind::Call
+            | Kind::Context => false,
         }
     }
 
@@ -307,7 +324,9 @@ impl Dunder {
             | Kind::Contains
             | Kind::Item
             | Kind::Convert
-            | Kind::Round => false,
+            | Kind::Round
+            | Kind::Call
+            | Kind::Context => false,
         }
     }
 
@@ -317,8 +336,11 @@ impl Dunder {
         if self == Self::SetItem {
             return Some(3);
         }
+        if self == Self::Exit {
+            return Some(4);
+        }
         match self.kind() {
-            Kind::Init | Kind::Round => None,
+            Kind::Init | Kind::Round | Kind::Call => None,
             Kind::Del
             | Kind::Text
             | Kind::Hash
@@ -326,7 +348,8 @@ impl Dunder {
             | Kind::Truth
             | Kind::Index
             | Kind::Convert
-            | Kind::Iteration => Some(1),
+            | Kind::Iteration
+            | Kind::Context => Some(1),
             Kind::Eq
             | Kind::Ordering
             | Kind::Binary

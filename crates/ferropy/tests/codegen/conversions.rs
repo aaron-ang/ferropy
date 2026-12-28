@@ -33,6 +33,16 @@ fn float_raises_what_its_text_raises() {
 }
 
 #[test]
+fn complex_converts_text() {
+    differential::compare(include_str!("../fixtures/complex_of_text.py"));
+}
+
+#[test]
+fn complex_raises_what_its_text_raises() {
+    differential::compare_error(include_str!("../fixtures/complex_of_text_raises.py"));
+}
+
+#[test]
 fn builtins_as_function_values_call_the_methods_of_objects() {
     differential::compare(include_str!("../fixtures/builtin_values.py"));
 }

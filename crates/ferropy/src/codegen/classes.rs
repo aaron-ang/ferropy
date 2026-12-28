@@ -812,6 +812,9 @@ impl Emitter<'_, '_> {
         if let Some(called) = self.initialize_exception(call)? {
             return Ok(Some(called));
         }
+        if let Some((_, false)) = self.class_of(&call.func)? {
+            return self.called_object(call, inferred).map(Some);
+        }
         if let Some((class, true)) = self.class_of(&call.func)? {
             let ClassGuard::Declared(guard) = self.class_guard(&call.func, "calling")? else {
                 return self.undeclared_class(call, inferred).map(Some);
@@ -876,6 +879,23 @@ impl Emitter<'_, '_> {
         let effects = (!self.stable(&attr.value)).then(|| quote!(#value;));
         let called = self.invoke(call, sig, &label)?;
         Ok(Some(imports::guarded(effects, called)))
+    }
+
+    // Call the `__call__` of the object that `call` calls, which takes the
+    // arguments of the call as a method takes them.
+    fn called_object(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
+        let (value, class) = self.object(&call.func)?;
+        let Some(mut targets) = self.targets(class, "__call__", |concrete| concrete) else {
+            return self.undeclared_class(call, inferred);
+        };
+        let label = original(&targets[0].1.name).to_owned();
+        if class.extended {
+            let object = (call.func.as_ref(), (value, class));
+            return self.invoke_dispatched(call, &label, object, &targets, Passed::Bound);
+        }
+        let (_, sig) = targets.remove(0);
+        let receiver = Receiver::Object(&call.func, (value, RustType::Object(class)));
+        self.invoke_on(call, sig, &label, &receiver)
     }
 
     // Report whether an object of `class` can have a decorated method `name`.

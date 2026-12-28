@@ -282,6 +282,14 @@ impl Emitter<'_, '_> {
         if let Expr::Lambda(lambda) = function {
             return self.lambda_body(lambda, args);
         }
+        if matches!(self.ty(function), Ok(RustType::Object(_))) {
+            return Err(Unsupported::error(
+                function,
+                "unsupported-operation",
+                "an object where a `Callable` or a `key` function is expected",
+                false,
+            ));
+        }
         if let Some((code, callable)) = self.function_local(function)? {
             let mut values = Vec::new();
             for (arg, &ty) in args.into_iter().zip(&callable.params) {

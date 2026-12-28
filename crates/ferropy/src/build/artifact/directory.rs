@@ -17,6 +17,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use backon::{BlockingRetryable as _, ExponentialBuilder};
 #[cfg(unix)]
 use rustix::io::{self as unix, FdFlags};
 
@@ -26,6 +27,7 @@ const LOCK: &str = "lock";
 #[derive(Debug)]
 pub(super) struct Directory {
     path: PathBuf,
+    executable: PathBuf,
     lock: PathBuf,
     #[cfg_attr(windows, allow(dead_code, reason = "keeps the lock while it is open"))]
     file: File,
@@ -63,8 +65,7 @@ impl Directory {
             if !lock.is_file() {
                 continue;
             }
-            // A sweep removes the executable first, which fails while it runs
-            // on Windows, so a directory in use keeps its libraries. Unix
+            // A sweep reads the name to remove the executable first. Unix
             // names need not be Unicode, but there the program holds the lock.
             let written = executable
                 .to_str()
@@ -73,7 +74,12 @@ impl Directory {
             let created = written.and_then(|()| fs::create_dir(&path));
             match created {
                 Ok(()) => {
-                    return Ok(Self { path, lock, file });
+                    return Ok(Self {
+                        executable: path.join(executable),
+                        path,
+                        lock,
+                        file,
+                    });
                 }
                 // Not this process's directory, so leave it alone.
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -104,7 +110,13 @@ impl Directory {
 
 impl Drop for Directory {
     fn drop(&mut self) {
-        remove(&self.path, &self.lock);
+        // Windows can refuse to remove an executable for a moment after its
+        // process exits.
+        let removed = (|| remove(&self.path, Some(&self.executable)))
+            .retry(ExponentialBuilder::default())
+            .when(|error| cfg!(windows) && error.kind() != io::ErrorKind::NotFound)
+            .call();
+        release(removed, &self.lock);
     }
 }
 
@@ -138,20 +150,29 @@ fn reclaim(entry: &DirEntry) -> bool {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return false,
         _ => {}
     }
-    let mut executable = String::new();
-    if file.read_to_string(&mut executable).is_ok()
-        && Path::new(&executable).file_name() == Some(OsStr::new(&executable))
-        && !absent(fs::remove_file(dir.join(&executable)))
-    {
-        return false;
-    }
-    remove(&dir, &lock)
+    let mut name = String::new();
+    let named = file.read_to_string(&mut name).is_ok()
+        && Path::new(&name).file_name() == Some(OsStr::new(&name));
+    let executable = named.then(|| dir.join(&name));
+    release(remove(&dir, executable.as_deref()), &lock)
 }
 
-// Report whether `dir` existed and is gone. Its lock file goes last, so a
-// directory never outlives its lock file.
-fn remove(dir: &Path, lock: &Path) -> bool {
-    let removed = fs::remove_dir_all(dir);
+// Remove the executable of `dir` first, which fails while it runs on Windows,
+// so that a process that still runs it keeps its libraries.
+fn remove(dir: &Path, executable: Option<&Path>) -> io::Result<()> {
+    if let Some(executable) = executable
+        && let Err(error) = fs::remove_file(executable)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(error);
+    }
+    fs::remove_dir_all(dir)
+}
+
+// Remove the lock file of a directory if it is gone, given the result of
+// removing it, and report whether it existed. The lock file goes last, so a
+// directory never outlives it.
+fn release(removed: io::Result<()>, lock: &Path) -> bool {
     let existed = removed.is_ok();
     if absent(removed) {
         // A lock file left behind is removed by the next sweep.

@@ -1,4 +1,4 @@
-//! Reject the reads around `try` statements whose types ty infers without a
+//! Reject the reads around `try` and `with` statements whose types ty infers without a
 //! path that ends a clause early.
 //!
 //! ty checks a `finally` clause once, with the types at the end of the clauses
@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use ruff_python_ast::{
     Alias, CmpOp, ExceptHandler, Expr, ExprList, ExprName, ExprSubscript, ExprTuple,
     InterpolatedStringElement, Operator, Parameters, Pattern, Stmt, StmtAugAssign, StmtFor,
-    StmtTry, StmtWhile,
+    StmtTry, StmtWhile, StmtWith,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -30,13 +30,14 @@ use ty_python_semantic::{
 };
 
 use crate::{
-    analysis::{self, aliases::InferredType, exceptions, flow, rebinding::Rebound},
+    analysis::{self, aliases::InferredType, exceptions, flow, managers, rebinding::Rebound},
     rust_type::{self, ClassScope, RustType},
     syntax::Unsupported,
 };
 
 /// Report the reads and clauses in a scope that ty analyzes without a path
-/// that ends a clause of a `try` statement early.
+/// that ends a clause of a `try` statement or the body of a `with` statement
+/// early.
 pub(crate) fn unproven(
     model: &SemanticModel,
     classes: ClassScope,
@@ -128,6 +129,8 @@ struct Region {
     // Where an `except*` clause reads the variables that it has stored itself.
     // `None` for the other regions.
     fresh: Option<Vec<(String, TextRange)>>,
+    // Whether the manager of a `with` statement opens the paths.
+    suppressed: bool,
 }
 
 impl Region {
@@ -196,8 +199,11 @@ impl<'db> Scope<'_, 'db> {
                     })
                     .peekable();
                 if regions.peek().is_some() && !self.covers(place, read.ty, read.harmless) {
-                    let cause = if regions.all(|region| region.fresh.is_some()) {
+                    let regions: Vec<_> = regions.collect();
+                    let cause = if regions.iter().all(|region| region.fresh.is_some()) {
                         "an earlier `except*` clause"
+                    } else if regions.iter().all(|region| region.suppressed) {
+                        "a `with` statement that ends early"
                     } else {
                         "a `try` statement that ends early"
                     };
@@ -484,6 +490,7 @@ impl<'db> Scope<'_, 'db> {
                         clauses[0].end(),
                     )),
                     fresh: Some(fresh),
+                    suppressed: false,
                 });
             }
         }
@@ -515,6 +522,7 @@ impl<'db> Scope<'_, 'db> {
                     }),
                     left: None,
                     fresh: None,
+                    suppressed: false,
                 });
             }
         }
@@ -534,6 +542,7 @@ impl<'db> Scope<'_, 'db> {
                 }),
                 left: None,
                 fresh: None,
+                suppressed: false,
             });
             if let Some(start) = start {
                 self.regions.push(Region {
@@ -541,8 +550,42 @@ impl<'db> Scope<'_, 'db> {
                     entry: None,
                     left: Some(clause),
                     fresh: None,
+                    suppressed: false,
                 });
             }
+        }
+    }
+
+    // The code after a `with` statement whose manager can suppress an exception
+    // that ty does not see.
+    fn with(&mut self, statement: &StmtWith) {
+        let mut items = statement
+            .items
+            .iter()
+            .skip_while(|item| !managers::suppresses(self.model, &item.context_expr));
+        let Some(first) = items.next() else {
+            return;
+        };
+        let mut raises = Raises::within(self.model, self.classes, self.rebound, &statement.body);
+        // The first manager that suppresses also covers its own target and the
+        // managers after it.
+        if let Some(target) = &first.optional_vars {
+            raises.visit_expr(target);
+        }
+        for item in items {
+            raises.visit_with_item(item);
+        }
+        if raises.any || raises.value_error || raises.name_error {
+            self.regions.push(Region {
+                range: TextRange::new(self.outer_loop.unwrap_or(statement.end()), self.end),
+                entry: Some(Entry {
+                    clauses: TextRange::new(statement.end(), self.end),
+                    before: statement.range(),
+                }),
+                left: None,
+                fresh: None,
+                suppressed: true,
+            });
         }
     }
 
@@ -593,6 +636,9 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
             // The gate checks the body of a nested function on its own.
             Stmt::Try(statement) if self.nested == 0 => {
                 self.r#try(statement);
+            }
+            Stmt::With(statement) if self.nested == 0 => {
+                self.with(statement);
             }
             Stmt::AugAssign(assign) => self.augment(assign),
             Stmt::FunctionDef(function) => {

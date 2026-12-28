@@ -5,17 +5,17 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
     Arguments, AtomicNodeIndex, ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprAttribute,
-    ExprCall, StmtAssert, StmtRaise, StmtTry,
+    ExprCall, Stmt, StmtAssert, StmtRaise, StmtTry, WithItem,
 };
 use ruff_text_size::Ranged;
 
 use super::{
-    Emitter,
+    Emitter, Unsupported,
     classes::{self, ClassGuard},
     expr::{self, Typed},
     imports,
     loops::Exits,
-    unwind,
+    stmt, unwind,
 };
 use crate::analysis::{
     self,
@@ -24,6 +24,7 @@ use crate::analysis::{
     deletions,
     exceptions::{self, Attribute},
     flow::{self, clauses_before_finally},
+    managers,
 };
 use crate::rust_type::{Class, RustType};
 
@@ -626,6 +627,159 @@ impl Emitter<'_, '_> {
         })
     }
 
+    // The arms of a match on an `rt::Exit` that carry on the returns, breaks and
+    // continues of `bodies`.
+    fn resumed_exits(&self, bodies: &[&[Stmt]]) -> TokenStream {
+        let returned = self
+            .returns
+            .map(|_| quote!(rt::Exit::Return(value) => return Ok(value),));
+        let Exits {
+            next: again,
+            after: end,
+            ..
+        } = &self.exits;
+        let broken = (self.loop_depth > 0 && bodies.iter().any(|body| flow::breaks(body)))
+            .then(|| quote!(rt::Exit::Break => break #end,));
+        let continued = (self.loop_depth > 0 && bodies.iter().any(|body| flow::continues(body)))
+            .then(|| quote!(rt::Exit::Continue => continue #again,));
+        let other = (returned.is_none() || broken.is_none() || continued.is_none())
+            .then(|| quote!(_ => unreachable!(),));
+        quote!(#returned #broken #continued #other)
+    }
+
+    // Emit a `with` statement. Each item holds the items after it and the body.
+    // `__exit__` is emitted twice, like a `finally` clause, so that Rust sees
+    // the names that the body binds as assigned where its end is reached.
+    pub(super) fn with_items(&mut self, items: &[WithItem], body: &[Stmt]) -> Result<()> {
+        if let Some((item, rest)) = items.split_first() {
+            return self.with_item(item, rest, body);
+        }
+        let block = self.block(body)?;
+        self.push(block);
+        Ok(())
+    }
+
+    // Emit what a manager covers: its target, which binds the value at
+    // `entered`, the items after it and the body.
+    fn with_region(
+        &mut self,
+        target: Option<&Expr>,
+        entered: &Ident,
+        rest: &[WithItem],
+        body: &[Stmt],
+    ) -> Result<TokenStream> {
+        self.capture(|scope| {
+            if let Some(target) = target {
+                let bound = scope.capture(|scope| scope.bind_item(target))?;
+                scope.push(quote!({ let item = #entered; #bound }));
+            }
+            scope.with_items(rest, body)
+        })
+    }
+
+    fn with_item(&mut self, item: &WithItem, rest: &[WithItem], body: &[Stmt]) -> Result<()> {
+        let number = self.tries;
+        self.tries += 1;
+        let range = item.context_expr.range();
+        let (manager, manager_ty) = self.expr(&item.context_expr)?;
+        let RustType::Object(_) = manager_ty else {
+            // The gate rejects this manager, unless the emitter is the first to
+            // see it.
+            if self.shared.rejected() {
+                self.push(quote!(unreachable!();));
+                return Ok(());
+            }
+            return Err(Unsupported::error(
+                &item.context_expr,
+                "unsupported-operation",
+                "a `with` statement over a value that is not an object of the program's classes",
+                false,
+            ));
+        };
+        let manager_code = stmt::ungroup(manager);
+        let manager_id = format_ident!("manager{number}");
+        let entered_id = format_ident!("entered{number}");
+        let object = (quote!(#manager_id), manager_ty);
+        let suppresses = managers::suppresses(&self.model, &item.context_expr);
+        let entered = self.object_enter(range, object.clone())?;
+        let entered_code = stmt::ungroup(entered.0);
+        // Without a target, the statement drops the result before the body.
+        let entered_code = if item.optional_vars.is_some() {
+            quote!(let #entered_id = #entered_code;)
+        } else {
+            quote!(drop(#entered_code);)
+        };
+        let before = self.bound.clone();
+        let outside = self.exits.enter_finally(&before);
+        let target = item.optional_vars.as_deref();
+        let mut region = self.with_region(target, &entered_id, rest, body)?;
+        let inside = self.exits.leave_finally(outside);
+        let completes = !flow::diverges_within(&self.model, rest, body);
+        let after = mem::replace(&mut self.bound, before);
+        for name in deletions::within(body) {
+            self.bound.remove(name);
+        }
+        self.exits.join(inside, &self.bound);
+        if suppresses {
+            self.poisoned.extend(after.difference(&self.bound).cloned());
+        } else {
+            self.bound = after;
+        }
+
+        let leave = unwind::finally_label(number);
+        let next = unwind::label("next", number);
+        let done = unwind::label("done", number);
+        let exit = format_ident!("exit{number}");
+        let returns = self.returns.unwrap_or(RustType::None);
+        let optional = RustType::Exception.optional();
+        let arguments = vec![(quote!(error.clone()), optional); 3];
+        let exited = stmt::ungroup(self.object_exit(range, object, &arguments)?.0);
+        let normal = completes.then(|| {
+            quote! {
+                let error: #optional = None;
+                let _ = #exited;
+            }
+        });
+        if completes {
+            region.extend(quote!(break #next;));
+        }
+        let (raised, finished) = if suppresses {
+            (
+                quote!(rt::Exit::Raise(error) => if !suppressed { return Err(error) },),
+                Some(quote!(break #done;)),
+            )
+        } else {
+            (quote!(rt::Exit::Raise(error) => return Err(error),), None)
+        };
+        let arms = self.resumed_exits(&[body]);
+        let exits = quote! {
+            #next: {
+                let #exit: rt::Exit<#returns> = #leave: { #region };
+                let error: #optional = match &#exit {
+                    rt::Exit::Raise(error) => Some(error.clone()),
+                    _ => None,
+                };
+                let suppressed = #exited;
+                match #exit { #raised #arms }
+                #finished
+            }
+            #normal
+        };
+        let exits = if suppresses {
+            quote!(#done: { #exits })
+        } else {
+            exits
+        };
+        self.push(quote! {
+            {
+                let #manager_id = #manager_code;
+                #entered_code
+                #exits
+            }
+        });
+        Ok(())
+    }
+
     // Emit a `finally` clause twice: for control that leaves the other
     // clauses early, which `unwind::route` turns into the value of their
     // block, and for control that reaches their end.
@@ -664,21 +818,7 @@ impl Emitter<'_, '_> {
         let next = unwind::label("next", number);
         let exit = format_ident!("exit{number}");
         let returns = self.returns.unwrap_or(RustType::None);
-        let returned = self
-            .returns
-            .map(|_| quote!(rt::Exit::Return(value) => return Ok(value),));
-        let Exits {
-            next: again,
-            after: end,
-            ..
-        } = &self.exits;
-        let broken = (self.loop_depth > 0 && clauses_before_finally(clauses).any(flow::breaks))
-            .then(|| quote!(rt::Exit::Break => break #end,));
-        let continued = (self.loop_depth > 0
-            && clauses_before_finally(clauses).any(flow::continues))
-        .then(|| quote!(rt::Exit::Continue => continue #again,));
-        let other = (returned.is_none() || broken.is_none() || continued.is_none())
-            .then(|| quote!(_ => unreachable!(),));
+        let arms = self.resumed_exits(&clauses_before_finally(clauses).collect::<Vec<_>>());
         if completes {
             region.extend(quote!(break #next;));
         }
@@ -686,10 +826,7 @@ impl Emitter<'_, '_> {
             quote! {
                 match #exit {
                     rt::Exit::Raise(error) => return Err(error),
-                    #returned
-                    #broken
-                    #continued
-                    #other
+                    #arms
                 }
             }
         });
