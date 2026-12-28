@@ -1231,6 +1231,26 @@ impl Emitter<'_, '_> {
         }
     }
 
+    // Bind the arguments to the parameters of every method in `targets`, or
+    // return `None` where the gate rejected a class that gives the methods of
+    // its bases different parameters.
+    fn bind_targets<'c>(
+        &self,
+        call: &'c ExprCall,
+        targets: &[(usize, Signature)],
+        name: &str,
+        captured: usize,
+    ) -> Result<Option<Vec<Binding<'c>>>> {
+        let bindings: Result<Vec<_>> = targets
+            .iter()
+            .map(|(_, sig)| self.bind_arguments(call, sig, name, captured))
+            .collect();
+        match bindings {
+            Err(error) if error.is::<Mismatch>() && self.shared.rejected() => Ok(None),
+            bindings => bindings.map(Some),
+        }
+    }
+
     // Call the method in `targets` for the class of `object`, which code
     // passes as the first argument when `explicit` is set.
     pub(super) fn invoke_dispatched(
@@ -1252,10 +1272,9 @@ impl Emitter<'_, '_> {
             ));
         }
         let captured = usize::from(passed == Passed::Bound);
-        let bindings = targets
-            .iter()
-            .map(|(_, sig)| self.bind_arguments(call, sig, name, captured))
-            .collect::<Result<Vec<_>>>()?;
+        let Some(bindings) = self.bind_targets(call, targets, name, captured)? else {
+            return Ok((quote!(unreachable!()), targets[0].1.returns));
+        };
         let mut statements = Vec::new();
         let object = if self.stable(object) {
             value
@@ -2119,6 +2138,9 @@ pub(super) fn parameters(def: &StmtFunctionDef) -> impl Iterator<Item = &Paramet
 
 // Arguments with the index of the parameter each binds.
 type Bound<'c> = Vec<(usize, &'c Expr)>;
+
+// The arguments that bind, and whether each parameter got one.
+type Binding<'c> = (Bound<'c>, Vec<bool>);
 
 // The functions defined in the scope of `def`.
 pub(super) fn nested_functions<'a>(

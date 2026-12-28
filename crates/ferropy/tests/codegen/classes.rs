@@ -1566,3 +1566,32 @@ fn self_types_hold_objects_of_every_subclass() {
 fn methods_rebind_self_and_pass_it_to_functions() {
     differential::compare(include_str!("../fixtures/self_types_rebound.py"));
 }
+
+#[test]
+fn rejects_a_call_through_a_base_with_another_kind_of_method() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class A:
+            def f(self) -> int:
+                return 1
+
+
+        class B:
+            @staticmethod
+            def f() -> int:
+                return 2
+
+
+        class C(A, B):
+            pass
+
+
+        def call(b: B) -> int:
+            return b.f()
+
+
+        print(call(B()), call(C()))
+    "}), @"
+    input.py:12:7: error[unsupported-syntax] inheriting `f` from `A` and `B`, which define it differently, is not supported
+    input.py:12:7: error[incompatible-method-override] Base classes for class `C` define method `f` incompatibly: `A.f` is incompatible with `B.f`
+    ");
+}
