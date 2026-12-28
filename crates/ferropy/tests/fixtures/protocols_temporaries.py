@@ -51,6 +51,7 @@ class B(A):
 def main() -> None:
     xs = [1, 2, 3, 4]
     print(1 in A(1), 1 in B(2), 1 not in A(1), A(1)[2], B(1)[2])
+    print(1 in A(1) == 1, 0 < 1 not in A(2) != 1, 2 in B(2) in [2])
     A(1)[2] = 3
     A(1)[2] += 3
     del A(1)[2]

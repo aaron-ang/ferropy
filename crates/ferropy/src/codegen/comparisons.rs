@@ -250,7 +250,9 @@ impl Emitter<'_, '_> {
         if let RustType::Object(_) = haystack {
             let needle = self.value_operand(left)?;
             let haystack = self.value_operand(right)?;
-            return self.object_contains(cmp.range(), needle, haystack);
+            let test = self.object_contains(cmp.range(), needle, haystack)?;
+            // A block at the start of a statement would end it.
+            return Ok(quote!((#test)));
         }
         if haystack == RustType::String {
             let needle = self.string_operand(left)?;
