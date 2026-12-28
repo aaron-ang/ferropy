@@ -344,6 +344,20 @@ pub(super) fn repeat(sequence: Typed, count: Typed, count_first: bool) -> TokenS
     }
 }
 
+// `inferred`, or the wider type that keeps the kind of a `bool` that one of
+// `operands` holds as an `int`.
+fn widest<'t>(
+    inferred: RustType,
+    operands: impl IntoIterator<Item = &'t Option<Typed>>,
+) -> RustType {
+    let wide = functions::boundary(inferred);
+    let widens = operands
+        .into_iter()
+        .flatten()
+        .any(|&(_, ty)| inferred.join(ty) != inferred && wide.join(ty) == wide);
+    if widens { wide } else { inferred }
+}
+
 // Report whether the emitter translates an equality or ordering comparison
 // between operands of these types. Unions only test equality.
 pub(super) fn supports_comparison(op: CmpOp, left: RustType, right: RustType) -> bool {
@@ -636,23 +650,10 @@ impl Emitter<'_, '_> {
             }
             Expr::UnaryOp(unary) => return self.unary(expr, unary, inferred),
             Expr::BinOp(binary) => return self.binary_expr(expr, binary, inferred),
-            // Python returns an operand, so only `bool` operands keep its value.
             Expr::BoolOp(boolean) if inferred == Bool => {
                 self.boolean(expr, boolean, BooleanContext::Value)?
             }
-            Expr::BoolOp(boolean) => {
-                let op = match boolean.op {
-                    BoolOp::And => "and",
-                    BoolOp::Or => "or",
-                };
-                return Err(Unsupported::operation(
-                    expr,
-                    format!(
-                        "`{op}` with a result of type `{}` instead of `bool`",
-                        self.python_type(expr)
-                    ),
-                ));
-            }
+            Expr::BoolOp(boolean) => return self.chosen(expr, boolean, inferred),
             Expr::Compare(cmp) => self.comparison(cmp)?,
             Expr::If(choice) => return self.choice(expr, choice, inferred),
             Expr::FString(fstring) => self.fstring(fstring)?,
@@ -661,8 +662,7 @@ impl Emitter<'_, '_> {
         Ok((code, inferred))
     }
 
-    // Emit a conditional expression as `inferred`, or as the wider type that
-    // keeps the kind of a `bool` that an operand holds as an `int`.
+    // Emit a conditional expression as the type that `widest` gives.
     fn choice(&mut self, expr: &Expr, choice: &ExprIf, inferred: RustType) -> Result<Typed> {
         let before = self.bound.clone();
         let test = self.truth(&choice.test)?;
@@ -672,12 +672,7 @@ impl Emitter<'_, '_> {
         let orelse = self.operand(&choice.orelse, inferred)?;
         self.bind_named(&before, expr, None);
 
-        let wide = functions::boundary(inferred);
-        let widens = [&body, &orelse]
-            .into_iter()
-            .flatten()
-            .any(|&(_, ty)| inferred.join(ty) != inferred && wide.join(ty) == wide);
-        let ty = if widens { wide } else { inferred };
+        let ty = widest(inferred, [&body, &orelse]);
         let convert = |operand: Option<Typed>, at: &Expr| {
             operand.map_or(Ok(mismatch()), |value| {
                 self.converted(value, ty, at.start())
@@ -699,6 +694,78 @@ impl Emitter<'_, '_> {
             self.expr(expr)?
         };
         Ok(Some(value))
+    }
+
+    // Emit an `and` or `or` whose value is one of its operands: the first one
+    // whose truth decides the result, or the last.
+    fn chosen(&mut self, expr: &Expr, boolean: &ExprBoolOp, inferred: RustType) -> Result<Typed> {
+        let before = self.bound.clone();
+        let or = boolean.op == BoolOp::Or;
+        let mut operands = Vec::new();
+        for (index, value) in boolean.values.iter().enumerate() {
+            let reached = self.bound.clone();
+            let mut sequence = Sequence::default();
+            let mut test = TokenStream::new();
+            let mut release = TokenStream::new();
+            let mut operand = self.operand(value, inferred)?;
+            if let Some((code, ty)) = &mut operand
+                && index + 1 < boolean.values.len()
+            {
+                let held = sequence.bind(&format!("operand{index}"), code.clone());
+                test = self.truth_of(value.range(), &held, *ty)?;
+                // Python releases an operand that does not decide the result
+                // before it evaluates the next one.
+                if !ty.is_copy() {
+                    release = quote!(drop(#held););
+                }
+                *code = held;
+                // `or` gives an operand only when it is true, so not `None`.
+                if let RustType::Optional(inner) = *ty
+                    && or
+                    && !matches!(inferred, RustType::Optional(_))
+                {
+                    (*code, *ty) = (quote!(#code.unwrap()), *inner);
+                }
+            }
+            self.bind_named(&reached, value, Some(!or));
+            operands.push((sequence, test, release, operand, value.start()));
+        }
+        self.bind_named(&before, expr, None);
+
+        let ty = widest(
+            inferred,
+            operands.iter().map(|(_, _, _, operand, _)| operand),
+        );
+        let mut chosen = None;
+        for (sequence, test, release, operand, at) in operands.into_iter().rev() {
+            let Some(operand) = operand else {
+                chosen = Some(mismatch());
+                continue;
+            };
+            // ty leaves out an operand that its literal type rules out as the
+            // result, so the operand may not convert.
+            let value = match self.converted(operand, ty, at) {
+                Err(error) if error.is::<Mismatch>() => {
+                    return Err(Unsupported::operation(
+                        expr,
+                        format!(
+                            "`{}` with a result of type `{}` that leaves out an operand",
+                            if or { "or" } else { "and" },
+                            self.python_type(expr)
+                        ),
+                    ));
+                }
+                value => value?,
+            };
+            chosen = Some(match chosen {
+                None => value,
+                Some(rest) if or => {
+                    sequence.value(quote!(if #test { #value } else { #release #rest }))
+                }
+                Some(rest) => sequence.value(quote!(if #test { #release #rest } else { #value })),
+            });
+        }
+        Ok((chosen.expect("a boolean operation has operands"), ty))
     }
 
     fn boolean(

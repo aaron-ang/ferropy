@@ -91,6 +91,12 @@ fn truth_contexts_preserve_short_circuit_order() {
 }
 
 #[test]
+fn values_are_the_operand_that_decides() {
+    differential::compare(include_str!("../fixtures/boolean_operands.py"));
+    insta::assert_snapshot!(differential::rejected("print(0 or \"s\")"), @r#"input.py:1:7: error[unsupported-operation] `or` with a result of type `Literal["s"]` that leaves out an operand is not supported"#);
+}
+
+#[test]
 fn rejections_leave_out_conditions_that_only_test_an_operand() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         def f(xs: list[int], a: int, b: int) -> None:
@@ -125,11 +131,9 @@ fn rejections_leave_out_conditions_that_only_test_an_operand() {
     input.py:10:29: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
     input.py:11:24: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
     input.py:11:24: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
-    input.py:11:47: error[unsupported-operation] `and` with a result of type `int & ~AlwaysTruthy` instead of `bool` is not supported
     input.py:13:32: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
     input.py:13:32: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
     input.py:15:8: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
     input.py:15:8: warning[redundant-condition] Expression `xs.__setitem__(0, 1)` is always falsy (has type `None`)
-    input.py:15:33: error[unsupported-operation] `and` with a result of type `int` instead of `bool` is not supported
     ");
 }
