@@ -1046,8 +1046,7 @@ fn fallback_spreads_through_classes_and_decorators() {
     insta::assert_snapshot!(notes, @"
     input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
     input.py:6:5: `deco` needs the interpreter: ty cannot prove its types
-    input.py:11:5: `decorated` needs the interpreter: it uses `deco`, which needs the interpreter
-    input.py:19:5: `caller` needs the interpreter: it calls `decorated`, which needs the interpreter
+    input.py:19:5: `caller` needs the interpreter: it calls `decorated`, whose decorator needs the interpreter
     ");
 }
 
@@ -1071,7 +1070,6 @@ fn fallback_records_names_that_decorators_bind() {
     )]);
     insta::assert_snapshot!(notes, @"
     input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
-    input.py:6:5: `f` needs the interpreter: ty cannot prove its types
     ");
 }
 

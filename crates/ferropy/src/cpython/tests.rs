@@ -176,9 +176,8 @@ fn places_methods_of_generic_classes() {
     ");
 }
 
-// A method may be a builtin `staticmethod` or `classmethod`, whose
-// descriptor calls the function as it is. Other decorators run from
-// source.
+// Decorated functions and methods run natively: their decorators run from
+// source and return the native function or a wrapper that calls it.
 #[test]
 fn places_static_and_class_methods() {
     let source = indoc! {"
@@ -216,11 +215,102 @@ fn places_static_and_class_methods() {
     insta::assert_snapshot!(modes(&mixed), @"
     __main__.Tools.static: native
     __main__.Tools.build: native
-    __main__.Tools.cached: proven, a decorated function
-    __main__.Tools.stacked: proven, a decorated function
-    __main__.outside: proven, a decorated function
+    __main__.Tools.cached: native
+    __main__.Tools.stacked: native
+    __main__.outside: native
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level
+    ");
+}
+
+// A decorated function runs natively, but code that uses its decorated name
+// falls back with an unproven decorator, its own body included. A generator and an `async` function
+// stay in the interpreter, whatever their decorators.
+#[test]
+fn places_decorated_functions() {
+    let source = indoc! {r#"
+        import contextlib
+        import functools
+        from collections.abc import Callable, Iterator
+        from typing import Any, TypeVar, cast
+
+        F = TypeVar("F", bound=Callable[..., Any])
+
+
+        def untyped_deco(f):
+            return f
+
+
+        @functools.cache
+        def cached(x: int) -> int:
+            return x
+
+
+        @untyped_deco
+        def wrapped(x: int) -> int:
+            return x
+
+
+        def calls_wrapped() -> int:
+            return wrapped(1)
+
+
+        def typed_deco(f: F) -> F:
+            return cast(F, locals)
+
+
+        @typed_deco
+        def itself() -> object:
+            return itself()
+
+
+        def rebinds(f):
+            return lambda *args: 0
+
+
+        @rebinds
+        def recurse(n: int) -> int:
+            return recurse(n - 1) if n else 0
+
+
+        @contextlib.contextmanager
+        def managed(x: int) -> Iterator[int]:
+            yield x
+
+
+        @(
+            functools.cache
+        )
+        def parenthesized(x: int) -> int:
+            return x
+
+
+        @functools.cache
+        async def later(x: int) -> int:
+            return x
+
+
+        def untyped(x):
+            return x
+
+
+        print(cached(1), calls_wrapped(), recurse(1), parenthesized(1))
+    "#};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.untyped_deco: unproven, ty cannot prove its types
+    __main__.cached: native
+    __main__.wrapped: native
+    __main__.calls_wrapped: unproven, it calls `wrapped`, whose decorator needs the interpreter
+    __main__.typed_deco: unproven, it calls `cast`, which needs the interpreter
+    __main__.itself: unproven, it calls `itself`, whose decorator needs the interpreter
+    __main__.rebinds: unproven, ty cannot prove its types
+    __main__.recurse: unproven, it calls `recurse`, whose decorator needs the interpreter
+    __main__.managed: proven, a generator or coroutine
+    __main__.parenthesized: native
+    __main__.later: proven, an `async` function
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: unproven, it calls `calls_wrapped`, which needs the interpreter
     ");
 }
 
@@ -361,8 +451,8 @@ fn places_calls_of_unknown_callables() {
     insta::assert_snapshot!(modes(&mixed), @"
     __main__.Counter.__call__: native
     __main__.helper: native
-    __main__.cached: proven, a decorated function
-    __main__.Cache.size: proven, a decorated function
+    __main__.cached: native
+    __main__.Cache.size: native
     __main__.callback: proven, a callable that may read the calling frame
     __main__.optional: proven, a callable that may read the calling frame
     __main__.partial: proven, a callable that may read the calling frame
