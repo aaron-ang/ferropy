@@ -42,7 +42,7 @@ use ruff_text_size::{Ranged as _, TextRange, TextSize};
 
 pub(crate) use self::sites::{Candidate, ConstantUse, Site, Span};
 use crate::Release;
-use crate::diagnostics::{Report, effects as effect_diagnostics};
+use crate::diagnostics::Report;
 use crate::program::Program;
 use crate::units::{self, Mode, Placement};
 
@@ -374,7 +374,6 @@ pub(crate) fn report(
         |module| program.relative_module_path(module, root).is_none(),
     );
     units::report(program, report, &placements);
-    effect_diagnostics::report(program, report, &placements);
     Ok(())
 }
 
