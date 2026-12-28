@@ -118,11 +118,9 @@ fn holds(storage: RustType, narrowed: RustType) -> bool {
 }
 
 fn unbound(name: &ExprName) -> anyhow::Error {
-    Unsupported::error(
+    Unsupported::unbound(
         name,
-        "possibly-unbound",
         format!("reading `{}` before every path assigns it", name.id),
-        false,
     )
 }
 
@@ -503,13 +501,11 @@ impl Emitter<'_, '_> {
         {
             return Ok(());
         }
-        Err(Unsupported::error(
+        Err(Unsupported::unbound(
             name,
-            "possibly-unbound",
             format!(
                 "reading `{key}`, which shadows a builtin, in a function that can run before the module binds it"
             ),
-            false,
         ))
     }
 
@@ -517,11 +513,9 @@ impl Emitter<'_, '_> {
     // Only `__name__` has a value that does not depend on how Python runs.
     fn module_attribute(&self, name: &ExprName) -> Result<Typed> {
         if name.id.as_str() != "__name__" {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 name,
-                "unsupported-operation",
                 format!("reading `{}`", name.id),
-                false,
             ));
         }
         let module = &self.program.modules[self.module].name;
@@ -658,11 +652,9 @@ impl Emitter<'_, '_> {
                 self.locals.get_mut(key).expect("local exists").ty = storage;
                 return Ok(storage);
             }
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 &node,
-                "unsupported-operation",
                 format!("changing the type of parameter `{key}`"),
-                false,
             ));
         }
         self.locals.get_mut(key).expect("local exists").ty = joined;
@@ -779,22 +771,18 @@ impl Emitter<'_, '_> {
         // Another function can bind or delete the name first.
         let rebound = global && self.rebound.contains(key);
         if !self.bound.contains(key) && !rebound {
-            return Err(Unsupported::error(
+            return Err(Unsupported::unbound(
                 name,
-                "possibly-unbound",
                 format!("deleting `{key}` before every path assigns it"),
-                false,
             ));
         }
         // Python reads the builtin again once the module's name is gone.
         if (global || self.returns.is_none())
             && builtins::is_python_builtin(key, self.python().minor, false)
         {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 name,
-                "unsupported-operation",
                 format!("deleting `{key}`, which shadows a builtin,"),
-                false,
             ));
         }
         if global {

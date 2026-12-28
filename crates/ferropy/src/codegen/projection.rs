@@ -42,11 +42,9 @@ impl Consumption {
         }
         match self {
             Self::Tagged => Ok((code, RustType::Value)),
-            Self::Typed => Err(Unsupported::error(
+            Self::Typed => Err(Unsupported::operation(
                 node,
-                "unsupported-operation",
                 "narrowing a mutable container item without proving its current kind",
-                false,
             )),
         }
     }
@@ -89,11 +87,9 @@ impl Emitter<'_, '_> {
         };
         let item = specialization.types(db)[position];
         self.rust_type(item).map_err(|error| {
-            Unsupported::error(
+            Unsupported::operation(
                 receiver,
-                "unsupported-operation",
                 format!("reading a mutable container item with {error}"),
-                false,
             )
         })
     }

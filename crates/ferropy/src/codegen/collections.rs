@@ -199,14 +199,12 @@ impl Emitter<'_, '_> {
         if ty == Dict {
             return Ok(code);
         }
-        Err(Unsupported::error(
+        Err(Unsupported::operation(
             mapping,
-            "unsupported-operation",
             format!(
                 "`**` unpacking a value of type `{}`",
                 self.python_type(mapping)
             ),
-            false,
         ))
     }
 
@@ -253,14 +251,12 @@ impl Emitter<'_, '_> {
                 | RustType::Value
                 | RustType::Union(_)
         ) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 starred.value.as_ref(),
-                "unsupported-operation",
                 format!(
                     "unpacking a value of type `{}`",
                     self.python_type(&starred.value)
                 ),
-                false,
             ));
         }
         Ok(expr::boxed((code, ty)))

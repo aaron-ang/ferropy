@@ -58,20 +58,16 @@ impl<'db> Emitter<'_, 'db> {
             ty if ty.is_numeric() => RustType::Number,
             ty @ (RustType::List | RustType::Tuple | RustType::String | RustType::Bytes) => ty,
             _ => {
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     &iterable.range(),
-                    "unsupported-operation",
                     "`sum` as a function value with a start that is not a number, a list or a tuple",
-                    false,
                 ));
             }
         };
         if self.defines(Dunder::RAdd) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 &iterable.range(),
-                "unsupported-operation",
                 "`sum` as a function value in a program that defines `__radd__`",
-                false,
             ));
         }
         let source = self.source_operand(iterable)?;
@@ -94,11 +90,9 @@ impl<'db> Emitter<'_, 'db> {
             _ => bail!("{}: unsupported sum call", self.location(call.start())),
         };
         let unsupported = || {
-            Unsupported::error(
+            Unsupported::operation(
                 &call.range(),
-                "unsupported-operation",
                 format!("`sum` of `{}` values", self.python_type(call)),
-                false,
             )
         };
         let Some(kinds) = self.sum_kinds(call) else {

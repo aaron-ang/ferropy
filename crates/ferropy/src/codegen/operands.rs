@@ -158,13 +158,11 @@ impl Emitter<'_, '_> {
     // call the method. The strict gate checks the argument of a direct call.
     pub(super) fn check_unknown_object(&self, operand: &Operand, dunder: Dunder) -> Result<()> {
         if matches!(operand, Operand::Value((_, ty), _) if ty.is_tagged()) && self.defines(dunder) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 &operand.range(),
-                "unsupported-operation",
                 format!(
                     "a builtin as a function value that can receive an object with a `{dunder}`"
                 ),
-                false,
             ));
         }
         Ok(())

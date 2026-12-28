@@ -39,11 +39,9 @@ impl Emitter<'_, '_> {
         for decorator in decorators::running(&self.model, def) {
             let (code, ty) = self.expr(&decorator.expression)?;
             if ty != RustType::Function {
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     &decorator.expression,
-                    "unsupported-operation",
                     "a decorator that is not a function",
-                    false,
                 ));
             }
             let callee = format_ident!("d{}", decorator.range().start().to_u32());

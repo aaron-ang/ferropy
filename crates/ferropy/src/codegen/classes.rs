@@ -1356,11 +1356,9 @@ impl Emitter<'_, '_> {
         self.first_parameter(node.range(), owned)
             .filter(|(_, ty)| *ty == object)
             .ok_or_else(|| {
-                Unsupported::error(
+                Unsupported::operation(
                     node,
-                    "unsupported-operation",
                     "`super()` after the method rebinds its first parameter",
-                    false,
                 )
             })
     }
@@ -1858,11 +1856,9 @@ impl Emitter<'_, '_> {
             ty,
             RustType::Callable(_) | RustType::Generator | RustType::Iterable
         ) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::planned(
                 node,
-                "unsupported-operation",
                 "storing a function or an iterator in an attribute",
-                true,
             ));
         }
         Ok(())
@@ -2117,11 +2113,9 @@ impl Emitter<'_, '_> {
         match target {
             Target::Object(receiver, class) => self.delete_member(attr, &receiver, class, &name),
             Target::Union(receiver, union) => self.delete_union(attr, &receiver, union, &name),
-            _ => Err(Unsupported::error(
+            _ => Err(Unsupported::operation(
                 attr,
-                "unsupported-operation",
                 format!("deleting the class attribute `{name}`"),
-                false,
             )),
         }
     }
@@ -2250,14 +2244,12 @@ impl Emitter<'_, '_> {
             || !self.lambda_parameters.is_empty()
             || !self.comprehensions.is_empty()
         {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 name,
-                "unsupported-operation",
                 format!(
                     "reading `{}` where the class body that also binds it cannot give its value",
                     name.id
                 ),
-                false,
             ));
         }
         let narrowed = self.ty(name)?;
@@ -2527,10 +2519,8 @@ fn narrow((code, storage): Typed, narrowed: RustType, consumption: Consumption) 
 }
 
 fn without_object(call: &ExprCall) -> anyhow::Error {
-    Unsupported::error(
+    Unsupported::operation(
         call,
-        "unsupported-operation",
         "calling a method of a class without the object as the first positional argument",
-        false,
     )
 }

@@ -197,11 +197,9 @@ impl Emitter<'_, '_> {
             .iter()
             .any(|target| target.passed == Passed::Explicit)
         {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 call,
-                "unsupported-operation",
                 "argument unpacking after an explicit object in a call that can run several methods",
-                false,
             ));
         }
         let general_position = general_position(targets, receivers);
@@ -355,11 +353,9 @@ fn shared_parameter(
             .iter()
             .any(|&(ty, _)| ty != first && (special(ty) || special(first)))
     {
-        return Err(Unsupported::error(
+        return Err(Unsupported::operation(
             arg,
-            "unsupported-operation",
             format!("argument that methods named `{name}` take as different types"),
-            false,
         ));
     }
     if differs {
@@ -384,14 +380,12 @@ pub(super) fn override_argument(
 ) -> Result<Typed> {
     let target = sig.params[index];
     if general != RustType::Value && expr::casts(value.1, target) {
-        return Err(Unsupported::error(
+        return Err(Unsupported::operation(
             at,
-            "unsupported-operation",
             format!(
                 "code that can call `{}` with a type that it does not accept",
                 classes::original(&sig.name)
             ),
-            false,
         ));
     }
     Ok(expr::specialized(value, general, target))

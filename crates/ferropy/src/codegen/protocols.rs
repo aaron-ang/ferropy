@@ -427,11 +427,9 @@ impl Emitter<'_, '_> {
             unreachable!("only an object has an `__iter__` to call")
         };
         if !self.iterators_agree(receivers) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 &range,
-                "unsupported-operation",
                 "`iter` of an object whose classes return different iterators from `__iter__`",
-                false,
             ));
         }
         self.dispatch(

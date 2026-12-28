@@ -155,11 +155,9 @@ impl Emitter<'_, '_> {
         };
         check_storable(&sig, expr)?;
         if decorators::overloaded(self.program, sig.module, &sig.name) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 expr,
-                "unsupported-operation",
                 "an overloaded function as a value",
-                false,
             ));
         }
         if !sig.stored {
@@ -184,11 +182,9 @@ impl Emitter<'_, '_> {
         match self.program.function_read(self.module, expr) {
             FunctionRead::Direct => Ok(true),
             FunctionRead::Stored => Ok(false),
-            FunctionRead::Mixed => Err(Unsupported::error(
+            FunctionRead::Mixed => Err(Unsupported::operation(
                 expr,
-                "unsupported-operation",
                 "a name that a `def` binds on some paths and an assignment on others",
-                false,
             )),
         }
     }
@@ -199,11 +195,9 @@ impl Emitter<'_, '_> {
             .as_name_expr()
             .is_some_and(|name| self.defined.contains(name.id.as_str()));
         if !own {
-            return Err(Unsupported::error(
+            return Err(Unsupported::planned(
                 expr,
-                "unsupported-operation",
                 "reading a nested function as a value in another nested function",
-                true,
             ));
         }
         // The def has no value to make until its signature asks for one, and
@@ -258,11 +252,9 @@ impl Emitter<'_, '_> {
         self.hold_functions(&mut sig);
         for capture in &sig.captures {
             if !capture.cell && !self.captures_value(capture) {
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     at,
-                    "unsupported-operation",
                     "a function as a value whose `def` runs before a variable or a function that it reads is bound",
-                    false,
                 ));
             }
         }
@@ -514,11 +506,9 @@ impl Emitter<'_, '_> {
             .map(|name| name.id.as_str())
             .filter(|name| BUILTINS.contains(name));
         let Some(name) = name else {
-            return Err(Unsupported::error(
+            return Err(Unsupported::planned(
                 function,
-                "unsupported-operation",
                 "this builtin as a value that a variable or a container holds",
-                true,
             ));
         };
         let argument = Operand::Value((quote!(arg0), RustType::Value), function.start());
@@ -700,11 +690,9 @@ impl Emitter<'_, '_> {
         let represented = analysis::unreachable(&self.model, arg.range())
             || matches!(self.ty(arg), Ok(ty) if !matches!(ty, RustType::Generator | RustType::Iterable));
         if !represented {
-            return Err(Unsupported::error(
+            return Err(Unsupported::planned(
                 arg,
-                "unsupported-operation",
                 "passing a class, an iterator, an `Iterable`, a `range` or a dict view to a function that a variable or a container holds",
-                true,
             ));
         }
         self.boxed(arg)
@@ -761,12 +749,7 @@ impl Emitter<'_, '_> {
     ) -> Result<(TokenStream, Typed)> {
         let (code, ty) = self.expr(function)?;
         if ty != RustType::Function {
-            return Err(Unsupported::error(
-                function,
-                "unsupported-operation",
-                "a `key` that may be `None`",
-                true,
-            ));
+            return Err(Unsupported::planned(function, "a `key` that may be `None`"));
         }
         let id = format_ident!("h{}", function.start().to_u32());
         let args = args.into_iter().map(expr::boxed);
@@ -807,22 +790,18 @@ pub(super) fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
 }
 
 fn suspends(at: &impl Ranged) -> anyhow::Error {
-    Unsupported::error(
+    Unsupported::planned(
         at,
-        "unsupported-operation",
         "a function that takes, reads or returns a generator as a value that a variable or a container holds",
-        true,
     )
 }
 
 fn changing(at: &impl Ranged, name: &str) -> anyhow::Error {
-    Unsupported::error(
+    Unsupported::planned(
         at,
-        "unsupported-operation",
         format!(
             "a lambda that a variable or a container holds and that reads {name}, which may change before the lambda runs"
         ),
-        true,
     )
 }
 

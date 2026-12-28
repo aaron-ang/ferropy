@@ -203,11 +203,9 @@ impl Emitter<'_, '_> {
             .iter()
             .any(|(_, ty)| matches!(ty, RustType::Generator | RustType::Iterable))
         {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 function,
-                "unsupported-operation",
                 "builtin function value that takes a generator or an `Iterable`",
-                false,
             ));
         }
         let mut operands = args.into_iter().map(|arg| Operand::Value(arg, at));
@@ -222,11 +220,9 @@ impl Emitter<'_, '_> {
             }
             Expr::Attribute(attr) => {
                 let Some(Operand::Value((code, ty), _)) = operands.next() else {
-                    return Err(Unsupported::error(
+                    return Err(Unsupported::operation(
                         function,
-                        "unsupported-operation",
                         format!("method `{}` without a receiver", attr.attr),
-                        false,
                     ));
                 };
                 let class = match analysis::builtin_class(&self.model, &attr.value) {
@@ -285,11 +281,9 @@ impl Emitter<'_, '_> {
             return self.lambda_body(lambda, args);
         }
         if self.ty(function).is_ok_and(|ty| ty.receivers().is_some()) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 function,
-                "unsupported-operation",
                 "an object where a `Callable` or a `key` function is expected",
-                false,
             ));
         }
         if let Some((code, callable)) = self.function_local(function)? {

@@ -472,7 +472,7 @@ fn literal<'e>(
 }
 
 fn unsupported(node: &impl Ranged, construct: String) -> anyhow::Error {
-    Unsupported::error(node, "unsupported-operation", construct, false)
+    Unsupported::operation(node, construct)
 }
 
 fn sequenced(setup: &TokenStream, code: TokenStream) -> TokenStream {

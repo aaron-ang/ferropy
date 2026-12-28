@@ -233,11 +233,9 @@ impl Emitter<'_, '_> {
             );
         }
         if !matches!(self.dict_key_type(mapping), Ok(RustType::String)) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 mapping,
-                "unsupported-operation",
                 "`**` unpacking a mapping whose keys are not proven to be `str`",
-                false,
             ));
         }
         Ok(code)
