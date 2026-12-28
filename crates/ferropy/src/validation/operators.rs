@@ -58,6 +58,26 @@ impl Validator<'_, '_> {
         }
     }
 
+    // Check the `__contains__` that `in` calls on an object of each class of
+    // the haystack, which must exist and accept each class of the needle.
+    pub(super) fn check_membership(&mut self, compare: &ExprCompare) {
+        for (index, &op) in compare.ops.iter().enumerate() {
+            if !matches!(op, CmpOp::In | CmpOp::NotIn) {
+                continue;
+            }
+            let (needle, haystack) = (&compare.operands[index], &compare.operands[index + 1]);
+            let (Some(needle_ty), Some(RustType::Object(class))) =
+                (self.operand_type(needle), self.operand_type(haystack))
+            else {
+                continue;
+            };
+            let range = needle.range().cover(haystack.range());
+            if let Some(construct) = self.membership_error(class.index, needle_ty) {
+                self.unsupported(range, &Unsupported::new(construct, false));
+            }
+        }
+    }
+
     // Check the methods that an augmented assignment calls, whose result is
     // stored in its target.
     pub(super) fn check_augmented(&mut self, assign: &StmtAugAssign) {
@@ -180,6 +200,41 @@ impl Validator<'_, '_> {
             RustType::Object(class) => self.program.classes.family(class.index).map(Some).collect(),
             _ => vec![None],
         }
+    }
+
+    // The construct that keeps `in` from calling `__contains__` on an object
+    // of the class `class` with a needle of type `needle`, or `None`.
+    fn membership_error(&self, class: usize, needle: RustType) -> Option<String> {
+        for concrete in self.program.classes.family(class) {
+            let Some((owner, def)) = self.classes.defined(concrete, Dunder::Contains) else {
+                let name = self.classes.entries[concrete].statement.name.as_str();
+                return Some(format!(
+                    "`in` on an object of `{name}`, which has no `__contains__`"
+                ));
+            };
+            let module = &self.program.modules[self.classes.entries[owner].module].model;
+            let parameter = def
+                .parameters
+                .iter_non_variadic_params()
+                .nth(1)
+                .and_then(|parameter| parameter.annotation());
+            for other in self.concrete(needle) {
+                let other = other.map_or(needle, |class| self.program.classes.exact(class));
+                let accepts = parameter
+                    .and_then(|annotation| annotation.inferred_type(module))
+                    .is_none_or(|ty| {
+                        self.type_for(concrete, ty)
+                            .is_ok_and(|param| operators::accepts(param, other))
+                    });
+                if !accepts {
+                    let name = self.classes.entries[concrete].statement.name.as_str();
+                    return Some(format!(
+                        "`in` that can call `{name}.__contains__` with a type that it does not accept"
+                    ));
+                }
+            }
+        }
+        None
     }
 
     // The construct that keeps the emitter from calling one attempt, or

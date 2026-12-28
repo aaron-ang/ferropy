@@ -79,7 +79,7 @@ fn class_bodies() {
             def __lt__(self, other: int) -> bool:
                 return True
 
-            def __len__(self) -> int:
+            def __getitem__(self, key: int) -> int:
                 return 1
 
             __hash__ = None
@@ -127,7 +127,7 @@ fn class_bodies() {
             return value.v
     "#});
     insta::assert_snapshot!(errors, @"
-    input.py:5:9: error[unsupported-syntax] method `__len__` is not supported yet
+    input.py:5:9: error[unsupported-syntax] method `__getitem__` is not supported yet
     input.py:8:5: error[unsupported-syntax] binding `__hash__` in a class body is not supported yet
     input.py:13:5: error[unsupported-syntax] binding `a` twice in a class body is not supported
     input.py:18:9: error[unsupported-syntax] binding `g` twice in a class body is not supported
@@ -1640,5 +1640,61 @@ fn unary_methods() {
     input.py:13:9: error[incompatible-method-override] Invalid override of method `__abs__`: Definition is incompatible with `Base.__abs__`
     input.py:18:12: error[unsupported-syntax] a `-` that can call `Child.__neg__` and get a type that the expression does not have is not supported
     input.py:22:12: error[unsupported-syntax] the `abs()` call that can call `Child.__abs__` and get a type that the expression does not have is not supported
+    "#);
+}
+
+#[test]
+fn protocol_methods() {
+    let errors = report(indoc! {"
+        class Size:
+            def __len__(self) -> str:
+                return 'size'
+
+
+        class Contained:
+            def __contains__(self, item: int, extra: int) -> bool:
+                return True
+
+
+        class Narrow:
+            def __contains__(self, item: str) -> bool:
+                return True
+
+
+        class Staticky:
+            @staticmethod
+            def __bool__() -> bool:
+                return True
+
+
+        class Empty:
+            pass
+
+
+        class Calls:
+            def __len__(self) -> int:
+                return 0
+
+
+        def check(narrow: Narrow, empty: Empty, calls: Calls) -> None:
+            print(1 in narrow, 1 in empty, calls.__len__(), Calls.__len__(calls))
+            print(2 in calls, bool(Staticky()))
+
+
+        check(Narrow(), Empty(), Calls())
+    "});
+    insta::assert_snapshot!(errors, @r#"
+    input.py:2:26: error[unsupported-syntax] `__len__` that returns a type other than `int` is not supported
+    input.py:7:9: error[unsupported-syntax] `__contains__` with parameters other than the 2 that Python passes by position is not supported
+    input.py:18:9: error[unsupported-syntax] `__bool__` with parameters other than the 1 that Python passes by position is not supported
+    input.py:18:9: error[unsupported-syntax] decorator on `__bool__` is not supported
+    input.py:32:11: error[unsupported-operator] Operator `in` is not supported between objects of type `Literal[1]` and `Narrow`
+    input.py:32:11: error[unsupported-syntax] `in` that can call `Narrow.__contains__` with a type that it does not accept is not supported
+    input.py:32:24: error[unsupported-operator] Operator `in` is not supported between objects of type `Literal[1]` and `Empty`
+    input.py:32:24: error[unsupported-syntax] `in` on an object of `Empty`, which has no `__contains__` is not supported
+    input.py:32:36: error[unsupported-syntax] attribute `__len__` is not supported yet
+    input.py:32:53: error[unsupported-syntax] attribute `__len__` is not supported yet
+    input.py:33:11: error[unsupported-operator] Operator `in` is not supported between objects of type `Literal[2]` and `Calls`
+    input.py:33:11: error[unsupported-syntax] `in` on an object of `Calls`, which has no `__contains__` is not supported
     "#);
 }

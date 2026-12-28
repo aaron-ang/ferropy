@@ -597,6 +597,24 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // The methods that the truth, `len` and `in` use return the type that
+    // the runtime tests or converts: a `bool` for `__bool__` and
+    // `__contains__`, and an `int` or a `bool` for `__len__`.
+    fn check_result_method(&mut self, def: &StmtFunctionDef, dunder: Dunder) {
+        let name: &str = dunder.into();
+        let (accepted, expected): (&[RustType], &str) = match dunder {
+            Dunder::Len => (&[RustType::Int, RustType::Bool], "int"),
+            _ => (&[RustType::Bool], "bool"),
+        };
+        if let Some(returns) = def.returns.as_deref()
+            && let Some(ty) = returns.inferred_type(self.model)
+            && !self.rust_type(ty).is_ok_and(|ty| accepted.contains(&ty))
+        {
+            let construct = format!("`{name}` that returns a type other than `{expected}`");
+            self.unsupported(returns.range(), &Unsupported::new(construct, false));
+        }
+    }
+
     fn check_members(&mut self, index: usize) {
         let classes = self.classes;
         let members = &classes.entries[index].members;
@@ -673,6 +691,11 @@ impl<'a, 'db> Validator<'a, 'db> {
                     ) = member.dunder
                     {
                         self.check_comparison_method(def, dunder);
+                    } else if let Some(dunder @ (Dunder::Bool | Dunder::Len | Dunder::Contains)) =
+                        member.dunder
+                        && role == Role::Method
+                    {
+                        self.check_result_method(def, dunder);
                     } else if role == Role::Method
                         && let Some(returns) = def.returns.as_deref()
                         && self.confuses_deferral(index, def, member.dunder, returns)

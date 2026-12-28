@@ -113,6 +113,12 @@ pub(crate) enum Dunder {
     Invert,
     #[strum(serialize = "__abs__")]
     Abs,
+    #[strum(serialize = "__bool__")]
+    Bool,
+    #[strum(serialize = "__len__")]
+    Len,
+    #[strum(serialize = "__contains__")]
+    Contains,
 }
 
 /// What a method does, which the predicates of [`Dunder`] answer for.
@@ -135,6 +141,11 @@ enum Kind {
     InPlace,
     /// A method that a unary operator or `abs` calls, which takes no other operand.
     Unary,
+    /// `__bool__` and `__len__`, which the runtime calls to test an object's truth,
+    /// and which the emitter calls for `len` and `bool`.
+    Truth,
+    /// `__contains__`, which the `in` operator calls with the needle.
+    Contains,
 }
 
 impl Dunder {
@@ -186,6 +197,8 @@ impl Dunder {
             | Self::IBitXor
             | Self::IBitOr => Kind::InPlace,
             Self::Neg | Self::Pos | Self::Invert | Self::Abs => Kind::Unary,
+            Self::Bool | Self::Len => Kind::Truth,
+            Self::Contains => Kind::Contains,
         }
     }
 
@@ -200,7 +213,9 @@ impl Dunder {
             | Kind::Ordering
             | Kind::Binary
             | Kind::InPlace
-            | Kind::Unary => false,
+            | Kind::Unary
+            | Kind::Truth
+            | Kind::Contains => false,
         }
     }
 
@@ -209,15 +224,21 @@ impl Dunder {
     pub(crate) fn can_defer(self) -> bool {
         match self.kind() {
             Kind::Eq | Kind::Ordering | Kind::Binary | Kind::InPlace => true,
-            Kind::Init | Kind::Del | Kind::Text | Kind::Hash | Kind::Unary => false,
+            Kind::Init
+            | Kind::Del
+            | Kind::Text
+            | Kind::Hash
+            | Kind::Unary
+            | Kind::Truth
+            | Kind::Contains => false,
         }
     }
 
     /// Report whether the runtime calls the method on an object.
     pub(crate) fn called_by_runtime(self) -> bool {
         match self.kind() {
-            Kind::Del | Kind::Text | Kind::Eq | Kind::Hash | Kind::Ordering => true,
-            Kind::Init | Kind::Binary | Kind::InPlace | Kind::Unary => false,
+            Kind::Del | Kind::Text | Kind::Eq | Kind::Hash | Kind::Ordering | Kind::Truth => true,
+            Kind::Init | Kind::Binary | Kind::InPlace | Kind::Unary | Kind::Contains => false,
         }
     }
 
@@ -226,8 +247,8 @@ impl Dunder {
     pub(crate) fn positional_parameters(self) -> Option<usize> {
         match self.kind() {
             Kind::Init => None,
-            Kind::Del | Kind::Text | Kind::Hash | Kind::Unary => Some(1),
-            Kind::Eq | Kind::Ordering | Kind::Binary | Kind::InPlace => Some(2),
+            Kind::Del | Kind::Text | Kind::Hash | Kind::Unary | Kind::Truth => Some(1),
+            Kind::Eq | Kind::Ordering | Kind::Binary | Kind::InPlace | Kind::Contains => Some(2),
         }
     }
 }

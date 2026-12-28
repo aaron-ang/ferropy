@@ -1,8 +1,8 @@
 use num_traits::Zero;
 
 use crate::{
-    Complex64, Exception, Function, Instance, Object, PyBytes, PyDict, PyFrozenSet, PyInt, PyList,
-    PyNumber, PySet, PyTuple, Value,
+    AnyObject, Complex64, Exception, Function, Instance, Object, PyBytes, PyDict, PyFrozenSet,
+    PyInt, PyList, PyNumber, PySet, PyTuple, Result, Value,
 };
 
 /// Python truth testing without consuming a value.
@@ -10,6 +10,17 @@ pub trait Truth {
     /// Return Python's truth value.
     #[must_use]
     fn truth(&self) -> bool;
+}
+
+/// Python truth testing for a value that can hold an object of the program,
+/// whose `__bool__` or `__len__` can raise.
+pub trait TryTruth {
+    /// Return Python's truth value, calling the methods of an object.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__bool__` or `__len__` raises.
+    fn try_truth(&self) -> Result<bool>;
 }
 
 impl Truth for () {
@@ -108,9 +119,21 @@ impl Truth for Exception {
     }
 }
 
+impl TryTruth for Exception {
+    fn try_truth(&self) -> Result<bool> {
+        self.held_object().map_or(Ok(true), AnyObject::truth)
+    }
+}
+
 impl<T: Truth> Truth for Option<T> {
     fn truth(&self) -> bool {
         self.as_ref().is_some_and(Truth::truth)
+    }
+}
+
+impl<T: TryTruth> TryTruth for Option<T> {
+    fn try_truth(&self) -> Result<bool> {
+        self.as_ref().map_or(Ok(false), TryTruth::try_truth)
     }
 }
 
@@ -142,6 +165,15 @@ impl Truth for Value {
             Self::FrozenSet(value) => value.truth(),
             Self::Object(_) => true,
             Self::Function(value) => value.truth(),
+        }
+    }
+}
+
+impl TryTruth for Value {
+    fn try_truth(&self) -> Result<bool> {
+        match self {
+            Self::Object(object) => object.truth(),
+            other => Ok(Truth::truth(other)),
         }
     }
 }

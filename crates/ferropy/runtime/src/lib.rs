@@ -64,7 +64,7 @@ pub use python::Python;
 pub use range::{Range, range};
 pub use set::{PyFrozenSet, PySet, SetIter, Source};
 pub use slice::Slice;
-pub use truth::Truth;
+pub use truth::{Truth, TryTruth};
 pub use tuple::{PyTuple, TupleIter};
 pub use value::{Class, SequenceIter, Value};
 

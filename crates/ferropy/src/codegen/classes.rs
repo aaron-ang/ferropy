@@ -81,9 +81,9 @@ pub(super) fn original(key: &str) -> &str {
 }
 
 // Emit the module that holds the struct of each class.
-pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> TokenStream {
+pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> Result<TokenStream> {
     if classes.entries.is_empty() {
-        return TokenStream::new();
+        return Ok(TokenStream::new());
     }
     let mut items = TokenStream::new();
     for (index, class) in classes.entries.iter().enumerate() {
@@ -119,6 +119,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
         let finalizer = hook(classes, shared, index, Dunder::Del);
         let texts = texts(classes, shared, index);
         let equality = equality(classes, shared, index);
+        let truth = truth(classes, shared, index)?;
         let finalize = finalizer.map(|sig| {
             let finalize = run(sig, shared, None);
             quote! {
@@ -159,6 +160,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
                 #finalize
                 #texts
                 #equality
+                #truth
             }
         });
         if let RustType::Object(class) = program.classes.object(index)
@@ -168,7 +170,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
         }
     }
     let imports = runtime_imports(&identifiers(&items));
-    quote!(mod classes { #imports #items })
+    Ok(quote!(mod classes { #imports #items }))
 }
 
 // The descriptions of the classes after `class` in its resolution order.
@@ -288,6 +290,41 @@ fn equality(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
         })
     };
     quote!(#compares #equals #not_equals #order #hash)
+}
+
+// Emit the truth and the length that the runtime calls for an object of the
+// class at `index`, when the class defines `__bool__` or `__len__`. Without
+// them the runtime answers that objects are true.
+fn truth(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream> {
+    let bool_test = hook(classes, shared, index, Dunder::Bool).map(|sig| {
+        let call = run(sig, shared, None);
+        quote! {
+            fn truth(object: &rt::Object<Self>) -> rt::Result<bool> {
+                #call
+            }
+        }
+    });
+    let length = hook(classes, shared, index, Dunder::Len)
+        .map(|sig| -> Result<Option<TokenStream>> {
+            // The length converts as the protocol call does, so a method that
+            // returns `True` has length 1, as `int` gives it.
+            let Some(length) = expr::convert((quote!(length), sig.returns), RustType::Int) else {
+                // The gate rejects a `__len__` that returns another type.
+                if shared.rejected() {
+                    return Ok(None);
+                }
+                return Err(anyhow!("internal error: `__len__` returns {}", sig.returns));
+            };
+            let call = run(sig, shared, None);
+            Ok(Some(quote! {
+                fn length(object: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
+                    #call.and_then(|length| rt::object::sized(#length)).map(Some)
+                }
+            }))
+        })
+        .transpose()?
+        .flatten();
+    Ok(quote!(#bool_test #length))
 }
 
 // Emit the method that the runtime calls for an ordering operator on an object

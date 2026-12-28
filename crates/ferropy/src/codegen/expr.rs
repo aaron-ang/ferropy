@@ -435,11 +435,10 @@ impl Emitter<'_, '_> {
             return self.boolean(expr, boolean, BooleanContext::Condition);
         }
         let (code, ty) = self.borrowed(expr)?;
-        Ok(if ty == Bool {
-            code
-        } else {
-            quote!(Truth::truth(&#code))
-        })
+        if ty == Bool {
+            return Ok(code);
+        }
+        self.truth_of(expr.range(), &code, ty)
     }
 
     // Produce a tagged value for a runtime test, borrowing a tagged local.

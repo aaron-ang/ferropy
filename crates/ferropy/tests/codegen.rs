@@ -68,6 +68,8 @@ mod ordering;
 mod outer_names;
 #[path = "codegen/ownership.rs"]
 mod ownership;
+#[path = "codegen/protocols.rs"]
+mod protocols;
 #[path = "codegen/python.rs"]
 mod python_extension;
 #[path = "codegen/repr.rs"]

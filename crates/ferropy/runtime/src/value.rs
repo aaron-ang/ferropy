@@ -2,6 +2,7 @@
 
 use std::{array, mem};
 
+use crate::object::no_length;
 use crate::{
     AnyObject, Complex64, Description, Exception, Function, Handle, Iterable, ListIter, PyBytes,
     PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter,
@@ -357,7 +358,8 @@ impl Value {
     }
 
     /// Test truthiness as Python's `bool` does: `None`, zero and empty
-    /// containers are false.
+    /// containers are false. An object is true here; use `TryTruth` to call
+    /// its `__bool__` or `__len__`.
     #[must_use]
     pub fn truth(&self) -> bool {
         Truth::truth(self)
@@ -441,11 +443,11 @@ impl Value {
             Self::Tuple(tuple) => Ok(tuple.length()),
             Self::Set(set) => Ok(set.length()),
             Self::FrozenSet(set) => Ok(set.length()),
-            other => Err(raise!(
-                TypeError,
-                "object of type '{}' has no len()",
-                other.type_name()
-            )),
+            Self::Object(object) => match object.length()? {
+                Some(length) => Ok(length),
+                None => no_length(object.class().name),
+            },
+            other => no_length(other.type_name()),
         }
     }
 

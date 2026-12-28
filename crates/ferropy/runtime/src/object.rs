@@ -19,6 +19,8 @@ use std::{
     thread::LocalKey,
 };
 
+use num_traits::Zero;
+
 use crate::{
     Exception, Global, Order, PyInt, Raisable, Result, Value, eprintln, error, function, hash,
     key::Refusal, raise, repr, value,
@@ -142,6 +144,27 @@ pub trait Instance: Sized + 'static {
     /// Raises what the method raises.
     fn order(object: &Object<Self>, other: &Value, op: Order) -> Result<Option<bool>> {
         let _ = (object, other, op);
+        Ok(None)
+    }
+
+    /// Test the truth of an object of the class, with its `__bool__`, or else
+    /// its `__len__`, and otherwise true.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__bool__` or `__len__` raises.
+    fn truth(object: &Object<Self>) -> Result<bool> {
+        Ok(Self::length(object)?.is_none_or(|length| !length.is_zero()))
+    }
+
+    /// Call the class's `__len__`, which `None` answers for a class without one.
+    /// The length is checked as [`sized`] checks it.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__len__` raises, and the errors of [`sized`].
+    fn length(object: &Object<Self>) -> Result<Option<PyInt>> {
+        let _ = object;
         Ok(None)
     }
 
@@ -302,6 +325,8 @@ trait Erased: Any {
     fn not_equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
     fn order(self: Rc<Self>, other: &Value, op: Order) -> Result<Option<bool>>;
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>>;
+    fn truth(self: Rc<Self>) -> Result<bool>;
+    fn length(self: Rc<Self>) -> Result<Option<PyInt>>;
 }
 
 impl<T: Instance> Erased for Body<T> {
@@ -352,6 +377,14 @@ impl<T: Instance> Erased for Body<T> {
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>> {
         T::hash(&Object(self))
     }
+
+    fn truth(self: Rc<Self>) -> Result<bool> {
+        T::truth(&Object(self))
+    }
+
+    fn length(self: Rc<Self>) -> Result<Option<PyInt>> {
+        T::length(&Object(self))
+    }
 }
 
 impl AnyObject {
@@ -394,6 +427,15 @@ impl AnyObject {
 
     pub(crate) fn order(&self, other: &Value, op: Order) -> Result<Option<bool>> {
         Rc::clone(&self.0).order(other, op)
+    }
+
+    // Test the truth of the object, which calls its `__bool__` or `__len__`.
+    pub(crate) fn truth(&self) -> Result<bool> {
+        Rc::clone(&self.0).truth()
+    }
+
+    pub(crate) fn length(&self) -> Result<Option<PyInt>> {
+        Rc::clone(&self.0).length()
     }
 
     pub(crate) fn hash(&self) -> result::Result<i64, Refusal> {
@@ -514,6 +556,35 @@ pub fn unordered<T>(operator: &str, left: &str, right: &str) -> Result<T> {
         TypeError,
         "'{operator}' not supported between instances of '{left}' and '{right}'"
     ))
+}
+
+/// The `TypeError` for `len` of an object whose class has no `__len__`.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`.
+pub fn no_length<T>(class: &str) -> Result<T> {
+    Err(raise!(TypeError, "object of type '{class}' has no len()"))
+}
+
+/// Check the value that `__len__` returned, as `CPython` checks it: it must be
+/// non-negative and fit a signed 64-bit integer.
+///
+/// # Errors
+///
+/// Raises `ValueError` for a negative value, and `OverflowError` for one that
+/// does not fit.
+pub fn sized(length: PyInt) -> Result<PyInt> {
+    if length < PyInt::from(0) {
+        return Err(raise!(ValueError, "__len__() should return >= 0"));
+    }
+    if length.small().is_none() {
+        return Err(raise!(
+            OverflowError,
+            "cannot fit 'int' into an index-sized integer"
+        ));
+    }
+    Ok(length)
 }
 
 /// The `TypeError` for a unary operator or `abs` that the operand's class does

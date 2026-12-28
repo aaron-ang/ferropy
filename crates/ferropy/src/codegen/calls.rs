@@ -421,7 +421,12 @@ impl Emitter<'_, '_> {
         inferred: RustType,
     ) -> Result<Typed> {
         let result = match (name, args) {
+            ("len", [arg]) if matches!(self.operand_type(arg)?, RustType::Object(_)) => {
+                let value = self.value_operand(arg)?;
+                self.object_len(node.range(), value)?
+            }
             ("len", [arg]) => {
+                self.check_unknown_object(node, name, arg, Dunder::Len)?;
                 let (value, ty) = self.borrowed_operand(arg)?;
                 let code = match ty {
                     RustType::String => quote!(rt::strings::length(&#value)),
@@ -444,6 +449,8 @@ impl Emitter<'_, '_> {
                 };
                 (test, Bool)
             }
+            ("bool", []) => (quote!(false), Bool),
+            ("bool", [Operand::Expr(arg)]) => (self.truth(arg)?, Bool),
             ("repr", [arg]) => {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.repr()?), RustType::String)
