@@ -350,8 +350,14 @@ fn walk(first: Step, called: &mut bool) -> Result<Option<Vec<Frame>>> {
         };
         next = loop {
             if !equal {
-                let search = |frame: &Frame| matches!(frame, Frame::Set(_));
-                let Some(position) = stack.iter().rposition(search) else {
+                // An `__eq__` can also have shortened the lists around the
+                // pair, which are equal if they now end together before it.
+                let resumes = |frame: &Frame| match frame {
+                    Frame::Set(_) => true,
+                    Frame::List(x, y, index) => *called && x.len() == y.len() && *index > x.len(),
+                    Frame::Tuple(..) | Frame::Dict(..) => false,
+                };
+                let Some(position) = stack.iter().rposition(resumes) else {
                     return Ok(Some(stack));
                 };
                 stack.truncate(position + 1);
@@ -427,8 +433,8 @@ impl Order {
 /// do.
 ///
 /// Ordering descends along the path that `==` took to the first unequal
-/// pair, so one walk finds both, and the time is linear in the size of the
-/// values rather than in the square of their depth.
+/// pair, so unless an `__eq__` runs, one walk finds both, and the time is
+/// linear in the size of the values rather than in the square of their depth.
 ///
 /// # Errors
 /// Raises a type error for values that do not support the operator, and
@@ -467,22 +473,21 @@ pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
         };
         // `<` on the containers above a dict descends to it, and dicts do
         // not order.
-        if let Some(Frame::Dict(x, y, _)) =
-            stack.iter().find(|frame| matches!(frame, Frame::Dict(..)))
+        if !called
+            && let Some(Frame::Dict(x, y, _)) =
+                stack.iter().find(|frame| matches!(frame, Frame::Dict(..)))
         {
             return order_items(&x.clone().into(), &y.clone().into(), op);
         }
-        let top = stack
-            .last()
-            .expect("a walk from a container keeps its frame");
-        match top.last() {
-            Some((x @ Value::List(_), y @ Value::List(_))) => (a, b) = (x, y),
-            Some((x, y)) => return order_items(&x, &y, op),
-            None => {
-                let (left, right) = top.lengths();
-                return Ok(op.holds(left.cmp(&right)));
-            }
-        }
+        // An `__eq__` can have changed the containers on that path, so after
+        // one, ordering descends a single level and compares again.
+        let frame = if called { stack.first() } else { stack.last() };
+        let frame = frame.expect("a walk from a container keeps its frame");
+        let Some(pair) = frame.last() else {
+            let (left, right) = frame.lengths();
+            return Ok(op.holds(left.cmp(&right)));
+        };
+        (a, b) = pair;
     }
     unreachable!("the pairs repeat before the restart count overflows")
 }

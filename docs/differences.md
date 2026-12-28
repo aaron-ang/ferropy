@@ -61,8 +61,7 @@ code has no limit and raises the error only for a comparison that never ends.
 Python does not specify which `__lt__` calls `sorted`, `min` and `max` make,
 or in what order. Native code can make a different number of them than
 CPython, and an inconsistent `__lt__` can leave the values in another order.
-Sorting never loses or repeats a value. Comparing nested lists or tuples with
-`<` can also call `__eq__` fewer times than CPython does.
+Sorting never loses or repeats a value.
 
 ## `list.index` before Python 3.14
 
