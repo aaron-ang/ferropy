@@ -146,35 +146,35 @@ fn unsupported_signatures_are_rejected_before_writing() {
         Program::from([(
             "finance.py",
             indoc! {"
-                def calculate(value: int, text: str) -> int:
-                    return value
+                def calculate(text: str, optional: int | None) -> None:
+                    return None
             "},
         )]),
         &["--c-abi"],
     );
     insta::assert_snapshot!(error, @r"
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `float` or `bool` is not supported
-     --> finance.py:1:22
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
+     --> finance.py:1:21
       |
-    1 | def calculate(value: int, text: str) -> int:
-      |                      ^^^
-    2 |     return value
-      |
-
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `float` or `bool` is not supported
-     --> finance.py:1:33
-      |
-    1 | def calculate(value: int, text: str) -> int:
-      |                                 ^^^
-    2 |     return value
+    1 | def calculate(text: str, optional: int | None) -> None:
+      |                     ^^^
+    2 |     return None
       |
 
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `float` or `bool` is not supported
-     --> finance.py:1:41
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
+     --> finance.py:1:36
       |
-    1 | def calculate(value: int, text: str) -> int:
-      |                                         ^^^
-    2 |     return value
+    1 | def calculate(text: str, optional: int | None) -> None:
+      |                                    ^^^^^^^^^^
+    2 |     return None
+      |
+
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
+     --> finance.py:1:51
+      |
+    1 | def calculate(text: str, optional: int | None) -> None:
+      |                                                   ^^^^
+    2 |     return None
       |
     ");
 }

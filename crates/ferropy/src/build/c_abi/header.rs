@@ -14,7 +14,8 @@ pub(super) fn generate(source: &Path, name: &str) -> Result<Vec<u8>> {
         header: Some(format!(
             "/* {name}: native C ABI, without CPython.\n\
              * Symbols are ferropy_{name}_<Python function name>.\n\
-             * double is Python float; bool is Python bool. All arguments are required.\n\
+             * double is Python float; bool is Python bool; int64_t is Python int.\n\
+             * All arguments are required.\n\
              * The first calling thread owns the module. Other threads receive\n\
              * {prefix}_EXCEPTION with RuntimeError, even after that thread exits.\n\
              * Keep the library loaded while its calling threads remain alive.\n\
@@ -25,7 +26,8 @@ pub(super) fn generate(source: &Path, name: &str) -> Result<Vec<u8>> {
              * On failure, required includes the trailing NUL; short buffers receive a UTF-8\n\
              * prefix without splitting characters. No allocation or runtime value is transferred.\n\
              * Only OK writes the result. Conversion errors occur after Python executes,\n\
-             * including side effects; integers and booleans are never coerced to float.\n\
+             * including side effects. A result outside int64_t is never truncated.\n\
+             * Integers and booleans are never converted to one another or to float.\n\
              */"
         )),
         ..Config::default()

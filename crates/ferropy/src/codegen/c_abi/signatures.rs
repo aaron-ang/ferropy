@@ -10,6 +10,7 @@ use crate::{analysis, exports, syntax};
 pub(super) enum Scalar {
     Float,
     Bool,
+    Int,
 }
 
 pub(super) struct Function<'a> {
@@ -63,7 +64,7 @@ pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Functi
                 reject(
                     report,
                     annotation.range(),
-                    "a C ABI signature with annotations other than builtin `float` or `bool`"
+                    "a C ABI signature with annotations other than builtin `bool`, `float` or `int`"
                         .into(),
                 );
             }
@@ -100,6 +101,8 @@ fn scalar(model: &SemanticModel, annotation: &Expr) -> Option<Scalar> {
         Some(Scalar::Float)
     } else if analysis::builtin(model, annotation, "bool") {
         Some(Scalar::Bool)
+    } else if analysis::builtin(model, annotation, "int") {
+        Some(Scalar::Int)
     } else {
         None
     }

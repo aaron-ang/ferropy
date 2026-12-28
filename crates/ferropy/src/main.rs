@@ -100,7 +100,7 @@ struct ArtifactArgs {
     /// Generate an extension imported by the target `CPython` interpreter
     #[arg(long)]
     python: bool,
-    /// Generate a standalone C ABI shared library and C header from float/bool exports
+    /// Generate a standalone C ABI shared library and C header from exported functions
     #[arg(long)]
     c_abi: bool,
 }

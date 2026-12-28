@@ -13,14 +13,47 @@ pub const ABI_EXCEPTION: u32 = 1;
 pub const ABI_PANIC: u32 = 2;
 /// The result pointer is null, or error storage has a null buffer and nonzero capacity.
 pub const ABI_INVALID_ARGUMENT: u32 = 3;
-/// Python returned a value the ABI cannot represent without changing its kind.
+/// Python returned a value that the declared C type cannot represent exactly: another kind, or an integer outside int64_t.
 /// The function has run, including its side effects, but the result is unchanged.
-/// Integers and booleans are never converted to float.
+/// Integers and booleans are never converted to one another or to float.
 pub const ABI_CONVERSION_ERROR: u32 = 4;
 
 enum Failure {
     Python(super::rt::Error),
-    Conversion(&'static str),
+    Conversion(String),
+}
+
+fn kind(value: &super::rt::PyNumber) -> &'static str {
+    match value {
+        super::rt::PyNumber::Bool(_) => "bool",
+        super::rt::PyNumber::Int(_) => "int",
+        super::rt::PyNumber::Float(_) => "float",
+        super::rt::PyNumber::Complex(_) => "complex",
+    }
+}
+
+fn float(value: super::rt::PyNumber) -> Result<f64, Failure> {
+    match value {
+        super::rt::PyNumber::Float(value) => Ok(value),
+        other => Err(Failure::Conversion(format!(
+            "the C ABI requires a float result; Python returned {}",
+            kind(&other)
+        ))),
+    }
+}
+
+fn integer(value: super::rt::PyNumber) -> Result<i64, Failure> {
+    match value {
+        super::rt::PyNumber::Int(value) => value.small().ok_or_else(|| {
+            Failure::Conversion(
+                "the C ABI requires an int result that fits in int64_t".to_owned(),
+            )
+        }),
+        other => Err(Failure::Conversion(format!(
+            "the C ABI requires an int result; Python returned {}",
+            kind(&other)
+        ))),
+    }
 }
 
 /// Error storage owned by the caller.
@@ -84,7 +117,7 @@ unsafe fn invoke<T>(
             ABI_EXCEPTION
         }
         Ok(Err(Failure::Conversion(text))) => {
-            unsafe { message(error, text) };
+            unsafe { message(error, &text) };
             ABI_CONVERSION_ERROR
         }
         Err(payload) => {

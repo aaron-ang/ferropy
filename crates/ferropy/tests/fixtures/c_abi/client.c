@@ -65,6 +65,67 @@ static void exceptions(void) {
     }
 }
 
+static void integer_status(const char *name, uint32_t status, int64_t value) {
+    printf("%s:%u:%" PRId64 "\n", name, (unsigned)status, value);
+}
+
+static void integer_results(void) {
+    int64_t values[] = {INT64_MIN, INT64_MIN + 1, -1, 0, 1, INT64_MAX - 1, INT64_MAX};
+    for (size_t index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
+        int64_t value = 123;
+        uint32_t status = ferropy_finance_integer_identity(values[index], &value, NULL);
+        integer_status("integer", status, value);
+    }
+    int64_t value = 123;
+    uint32_t status = ferropy_finance_successor(41, &value, NULL);
+    integer_status("successor", status, value);
+    status = ferropy_finance_predecessor(41, &value, NULL);
+    integer_status("predecessor", status, value);
+    status = ferropy_finance_square_quotient(INT64_MAX, &value, NULL);
+    integer_status("square_quotient", status, value);
+
+    status = ferropy_finance_integer_names(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, &value, NULL);
+    integer_status("integer_names", status, value);
+    double named = 0.0;
+    status = ferropy_finance_float_name(2.5, &named, NULL);
+    number("float_name", status, named);
+
+    status = ferropy_finance_count_bool_result(NULL, NULL);
+    printf("null:%u\n", (unsigned)status);
+    status = ferropy_finance_bool_calls(&value, NULL);
+    integer_status("bool_calls", status, value);
+}
+
+static void integer_conversions(void) {
+    char buffer[128];
+    Ferropy_finance_Error error = {buffer, sizeof(buffer), 0};
+    int64_t value = 123;
+    uint32_t status = ferropy_finance_count_bool_result(&value, &error);
+    assert(value == 123);
+    assert(error.required == strlen(buffer) + 1);
+    printf("conversion:%u:%s\n", (unsigned)status, buffer);
+    status = ferropy_finance_bool_calls(&value, NULL);
+    integer_status("bool_calls", status, value);
+
+    value = 123;
+    status = ferropy_finance_successor(INT64_MAX, &value, &error);
+    assert(value == 123);
+    assert(error.required == strlen(buffer) + 1);
+    printf("conversion:%u:%s\n", (unsigned)status, buffer);
+
+    value = 123;
+    status = ferropy_finance_predecessor(INT64_MIN, &value, &error);
+    assert(value == 123);
+    assert(error.required == strlen(buffer) + 1);
+    printf("conversion:%u:%s\n", (unsigned)status, buffer);
+
+    value = 123;
+    status = ferropy_finance_integer_divide(7, 0, &value, &error);
+    assert(value == 123);
+    assert(error.required == strlen(buffer) + 1);
+    printf("integer_division:%u:%s\n", (unsigned)status, buffer);
+}
+
 typedef uint32_t (*FloatResult)(double *, Ferropy_finance_Error *);
 
 static void conversions(void) {
@@ -115,6 +176,8 @@ int main(void) {
                                            true, true, true, &named_result, NULL) == FERROPY_FINANCE_OK);
     assert(named_result);
     conversions();
+    integer_results();
+    integer_conversions();
     exceptions();
     uint32_t status = ferropy_finance_identity(1.0, NULL, NULL);
     assert(status == FERROPY_FINANCE_INVALID_ARGUMENT);

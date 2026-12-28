@@ -8,7 +8,7 @@ mod ffi {
     }
 
     pub unsafe extern "C" fn unicode(result: *mut f64, error: *mut AbiError) -> u32 {
-        unsafe { invoke(result, error, || Err(Failure::Conversion("éé"))) }
+        unsafe { invoke(result, error, || Err(Failure::Conversion("éé".to_owned()))) }
     }
 
     pub unsafe extern "C" fn succeed(result: *mut f64, error: *mut AbiError) -> u32 {
