@@ -276,6 +276,62 @@ fn rejects_registry_method_as_decorator() {
 }
 
 #[test]
+fn rejects_decorators_on_functions_with_generators() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Callable, Iterable, Iterator
+
+
+        def returning(f: Callable[[], Iterable[int]]) -> int:
+            return 1
+
+
+        def taking(f: Callable[[Iterator[int]], int]) -> int:
+            return 1
+
+
+        @returning
+        def values() -> Iterable[int]:
+            return [1, 2]
+
+
+        @taking
+        def total(xs: Iterator[int]) -> int:
+            result = 0
+            for x in xs:
+                result += x
+            return result
+
+
+        print(values, total)
+    "}), @"
+    input.py:13:5: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:18:5: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    ");
+}
+
+#[test]
+fn decorated_functions_take_iterables() {
+    differential::compare(indoc! {"
+        from typing import Callable, Iterable
+
+
+        def pair(f: Callable[[Iterable[int]], int]) -> Callable[[int], int]:
+            return lambda n: f([n, n + 1])
+
+
+        @pair
+        def total(xs: Iterable[int]) -> int:
+            result = 0
+            for x in xs:
+                result += x
+            return result
+
+
+        print(total(1), total(5))
+    "});
+}
+
+#[test]
 fn rejects_decorators_on_nested_and_generator_functions() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import Callable

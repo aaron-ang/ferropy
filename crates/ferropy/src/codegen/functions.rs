@@ -22,7 +22,7 @@ use super::{
     projection::Consumption,
     scope::Storage,
     state::{Capture, Fallback, Kind},
-    stmt,
+    stmt, stored,
 };
 use crate::analysis::{
     self,
@@ -939,6 +939,7 @@ impl Emitter<'_, '_> {
             callees.push(callee);
         }
         self.store_defaults(def, key)?;
+        stored::check_storable(&sig, &def.name)?;
         let function = self.stored_function(sig, &def.name)?;
         let mut value = expr::boxed((function, RustType::Function));
         for callee in callees.iter().rev() {

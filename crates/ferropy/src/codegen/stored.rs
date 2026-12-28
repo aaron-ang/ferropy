@@ -506,7 +506,7 @@ fn held(setup: &mut TokenStream, index: usize, code: &TokenStream) -> TokenStrea
     quote!(#id.clone())
 }
 
-fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
+pub(super) fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
     let first = sig.captures.len();
     let suspended = matches!(sig.returns, RustType::Generator | RustType::Iterable)
         || sig.params[first..].contains(&RustType::Generator)
