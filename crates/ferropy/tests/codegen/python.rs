@@ -9,6 +9,9 @@ per_release!(
     imports_without_source,
     keeps_captured_functions,
     standard_operations,
+    classes,
+    module_namespace,
+    split_definitions,
 );
 per_release!(free_threaded_only: rejects_free_threaded);
 
@@ -84,6 +87,18 @@ fn extension_command(dir: &Path, python: &str, module: &str, executable: &str) -
 
 fn standard_operations(python: &str) {
     imports_like_source(python, "python_extension_operations", "operations.py");
+}
+
+fn classes(python: &str) {
+    imports_like_source(python, "python_extension_classes", "shapes.py");
+}
+
+fn module_namespace(python: &str) {
+    imports_like_source(python, "python_extension_namespace", "shapes.py");
+}
+
+fn split_definitions(python: &str) {
+    imports_like_source(python, "python_extension_split", "shapes.py");
 }
 
 fn keeps_captured_functions(python: &str) {
@@ -230,6 +245,113 @@ fn reports_unsupported_extensions() {
     insta::assert_snapshot!(error, @"
     input.py:5:12: error[unsupported-syntax] a callable that may read the calling frame is not supported
     input.py:8:30: error[unsupported-syntax] a callable that may read the calling frame is not supported
+    ");
+}
+
+#[test]
+fn reports_unsupported_classes() {
+    let error = support::rejection(
+        indoc! {"
+        from ferropy import export
+        if True:
+            class Blocked:
+                pass
+        class Outer:
+            if True:
+                def in_block(self) -> int:
+                    return 1
+            class Nested:
+                def method(self) -> int:
+                    return 2
+            __new__ = None
+            __class_getitem__: int = 3
+            __init_subclass__ = None
+        @export
+        def helper() -> int:
+            return 1
+        class helper:
+            pass
+    "},
+        &["--python", "--output-format", "concise"],
+    );
+    insta::assert_snapshot!(error, @"
+    input.py:3:5: error[unsupported-syntax] a class defined in a module block is not supported
+    input.py:7:9: error[unsupported-syntax] a function defined in a class block is not supported
+    input.py:10:9: error[unsupported-syntax] a function in a nested class is not supported
+    input.py:12:5: error[unsupported-syntax] assigning `__new__` in a class body is not supported
+    input.py:13:5: error[unsupported-syntax] assigning `__class_getitem__` in a class body is not supported
+    input.py:14:5: error[unsupported-syntax] assigning `__init_subclass__` in a class body is not supported
+    input.py:18:1: error[unsupported-syntax] rebinding a compiled function during module initialization is not supported
+    ");
+}
+
+#[test]
+fn reports_nested_markers_and_captures() {
+    let error = support::rejection(
+        indoc! {"
+        from ferropy import export
+        class Outer:
+            @export
+            class Nested:
+                pass
+            try:
+                pass
+            except ValueError as __new__:
+                pass
+            match 1:
+                case __init_subclass__:
+                    pass
+            match [1]:
+                case [*__class_getitem__]:
+                    pass
+            match {}:
+                case {**__new__}:
+                    pass
+        @export
+        def helper() -> int:
+            return 1
+    "},
+        &["--python", "--output-format", "concise"],
+    );
+    insta::assert_snapshot!(error, @"
+    input.py:3:5: error[unsupported-syntax] export marker on a nested class is not supported
+    input.py:8:26: error[unsupported-syntax] assigning `__new__` in a class body is not supported
+    input.py:11:14: error[unsupported-syntax] assigning `__init_subclass__` in a class body is not supported
+    input.py:14:16: error[unsupported-syntax] assigning `__class_getitem__` in a class body is not supported
+    input.py:17:17: error[unsupported-syntax] assigning `__new__` in a class body is not supported
+    ");
+}
+
+#[test]
+fn reports_unsupported_methods() {
+    let error = support::rejection(
+        indoc! {"
+        class Unproven:
+            def value(self, other):
+                return other
+        class Variadic:
+            def value(self, *args: int) -> int:
+                return 1
+        class Generic[T]:
+            def value(self) -> int:
+                return 1
+        class Unbinds:
+            def value(self) -> int:
+                del self
+                return super().__hash__()
+        class Captures:
+            def value(self) -> object:
+                s = super()
+                return s
+    "},
+        &["--python", "--output-format", "concise"],
+    );
+    insta::assert_snapshot!(error, @"
+    input.py:2:21: error[unsupported-type] a value without a proven type is not supported
+    input.py:5:9: error[unsupported-syntax] a function with `*args` or `**kwargs` is not supported
+    input.py:8:9: error[unsupported-syntax] a method of a generic class is not supported
+    input.py:12:13: error[unsupported-syntax] unbinding the first parameter of a method that calls `super()` is not supported
+    input.py:16:13: error[unsupported-syntax] a function that reads the calling frame is not supported
     ");
 }
 

@@ -1,8 +1,8 @@
 mod runtime;
 
 use ruff_db::system::SystemPathBuf;
-use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
-use ruff_text_size::Ranged;
+use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef};
+use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::{SemanticModel, types::Type};
 
 use crate::analysis::{self, aliases::InferredType, decorators};
@@ -57,6 +57,18 @@ pub(crate) fn marked(program: &Program, module: usize, def: &StmtFunctionDef) ->
         && runtime::available(program, module, &def.decorator_list[0].expression)
 }
 
+/// Whether a class is marked by any of its decorators, which may stack with
+/// others such as `@dataclass`.
+pub(crate) fn marked_class(program: &Program, module: usize, class: &StmtClassDef) -> bool {
+    class.decorator_list.iter().any(|decorator| {
+        marker(
+            program,
+            &program.modules[module].model,
+            &decorator.expression,
+        ) && runtime::available(program, module, &decorator.expression)
+    })
+}
+
 pub(crate) fn functions<'a>(program: &'a Program) -> impl Iterator<Item = &'a StmtFunctionDef> {
     let module = &program.modules[0];
     module.parsed.suite().iter().filter_map(move |stmt| {
@@ -74,10 +86,20 @@ pub(crate) fn functions<'a>(program: &'a Program) -> impl Iterator<Item = &'a St
 pub(crate) fn selected(program: &Program, def: &StmtFunctionDef) -> bool {
     if decorators::overload(&program.modules[0].model, def) {
         false
-    } else if program.explicit_exports.is_empty() {
-        !def.name.starts_with('_')
     } else {
-        program.explicit_exports.contains(&def.name.range().start())
+        selected_name(program, def.name.as_str(), def.name.range().start())
+    }
+}
+
+pub(crate) fn selected_class(program: &Program, class: &StmtClassDef) -> bool {
+    selected_name(program, class.name.as_str(), class.name.range().start())
+}
+
+fn selected_name(program: &Program, name: &str, start: TextSize) -> bool {
+    if program.explicit_exports.is_empty() {
+        !name.starts_with('_')
+    } else {
+        program.explicit_exports.contains(&start)
     }
 }
 

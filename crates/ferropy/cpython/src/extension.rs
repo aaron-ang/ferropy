@@ -72,6 +72,33 @@ pub unsafe fn wrap(
     .map(Py::into_any)
 }
 
+/// Give a native method the descriptor that `CPython` gives a Python function
+/// of its name: `staticmethod` for `__new__`, and `classmethod` for the other
+/// methods that a class body converts. Any other value is returned unchanged,
+/// so a descriptor the source applies itself still works.
+///
+/// # Errors
+///
+/// Returns an error if the descriptor cannot be built.
+pub fn implicit<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = value.py();
+    let Ok(native) = value.cast::<NativeFunction>() else {
+        return Ok(value.clone());
+    };
+    let name = native
+        .borrow()
+        .function(py)?
+        .getattr(intern!(py, "__name__"))?;
+    let kind = if name.eq("__new__")? {
+        intern!(py, "staticmethod")
+    } else {
+        intern!(py, "classmethod")
+    };
+    py.import(intern!(py, "builtins"))?
+        .getattr(kind)?
+        .call1((value,))
+}
+
 #[pyclass(module = "ferropy", weakref)]
 struct NativeFunction {
     function: Option<Py<PyAny>>,

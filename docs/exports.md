@@ -36,7 +36,11 @@ Other decorators run when their `def` runs, as in CPython, on top-level
 functions and methods that take no generator and return neither a generator nor
 an `Iterable`; the strict gate rejects them on nested functions, library exports
 and special methods. A decorated method can only be called, not read as a value.
-A Python extension accepts no decorator but the export marker.
+A Python extension accepts no decorator on a top-level function but the export
+marker, and only the decorators listed under [Python extensions](#python-extensions)
+on a method.
+Rust and C libraries do not export classes; a Python extension selects classes
+by the same rules.
 
 ## Rust libraries
 
@@ -85,13 +89,27 @@ External `PYO3_CONFIG_FILE` overrides are rejected so the build configuration
 cannot disagree with the selected interpreter.
 
 This target strictly checks the module and compiles its top-level function
-bodies, including private helpers. Module initialization runs as Python in a
-private implementation namespace. Only selected functions become public;
-their `__globals__` refers to that private namespace. Reassigning a public module
-attribute changes the public binding without rebinding another function's
-private global. Classes, first-party module imports and free-threaded CPython
-are currently rejected. Other unsupported functions and signatures produce
-strict-gate diagnostics. Wheel distribution is not included.
+bodies, including private helpers, and the methods of its top-level classes.
+Module initialization runs as Python in a private implementation namespace,
+which also runs each class statement as Python. While it runs, `sys.modules`
+holds that namespace under the module's name, and `typing.get_type_hints` on a
+class with string annotations can fail for names that are not public.
+On 3.11 and 3.12, a thread that imports the module while another thread is
+initializing it can keep the private namespace instead of the public module.
+Only selected functions and classes become public; the functions' `__globals__`
+refer to that private namespace.
+A name that an assignment or a `type` statement binds, such as `Alias = A`, is not
+public.
+Compiled functions and methods are not `types.FunctionType`, so
+`inspect.isfunction` is false for them; each one's original function is its `__wrapped__`.
+Reassigning a public module attribute changes the public binding without
+rebinding another function's private global. Once anything is marked, an
+unmarked class that a selected function returns stays private, so pickling its
+instances fails. Classes in blocks, methods of classes nested in classes,
+export markers on nested classes, first-party module imports and
+free-threaded CPython are currently rejected.
+Other unsupported functions and signatures produce strict-gate diagnostics.
+Wheel distribution is not included.
 
 ## C and C++ libraries
 

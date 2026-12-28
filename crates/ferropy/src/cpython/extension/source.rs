@@ -4,10 +4,10 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_db::{files::File, source};
 use ruff_python_ast::{
-    Expr, ExprContext, Stmt, StmtFunctionDef,
+    ExceptHandler, Expr, ExprContext, Identifier, MappingPatternItem, Pattern, Stmt,
     visitor::{self, Visitor},
 };
-use ruff_text_size::Ranged as _;
+use ruff_text_size::{Ranged as _, TextRange};
 
 use crate::{
     diagnostics::Report,
@@ -15,13 +15,6 @@ use crate::{
     program::{self, Program, Source},
     syntax::Unsupported,
 };
-
-struct Scope<'a> {
-    report: &'a mut Report,
-    file: File,
-    depth: usize,
-    functions: HashSet<&'a str>,
-}
 
 struct Markers<'a, 'db> {
     report: &'a mut Report,
@@ -46,43 +39,195 @@ impl<'a> Visitor<'a> for Markers<'_, '_> {
     }
 }
 
+/// The kind of statement that encloses the one a visitor reaches, innermost
+/// last. The module starts with `Module`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Enclosing {
+    Module,
+    Class,
+    Block,
+}
+
+/// The methods that `CPython` converts only when they are Python functions.
+const DESCRIPTORS: [&str; 3] = ["__new__", "__init_subclass__", "__class_getitem__"];
+
+/// The decorators that bind each function and method, which the module's
+/// tree gains before it runs.
+const DECORATE: &str = include_str!("decorate.py");
+
+struct Scope<'a> {
+    report: &'a mut Report,
+    program: &'a Program<'a>,
+    file: File,
+    enclosing: Vec<Enclosing>,
+    functions: HashSet<&'a str>,
+}
+
+impl Scope<'_> {
+    fn reject(&mut self, range: TextRange, construct: &str) {
+        self.report.add(
+            self.file,
+            range,
+            "unsupported-syntax",
+            Unsupported::new(construct, false).message(),
+        );
+    }
+
+    fn classes(&self) -> usize {
+        self.enclosing
+            .iter()
+            .filter(|&&kind| kind == Enclosing::Class)
+            .count()
+    }
+
+    fn parent(&self) -> Enclosing {
+        *self.enclosing.last().expect("the module scope")
+    }
+
+    // A class body is its own scope, so its names never rebind a module
+    // function.
+    fn in_class(&self) -> bool {
+        self.classes() != 0
+    }
+
+    fn descriptor_binding(&mut self, name: &str, range: TextRange) {
+        if DESCRIPTORS.contains(&name) {
+            self.reject(range, &format!("assigning `{name}` in a class body"));
+        }
+    }
+}
+
 impl<'a> Visitor<'a> for Scope<'_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        let construct = match stmt {
-            Stmt::ClassDef(_) => Some("a class in a native extension"),
-            Stmt::FunctionDef(_) if self.depth != 0 => Some("a function defined in a module block"),
-            Stmt::FunctionDef(_) => return,
-            _ => None,
-        };
-        if let Some(construct) = construct {
-            self.report.add(
-                self.file,
-                stmt.range(),
-                "unsupported-syntax",
-                Unsupported::new(construct, false).message(),
-            );
-            return;
+        match stmt {
+            Stmt::ClassDef(class) => {
+                if self.parent() == Enclosing::Block && self.classes() == 0 {
+                    self.reject(stmt.range(), "a class defined in a module block");
+                    return;
+                }
+                if self.parent() == Enclosing::Module
+                    && self.functions.contains(class.name.as_str())
+                {
+                    self.reject(
+                        stmt.range(),
+                        "rebinding a compiled function during module initialization",
+                    );
+                    return;
+                }
+                if self.parent() != Enclosing::Module
+                    && exports::marked_class(self.program, 0, class)
+                {
+                    self.reject(stmt.range(), "export marker on a nested class");
+                }
+                if self.in_class() {
+                    self.descriptor_binding(class.name.as_str(), class.name.range());
+                }
+                for decorator in &class.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                if let Some(arguments) = &class.arguments {
+                    self.visit_arguments(arguments);
+                }
+                self.enclosing.push(Enclosing::Class);
+                self.visit_body(&class.body);
+                self.enclosing.pop();
+            }
+            Stmt::FunctionDef(_) => match (self.parent(), self.classes()) {
+                (Enclosing::Module, _) | (Enclosing::Class, 1) => {}
+                (Enclosing::Block, 0) => {
+                    self.reject(stmt.range(), "a function defined in a module block");
+                }
+                (Enclosing::Block, _) => {
+                    self.reject(stmt.range(), "a function defined in a class block");
+                }
+                (Enclosing::Class, _) => {
+                    self.reject(stmt.range(), "a function in a nested class");
+                }
+            },
+            Stmt::Global(global) if self.in_class() => {
+                for name in &global.names {
+                    if self.functions.contains(name.as_str()) {
+                        self.reject(
+                            stmt.range(),
+                            "rebinding a compiled function during module initialization",
+                        );
+                    }
+                }
+            }
+            Stmt::Import(import) if self.in_class() => {
+                for alias in &import.names {
+                    let bound = alias
+                        .asname
+                        .as_ref()
+                        .map_or(alias.name.split('.').next().unwrap_or_default(), |name| {
+                            name.as_str()
+                        });
+                    self.descriptor_binding(bound, stmt.range());
+                }
+            }
+            Stmt::ImportFrom(import) if self.in_class() => {
+                for alias in &import.names {
+                    let bound = alias
+                        .asname
+                        .as_ref()
+                        .map_or(alias.name.as_str(), |name| name.as_str());
+                    self.descriptor_binding(bound, stmt.range());
+                }
+            }
+            _ => {
+                self.enclosing.push(Enclosing::Block);
+                visitor::walk_stmt(self, stmt);
+                self.enclosing.pop();
+            }
         }
-        self.depth += 1;
-        visitor::walk_stmt(self, stmt);
-        self.depth -= 1;
+    }
+
+    fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
+        let ExceptHandler::ExceptHandler(named) = handler;
+        if let Some(name) = &named.name
+            && self.in_class()
+        {
+            self.descriptor_binding(name.as_str(), name.range());
+        }
+        visitor::walk_except_handler(self, handler);
+    }
+
+    fn visit_pattern(&mut self, pattern: &'a Pattern) {
+        if self.in_class() {
+            let captures: Vec<&Identifier> = match pattern {
+                Pattern::MatchAs(capture) => capture.name.iter().collect(),
+                Pattern::MatchStar(capture) => capture.name.iter().collect(),
+                Pattern::MatchMapping(mapping) => mapping
+                    .items
+                    .iter()
+                    .filter_map(|item| match item {
+                        MappingPatternItem::Rest(name) => Some(name),
+                        MappingPatternItem::KeyPatternPair { .. } => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for name in captures {
+                self.descriptor_binding(name.as_str(), name.range());
+            }
+        }
+        visitor::walk_pattern(self, pattern);
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         if let Expr::Name(name) = expr
             && name.ctx != ExprContext::Load
-            && self.functions.contains(name.id.as_str())
         {
-            self.report.add(
-                self.file,
-                expr.range(),
-                "unsupported-syntax",
-                Unsupported::new(
+            if self.in_class() {
+                if name.ctx == ExprContext::Store {
+                    self.descriptor_binding(name.id.as_str(), expr.range());
+                }
+            } else if self.functions.contains(name.id.as_str()) {
+                self.reject(
+                    expr.range(),
                     "rebinding a compiled function during module initialization",
-                    false,
-                )
-                .message(),
-            );
+                );
+            }
         }
         visitor::walk_expr(self, expr);
     }
@@ -106,8 +251,9 @@ pub(super) fn validate(program: &Program, report: &mut Report) {
     }
     Scope {
         report,
+        program,
         file: module.model.file(),
-        depth: 0,
+        enclosing: vec![Enclosing::Module],
         functions,
     }
     .visit_body(module.parsed.suite());
@@ -141,15 +287,18 @@ pub(super) fn validate(program: &Program, report: &mut Report) {
     }
 }
 
-/// Run the module's source, which binds each name in `functions` to its
-/// native function as soon as its definition runs. What the module then
-/// stores elsewhere, such as an alias, a default or an item of a container,
-/// is the object that callers get.
-pub(super) fn embedded(program: &Program, functions: &[&StmtFunctionDef]) -> TokenStream {
+/// Run the module's source, where each function and method that
+/// `functions` names, by the line of its `def` and its index, has the
+/// decorator that binds it to its native function as Python creates it.
+/// What the module then stores elsewhere, such as an alias, a default or an
+/// item of a container, is the object that callers get.
+pub(super) fn embedded(program: &Program, functions: &[(usize, usize)]) -> TokenStream {
     let module = &program.modules[0];
-    let (text, key) = without_marker(program);
-    let bindings = bindings(program, functions, &key);
     let marker = exports::SOURCE;
+    let (text, key) = without_marker(program);
+    let indices = functions
+        .iter()
+        .map(|(line, index)| quote!(indices.set_item(#line, #index)?;));
     let filename = module.path.as_str();
     let original = source::source_text(module.model.db(), module.model.file());
     let size = original.len();
@@ -163,23 +312,28 @@ pub(super) fn embedded(program: &Program, functions: &[&StmtFunctionDef]) -> Tok
         flags.set_item("optimize", optimize)?;
         let code = builtins.getattr("compile")?.call((#marker, "<ferropy>", "exec"), Some(&flags))?;
         builtins.getattr("exec")?.call1((code, marker.dict()))?;
-        marker.add("wrap", PyCFunction::new_closure(py, None, None, move |args, _| {
+        let bind = PyCFunction::new_closure(py, None, None, move |args, _| {
             let (index, function) = args.extract::<(usize, Bound<'_, PyAny>)>()?;
             native(optimize, index, &function)
+        })?;
+        marker.add("implicit", PyCFunction::new_closure(py, None, None, |args, _| {
+            let (value,) = args.extract::<(Bound<'_, PyAny>,)>()?;
+            extension::implicit(&value).map(Bound::unbind)
         })?)?;
-        globals.set_item(#key, marker)?;
+        globals.set_item(#key, &marker)?;
         // Inserted text would move the lines that the module's code records,
-        // so the bindings join its syntax tree instead.
+        // so the decorators join its syntax tree instead.
         let parse = PyDict::new(py);
         parse.set_item("dont_inherit", true)?;
         parse.set_item("flags", py.import("_ast")?.getattr("PyCF_ONLY_AST")?)?;
         let tree = builtins.getattr("compile")?.call((#text, #filename, "exec"), Some(&parse))?;
-        let bindings = builtins.getattr("compile")?.call((#bindings, #filename, "exec"), Some(&parse))?;
-        let body = tree.getattr("body")?;
-        body.call_method1("extend", (bindings.getattr("body")?,))?;
-        let order = PyDict::new(py);
-        order.set_item("key", py.import("operator")?.getattr("attrgetter")?.call1(("lineno",))?)?;
-        body.call_method("sort", (), Some(&order))?;
+        let indices = PyDict::new(py);
+        #(#indices)*
+        let helper = PyDict::new(py);
+        let decorate = builtins.getattr("compile")?.call1((#DECORATE, "<ferropy>", "exec"))?;
+        builtins.getattr("exec")?.call1((decorate, &helper))?;
+        helper.as_any().get_item("install")?.call1((&marker, bind))?;
+        let tree = helper.as_any().get_item("decorate")?.call1((tree, indices, #key))?;
         let code = builtins.getattr("compile")?.call((tree, #filename, "exec"), Some(&flags))?;
         builtins.getattr("exec")?.call1((code, &globals))?;
         globals.del_item(#key)?;
@@ -261,23 +415,4 @@ fn without_marker(program: &Program) -> (String, String) {
         text.replace_range(Range::<usize>::from(range), &replacement);
     }
     (text, key)
-}
-
-// A module that binds each of `functions` to its native function on the line
-// that names it. A statement after the function starts on a later line, so
-// sorting by line puts the binding right after the function.
-fn bindings(program: &Program, functions: &[&StmtFunctionDef], key: &str) -> String {
-    let lines = program.modules[0].model.line_index();
-    let mut text = String::new();
-    let mut current = 1;
-    let mut functions: Vec<_> = functions.iter().enumerate().collect();
-    functions.sort_by_key(|(_, def)| def.name.start());
-    for (index, def) in functions {
-        let line = lines.line_index(def.name.start()).get();
-        text.extend(iter::repeat_n('\n', line - current));
-        let name = &def.name;
-        text.extend([format!("{name} = {key}.wrap({index}, {name})")]);
-        current = line;
-    }
-    text
 }

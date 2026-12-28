@@ -146,6 +146,62 @@ fn native_callables_keep_function_metadata_and_binding() {
 }
 
 #[test]
+fn implicit_descriptors_follow_the_method_name() {
+    support::python(|py| {
+        let globals = PyDict::new(py);
+        support::run(
+            py,
+            &globals,
+            indoc! {"
+            def __new__(cls, x):
+                return x
+
+            def __init_subclass__(cls):
+                return None
+
+            plain = 1
+            result = None
+        "},
+        );
+        let new = globals.get_item("__new__").unwrap().unwrap();
+        let init = globals.get_item("__init_subclass__").unwrap().unwrap();
+        // SAFETY: each reference is this interpreter's marshal data for its function's code.
+        let wrapped_new = unsafe { extension::wrap(&new, &reference(&new), native) }.unwrap();
+        // SAFETY: as above.
+        let wrapped_init = unsafe { extension::wrap(&init, &reference(&init), native) }.unwrap();
+        let wrapped_new = wrapped_new.bind(py);
+        let wrapped_init = wrapped_init.bind(py);
+        globals.set_item("wrapped_new", wrapped_new).unwrap();
+        globals.set_item("wrapped_init", wrapped_init).unwrap();
+        globals
+            .set_item("new_descriptor", extension::implicit(wrapped_new).unwrap())
+            .unwrap();
+        globals
+            .set_item(
+                "init_descriptor",
+                extension::implicit(wrapped_init).unwrap(),
+            )
+            .unwrap();
+        let plain = globals.get_item("plain").unwrap().unwrap();
+        globals
+            .set_item("plain_result", extension::implicit(&plain).unwrap())
+            .unwrap();
+        support::run(
+            py,
+            &globals,
+            indoc! {"
+            assert type(new_descriptor) is staticmethod
+            assert new_descriptor.__func__ is wrapped_new
+            assert type(init_descriptor) is classmethod
+            assert init_descriptor.__func__ is wrapped_init
+            assert plain_result is plain
+            result = None
+            "},
+        );
+    });
+}
+
+#[test]
 fn native_callables_release_python_cycles() {
     support::python(|py| {
         let globals = PyDict::new(py);

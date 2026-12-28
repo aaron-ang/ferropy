@@ -120,11 +120,14 @@ impl<'db> Program<'db> {
             .parsed
             .suite()
             .iter()
-            .filter_map(|stmt| {
-                let Stmt::FunctionDef(def) = stmt else {
-                    return None;
-                };
-                exports::marked(&program, 0, def).then(|| def.name.range().start())
+            .filter_map(|stmt| match stmt {
+                Stmt::FunctionDef(def) => {
+                    exports::marked(&program, 0, def).then(|| def.name.range().start())
+                }
+                Stmt::ClassDef(class) => {
+                    exports::marked_class(&program, 0, class).then(|| class.name.range().start())
+                }
+                _ => None,
             })
             .collect();
         program.classes = Classes::table(&program);

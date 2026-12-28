@@ -2,7 +2,7 @@ use indoc::{formatdoc, indoc};
 use ruff_db::system::SystemPath;
 use ruff_python_ast::Stmt;
 
-use super::selected;
+use super::{selected, selected_class};
 use crate::analysis::{self, Purpose};
 use crate::program::Program;
 use crate::testing;
@@ -294,4 +294,60 @@ fn decorator_preserves_the_annotated_signature() {
             assert_eq!(rules, ["invalid-argument-type"]);
         },
     );
+}
+
+fn class_names(source: &str) -> Vec<String> {
+    with_program(source, &[], |program| {
+        program.modules[0]
+            .parsed
+            .suite()
+            .iter()
+            .filter_map(|stmt| {
+                let Stmt::ClassDef(class) = stmt else {
+                    return None;
+                };
+                selected_class(program, class).then(|| class.name.to_string())
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn class_markers_select_among_stacked_decorators() {
+    let source = indoc! {"
+        from dataclasses import dataclass
+        from ferropy import export
+        @export
+        @dataclass
+        class Point:
+            x: int
+        @dataclass
+        @export
+        class Pair:
+            x: int
+        class Hidden:
+            pass
+    "};
+    assert_eq!(class_names(source), ["Point", "Pair"]);
+}
+
+#[test]
+fn unmarked_classes_follow_the_function_defaults() {
+    let source = indoc! {"
+        from ferropy import export
+        class Public:
+            pass
+        class _Private:
+            pass
+    "};
+    assert_eq!(class_names(source), ["Public"]);
+    let source = indoc! {"
+        from ferropy import export
+        class Hidden:
+            pass
+        @export
+        def chosen() -> int:
+            return 1
+    "};
+    assert_eq!(class_names(source), Vec::<String>::new());
 }
