@@ -612,6 +612,52 @@ fn rejects_alias_as_exception_class() {
 }
 
 #[test]
+fn aliases_name_exception_groups() {
+    differential::compare(indoc! {r#"
+        from typing import TypeAlias
+
+        Errors: TypeAlias = ExceptionGroup[ValueError]
+        Failure: TypeAlias = ExceptionGroup[ValueError] | KeyError
+
+
+        def fail(error: Failure) -> None:
+            raise error
+
+
+        def show(errors: Errors) -> None:
+            print(errors.message, errors.exceptions)
+            try:
+                fail(errors)
+            except* ValueError as group:
+                print(group.message, len(group.exceptions))
+
+
+        show(ExceptionGroup("m", [ValueError("a"), ValueError("b")]))
+        try:
+            fail(KeyError("k"))
+        except KeyError as error:
+            print(repr(error))
+    "#});
+}
+
+#[test]
+fn rejects_alias_that_an_exception_group_matches() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        Err = ValueError
+        group = ExceptionGroup("m", [ValueError("a")])
+        print(group.split(Err), group.subgroup((Err, TypeError)))
+        try:
+            raise group
+        except* Err:
+            print("caught")
+    "#}), @"
+    input.py:3:19: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:3:41: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:6:9: error[unsupported-syntax] a type alias used as a value is not supported
+    ");
+}
+
+#[test]
 fn annotated_metadata_that_only_names_values() {
     differential::compare_since(
         "3.12",
