@@ -1022,6 +1022,41 @@ fn builtins_that_replace_a_method_do_not_take_the_object() {
 }
 
 #[test]
+fn overloaded_methods_run_the_implementation() {
+    differential::compare(indoc! {r#"
+        from typing import overload
+
+
+        class C:
+            K = 3
+
+            @overload
+            def m(self, x: int = K) -> int: ...
+            @overload
+            def m(self, x: str) -> str: ...
+            def m(self, x: int | str = K) -> int | str:
+                return x
+
+            @overload
+            @staticmethod
+            def s(x: int) -> int: ...
+            @overload
+            @staticmethod
+            def s(x: str) -> str: ...
+            @staticmethod
+            def s(x: int | str) -> int | str:
+                return x
+
+
+        class D(C):
+            pass
+
+
+        print(C().m() + 1, C().m("a") + "b", C.s(2) + 1, D.s("x") + "y", D().m("q"))
+    "#});
+}
+
+#[test]
 fn rejects_decorated_methods_that_do_not_bind_as_functions() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         from typing import TypeVar

@@ -228,7 +228,7 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
+    pub(super) fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
         self.check_markers(&def.decorator_list)?;
         // An overload signature defines nothing: the implementation after it does.
         if decorators::overload(&self.model, def) {

@@ -978,6 +978,9 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     fn class_statement(&mut self, index: usize, stmt: &'a Stmt) {
         match stmt {
+            Stmt::FunctionDef(def) if decorators::overload(self.model, def) => {
+                self.overload_signature(def);
+            }
             Stmt::FunctionDef(def) => {
                 let (_, role) = self.classes.role_of(index, def);
                 self.method(def, role);

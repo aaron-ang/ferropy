@@ -2080,7 +2080,12 @@ impl<'a, 'db> Validator<'a, 'db> {
     // defines it, only the check that its defaults are bound can have an effect.
     fn overload_signature(&mut self, def: &StmtFunctionDef) {
         for decorator in decorators::running(self.model, def) {
-            if !decorators::is_overload(self.model, decorator) {
+            // In a class body these only choose how Python binds the method.
+            let binds = self.class_body
+                && ["staticmethod", "classmethod"]
+                    .iter()
+                    .any(|name| analysis::builtin(self.model, &decorator.expression, name));
+            if !binds && !decorators::is_overload(self.model, decorator) {
                 let unsupported = Unsupported::new("a decorator on an overload signature", false);
                 self.unsupported(decorator.range(), &unsupported);
             }

@@ -991,6 +991,8 @@ impl<'a> Visitor<'a> for Body<'_, 'a, '_> {
             return;
         }
         match stmt {
+            // The implementation that follows an overload signature is the method.
+            Stmt::FunctionDef(def) if analysis::decorators::overload(self.model, def) => {}
             Stmt::FunctionDef(def) => {
                 let kind = MemberKind::Function(def, role(self.model, def));
                 self.bind(&def.name, def.name.range(), kind);

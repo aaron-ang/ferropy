@@ -36,6 +36,7 @@ use crate::analysis::{
     aliases::InferredType,
     class_patterns,
     classes::{Base, Classes, Lookup, MemberKind, Role, generic_base},
+    decorators,
     dunder::Dunder,
     exceptions::Attribute,
     ownership::Operations,
@@ -1776,6 +1777,9 @@ impl Emitter<'_, '_> {
             return Ok(());
         }
         let (target, value) = match stmt {
+            Stmt::FunctionDef(def) if decorators::overload(&self.model, def) => {
+                return self.function_definition(def);
+            }
             Stmt::FunctionDef(def) => {
                 self.check_markers(&def.decorator_list)?;
                 let (name, role) = self.classes.role_of(class, def);
@@ -1914,6 +1918,7 @@ impl Emitter<'_, '_> {
             .iter()
             .filter(|stmt| !analysis::unreachable(&self.model, stmt.range()))
             .filter_map(Stmt::as_function_def_stmt)
+            .filter(|def| !decorators::overload(&self.model, def))
             .map(|def| {
                 let (name, role) = self.classes.role_of(index, def);
                 (def, method_key(&class.name, &name, role), role)

@@ -97,7 +97,8 @@ fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool, reads: Reads) -> 
                 && class.keywords().is_empty()
                 && class.body.iter().all(|stmt| {
                     let decorated = matches!(stmt, Stmt::FunctionDef(def)
-                            if analysis::classes::role(model, def) == Role::Decorated);
+                            if !decorators::overload(model, def)
+                                && analysis::classes::role(model, def) == Role::Decorated);
                     !decorated && call_free(model, stmt, true, reads)
                 })
         }
