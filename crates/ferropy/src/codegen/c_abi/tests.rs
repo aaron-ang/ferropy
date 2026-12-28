@@ -55,17 +55,22 @@ fn reports_every_unsupported_boundary() {
         class Point:
             pass
 
-        def unsupported(text: str, values: list[int], point: Point, optional: int | None) -> None:
+        def unsupported(values: list[int], mapping: dict[str, int], pair: tuple,
+                        data: bytes, optional: int | None, text: str | None,
+                        point: Point) -> None:
             return None
     "})
     .unwrap_err();
     insta::assert_snapshot!(error.to_string(), @"
-    finance.py:4:23: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
-    finance.py:4:36: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
-    finance.py:4:54: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
-    finance.py:4:54: error[unsupported-type] an object in the signature of a library function is not supported yet
-    finance.py:4:71: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
-    finance.py:4:86: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
+    finance.py:4:25: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    finance.py:4:45: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    finance.py:4:67: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    finance.py:5:23: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    finance.py:5:40: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    finance.py:5:58: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    finance.py:6:24: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    finance.py:6:24: error[unsupported-type] an object in the signature of a library function is not supported yet
+    finance.py:6:34: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
     finance.py:4:5: info[fallback] `unsupported` needs the interpreter: it has an error
     ");
 }
@@ -82,4 +87,29 @@ fn rejects_empty_and_nonportable_exports() {
     "})
     .unwrap_err();
     insta::assert_snapshot!(private.to_string(), @"finance.py:3:5: error[unsupported-syntax] a C ABI export name that is not a portable C identifier is not supported");
+}
+
+#[test]
+fn take_string_clashes_only_with_a_str_result() {
+    let error = emit(indoc! {"
+        from ferropy import export
+
+        @export
+        def take_string(value: int) -> int:
+            return value
+
+        @export
+        def text(value: int) -> str:
+            return 'x'
+    "})
+    .unwrap_err();
+    insta::assert_snapshot!(error.to_string(), @"finance.py:4:5: error[unsupported-syntax] a C ABI export named `take_string` in a module that exports a `str` result is not supported");
+    emit(indoc! {"
+        from ferropy import export
+
+        @export
+        def take_string(value: int) -> int:
+            return value
+    "})
+    .unwrap();
 }

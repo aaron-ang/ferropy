@@ -100,7 +100,8 @@ fn c_client_matches_python(python: &str) {
         String::from_utf8(output.stderr).unwrap(),
         support::text_mode(
             "thread:1:RuntimeError: the library was first called from another thread, \
-             and its module state belongs to that thread\n"
+             and its module state belongs to that thread\n\
+             thread_take:3:no string result is kept for this thread\n"
         ),
     );
 }
@@ -141,40 +142,129 @@ fn panic_and_pointer_boundaries() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the inline snapshot lists every diagnostic"
+)]
 fn unsupported_signatures_are_rejected_before_writing() {
     let error = support::rejection(
         Program::from([(
             "finance.py",
             indoc! {"
-                def calculate(text: str, optional: int | None) -> None:
+                class Point:
+                    pass
+
+                def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
+                              data: bytes, optional: int | None, text: str | None,
+                              point: Point) -> None:
                     return None
             "},
         )]),
         &["--c-abi"],
     );
     insta::assert_snapshot!(error, @r"
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
-     --> finance.py:1:21
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+     --> finance.py:4:23
       |
-    1 | def calculate(text: str, optional: int | None) -> None:
-      |                     ^^^
-    2 |     return None
-      |
-
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
-     --> finance.py:1:36
-      |
-    1 | def calculate(text: str, optional: int | None) -> None:
-      |                                    ^^^^^^^^^^
-    2 |     return None
+    2 |     pass
+    3 |
+    4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
+      |                       ^^^^^^^^^
+    5 |               data: bytes, optional: int | None, text: str | None,
+    6 |               point: Point) -> None:
       |
 
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float` or `int` is not supported
-     --> finance.py:1:51
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+     --> finance.py:4:43
       |
-    1 | def calculate(text: str, optional: int | None) -> None:
-      |                                                   ^^^^
-    2 |     return None
+    2 |     pass
+    3 |
+    4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
+      |                                           ^^^^^^^^^^^^^^
+    5 |               data: bytes, optional: int | None, text: str | None,
+    6 |               point: Point) -> None:
+      |
+
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+     --> finance.py:4:65
+      |
+    2 |     pass
+    3 |
+    4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
+      |                                                                 ^^^^^
+    5 |               data: bytes, optional: int | None, text: str | None,
+    6 |               point: Point) -> None:
+      |
+
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+     --> finance.py:5:21
+      |
+    4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
+    5 |               data: bytes, optional: int | None, text: str | None,
+      |                     ^^^^^
+    6 |               point: Point) -> None:
+    7 |     return None
+      |
+
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+     --> finance.py:5:38
+      |
+    4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
+    5 |               data: bytes, optional: int | None, text: str | None,
+      |                                      ^^^^^^^^^^
+    6 |               point: Point) -> None:
+    7 |     return None
+      |
+
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+     --> finance.py:5:56
+      |
+    4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
+    5 |               data: bytes, optional: int | None, text: str | None,
+      |                                                        ^^^^^^^^^^
+    6 |               point: Point) -> None:
+    7 |     return None
+      |
+
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+     --> finance.py:6:22
+      |
+    4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
+    5 |               data: bytes, optional: int | None, text: str | None,
+    6 |               point: Point) -> None:
+      |                      ^^^^^
+    7 |     return None
+      |
+
+    error[unsupported-type]: an object in the signature of a library function is not supported yet
+     --> finance.py:6:22
+      |
+    4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
+    5 |               data: bytes, optional: int | None, text: str | None,
+    6 |               point: Point) -> None:
+      |                      ^^^^^
+    7 |     return None
+      |
+
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+     --> finance.py:6:32
+      |
+    4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
+    5 |               data: bytes, optional: int | None, text: str | None,
+    6 |               point: Point) -> None:
+      |                                ^^^^
+    7 |     return None
+      |
+
+    info[fallback]: `calculate` needs the interpreter: it has an error
+     --> finance.py:4:5
+      |
+    2 |     pass
+    3 |
+    4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
+      |     ^^^^^^^^^
+    5 |               data: bytes, optional: int | None, text: str | None,
+    6 |               point: Point) -> None:
       |
     ");
 }

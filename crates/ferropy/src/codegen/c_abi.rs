@@ -38,12 +38,19 @@ pub(crate) fn emit(
     let code = code.context("internal error: a rejected C ABI library had no diagnostics")?;
     let support = syn::parse_str::<syn::File>(include_str!("c_abi/support.rs.in"))
         .context("internal error: invalid C ABI boundary support")?;
-    let wrappers = functions.iter().map(wrappers::function);
+    let strings = functions
+        .iter()
+        .any(|function| matches!(function.returns, signatures::Type::Str));
+    let wrappers = functions
+        .iter()
+        .map(|function| wrappers::function(function, strings));
+    let take = strings.then(|| wrappers::take_string(&program.modules[0].name));
     super::pretty(quote! {
         #code
         mod __ferropy_c_abi {
             #support
             #(#wrappers)*
+            #take
         }
     })
     .context("internal error: the C ABI emitter produced invalid Rust")

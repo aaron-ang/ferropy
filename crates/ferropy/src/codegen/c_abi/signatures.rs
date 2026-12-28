@@ -7,17 +7,18 @@ use crate::program::Program;
 use crate::{analysis, exports, syntax};
 
 #[derive(Clone, Copy)]
-pub(super) enum Scalar {
+pub(super) enum Type {
     Float,
     Bool,
     Int,
+    Str,
 }
 
 pub(super) struct Function<'a> {
     pub(super) definition: &'a StmtFunctionDef,
     pub(super) symbol: String,
-    pub(super) parameters: Vec<Scalar>,
-    pub(super) returns: Scalar,
+    pub(super) parameters: Vec<Type>,
+    pub(super) returns: Type,
 }
 
 pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Function<'a>> {
@@ -64,7 +65,7 @@ pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Functi
                 reject(
                     report,
                     annotation.range(),
-                    "a C ABI signature with annotations other than builtin `bool`, `float` or `int`"
+                    "a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`"
                         .into(),
                 );
             }
@@ -93,16 +94,33 @@ pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Functi
             "a C ABI module without exported functions".into(),
         );
     }
+    if functions
+        .iter()
+        .any(|function| matches!(function.returns, Type::Str))
+    {
+        for definition in exports::functions(program) {
+            if definition.name.as_str() == "take_string" {
+                reject(
+                    report,
+                    definition.name.range(),
+                    "a C ABI export named `take_string` in a module that exports a `str` result"
+                        .into(),
+                );
+            }
+        }
+    }
     functions
 }
 
-fn scalar(model: &SemanticModel, annotation: &Expr) -> Option<Scalar> {
+fn scalar(model: &SemanticModel, annotation: &Expr) -> Option<Type> {
     if analysis::builtin(model, annotation, "float") {
-        Some(Scalar::Float)
+        Some(Type::Float)
     } else if analysis::builtin(model, annotation, "bool") {
-        Some(Scalar::Bool)
+        Some(Type::Bool)
     } else if analysis::builtin(model, annotation, "int") {
-        Some(Scalar::Int)
+        Some(Type::Int)
+    } else if analysis::builtin(model, annotation, "str") {
+        Some(Type::Str)
     } else {
         None
     }

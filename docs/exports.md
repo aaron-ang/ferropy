@@ -168,10 +168,32 @@ The initial interface accepts builtin annotations on all parameters and returns:
 | `float`           | `double`    | `double`  |
 | `bool`            | `bool`      | `bool`    |
 | `int`             | `int64_t`   | `int64_t` |
+| `str`             | `const char *` and `size_t` byte length | `struct Ferropy_<module>_String` buffer |
 
 Defaults still require an argument from C. Names must use portable ASCII
-identifiers. String, container, optional, class and ownership interfaces are not
+identifiers. Container, optional, class and ownership interfaces are not
 supported yet.
+
+A `str` parameter is a UTF-8 pointer and byte length. The bytes need no NUL, and
+embedded NULs are allowed. A `str` result is written to a caller-owned buffer.
+When the buffer is too small, the function has already run, and calling it again
+would repeat its side effects. The library therefore keeps the text for the calling
+thread, and `take_string` copies it into a larger buffer without running Python.
+The text is kept until it is taken or until that thread calls another exported
+function. A library exports `take_string` only if one of its functions returns `str`:
+
+```c
+char small[4];
+struct Ferropy_finance_String text = {small, sizeof small, 0};
+struct Ferropy_finance_Error error = {NULL, 0, 0};
+uint32_t status = ferropy_finance_text_identity("hello", 5, &text, &error);
+if (status == FERROPY_FINANCE_BUFFER_TOO_SMALL) {
+    text.buffer = malloc(text.required);
+    text.capacity = text.required;
+    status = ferropy_finance_take_string(&text, &error);
+    /* On OK, text.buffer holds "hello" and a NUL. Free it when done. */
+}
+```
 
 For `calculate_tax(amount: float) -> float` in `finance.py`, the header declares:
 
@@ -183,18 +205,21 @@ uint32_t ferropy_finance_calculate_tax(
 );
 ```
 
-Status zero writes `result`. Other statuses leave it untouched: 1 reports a
-Python exception, 2 a caught Rust panic, 3 an invalid
-null output or error buffer, and 4 a result the declared C type cannot represent
-exactly. Ferropy reports status 4 instead of coercing or narrowing such a value:
-another kind, or an integer outside `int64_t`. Function side effects may already
-have happened when a call fails.
+Status zero writes `result`. Other statuses leave it untouched, except that
+status 5 sets the string result's `required`. Status 1 reports a Python exception,
+2 a caught Rust panic, 3 an invalid null output or error buffer, an invalid
+`str` argument, or `take_string` with no kept text, and 4 a result the declared C
+type cannot represent exactly. Ferropy reports status 4 instead of coercing or
+narrowing such a value: another kind, or an integer outside `int64_t`. Status 5
+means a `str` result did not fit its buffer; Python ran and the text is kept.
+Function side effects may already have happened when a call fails.
 
 The optional error structure accepts a caller-owned UTF-8 buffer and its byte
 capacity. Its `required` output gives the full message size including the final
 NUL; shorter buffers receive a complete UTF-8 prefix and a NUL when capacity is
 nonzero. The header documents pointer validity and disjointness requirements.
-No runtime-owned value or allocation crosses the interface.
+The library keeps no memory for the caller beyond a kept `str` result, which
+`take_string` copies out.
 
 The first calling thread owns the module's state. Calls from another thread
 return status 1, even after the owner exits. Keep the library loaded while

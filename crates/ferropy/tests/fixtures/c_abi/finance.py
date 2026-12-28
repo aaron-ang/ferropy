@@ -95,6 +95,41 @@ def integer_names(integer: int, int64_t: int, asm: int, typeof: int, typeof_unqu
             + constinit + co_await + co_return + co_yield)
 
 
+_string_calls = 0
+
+
+@export
+def text_identity(text: str) -> str:
+    return text
+
+
+@export
+def count_text(text: str) -> str:
+    global _string_calls
+    _string_calls += 1
+    return text
+
+
+@export
+def string_calls() -> int:
+    return _string_calls
+
+
+@export
+def failing_text(text: str) -> str:
+    return text * (1 // len(text))
+
+
+@export
+def combine(text: str, other: str, text_length: int, size_t: int) -> str:
+    return f"{text}|{other}|{text_length + size_t}"
+
+
+@export
+def reversed_order(text_length: int, text: str) -> str:
+    return f"{text}:{text_length}"
+
+
 def unselected(value: int) -> int:
     return value + 1
 

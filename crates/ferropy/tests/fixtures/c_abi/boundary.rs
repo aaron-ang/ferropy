@@ -14,6 +14,14 @@ mod ffi {
     pub unsafe extern "C" fn succeed(result: *mut f64, error: *mut AbiError) -> u32 {
         unsafe { invoke(result, error, || Ok(42.0)) }
     }
+
+    pub unsafe extern "C" fn echo_text(result: *mut AbiString, error: *mut AbiError) -> u32 {
+        unsafe { invoke(result, error, || Ok("ab".to_owned())) }
+    }
+
+    pub unsafe extern "C" fn take_string(result: *mut AbiString, error: *mut AbiError) -> u32 {
+        unsafe { invoke(result, error, || take()) }
+    }
 }
 
 use std::ffi::{CStr, c_char};
@@ -92,4 +100,52 @@ fn error_truncation_preserves_utf8() {
             assert_eq!(bytes, &"éé".as_bytes()[..length]);
         }
     }
+}
+
+#[test]
+fn string_output_can_start_uninitialized() {
+    let mut buffer: [c_char; 8] = [0; 8];
+    let mut result = MaybeUninit::<ffi::AbiString>::uninit();
+    let result = result.as_mut_ptr();
+    unsafe {
+        ptr::addr_of_mut!((*result).buffer).write(buffer.as_mut_ptr());
+        ptr::addr_of_mut!((*result).capacity).write(buffer.len());
+    }
+    assert_eq!(unsafe { ffi::echo_text(result, ptr::null_mut()) }, ffi::ABI_OK);
+    assert_eq!(unsafe { (*result).required }, 3);
+    assert_eq!(
+        unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_bytes(),
+        b"ab"
+    );
+}
+
+#[test]
+fn short_string_is_kept_until_taken() {
+    let mut buffer: [c_char; 2] = [0; 2];
+    let mut result = ffi::AbiString {
+        buffer: buffer.as_mut_ptr(),
+        capacity: buffer.len(),
+        required: 0,
+    };
+    assert_eq!(
+        unsafe { ffi::echo_text(&mut result, ptr::null_mut()) },
+        ffi::ABI_BUFFER_TOO_SMALL
+    );
+    assert_eq!(result.required, 3);
+    let mut buffer: [c_char; 8] = [0; 8];
+    let mut result = ffi::AbiString {
+        buffer: buffer.as_mut_ptr(),
+        capacity: buffer.len(),
+        required: 0,
+    };
+    assert_eq!(unsafe { ffi::take_string(&mut result, ptr::null_mut()) }, ffi::ABI_OK);
+    assert_eq!(result.required, 3);
+    assert_eq!(
+        unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_bytes(),
+        b"ab"
+    );
+    assert_eq!(
+        unsafe { ffi::take_string(&mut result, ptr::null_mut()) },
+        ffi::ABI_INVALID_ARGUMENT
+    );
 }
