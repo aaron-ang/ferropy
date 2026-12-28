@@ -94,3 +94,112 @@ fn str_rindex_missing_raises() {
         print('abc'.rindex('b', 0, 1))
     "});
 }
+
+#[test]
+fn str_split_on_a_separator() {
+    differential::compare(indoc! {r"
+        s = 'a,b,,c'
+        print(s.split(','), s.split(',', 1), s.split(',', 0), s.split(',', -1), s.split(',', 9))
+        print(s.rsplit(','), s.rsplit(',', 1), s.rsplit(',', 2), s.rsplit(',', 0))
+        print(s.split(sep=','), s.split(maxsplit=1, sep=','), s.rsplit(maxsplit=2, sep=','))
+        print(''.split(','), ','.split(','), 'é€😀'.split('€'), '😀😀'.split('😀', 1))
+        print(''.rsplit('😀'), 'a€b€'.rsplit('€', 1), 'ab'.split('ab'))
+    "});
+}
+
+#[test]
+fn str_split_on_whitespace() {
+    differential::compare(indoc! {r"
+        t = '  a b\tc\n\x1cd  '
+        print(t.split(), t.split(None, 1), t.rsplit(), t.rsplit(maxsplit=1), t.split(None, 0))
+        print(''.split(), '   '.split(), '   '.rsplit(None, 1), 'é€ 😀'.split())
+        print('x\u00a0y\u3000z'.split(), '\u2028a\u2029'.split(), 'a b  '.split(None, 1))
+    "});
+}
+
+#[test]
+fn str_split_empty_separator_raises() {
+    differential::compare_error(indoc! {r"
+        print('abc'.split(''))
+    "});
+}
+
+#[test]
+fn str_splitlines_at_each_break() {
+    differential::compare(indoc! {r"
+        text = 'a\nb\r\nc\rd\x0be\x0cf\x1cg\x1dh\x1ei\x85j\u2028k\u2029l'
+        print(text.splitlines(), text.splitlines(True))
+        print(''.splitlines(), '\n'.splitlines(), 'a\n'.splitlines(True), 'a\r\n'.splitlines())
+        print('a\r\n\r\nb'.splitlines(keepends=True), 'x\r'.splitlines(False))
+    "});
+}
+
+#[test]
+fn str_partition_and_strip() {
+    differential::compare(indoc! {r"
+        print('a=b=c'.partition('='), 'a=b=c'.rpartition('='), 'abc'.partition('x'), 'abc'.rpartition('x'))
+        print('  a b  '.strip(), '  a b  '.lstrip(), '  a b  '.rstrip(), 'xxaxx'.strip('x'))
+        print('xxaxx'.lstrip('xa'), 'xxaxx'.rstrip(None), '\t 😀 \n'.strip(), 'é€é'.strip('é'))
+        print(''.strip(), 'abc'.strip(''), '\x1c a\x1f'.strip(), 'a€'.rstrip('€', ))
+    "});
+}
+
+#[test]
+fn str_partition_empty_separator_raises() {
+    differential::compare_error(indoc! {r"
+        print('abc'.rpartition(''))
+    "});
+}
+
+#[test]
+fn str_join_and_affixes() {
+    differential::compare(indoc! {r"
+        print(','.join(['a', 'b']), ''.join(['é', '€', '😀']), '-'.join(('x',)))
+        empty: list[str] = []
+        print('-'.join(empty), '-'.join(['x'] * 3), ','.join([c for c in 'abc']))
+        print('prefix-body'.removeprefix('prefix-'), 'body.txt'.removesuffix('.txt'))
+        print('abc'.removeprefix('x'), 'abc'.removesuffix(''), 'é€'.removeprefix('é'))
+    "});
+}
+
+#[test]
+fn str_replace_counts_and_empty_needles() {
+    differential::compare(indoc! {r"
+        print('aaaa'.replace('a', 'b'), 'aaaa'.replace('aa', 'b', 1), 'abc'.replace('', '-'))
+        print('abc'.replace('', '-', 2), 'abc'.replace('x', 'y'), '😀é😀'.replace('😀', '€'))
+        print('a'.replace('a', 'b', 0), 'abc'.replace('b', '', -1), 'abc'.replace('', '', 9))
+    "});
+}
+
+#[test]
+fn str_replace_count_keyword() {
+    differential::compare_since(
+        "3.13",
+        indoc! {r"
+            print('aaaa'.replace('a', 'b', count=2), 'aaaa'.replace('a', 'c', count=1))
+        "},
+    );
+}
+
+#[test]
+fn str_split_evaluation_order() {
+    differential::compare(indoc! {r"
+        s = 'a-b-c'
+        print(s.split((s := 'x-y')), s)
+        t = 'a-b-c'
+        print(t.split(maxsplit=1, sep=(t := '-')), t)
+        u = 'a-b'
+        print(u.replace('-', (u := 'q')), u)
+    "});
+}
+
+#[test]
+fn str_split_optional_separator() {
+    differential::compare(indoc! {r"
+        def cut(text: str, sep: str | None) -> list[str]:
+            return text.split(sep)
+        print(cut('a b', None), cut('a,b', ','), 'a b'.split(None), 'a b'.split(None, 0))
+        maybe: str | None = None
+        print('a b'.split(maybe), 'a b'.strip(maybe), 'xax'.strip(None))
+    "});
+}

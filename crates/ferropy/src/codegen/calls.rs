@@ -391,13 +391,6 @@ impl Emitter<'_, '_> {
                 let default = expr::boxed(default);
                 (quote!(#value.get_or(#key, #default)?), available)
             }
-            (RustType::String, "split", []) => {
-                return Ok((quote!(rt::strings::split(&#value, None)?), List));
-            }
-            (RustType::String, "split", [separator]) => {
-                let separator = self.separator_operand(separator)?;
-                return Ok((quote!(rt::strings::split(&#value, #separator)?), List));
-            }
             (Dict, "keys" | "values" | "items", []) => {
                 return Err(Unsupported::operation(
                     node,

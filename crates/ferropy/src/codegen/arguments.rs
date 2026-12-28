@@ -21,15 +21,17 @@ pub(crate) fn parameters(
         (Some(RustType::Bytes), "decode") | (Some(RustType::String), "encode") => {
             &["encoding", "errors"]
         }
-        (Some(RustType::Bytes), "split" | "rsplit") => &["sep", "maxsplit"],
-        (Some(RustType::Bytes), "splitlines") => &["keepends"],
+        (Some(RustType::Bytes | RustType::String), "split" | "rsplit") => &["sep", "maxsplit"],
+        (Some(RustType::Bytes | RustType::String), "splitlines") => &["keepends"],
         (Some(RustType::Bytes), "expandtabs") => &["tabsize"],
         (Some(RustType::Bytes), "hex") => &["sep", "bytes_per_sep"],
         (Some(RustType::Bytes), "translate") => &["table", "delete"],
-        (Some(RustType::Bytes), "replace") => &["old", "new", "count"],
+        (Some(RustType::Bytes | RustType::String), "replace") => &["old", "new", "count"],
         (
             Some(RustType::String),
-            "find" | "rfind" | "index" | "rindex" | "count" | "startswith" | "endswith",
+            "find" | "rfind" | "index" | "rindex" | "count" | "startswith" | "endswith"
+            | "partition" | "rpartition" | "strip" | "lstrip" | "rstrip" | "join" | "removeprefix"
+            | "removesuffix",
         ) => &[],
         _ => return None,
     })

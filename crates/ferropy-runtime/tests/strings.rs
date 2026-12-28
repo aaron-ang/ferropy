@@ -37,16 +37,19 @@ fn repr_matches_cpython() {
 fn split_matches_cpython() {
     let words = |list: ferropy_runtime::PyList| list.to_str().unwrap();
     assert_eq!(
-        words(strings::split("\x1c a\x1fb\u{85}c", None).unwrap()),
+        words(strings::split("\x1c a\x1fb\u{85}c", None, &(-1).into()).unwrap()),
         "['a', 'b', 'c']"
     );
     assert_eq!(
-        words(strings::split("a,,b", Some(",")).unwrap()),
+        words(strings::split("a,,b", Some(","), &(-1).into()).unwrap()),
         "['a', '', 'b']"
     );
-    assert_eq!(words(strings::split("", None).unwrap()), "[]");
-    assert_eq!(words(strings::split("", Some(",")).unwrap()), "['']");
-    let error = strings::split("a", Some("")).unwrap_err();
+    assert_eq!(words(strings::split("", None, &(-1).into()).unwrap()), "[]");
+    assert_eq!(
+        words(strings::split("", Some(","), &(-1).into()).unwrap()),
+        "['']"
+    );
+    let error = strings::split("a", Some(""), &(-1).into()).unwrap_err();
     assert_eq!(error.kind(), ExceptionKind::ValueError);
 }
 

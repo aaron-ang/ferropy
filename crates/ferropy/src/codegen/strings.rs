@@ -8,7 +8,7 @@ use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
 
 use super::arguments::{self, Arguments, unsupported};
-use super::expr::Typed;
+use super::expr::{self, Typed};
 use super::{Emitter, operands::Operand};
 use crate::rust_type::RustType;
 
@@ -18,7 +18,25 @@ pub(super) fn method(receiver: RustType, name: &str) -> bool {
     receiver == RustType::String
         && matches!(
             name,
-            "find" | "rfind" | "index" | "rindex" | "count" | "startswith" | "endswith"
+            "find"
+                | "rfind"
+                | "index"
+                | "rindex"
+                | "count"
+                | "startswith"
+                | "endswith"
+                | "split"
+                | "rsplit"
+                | "splitlines"
+                | "partition"
+                | "rpartition"
+                | "strip"
+                | "lstrip"
+                | "rstrip"
+                | "join"
+                | "removeprefix"
+                | "removesuffix"
+                | "replace"
         )
 }
 
@@ -51,7 +69,13 @@ impl Emitter<'_, '_> {
         let names = arguments::parameters(Some(RustType::String), name).unwrap_or_default();
         let count = args.len() + keywords.len();
         let arguments = self.arguments(names, args, keywords, Some(&mut value))?;
-        let typed = self.str_search(&value, name, &arguments)?;
+        let typed = match self.str_search(&value, name, &arguments)? {
+            Some(typed) => Some(typed),
+            None => match self.str_split(&value, name, &arguments)? {
+                Some(typed) => Some(typed),
+                None => self.str_change(&value, name, &arguments)?,
+            },
+        };
         let Some((code, ty)) = typed else {
             let construct = if count == 0 {
                 format!("method `{name}` of `{python}`")
@@ -70,12 +94,12 @@ impl Emitter<'_, '_> {
         name: &str,
         arguments: &Arguments,
     ) -> Result<Option<Typed>> {
-        let function = format_ident!("{name}");
         let Some(needle) = arguments.get(0) else {
             return Ok(None);
         };
         Ok(Some(match name {
             "find" | "rfind" | "count" => {
+                let function = format_ident!("{name}");
                 let needle = self.text_operand(needle)?;
                 let within = self.bounds(arguments)?;
                 (
@@ -93,11 +117,98 @@ impl Emitter<'_, '_> {
                 )
             }
             "startswith" | "endswith" => {
+                let function = format_ident!("{name}");
                 let affix = self.boxed_operand(needle)?;
                 let within = self.bounds(arguments)?;
                 (
                     quote!(rt::strings::#function(&#value, &#affix, #within)?),
                     RustType::Bool,
+                )
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    // Emit a method that splits or joins `str`.
+    fn str_split(
+        &mut self,
+        value: &TokenStream,
+        name: &str,
+        arguments: &Arguments,
+    ) -> Result<Option<Typed>> {
+        let function = format_ident!("{name}");
+        let first = arguments.get(0);
+        Ok(Some(match (name, first) {
+            ("split" | "rsplit", _) => {
+                let separator = self.optional_text(first)?;
+                let limit = self.count_operand(arguments.get(1), -1)?;
+                (
+                    quote!(rt::strings::#function(&#value, #separator, #limit)?),
+                    RustType::List,
+                )
+            }
+            ("splitlines", _) => {
+                let keep = if let Some(keep) = first {
+                    self.expected_operand(keep, RustType::Bool)?
+                } else {
+                    quote!(false)
+                };
+                (
+                    quote!(rt::strings::splitlines(&#value, #keep)),
+                    RustType::List,
+                )
+            }
+            ("partition" | "rpartition", Some(separator)) => {
+                let separator = self.text_operand(separator)?;
+                (
+                    quote!(rt::strings::#function(&#value, #separator)?),
+                    RustType::Tuple,
+                )
+            }
+            ("strip" | "lstrip" | "rstrip", _) => {
+                let characters = self.optional_text(first)?;
+                (
+                    quote!(rt::strings::#function(&#value, #characters)),
+                    RustType::String,
+                )
+            }
+            ("join", Some(parts)) => {
+                let parts = self.source_operand(parts)?;
+                (
+                    quote!(rt::strings::join(&#value, #parts)?),
+                    RustType::String,
+                )
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    // Emit a method that makes new text from `str`.
+    fn str_change(
+        &mut self,
+        value: &TokenStream,
+        name: &str,
+        arguments: &Arguments,
+    ) -> Result<Option<Typed>> {
+        let function = format_ident!("{name}");
+        let first = arguments.get(0);
+        Ok(Some(match (name, first) {
+            ("removeprefix" | "removesuffix", Some(affix)) => {
+                let affix = self.text_operand(affix)?;
+                (
+                    quote!(rt::strings::#function(&#value, #affix)),
+                    RustType::String,
+                )
+            }
+            ("replace", Some(old)) => {
+                let Some(new) = arguments.get(1) else {
+                    return Ok(None);
+                };
+                let (old, new) = (self.text_operand(old)?, self.text_operand(new)?);
+                let limit = self.count_operand(arguments.get(2), -1)?;
+                (
+                    quote!(rt::strings::replace(&#value, #old, #new, #limit)?),
+                    RustType::String,
                 )
             }
             _ => return Ok(None),
@@ -129,5 +240,27 @@ impl Emitter<'_, '_> {
             self.converted((value, ty), RustType::String, operand.start())?
         };
         Ok(quote!(&#value))
+    }
+
+    // An optional `&str` operand, where an omitted or `None` one is `None`.
+    fn optional_text(&mut self, operand: Option<&Operand>) -> Result<TokenStream> {
+        let Some(operand) = operand else {
+            return Ok(quote!(None));
+        };
+        if let Operand::Expr(Expr::StringLiteral(literal)) = operand {
+            let text = literal.value.to_str();
+            return Ok(quote!(Some(#text)));
+        }
+        let (value, ty) = self.borrowed_operand(operand)?;
+        Ok(match ty {
+            RustType::String => quote!(Some(&#value)),
+            RustType::Optional(RustType::String) => quote!(#value.as_deref()),
+            RustType::None => expr::discard(&value, quote!(None)),
+            _ => {
+                let value =
+                    self.converted((value, ty), RustType::String.optional(), operand.start())?;
+                quote!(#value.as_deref())
+            }
+        })
     }
 }

@@ -5,13 +5,16 @@ use std::iter;
 use num_bigint::BigInt;
 use unicode_general_category::{self, GeneralCategory};
 
-use crate::{
-    Exception, ExceptionKind, PyInt, PyList, Result, Slice, Value, format::MEMORY, raise, repeat,
-};
+use crate::{Exception, ExceptionKind, PyInt, Result, Slice, Value, format::MEMORY, raise, repeat};
 
 mod search;
+mod split;
 
 pub use search::{count, endswith, find, index_of, rfind, rindex_of, startswith};
+pub use split::{
+    join, lstrip, partition, removeprefix, removesuffix, replace, rpartition, rsplit, rstrip,
+    split, splitlines, strip,
+};
 
 /// Count code points, including combining marks.
 #[must_use]
@@ -104,26 +107,6 @@ pub fn contains(needle: &str, haystack: &str) -> bool {
 // `str.isspace` adds the ASCII information separators to Rust's White_Space set.
 fn is_space(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
-}
-
-/// Split a string as `str.split` does, on runs of whitespace or on `separator`.
-///
-/// # Errors
-/// Raises a value error for an empty separator.
-pub fn split(value: &str, separator: Option<&str>) -> Result<PyList> {
-    let words: Vec<Value> = match separator {
-        None => value
-            .split(is_space)
-            .filter(|word| !word.is_empty())
-            .map(|word| Value::Str(word.to_owned()))
-            .collect(),
-        Some("") => return Err(raise!(ValueError, "empty separator")),
-        Some(separator) => value
-            .split(separator)
-            .map(|word| Value::Str(word.to_owned()))
-            .collect(),
-    };
-    Ok(PyList::new(words))
 }
 
 // CPython treats separators and other characters as unprintable, except the ASCII space.
