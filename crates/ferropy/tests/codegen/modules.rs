@@ -627,3 +627,33 @@ fn rejects_a_class_of_another_module_as_a_value() {
         ("lib.py", "class AppError(Exception): pass\n"),
     ]), @"input.py:2:7: error[unsupported-type] `lib.AppError` has type <class 'AppError'>");
 }
+
+#[test]
+fn rejects_a_name_that_only_a_type_checking_block_binds() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {r#"
+                import lib
+
+                try:
+                    value = lib.Imported()
+                    print("built", value is not None)
+                except AttributeError:
+                    print("no attribute")
+            "#},
+        ),
+        (
+            "lib.py",
+            indoc! {r"
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    from other import Imported
+            "},
+        ),
+        ("other.py", "class Imported: pass\n"),
+    ]), @"
+    input.py:4:13: error[unsupported-operation] calling `Imported`, which is not a function is not supported
+    ");
+}
