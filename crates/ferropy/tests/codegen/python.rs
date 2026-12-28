@@ -10,9 +10,11 @@ per_release!(
     keeps_captured_functions,
     standard_operations,
     classes,
+    descriptors,
     module_namespace,
     split_definitions,
 );
+per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: overrides);
 per_release!(free_threaded_only: rejects_free_threaded);
 
 fn imports_without_source(python: &str) {
@@ -99,6 +101,15 @@ fn module_namespace(python: &str) {
 
 fn split_definitions(python: &str) {
     imports_like_source(python, "python_extension_split", "shapes.py");
+}
+
+fn descriptors(python: &str) {
+    imports_like_source(python, "python_extension_descriptors", "shapes.py");
+}
+
+// `typing.override` exists from 3.12, so this fixture runs there only.
+fn overrides(python: &str) {
+    imports_like_source(python, "python_extension_overrides", "shapes.py");
 }
 
 fn keeps_captured_functions(python: &str) {

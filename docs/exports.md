@@ -90,6 +90,10 @@ cannot disagree with the selected interpreter.
 
 This target strictly checks the module and compiles its top-level function
 bodies, including private helpers, and the methods of its top-level classes.
+A method may also use `property` with its getter, setter and deleter,
+`functools.cached_property`, `staticmethod`, `classmethod`,
+`abc.abstractmethod`, `typing.final` and `typing.override`; other decorators
+on a method are rejected.
 Module initialization runs as Python in a private implementation namespace,
 which also runs each class statement as Python. While it runs, `sys.modules`
 holds that namespace under the module's name, and `typing.get_type_hints` on a

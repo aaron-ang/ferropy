@@ -369,7 +369,7 @@ fn places_calls_of_unknown_callables() {
     __main__.getter: native
     __main__.bound: proven, a callable that may read the calling frame
     __main__.reference: native
-    __main__.Holder.callback: proven, a decorated function
+    __main__.Holder.callback: proven, a function that reads the calling frame
     __main__.held: proven, a callable that may read the calling frame
     __main__.aliased: proven, a function that reads the calling frame
     __main__.attribute: proven, a function that reads the calling frame
