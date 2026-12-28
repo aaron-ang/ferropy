@@ -515,7 +515,7 @@ impl Emitter<'_, '_> {
                 && !nested
                 && !block
                 && exports::selected(self.program, def),
-            stored: decorators::decorated(self.program, self.module, def),
+            stored: false,
         };
         self.functions.insert(key, signature);
         Ok(())
