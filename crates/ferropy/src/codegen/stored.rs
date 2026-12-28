@@ -700,12 +700,18 @@ impl Emitter<'_, '_> {
     fn merged(&mut self, call: &ExprCall) -> Result<Vec<TokenStream>> {
         // CPython evaluates the positional and starred arguments first, then
         // the keywords and `**` mappings, each group in source order. It
-        // evaluates a run of named keywords before it merges their names.
+        // evaluates a run of named keywords before it merges their names, and
+        // reads the items of a `delayed` argument last.
+        let delayed = functions::delayed(call);
         let mut statements = Vec::new();
         for arg in &call.arguments.args {
             statements.push(if let Expr::Starred(starred) = arg {
                 let iterable = self.starred(starred)?;
-                quote!(rest.extend(#iterable)?;)
+                if delayed.is_some() {
+                    quote!(let starred = #iterable;)
+                } else {
+                    quote!(rest.extend(#iterable)?;)
+                }
             } else {
                 let value = self.tagged_value(arg)?;
                 quote!(rest.push(#value);)
@@ -726,6 +732,7 @@ impl Emitter<'_, '_> {
             }
         }
         statements.append(&mut names);
+        statements.extend(delayed.map(|_| quote!(rest.extend(starred)?;)));
         Ok(statements)
     }
 

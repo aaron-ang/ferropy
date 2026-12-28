@@ -103,6 +103,65 @@ fn calls_unpack_iterables_and_mappings() {
 }
 
 #[test]
+fn keywords_run_before_a_sole_starred_argument_expands() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable
+
+        def keep(f: Callable[..., int]) -> Callable[..., int]:
+            return f
+
+        def change(items: list[int]) -> int:
+            print('change')
+            items.append(2)
+            return 0
+
+        def mapping(items: list[int]) -> dict[str, int]:
+            return {'y': change(items)}
+
+        def direct(*args: int, y: int) -> int:
+            print(args, y)
+            return 0
+
+        @keep
+        def stored(*args: int, y: int) -> int:
+            print(args, y)
+            return 0
+
+        class Base:
+            def __init__(self, *args: int, y: int) -> None:
+                print('init', args, y)
+
+            def method(self, *args: int, y: int) -> None:
+                print('base', args, y)
+
+        class Child(Base):
+            def method(self, *args: int, y: int) -> None:
+                print('child', args, y)
+
+        def dispatch(base: Base) -> None:
+            items = [1]
+            base.method(*items, y=change(items))
+            base.method(0, *items, y=change(items))
+            base.method(*items, **mapping(items))
+
+        a = [1]
+        direct(*a, y=change(a))
+        direct(0, *a, y=change(a))
+        direct(*a, *a, y=change(a))
+        direct(*a, **mapping(a))
+        b = [1]
+        stored(*b, y=change(b))
+        stored(0, *b, y=change(b))
+        stored(*b, *b, y=change(b))
+        stored(*b, **mapping(b))
+        c = [1]
+        Base(*c, y=change(c))
+        dispatch(Child(y=0))
+        dispatch(Base(y=0))
+    "});
+}
+
+#[test]
 fn keywords_run_before_their_names_merge() {
     differential::compare(indoc! {"
         from collections.abc import Callable

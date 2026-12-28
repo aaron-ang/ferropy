@@ -1550,8 +1550,8 @@ impl Emitter<'_, '_> {
 
     // Call a first-party function with starred arguments or `**` unpacking.
     // The arguments run in order, and the ones the source does not match to
-    // a parameter merge as they run, as `CPython` merges them. They bind
-    // when the call runs. With `overrides`, the method can belong to a class
+    // a parameter merge in the order of `steps`. They bind when the call
+    // runs. With `overrides`, the method can belong to a class
     // that the object does not have, whose parameters take other types.
     fn invoke_unpacking(
         &mut self,
@@ -1658,12 +1658,17 @@ impl Emitter<'_, '_> {
     ) -> Result<Option<TokenStream>> {
         let args = call.arguments.args.iter().skip(leading);
         let keywords = call.arguments.keywords.iter();
+        let delayed = delayed(call);
         let mut steps = Vec::new();
         for arg in args {
             let Expr::Starred(starred) = arg else {
                 return Ok(None);
             };
-            steps.push(Step::Extend(starred));
+            steps.push(if delayed.is_some() {
+                Step::Iterate(starred)
+            } else {
+                Step::Extend(starred)
+            });
         }
         for keyword in keywords {
             if keyword.arg.is_some() {
@@ -1671,6 +1676,7 @@ impl Emitter<'_, '_> {
             }
             steps.push(Step::Unpack(&keyword.value));
         }
+        steps.extend(delayed.map(|_| Step::Expand));
         let mut statements = Vec::new();
         for step in steps {
             statements.extend(self.gather(step, &mut Items::default())?);
@@ -1701,6 +1707,14 @@ impl Emitter<'_, '_> {
                 let iterable = self.starred(starred)?;
                 quote!(rest.extend(#iterable)?;)
             }
+            Step::Iterate(starred) => {
+                if let Some(item) = self.starred_item(&starred.value)? {
+                    items.positional(item);
+                }
+                let iterable = self.starred(starred)?;
+                quote!(let starred = #iterable;)
+            }
+            Step::Expand => quote!(rest.extend(starred)?;),
             Step::Hold(arg) => {
                 let value = self.collected(arg)?;
                 items.keyword(self.ty(arg)?);
@@ -2209,6 +2223,10 @@ enum Step<'c> {
     Push(&'c Expr),
     // Add the items of a starred argument.
     Extend(&'c ExprStarred),
+    // Evaluate the starred argument that `delayed` returns.
+    Iterate(&'c ExprStarred),
+    // Add the items of that argument.
+    Expand,
     // Evaluate a keyword argument for `**kwargs`.
     Hold(&'c Expr),
     // Merge the names of a run of keyword arguments, with the values that
@@ -2218,11 +2236,22 @@ enum Step<'c> {
     Unpack(&'c Expr),
 }
 
+// The starred argument whose items `CPython` reads only when the call runs,
+// after it evaluates the keywords: one that is the only positional argument.
+pub(super) fn delayed(call: &ExprCall) -> Option<&ExprStarred> {
+    match &*call.arguments.args {
+        [Expr::Starred(starred)] if !call.arguments.keywords.is_empty() => Some(starred),
+        _ => None,
+    }
+}
+
 // The steps of a call that unpacks arguments, in the order `CPython` takes
 // them: the positional arguments, then the keywords, merging each run of
-// named keywords when a mapping or the end follows it.
+// named keywords when a mapping or the end follows it, then the items of a
+// `delayed` argument.
 fn steps<'c>(call: &'c ExprCall, sig: &Signature, bound: &Bound<'c>) -> Vec<Step<'c>> {
     let leading = leading(call);
+    let delayed = delayed(call);
     let mut steps: Vec<Step> = bound[..leading]
         .iter()
         .map(|&(index, arg)| match sig.names[index] {
@@ -2230,6 +2259,7 @@ fn steps<'c>(call: &'c ExprCall, sig: &Signature, bound: &Bound<'c>) -> Vec<Step
             _ => Step::Pass(index, arg),
         })
         .chain(call.arguments.args[leading..].iter().map(|arg| match arg {
+            Expr::Starred(starred) if delayed.is_some() => Step::Iterate(starred),
             Expr::Starred(starred) => Step::Extend(starred),
             _ => Step::Push(arg),
         }))
@@ -2252,6 +2282,7 @@ fn steps<'c>(call: &'c ExprCall, sig: &Signature, bound: &Bound<'c>) -> Vec<Step
         }
     }
     steps.push(Step::Named(named));
+    steps.extend(delayed.map(|_| Step::Expand));
     steps
 }
 
