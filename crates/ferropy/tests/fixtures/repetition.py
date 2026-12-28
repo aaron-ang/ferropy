@@ -44,6 +44,14 @@ class Handles(Base):
         return [len(other), 7]
 
 
+class Joined:
+    def __index__(self) -> int:
+        return 2
+
+    def __mul__(self, other: list[int]) -> str:
+        return f"joined {other}"
+
+
 def repeat(count: Base) -> None:
     print([1] * count, count * [1])
     xs = [3, 4]
@@ -56,6 +64,7 @@ def main() -> None:
     print([1] * Forward(), "ab" * Forward(), Forward() * 4)
     print(Reflected() * [1], Reflected() * b"x", 5 * Reflected())
     print([1] * Declines(), Declines() * [1])
+    print(Joined() * [1])
     xs = [1]
     same = xs
     xs *= Declines()

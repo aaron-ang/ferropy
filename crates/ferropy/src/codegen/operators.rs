@@ -231,10 +231,14 @@ impl Emitter<'_, '_> {
             )?;
             calls.push((called, attempt.defers));
         }
-        let mut rest = match self.repetition(operation, left, right, result)? {
-            Some(repeated) => repeated,
-            None => Self::operator_error(operation, left, right, result),
+        // A last method that cannot defer leaves nothing to repeat.
+        let repeated = if attempts.last().is_none_or(|attempt| attempt.defers) {
+            self.repetition(operation, left, right, result)?
+        } else {
+            None
         };
+        let mut rest =
+            repeated.unwrap_or_else(|| Self::operator_error(operation, left, right, result));
         for ((code, ty), defers) in calls.into_iter().rev() {
             rest = match ty {
                 RustType::Optional(inner) if defers => {
