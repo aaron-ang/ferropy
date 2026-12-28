@@ -628,18 +628,6 @@ pub fn no_float<T>(class: &str) -> Result<T> {
     Err(raise!(TypeError, "float() cannot convert '{class}' object"))
 }
 
-/// The `TypeError` for `round()` of an object whose class has no `__round__`.
-///
-/// # Errors
-///
-/// Always returns the `TypeError`.
-pub fn no_round<T>(class: &str) -> Result<T> {
-    Err(raise!(
-        TypeError,
-        "'{class}' object does not define __round__"
-    ))
-}
-
 /// Read the number that a `__float__` returned, which must be a float.
 ///
 /// # Errors

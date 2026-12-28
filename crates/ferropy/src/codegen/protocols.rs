@@ -434,8 +434,8 @@ impl Emitter<'_, '_> {
     // Emit `round(object)` or `round(object, digits)`, which calls the class's
     // `__round__` with the digits that are given. Digits of `None` count as
     // omitted, and the gate rejects digits that can be either. The result has
-    // the type that `inferred` gives the call. A class without `__round__`
-    // raises `TypeError`.
+    // the type that `inferred` gives the call. ty rejects a class without
+    // `__round__`.
     pub(super) fn object_round(
         &mut self,
         range: TextRange,
@@ -459,10 +459,6 @@ impl Emitter<'_, '_> {
         };
         let (rounded, _) =
             self.dispatch(range.start(), &object, class, |scope, concrete, handle| {
-                if scope.classes.defined(concrete, Dunder::Round).is_none() {
-                    let name = scope.classes.entries[concrete].statement.name.as_str();
-                    return Ok((quote!(rt::object::no_round::<#result>(#name)?), result));
-                }
                 let arguments = given.cloned().into_iter().collect();
                 let Some(called) =
                     scope.method_call(range, Dunder::Round, concrete, &handle, arguments)?
