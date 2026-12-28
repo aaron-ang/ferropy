@@ -627,7 +627,7 @@ fn emitter_rejections_report_across_modules() {
 #[test]
 fn rejected_signatures_keep_emitter_rejections() {
     let errors = report(indoc! {"
-        def f[**P](x: int) -> int:
+        def f[*Ts](x: int) -> int:
             return x
 
 
@@ -635,7 +635,7 @@ fn rejected_signatures_keep_emitter_rejections() {
         print('1'.isdigit())
     "});
     insta::assert_snapshot!(errors, @r#"
-    input.py:1:5: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
+    input.py:1:5: error[unsupported-syntax] `TypeVarTuple` type parameter is not supported
     input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
     "#);
 }

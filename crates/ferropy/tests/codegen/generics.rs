@@ -268,10 +268,9 @@ fn rejects_type_variables_imported_over_values() {
 #[test]
 fn rejects_type_variables_without_one_representation() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        from typing import Any, ParamSpec, TypeVar
+        from typing import Any, TypeVar
 
         T = TypeVar('T')
-        P = ParamSpec('P')
         D = TypeVar('D', bound=Any)
         C = TypeVar('C', int, str)
 
@@ -295,15 +294,14 @@ fn rejects_type_variables_without_one_representation() {
 
         print(identity(identity), identity(int))
     "}), @"
-    input.py:4:5: error[unsupported-type] `ParamSpec('P')` has type ParamSpec
-    input.py:10:11: error[unsupported-type] `T` has type TypeVar
-    input.py:14:16: error[dynamic-type] `D` has type D@dynamic
-    input.py:14:22: error[dynamic-type] `D` has type D@dynamic
-    input.py:19:12: error[unsupported-union] `a` has type variable type C@add where it needs one type
-    input.py:19:16: error[unsupported-union] `b` has type variable type C@add where it needs one type
-    input.py:23:13: error[unhashable-type] `x` has type T@distinct, which is not provably hashable
-    input.py:26:16: error[invalid-argument-type] Argument to function `identity` is incorrect: Expected `def identity(x: Never) -> Never`, found `def identity(x: def identity(x: Never) -> Never) -> def identity(x: Never) -> Never`
-    input.py:26:27: error[unsupported-type] `identity(int)` has type <class 'int'>
+    input.py:9:11: error[unsupported-type] `T` has type TypeVar
+    input.py:13:16: error[dynamic-type] `D` has type D@dynamic
+    input.py:13:22: error[dynamic-type] `D` has type D@dynamic
+    input.py:18:12: error[unsupported-union] `a` has type variable type C@add where it needs one type
+    input.py:18:16: error[unsupported-union] `b` has type variable type C@add where it needs one type
+    input.py:22:13: error[unhashable-type] `x` has type T@distinct, which is not provably hashable
+    input.py:25:16: error[invalid-argument-type] Argument to function `identity` is incorrect: Expected `def identity(x: Never) -> Never`, found `def identity(x: def identity(x: Never) -> Never) -> def identity(x: Never) -> Never`
+    input.py:25:27: error[unsupported-type] `identity(int)` has type <class 'int'>
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import TypeVar
@@ -327,18 +325,13 @@ fn rejects_type_variables_without_one_representation() {
         del V
 
 
-        def parameters[**P](x: int) -> int:
-            return x
-
-
         def variadic[*Ts](x: int) -> int:
             return x
     "}), @"
     input.py:6:9: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
     input.py:15:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
     input.py:19:5: error[unsupported-syntax] deleting the function, import, type variable or type alias `V` is not supported
-    input.py:22:5: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
-    input.py:26:5: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
+    input.py:22:5: error[unsupported-syntax] `TypeVarTuple` type parameter is not supported
     ");
 }
 
@@ -1002,24 +995,15 @@ fn rejects_generic_classes_used_as_values() {
 }
 
 #[test]
-fn rejects_generic_classes_over_parameter_lists() {
+fn rejects_type_variable_tuples_of_classes() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
-        from typing import Generic, ParamSpec
+        from typing import Generic
         from typing_extensions import TypeVarTuple, Unpack
 
-        P = ParamSpec("P")
         Ts = TypeVarTuple("Ts")
 
 
-        class A(Generic[P]):
-            pass
-
-
         class B(Generic[Unpack[Ts]]):
-            pass
-
-
-        class C[**Q]:
             pass
 
 
@@ -1027,12 +1011,9 @@ fn rejects_generic_classes_over_parameter_lists() {
             pass
     "#}), @r#"
     input.py:2:6: error[unsupported-syntax] importing `typing_extensions` from outside the source root is not supported yet
-    input.py:4:5: error[unsupported-type] `ParamSpec("P")` has type ParamSpec
-    input.py:5:6: error[unsupported-type] `TypeVarTuple("Ts")` has type TypeVarTuple
-    input.py:8:9: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
-    input.py:12:9: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
-    input.py:16:7: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
-    input.py:20:7: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
+    input.py:4:6: error[unsupported-type] `TypeVarTuple("Ts")` has type TypeVarTuple
+    input.py:7:9: error[unsupported-syntax] `TypeVarTuple` type parameter is not supported
+    input.py:11:7: error[unsupported-syntax] `TypeVarTuple` type parameter is not supported
     "#);
 }
 
@@ -1078,4 +1059,138 @@ fn rejects_operators_whose_first_method_does_not_take_the_operand() {
     input.py:31:12: error[unsupported-syntax] a `<` that can call `Ints.__lt__` with a type that it does not accept is not supported
     input.py:34:7: error[unsupported-syntax] a `+` that can call `Box.__add__` and get a type that the expression does not have is not supported
     ");
+}
+
+#[test]
+fn param_specs_declared_at_module_level_forward_their_arguments() {
+    differential::compare(indoc! {r#"
+        from typing import Callable, ParamSpec, TypeVar
+
+        P = ParamSpec("P")
+        R = TypeVar("R")
+
+
+        def add(x: int, y: int = 2) -> int:
+            return x + y
+
+
+        def call(f: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+            return f(*args, **kwargs)
+
+
+        print(call(add, 1, y=2), call(add, 3), call(add, x=4, y=5))
+    "#});
+}
+
+#[test]
+fn param_specs_as_type_parameters_forward_their_arguments() {
+    differential::compare_since(
+        "3.12",
+        indoc! {r#"
+        from collections.abc import Callable
+        from typing import Concatenate
+
+
+        def call[**P, R](f: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+            return f(*args, **kwargs)
+
+
+        def prefixed[**P, R](f: Callable[Concatenate[str, P], R]) -> Callable[P, R]:
+            def inner(*args: P.args, **kwargs: P.kwargs) -> R:
+                return f("pre", *args, **kwargs)
+
+            return inner
+
+
+        def show(p: str, x: int, *, loud: bool = False) -> str:
+            return f"{p}{x}{loud}"
+
+
+        def add(x: int, y: int = 2) -> int:
+            return x + y
+
+
+        print(call(add, 1, y=2), call(add, x=3), prefixed(show)(4, loud=True))
+    "#},
+    );
+}
+
+#[test]
+fn param_spec_type_aliases_name_callables_of_any_parameters() {
+    differential::compare_since(
+        "3.12",
+        indoc! {r#"
+        from collections.abc import Callable
+
+
+        type Handler[**Q] = Callable[Q, str]
+
+
+        def handle[**Q](h: Handler[Q]) -> Handler[Q]:
+            return h
+
+
+        def greet(name: str, punct: str = "!") -> str:
+            return "hi " + name + punct
+
+
+        print(handle(greet)("bo"), handle(greet)(name="al", punct="?"))
+    "#},
+    );
+}
+
+#[test]
+fn param_spec_arguments_reach_nested_functions_and_factories() {
+    differential::compare_since(
+        "3.12",
+        indoc! {r#"
+        from collections.abc import Callable
+        from typing import ParamSpec, TypeVar
+
+        P = ParamSpec("P")
+        R = TypeVar("R")
+
+
+        def outer[**P](*args: P.args, **kwargs: P.kwargs) -> str:
+            def inner() -> str:
+                return f"{len(args)}:{sorted(kwargs)}"
+
+            return inner()
+
+
+        def retry(attempts: int = 2) -> Callable[[Callable[P, R]], Callable[P, R]]:
+            def wrap(f: Callable[P, R]) -> Callable[P, R]:
+                def run(*args: P.args, **kwargs: P.kwargs) -> R:
+                    result = f(*args, **kwargs)
+                    for _ in range(attempts - 1):
+                        result = f(*args, **kwargs)
+                    return result
+
+                return run
+
+            return wrap
+
+
+        @retry(attempts=3)
+        def scale(value: int, factor: int = 2) -> int:
+            print("scale", value, factor)
+            return value * factor
+
+
+        print(outer(1, 2, a=3), scale(4), scale(value=5, factor=3), scale(6))
+    "#},
+    );
+}
+
+#[test]
+fn param_spec_classes() {
+    differential::compare(include_str!("../fixtures/param_spec_classes.py"));
+}
+
+#[test]
+fn param_spec_classes_with_type_parameters() {
+    differential::compare_since(
+        "3.12",
+        include_str!("../fixtures/param_spec_class_parameters.py"),
+    );
 }

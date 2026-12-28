@@ -58,7 +58,7 @@ pub(crate) fn type_name<'a>(model: &SemanticModel, stmt: &'a Stmt) -> Option<Typ
             let value = assign.value.as_ref();
             if value.is_call_expr() {
                 let ty = InferredType::inferred_type(value, model)?;
-                is_type_variable_object(model, ty).then_some(TypeName { name, value: None })
+                is_type_variable(model, ty).then_some(TypeName { name, value: None })
             } else {
                 is_alias(model, value).then_some(TypeName {
                     name,
@@ -97,14 +97,16 @@ pub(crate) fn is_alias(model: &SemanticModel, value: &Expr) -> bool {
 /// Report whether `ty` is that of a type variable or a type alias itself, not
 /// of its values. A class can also be the value of an alias.
 pub(crate) fn is_type_object(model: &SemanticModel, ty: Type) -> bool {
-    is_type_variable_object(model, ty)
-        || is_alias_object(ty) && !matches!(ty, Type::ClassLiteral(_))
+    is_type_variable(model, ty) || is_alias_object(ty) && !matches!(ty, Type::ClassLiteral(_))
 }
 
-/// Report whether `ty` is that of a `TypeVar` itself.
-pub(crate) fn is_type_variable_object(model: &SemanticModel, ty: Type) -> bool {
+/// Report whether `ty` is that of a `TypeVar` or `ParamSpec` itself.
+pub(crate) fn is_type_variable(model: &SemanticModel, ty: Type) -> bool {
     matches!(ty, Type::KnownInstance(KnownInstanceType::TypeVar(variable))
-        if variable.kind(model.db()) == TypeVarKind::LegacyTypeVar)
+    if matches!(
+        variable.kind(model.db()),
+        TypeVarKind::LegacyTypeVar | TypeVarKind::LegacyParamSpec
+    ))
 }
 
 fn is_alias_object(ty: Type) -> bool {

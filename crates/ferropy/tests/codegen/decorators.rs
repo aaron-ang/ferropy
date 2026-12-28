@@ -1429,3 +1429,91 @@ fn rejects_decorated_overrides_whose_types_ty_displays_alike() {
     input.py:35:9: error[unsupported-syntax] overriding method `g` of `A` with one that can have another type is not supported
     ");
 }
+
+#[test]
+fn param_spec_decorators_forward_keywords_and_omitted_defaults() {
+    differential::compare_since(
+        "3.12",
+        indoc! {r#"
+        from collections.abc import Callable
+        from typing import Concatenate, ParamSpec, TypeVar
+
+        P = ParamSpec("P")
+        R = TypeVar("R")
+
+
+        def logged(f: Callable[P, R]) -> Callable[P, R]:
+            def inner(*args: P.args, **kwargs: P.kwargs) -> R:
+                print("log", len(args), sorted(kwargs))
+                return f(*args, **kwargs)
+
+            return inner
+
+
+        def with_self[**Q, T](f: Callable[Concatenate[T, Q], int]) -> Callable[Concatenate[T, Q], int]:
+            def inner(self: T, *args: Q.args, **kwargs: Q.kwargs) -> int:
+                return f(self, *args, **kwargs) + 100
+
+            return inner
+
+
+        class Box:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            @logged
+            def get(self, step: int = 1, *, scale: int = 1) -> int:
+                return self.n * step * scale
+
+            @with_self
+            def bump(self, k: int) -> int:
+                return self.n + k
+
+
+        @logged
+        def add(x: int, y: int = 2) -> int:
+            return x + y
+
+
+        b = Box(5)
+        print(b.get(), b.get(step=2), b.get(scale=3, step=2))
+        print(b.bump(k=1), b.bump(2))
+        print(add(1), add(x=3), add(1, y=5))
+    "#},
+    );
+}
+
+#[test]
+fn param_spec_decorators_cache_by_arguments_and_recurse_through_the_name() {
+    differential::compare_since(
+        "3.12",
+        indoc! {"
+        from collections.abc import Callable
+
+        def memo[**P](f: Callable[P, int]) -> Callable[P, int]:
+            cache: dict[str, int] = {}
+
+            def inner(*args: P.args, **kwargs: P.kwargs) -> int:
+                key = str(args) + str(kwargs)
+                if key not in cache:
+                    cache[key] = f(*args, **kwargs)
+                return cache[key]
+
+            return inner
+
+
+        @memo
+        def fib(n: int) -> int:
+            return n if n < 2 else fib(n - 1) + fib(n - 2)
+
+
+        class A:
+            @memo
+            def m(self, k: int) -> int:
+                return k
+
+
+        print(fib(30), A().m(3), A().m(k=4))
+    "},
+    );
+}

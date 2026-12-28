@@ -2004,6 +2004,10 @@ impl<'a, 'db> Validator<'a, 'db> {
     // elements of a dynamic type.
     fn dynamic_elements(&self, ty: Type<'_>) -> bool {
         let db = self.model.db();
+        // `P.kwargs` has the bound `dict[str, Any]`, but its values are tagged.
+        if rust_type::is_param_spec_attribute(db, ty) {
+            return false;
+        }
         [KnownClass::Tuple, KnownClass::Dict]
             .into_iter()
             .find_map(|class| ty.known_specialization(db, &self.environment, class))
