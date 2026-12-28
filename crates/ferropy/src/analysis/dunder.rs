@@ -287,6 +287,7 @@ impl Dunder {
             | Kind::Hash
             | Kind::Ordering
             | Kind::Truth
+            | Kind::Index
             | Kind::Format => true,
             Kind::Init
             | Kind::Binary
@@ -294,7 +295,6 @@ impl Dunder {
             | Kind::Unary
             | Kind::Contains
             | Kind::Item
-            | Kind::Index
             | Kind::Convert
             | Kind::Round => false,
         }
