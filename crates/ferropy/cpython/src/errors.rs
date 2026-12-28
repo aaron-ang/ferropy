@@ -7,7 +7,7 @@
 //! the exception is raised, as `CPython` does. `PyO3`'s lazy errors set it
 //! only when restored.
 
-use std::ptr;
+use std::{marker::PhantomData, ptr};
 
 use pyo3::{
     Bound, PyAny, PyErr, PyResult, PyTypeInfo, Python,
@@ -135,17 +135,23 @@ pub fn normalize(py: Python<'_>, err: PyErr) -> PyErr {
 ///
 /// Raises `TypeError` if a class does not derive from `BaseException`.
 pub fn matches(py: Python<'_>, err: &PyErr, class: &Bound<'_, PyAny>) -> PyResult<bool> {
+    catchable(class)?;
+    Ok(err.is_instance(py, class))
+}
+
+/// Check that `class`, a class or a tuple of classes, can be caught.
+pub(crate) fn catchable(class: &Bound<'_, PyAny>) -> PyResult<()> {
     let valid = match class.cast::<PyTuple>() {
         Ok(classes) => classes.iter().all(|class| is_exception_class(&class)),
         Err(_) => is_exception_class(class),
     };
-    if !valid {
-        return Err(type_error(
-            py,
-            "catching classes that do not inherit from BaseException is not allowed",
-        ));
+    if valid {
+        return Ok(());
     }
-    Ok(err.is_instance(py, class))
+    Err(type_error(
+        class.py(),
+        "catching classes that do not inherit from BaseException is not allowed",
+    ))
 }
 
 /// Run `body` while `err` is the handled exception, as `CPython` does from
@@ -163,28 +169,41 @@ pub fn matches(py: Python<'_>, err: &PyErr, class: &Bound<'_, PyAny>) -> PyResul
 ///
 /// Returns `body`'s error.
 pub fn handling<T>(py: Python<'_>, err: &PyErr, body: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
-    // Restores the previous handled exception even if `body` panics.
-    struct Restore(*mut ffi::PyObject);
+    let _handled = Handled::enter(py, err);
+    body()
+}
 
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            // SAFETY: the GIL is still held. `PyErr_SetHandledException`
-            // takes its own reference, so release the one `Restore` owns.
-            unsafe {
-                ffi::PyErr_SetHandledException(self.0);
-                ffi::Py_XDECREF(self.0);
+/// The exception that is the handled one until this drops, which restores
+/// the previous one even in a panic.
+pub(crate) struct Handled<'py> {
+    previous: *mut ffi::PyObject,
+    _gil: PhantomData<Python<'py>>,
+}
+
+impl<'py> Handled<'py> {
+    pub(crate) fn enter(py: Python<'py>, err: &PyErr) -> Self {
+        // SAFETY: the GIL is held. `PyErr_GetHandledException` returns a new
+        // reference or null, and `PyErr_SetHandledException` takes its own.
+        unsafe {
+            let previous = ffi::PyErr_GetHandledException();
+            ffi::PyErr_SetHandledException(err.value(py).as_ptr());
+            Self {
+                previous,
+                _gil: PhantomData,
             }
         }
     }
+}
 
-    // SAFETY: the GIL is held. `PyErr_GetHandledException` returns a new
-    // reference or null, and `PyErr_SetHandledException` takes its own.
-    let _restore = unsafe {
-        let previous = Restore(ffi::PyErr_GetHandledException());
-        ffi::PyErr_SetHandledException(err.value(py).as_ptr());
-        previous
-    };
-    body()
+impl Drop for Handled<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `'py` keeps the GIL held. `PyErr_SetHandledException`
+        // takes its own reference, so release the one that this owns.
+        unsafe {
+            ffi::PyErr_SetHandledException(self.previous);
+            ffi::Py_XDECREF(self.previous);
+        }
+    }
 }
 
 // `do_raise` in `ceval.c`: call a class with no arguments and check that

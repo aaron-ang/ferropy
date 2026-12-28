@@ -130,9 +130,9 @@ impl<'a> Validator<'a, '_> {
     }
 }
 
-// The `break`, `continue` and `return` statements in `body` that leave it. A
-// loop or a function in `body` takes the jumps of its own.
-fn leaving_jumps(body: &[Stmt]) -> Vec<(TextRange, &'static str)> {
+/// The `break`, `continue` and `return` statements in `body` that leave it. A
+/// loop or a function in `body` takes the jumps of its own.
+pub(crate) fn leaving_jumps(body: &[Stmt]) -> Vec<(TextRange, &'static str)> {
     struct Jumps {
         found: Vec<(TextRange, &'static str)>,
         loops: usize,

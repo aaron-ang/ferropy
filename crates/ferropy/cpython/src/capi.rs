@@ -53,5 +53,7 @@ python_dlls! {
         pub(crate) fn PyFunction_AddWatcher(callback: FunctionCallback) -> c_int;
         #[cfg(Py_3_12)]
         pub(crate) fn PyFunction_SetVectorcall(func: *mut ffi::PyObject, vectorcall: ffi::vectorcallfunc);
+        #[cfg(Py_3_12)]
+        pub(crate) fn PyUnstable_Exc_PrepReraiseStar(orig: *mut ffi::PyObject, excs: *mut ffi::PyObject) -> *mut ffi::PyObject;
     }
 }
