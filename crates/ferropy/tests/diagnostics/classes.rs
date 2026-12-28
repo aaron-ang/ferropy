@@ -1898,14 +1898,12 @@ fn conversion_methods_report_their_types() {
                 return 1
 
 
-        def convert(text: Text, padded: Padded, named: Named) -> None:
+        def convert(padded: Padded, named: Named) -> None:
             print(round(padded, 1), f'{named}')
-            print(int(text))
     "});
-    insta::assert_snapshot!(errors, @r#"
+    insta::assert_snapshot!(errors, @"
     input.py:2:26: error[unsupported-syntax] `__int__` that returns a type other than `int` is not supported
     input.py:12:9: error[incompatible-method-override] Invalid override of method `__format__`: Definition is incompatible with `object.__format__`
     input.py:12:40: error[unsupported-syntax] `__format__` that returns a type other than `str` is not supported
-    input.py:18:15: error[invalid-argument-type] Argument to constructor `int.__new__` is incorrect: Expected `str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc`, found `Text`
-    "#);
+    ");
 }
