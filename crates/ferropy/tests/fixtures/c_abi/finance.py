@@ -90,9 +90,52 @@ def float_name(float: float) -> float:
 @export
 def integer_names(integer: int, int64_t: int, asm: int, typeof: int, typeof_unqual: int,
                   concept: int, requires: int, constinit: int, co_await: int,
-                  co_return: int, co_yield: int) -> int:
+                  co_return: int, co_yield: int, unix: int, linux: int) -> int:
     return (integer + int64_t + asm + typeof + typeof_unqual + concept + requires
-            + constinit + co_await + co_return + co_yield)
+            + constinit + co_await + co_return + co_yield + unix + linux)
+
+
+@export
+def macro_names(small: int, near: int, far: int, interface: int, hyper: int, cdecl: int,
+                pascal: int, stdin: int, stdout: int, stderr: int, errno: int, complex: int,
+                noreturn: int) -> int:
+    return (small + near + far + interface + hyper + cdecl + pascal + stdin + stdout
+            + stderr + errno + complex + noreturn)
+
+
+_string_calls = 0
+
+
+@export
+def text_identity(text: str) -> str:
+    return text
+
+
+@export
+def count_text(text: str) -> str:
+    global _string_calls
+    _string_calls += 1
+    return text
+
+
+@export
+def string_calls() -> int:
+    return _string_calls
+
+
+@export
+def failing_text(text: str) -> str:
+    return text * (1 // len(text))
+
+
+@export
+def combine(text: str, other: str, text_length: int, size_t: int) -> str:
+    return f"{text}|{other}|{text_length + size_t}"
+
+
+@export
+def reversed_order(text_length: int, text: str) -> str:
+    return f"{text}:{text_length}"
 
 
 def unselected(value: int) -> int:

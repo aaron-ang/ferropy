@@ -15,7 +15,20 @@ pub(super) fn generate(source: &Path, name: &str) -> Result<Vec<u8>> {
             "/* {name}: native C ABI, without CPython.\n\
              * Symbols are ferropy_{name}_<Python function name>.\n\
              * double is Python float; bool is Python bool; int64_t is Python int.\n\
-             * All arguments are required.\n\
+             * A str argument is a UTF-8 pointer and byte length. The caller owns the bytes,\n\
+             * which need no NUL and are copied before Python runs. Embedded NULs are allowed.\n\
+             * A null pointer with length zero is the empty string. A null pointer with a\n\
+             * nonzero length, a length above PTRDIFF_MAX, or invalid UTF-8 returns\n\
+             * {prefix}_INVALID_ARGUMENT, and Python does not run.\n\
+             * A str result is written to a Ferropy_{name}_String the caller owns. OK writes the\n\
+             * text and a trailing NUL; required is the byte length plus one. Text that does not fit\n\
+             * returns {prefix}_BUFFER_TOO_SMALL with required set, and the buffer is untouched.\n\
+             * The library then keeps the text for this thread until\n\
+             * ferropy_{name}_take_string copies it, or until this thread calls any other\n\
+             * exported function, even with invalid arguments. Calling the function again\n\
+             * repeats its side effects; take_string does not run Python. It is declared\n\
+             * only if a function returns str.\n\
+             * All arguments are required. No allocation or runtime value is transferred.\n\
              * The first calling thread owns the module. Other threads receive\n\
              * {prefix}_EXCEPTION with RuntimeError, even after that thread exits.\n\
              * Keep the library loaded while its calling threads remain alive.\n\
@@ -24,8 +37,8 @@ pub(super) fn generate(source: &Path, name: &str) -> Result<Vec<u8>> {
              * writable bytes. Result, descriptor and buffer regions must not overlap.\n\
              * A null error pointer discards details; zero capacity permits a null buffer.\n\
              * On failure, required includes the trailing NUL; short buffers receive a UTF-8\n\
-             * prefix without splitting characters. No allocation or runtime value is transferred.\n\
-             * Only OK writes the result. Conversion errors occur after Python executes,\n\
+             * prefix without splitting characters.\n\
+             * Only OK writes a scalar result. Conversion errors occur after Python executes,\n\
              * including side effects. A result outside int64_t is never truncated.\n\
              * Integers and booleans are never converted to one another or to float.\n\
              */"
@@ -38,12 +51,17 @@ pub(super) fn generate(source: &Path, name: &str) -> Result<Vec<u8>> {
         .rename
         .insert("AbiError".into(), format!("Ferropy_{name}_Error"));
     config.export.include.push("AbiError".into());
+    config
+        .export
+        .rename
+        .insert("AbiString".into(), format!("Ferropy_{name}_String"));
     for status in [
         "OK",
         "EXCEPTION",
         "PANIC",
         "INVALID_ARGUMENT",
         "CONVERSION_ERROR",
+        "BUFFER_TOO_SMALL",
     ] {
         let native = format!("ABI_{status}");
         config.export.include.push(native.clone());

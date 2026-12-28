@@ -1,6 +1,7 @@
 use std::ffi::c_char;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(not(panic = "unwind"))]
 compile_error!("C ABI libraries require panic=unwind so Rust panics can become error statuses");
@@ -11,16 +12,20 @@ pub const ABI_OK: u32 = 0;
 pub const ABI_EXCEPTION: u32 = 1;
 /// Rust panicked; the result is unchanged.
 pub const ABI_PANIC: u32 = 2;
-/// The result pointer is null, or error storage has a null buffer and nonzero capacity.
+/// A pointer or string argument is invalid, or no string is kept to take. Python does not run.
 pub const ABI_INVALID_ARGUMENT: u32 = 3;
 /// Python returned a value that the declared C type cannot represent exactly: another kind, or an integer outside int64_t.
 /// The function has run, including its side effects, but the result is unchanged.
 /// Integers and booleans are never converted to one another or to float.
 pub const ABI_CONVERSION_ERROR: u32 = 4;
+/// The string result does not fit the buffer; the function has run and the string is kept.
+pub const ABI_BUFFER_TOO_SMALL: u32 = 5;
 
 enum Failure {
     Python(super::rt::Error),
     Conversion(String),
+    Argument(String),
+    BufferTooSmall,
 }
 
 fn kind(value: &super::rt::PyNumber) -> &'static str {
@@ -69,6 +74,60 @@ pub struct AbiError {
     pub required: usize,
 }
 
+/// Caller-owned storage for a string result.
+/// Set `buffer` and `capacity`; a zero capacity permits a null buffer.
+#[repr(C)]
+pub struct AbiString {
+    pub buffer: *mut c_char,
+    pub capacity: usize,
+    /// Output; this field need not be initialized before a call.
+    pub required: usize,
+}
+
+thread_local! {
+    static KEPT: Mutex<Option<String>> = const { Mutex::new(None) };
+}
+
+fn lock(kept: &Mutex<Option<String>>) -> MutexGuard<'_, Option<String>> {
+    kept.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn discard() {
+    let _ = KEPT.try_with(|kept| *lock(kept) = None);
+}
+
+fn keep(text: String) {
+    KEPT.with(|kept| *lock(kept) = Some(text));
+}
+
+fn take() -> Result<String, Failure> {
+    KEPT.try_with(|kept| lock(kept).take())
+        .ok()
+        .flatten()
+        .ok_or_else(|| Failure::Argument("no string result is kept for this thread".to_owned()))
+}
+
+unsafe fn text(name: &str, pointer: *const c_char, length: usize) -> Result<String, Failure> {
+    if pointer.is_null() {
+        return if length == 0 {
+            Ok(String::new())
+        } else {
+            Err(Failure::Argument(format!(
+                "the argument `{name}` must not be null when its length is nonzero"
+            )))
+        };
+    }
+    if length > isize::MAX as usize {
+        return Err(Failure::Argument(format!(
+            "the argument `{name}` is too long"
+        )));
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), length) };
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|_| Failure::Argument(format!("the argument `{name}` is not valid UTF-8")))
+}
+
 unsafe fn message(error: *mut AbiError, text: &str) {
     if error.is_null() {
         return;
@@ -85,40 +144,130 @@ unsafe fn message(error: *mut AbiError, text: &str) {
     }
 }
 
-unsafe fn invoke<T>(
-    result: *mut T,
+unsafe fn clear(error: *mut AbiError) {
+    if error.is_null() {
+        return;
+    }
+    let (buffer, capacity) = unsafe { ((*error).buffer, (*error).capacity) };
+    unsafe { (*error).required = 0 };
+    if capacity > 0 {
+        unsafe { buffer.write(0) };
+    }
+}
+
+/// Caller storage that receives the Python result.
+trait Output: Copy {
+    type Value;
+
+    /// Rejects storage the caller got wrong, before Python runs.
+    fn check(self) -> Result<(), &'static str>;
+
+    /// Stores the value after Python ran.
+    ///
+    /// # Safety
+    ///
+    /// The storage must have passed `check`.
+    unsafe fn write(self, value: Self::Value) -> Result<(), Failure>;
+}
+
+macro_rules! scalar_output {
+    ($($ty:ty),*) => {$(
+        impl Output for *mut $ty {
+            type Value = $ty;
+
+            fn check(self) -> Result<(), &'static str> {
+                if self.is_null() {
+                    Err("the result pointer must not be null")
+                } else {
+                    Ok(())
+                }
+            }
+
+            unsafe fn write(self, value: $ty) -> Result<(), Failure> {
+                unsafe { ptr::write(self, value) };
+                Ok(())
+            }
+        }
+    )*};
+}
+scalar_output!(f64, bool, i64);
+
+impl Output for *mut AbiString {
+    type Value = String;
+
+    fn check(self) -> Result<(), &'static str> {
+        if self.is_null() {
+            return Err("the result pointer must not be null");
+        }
+        let (buffer, capacity) = unsafe { ((*self).buffer, (*self).capacity) };
+        if buffer.is_null() && capacity > 0 {
+            return Err("the result buffer must not be null when capacity is nonzero");
+        }
+        Ok(())
+    }
+
+    unsafe fn write(self, text: String) -> Result<(), Failure> {
+        let required = text.len() + 1;
+        let (buffer, capacity) = unsafe { ((*self).buffer, (*self).capacity) };
+        if capacity < required {
+            keep(text);
+            unsafe { ptr::addr_of_mut!((*self).required).write(required) };
+            return Err(Failure::BufferTooSmall);
+        }
+        unsafe {
+            ptr::addr_of_mut!((*self).required).write(required);
+            ptr::copy_nonoverlapping(text.as_ptr(), buffer.cast::<u8>(), text.len());
+            buffer.add(text.len()).write(0);
+        }
+        Ok(())
+    }
+}
+
+impl Failure {
+    fn report(self) -> (u32, String) {
+        match self {
+            Self::Python(exception) => (ABI_EXCEPTION, exception.to_string()),
+            Self::Conversion(text) => (ABI_CONVERSION_ERROR, text),
+            Self::Argument(text) => (ABI_INVALID_ARGUMENT, text),
+            Self::BufferTooSmall => (
+                ABI_BUFFER_TOO_SMALL,
+                "the result buffer is too small".to_owned(),
+            ),
+        }
+    }
+}
+
+unsafe fn invoke<O: Output>(
+    output: O,
     error: *mut AbiError,
-    call: impl FnOnce() -> Result<T, Failure>,
+    call: impl FnOnce() -> Result<O::Value, Failure>,
 ) -> u32 {
     if !error.is_null() {
         let (buffer, capacity) = unsafe { ((*error).buffer, (*error).capacity) };
-        unsafe { (*error).required = 0 };
         if capacity > 0 && buffer.is_null() {
             unsafe {
                 (*error).required = "the error buffer must not be null when capacity is nonzero".len() + 1;
             }
             return ABI_INVALID_ARGUMENT;
         }
-        if capacity > 0 {
-            unsafe { buffer.write(0) };
-        }
     }
-    if result.is_null() {
-        unsafe { message(error, "the result pointer must not be null") };
+    if let Err(text) = output.check() {
+        unsafe { message(error, text) };
         return ABI_INVALID_ARGUMENT;
     }
-    match panic::catch_unwind(AssertUnwindSafe(call)) {
-        Ok(Ok(value)) => {
-            unsafe { result.write(value) };
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| -> Result<(), (u32, String)> {
+        let value = call().map_err(Failure::report)?;
+        unsafe { output.write(value) }.map_err(Failure::report)
+    }));
+    match outcome {
+        Ok(Ok(())) => {
+            // A string argument may point into the error buffer, so clear it last.
+            unsafe { clear(error) };
             ABI_OK
         }
-        Ok(Err(Failure::Python(exception))) => {
-            unsafe { message(error, &exception.to_string()) };
-            ABI_EXCEPTION
-        }
-        Ok(Err(Failure::Conversion(text))) => {
+        Ok(Err((status, text))) => {
             unsafe { message(error, &text) };
-            ABI_CONVERSION_ERROR
+            status
         }
         Err(payload) => {
             let text = payload.downcast_ref::<String>().map(String::as_str)

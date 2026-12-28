@@ -5,7 +5,20 @@ expression: header
 /* finance: native C ABI, without CPython.
 * Symbols are ferropy_finance_<Python function name>.
 * double is Python float; bool is Python bool; int64_t is Python int.
-* All arguments are required.
+* A str argument is a UTF-8 pointer and byte length. The caller owns the bytes,
+* which need no NUL and are copied before Python runs. Embedded NULs are allowed.
+* A null pointer with length zero is the empty string. A null pointer with a
+* nonzero length, a length above PTRDIFF_MAX, or invalid UTF-8 returns
+* FERROPY_FINANCE_INVALID_ARGUMENT, and Python does not run.
+* A str result is written to a Ferropy_finance_String the caller owns. OK writes the
+* text and a trailing NUL; required is the byte length plus one. Text that does not fit
+* returns FERROPY_FINANCE_BUFFER_TOO_SMALL with required set, and the buffer is untouched.
+* The library then keeps the text for this thread until
+* ferropy_finance_take_string copies it, or until this thread calls any other
+* exported function, even with invalid arguments. Calling the function again
+* repeats its side effects; take_string does not run Python. It is declared
+* only if a function returns str.
+* All arguments are required. No allocation or runtime value is transferred.
 * The first calling thread owns the module. Other threads receive
 * FERROPY_FINANCE_EXCEPTION with RuntimeError, even after that thread exits.
 * Keep the library loaded while its calling threads remain alive.
@@ -14,8 +27,8 @@ expression: header
 * writable bytes. Result, descriptor and buffer regions must not overlap.
 * A null error pointer discards details; zero capacity permits a null buffer.
 * On failure, required includes the trailing NUL; short buffers receive a UTF-8
-* prefix without splitting characters. No allocation or runtime value is transferred.
-* Only OK writes the result. Conversion errors occur after Python executes,
+* prefix without splitting characters.
+* Only OK writes a scalar result. Conversion errors occur after Python executes,
 * including side effects. A result outside int64_t is never truncated.
 * Integers and booleans are never converted to one another or to float.
 */
@@ -45,7 +58,7 @@ expression: header
 #define FERROPY_FINANCE_PANIC 2
 
 /**
- * The result pointer is null, or error storage has a null buffer and nonzero capacity.
+ * A pointer or string argument is invalid, or no string is kept to take. Python does not run.
  */
 #define FERROPY_FINANCE_INVALID_ARGUMENT 3
 
@@ -53,6 +66,11 @@ expression: header
  * Python returned a value that the declared C type cannot represent exactly: another kind, or an integer outside int64_t.
  */
 #define FERROPY_FINANCE_CONVERSION_ERROR 4
+
+/**
+ * The string result does not fit the buffer; the function has run and the string is kept.
+ */
+#define FERROPY_FINANCE_BUFFER_TOO_SMALL 5
 
 /**
  * Error storage owned by the caller.
@@ -65,6 +83,18 @@ typedef struct Ferropy_finance_Error {
    */
   size_t required;
 } Ferropy_finance_Error;
+
+/**
+ * Caller-owned storage for a string result.
+ */
+typedef struct Ferropy_finance_String {
+  char *buffer;
+  size_t capacity;
+  /**
+   * Output; this field need not be initialized before a call.
+   */
+  size_t required;
+} Ferropy_finance_String;
 
 #ifdef __cplusplus
 extern "C" {
@@ -185,8 +215,80 @@ uint32_t ferropy_finance_integer_names(int64_t integer,
                                        int64_t co_await2,
                                        int64_t co_return2,
                                        int64_t co_yield2,
+                                       int64_t unix2,
+                                       int64_t linux2,
                                        int64_t *result,
                                        struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `macro_names`.
+ */
+uint32_t ferropy_finance_macro_names(int64_t small2,
+                                     int64_t near2,
+                                     int64_t far2,
+                                     int64_t interface2,
+                                     int64_t hyper2,
+                                     int64_t cdecl2,
+                                     int64_t pascal2,
+                                     int64_t stdin2,
+                                     int64_t stdout2,
+                                     int64_t stderr2,
+                                     int64_t errno2,
+                                     int64_t complex2,
+                                     int64_t noreturn2,
+                                     int64_t *result,
+                                     struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `text_identity`.
+ */
+uint32_t ferropy_finance_text_identity(const char *text,
+                                       size_t text_length,
+                                       struct Ferropy_finance_String *result,
+                                       struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `count_text`.
+ */
+uint32_t ferropy_finance_count_text(const char *text,
+                                    size_t text_length,
+                                    struct Ferropy_finance_String *result,
+                                    struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `string_calls`.
+ */
+uint32_t ferropy_finance_string_calls(int64_t *result,
+                                      struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `failing_text`.
+ */
+uint32_t ferropy_finance_failing_text(const char *text,
+                                      size_t text_length,
+                                      struct Ferropy_finance_String *result,
+                                      struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `combine`.
+ */
+uint32_t ferropy_finance_combine(const char *text,
+                                 size_t text_length,
+                                 const char *other,
+                                 size_t other_length,
+                                 int64_t text_length2,
+                                 int64_t size_t2,
+                                 struct Ferropy_finance_String *result,
+                                 struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `reversed_order`.
+ */
+uint32_t ferropy_finance_reversed_order(int64_t text_length,
+                                        const char *text,
+                                        size_t text_length2,
+                                        struct Ferropy_finance_String *result,
+                                        struct Ferropy_finance_Error *error);
 
 /**
  * Call the selected Python function `parameter_names`.
@@ -212,6 +314,12 @@ uint32_t ferropy_finance_parameter_names(bool double_,
                                          bool xor_eq2,
                                          bool *result,
                                          struct Ferropy_finance_Error *error);
+
+/**
+ * Copies the kept string into `result`, without running Python.
+ */
+uint32_t ferropy_finance_take_string(struct Ferropy_finance_String *result,
+                                     struct Ferropy_finance_Error *error);
 
 #ifdef __cplusplus
 }  // extern "C"
