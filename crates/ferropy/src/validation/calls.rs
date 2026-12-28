@@ -1,0 +1,275 @@
+//! Check calls and their arguments.
+
+use ruff_python_ast::{Expr, ExprAttribute, ExprCall, visitor::Visitor};
+use ruff_text_size::Ranged;
+
+use ty_python_semantic::types::Type;
+
+use super::Validator;
+use super::function_values::simple_parameters;
+use crate::{
+    analysis::{self, aliases::InferredType, exceptions, narrowing},
+    codegen::bytes,
+    program::FunctionRead,
+    rust_type::RustType,
+    syntax::{self, Unsupported},
+};
+
+impl<'a> Validator<'a, '_> {
+    // The emitter resolves the classes an `isinstance` call names.
+    pub(super) fn visit_isinstance(&mut self, value: &'a Expr, classes: &'a Expr) {
+        for arg in [value, classes] {
+            if arg.is_starred_expr() {
+                self.unsupported(arg.range(), &syntax::starred_argument());
+            }
+        }
+        self.visit_expr(value);
+        let names: Vec<_> = match classes {
+            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+            Expr::Starred(_) => Vec::new(),
+            _ => vec![classes],
+        };
+        if let Some(unsupported) = narrowing::unproven(self.model, value, &names) {
+            self.unsupported(value.range(), &unsupported);
+        }
+        for name in names {
+            if let Some([class, ..]) = exceptions::builtin_line(self.model, name).as_deref() {
+                if let Some(planned) = exceptions::missing(class) {
+                    let construct = format!("`isinstance` with `{class}`");
+                    self.unsupported(name.range(), &Unsupported::new(construct, planned));
+                }
+            } else if self.typed
+                && analysis::builtin_class(self.model, name).is_none()
+                && self.named_class(name).is_none()
+                && !self.reads_alias(name)
+            {
+                self.add(
+                    name,
+                    "unsupported-class",
+                    "is not a class that isinstance supports",
+                );
+            }
+        }
+    }
+
+    // The Rust type of the value whose attribute `attr` reads.
+    pub(super) fn receiver(&self, attr: &ExprAttribute) -> Option<RustType> {
+        let ty = attr.value.inferred_type(self.model)?;
+        self.rust_type(ty).ok()
+    }
+
+    // Direct callee names and module qualifiers don't need scalar
+    // mappings. Any other expression that yields a module, such as
+    // `__import__("m")`, is a module value and is checked.
+    pub(super) fn visit_callee(&mut self, callee: &'a Expr) {
+        match callee {
+            Expr::Name(_) => {}
+            Expr::Subscript(_) if self.generic_class(callee).is_some() => {}
+            Expr::Attribute(attr) if self.object_attribute(attr, true) => {}
+            Expr::Attribute(attr) => {
+                let qualifier = matches!(attr.value.as_ref(), Expr::Name(_) | Expr::Attribute(_))
+                    && matches!(
+                        attr.value.inferred_type(self.model),
+                        Some(Type::ModuleLiteral(_))
+                    );
+                if !qualifier && !bytes::class_method(self.model, callee) {
+                    self.visit_expr(&attr.value);
+                }
+            }
+            other => self.visit_expr(other),
+        }
+    }
+
+    // Visit a call's arguments. The emitter passes keyword arguments and
+    // `**` mappings to the program's own functions and to the functions that
+    // a variable, a container or a class holds, and `print`'s `sep`, `end` and
+    // `flush`, and reports the others.
+    pub(super) fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
+        let own = self.own_function(&call.func);
+        let raisable = self.check_exception_call(call);
+        let matches = self.check_group_call(call);
+        // A function that a parameter, a variable or a container holds receives
+        // the arguments that an own function does, but an exception also keeps
+        // those of its class.
+        let passed = own && !raisable
+            || self.program.function_read(self.module, &call.func) == FunctionRead::Stored
+                && call
+                    .func
+                    .inferred_type(self.model)
+                    .is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Function)));
+        // A decorated method takes keywords and unpacked arguments as a stored
+        // function does.
+        let decorated =
+            matches!(call.func.as_ref(), Expr::Attribute(attr) if self.reads_decorated(attr));
+        let forwards = own || passed || decorated;
+        // The emitter spreads starred arguments only into `print`, exceptions
+        // and the functions that forward them.
+        if !forwards && !raisable && !analysis::builtin(self.model, &call.func, "print") {
+            for arg in call
+                .arguments
+                .args
+                .iter()
+                .filter(|arg| arg.is_starred_expr())
+            {
+                self.unsupported(arg.range(), &syntax::starred_argument());
+            }
+        }
+        let consumes = self.consumes_arguments(call);
+        // `iter` and `next` take a generator that a name holds, without
+        // consuming its items in the call.
+        let takes = ["iter", "next"]
+            .iter()
+            .any(|name| analysis::builtin(self.model, &call.func, name));
+        let ordering = ["min", "max", "sorted"]
+            .iter()
+            .any(|name| analysis::builtin(self.model, &call.func, name));
+        match call.arguments.args.as_ref() {
+            [iterable] if ordering => self.visit_ordered_iterable(iterable),
+            _ if matches => {}
+            args => {
+                for arg in args {
+                    if consumes || passed || takes {
+                        self.holders.insert(arg.range());
+                    }
+                    match arg {
+                        Expr::Generator(generator) if consumes => {
+                            self.visit_consumed(arg, generator);
+                        }
+                        _ if passed || raisable && self.function_value(arg) => {
+                            self.visit_own_argument(arg);
+                        }
+                        _ if consumes && self.visit_iterable_source(arg) => {}
+                        _ => self.visit_expr(arg),
+                    }
+                }
+            }
+        }
+        let builtin = self.builtin_keywords(&call.func);
+        for keyword in &call.arguments.keywords {
+            let accepted = match &keyword.arg {
+                Some(name) if print => matches!(name.as_str(), "sep" | "end" | "flush"),
+                Some(name) if builtin.contains(&name.as_str()) => true,
+                _ => forwards,
+            };
+            if accepted && builtin.contains(&"key") && keyword.arg.as_deref() == Some("key") {
+                self.visit_key(&keyword.value);
+            } else if accepted && (own || passed) && keyword.arg.is_some() {
+                self.holders.insert(keyword.value.range());
+                self.visit_own_argument(&keyword.value);
+            } else if accepted || raisable {
+                self.visit_expr(&keyword.value);
+            } else {
+                self.visit_keyword(keyword);
+            }
+        }
+    }
+
+    // The keyword arguments that the emitter accepts for a builtin function
+    // or method callee.
+    fn builtin_keywords(&self, callee: &Expr) -> &'static [&'static str] {
+        let builtin = |name| analysis::builtin(self.model, callee, name);
+        if builtin("min") || builtin("max") {
+            &["default", "key"]
+        } else if builtin("sorted") || self.list_sort(callee) {
+            &["reverse", "key"]
+        } else if builtin("bytes") {
+            bytes::parameters(None, "bytes").unwrap_or_default()
+        } else if let Expr::Attribute(attr) = callee {
+            bytes::parameters(self.receiver(attr), &attr.attr).unwrap_or_default()
+        } else {
+            &[]
+        }
+    }
+
+    // Check the `key` function of an ordering call: `None`, a function, or
+    // a lambda, whose parameter types ty infers from the values.
+    fn visit_key(&mut self, key: &'a Expr) {
+        let Expr::Lambda(lambda) = key else {
+            if !matches!(key, Expr::NoneLiteral(_)) {
+                self.visit_function_value(key);
+            }
+            return;
+        };
+        // The key takes one argument, and the others take their defaults.
+        let single = lambda.parameters.as_deref().is_some_and(|parameters| {
+            let positional = parameters.posonlyargs.iter().chain(&parameters.args);
+            let required = positional
+                .clone()
+                .filter(|parameter| parameter.default.is_none())
+                .count();
+            positional.count() >= 1 && required <= 1
+        });
+        if single || !simple_parameters(lambda) {
+            self.visit_function_value(key);
+        } else {
+            let construct = "`key` lambda without exactly one positional parameter";
+            self.unsupported(key.range(), &Unsupported::new(construct, false));
+            self.untyped(|validator| validator.visit_expr(&lambda.body));
+        }
+    }
+
+    // Check an argument of the program's own function. ty passes a `range`
+    // or a dict view only to an `Iterable` parameter or a type variable, and
+    // the emitter reports the latter.
+    fn visit_own_argument(&mut self, arg: &'a Expr) {
+        if !self.visit_iterable_source(arg) {
+            self.visit_function_value(arg);
+        }
+    }
+
+    fn list_sort(&self, callee: &Expr) -> bool {
+        let Expr::Attribute(attr) = callee else {
+            return false;
+        };
+        attr.attr.as_str() == "sort"
+            && attr
+                .value
+                .inferred_type(self.model)
+                .is_some_and(|ty| self.rust_type(ty) == Ok(RustType::List))
+    }
+
+    // Report whether a callee is a method of an object or a class of the
+    // program.
+    pub(super) fn own_method(&self, callee: &Expr) -> bool {
+        if self.is_object_instance(callee) {
+            return true;
+        }
+        let Expr::Attribute(attr) = callee else {
+            return false;
+        };
+        if self.holds_function(attr) || self.reads_decorated(attr) {
+            return false;
+        }
+        analysis::is_super(self.model, &attr.value)
+            || attr
+                .value
+                .inferred_type(self.model)
+                .is_some_and(|ty| self.classes.exact(self.model, ty, self.class).is_some())
+    }
+
+    // Report whether a callee names, directly or through its module, a
+    // function the program defines.
+    pub(super) fn own_function(&self, callee: &Expr) -> bool {
+        if self.generic_class(callee).is_some() || self.own_method(callee) {
+            return true;
+        }
+        let named = match callee {
+            Expr::Name(_) => true,
+            Expr::Attribute(attr) => matches!(
+                attr.value.inferred_type(self.model),
+                Some(Type::ModuleLiteral(_))
+            ),
+            _ => false,
+        };
+        let db = self.model.db();
+        let Some(ty @ Type::FunctionLiteral(_)) = callee.inferred_type(self.model) else {
+            return false;
+        };
+        named
+            && self.program.function_read(self.module, callee) != FunctionRead::Stored
+            && ty
+                .definition(db, &self.environment)
+                .and_then(|definition| definition.definition())
+                .is_some_and(|definition| self.program.module_index(definition.file(db)).is_some())
+    }
+}
