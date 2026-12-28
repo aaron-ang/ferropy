@@ -839,7 +839,7 @@ impl Emitter<'_, '_> {
             let Some(sig) = sig else {
                 return scope.undeclared_class(call, RustType::String);
             };
-            scope.accessor(call.start(), sig, &object, concrete, None)
+            scope.accessor(call.start(), sig, &object, concrete, Vec::new())
         })
     }
 
@@ -966,7 +966,7 @@ impl Emitter<'_, '_> {
                     return self.undeclared_class(attr, narrowed);
                 };
                 let (object, _) = self.this(attr, false)?;
-                self.accessor(attr.start(), sig, &object, class, None)
+                self.accessor(attr.start(), sig, &object, class, Vec::new())
             }
             _ => self.undeclared_class(attr, narrowed),
         }
@@ -1150,7 +1150,7 @@ impl Emitter<'_, '_> {
                 let Some(sig) = sig else {
                     return self.undeclared_class(node, narrowed);
                 };
-                return self.accessor(node.start(), sig, receiver, class.index, None);
+                return self.accessor(node.start(), sig, receiver, class.index, Vec::new());
             }
             _ => return self.undeclared_class(node, narrowed),
         };
@@ -1194,7 +1194,7 @@ impl Emitter<'_, '_> {
         sig: Signature,
         receiver: &TokenStream,
         class: usize,
-        value: Option<Typed>,
+        values: Vec<Typed>,
     ) -> Result<Typed> {
         let object = if sig.borrowed[0] {
             receiver.clone()
@@ -1202,9 +1202,8 @@ impl Emitter<'_, '_> {
             quote!(#receiver.clone())
         };
         let object = (object, self.program.classes.exact(class));
-        let arguments: Vec<_> = [Some(object), value]
-            .into_iter()
-            .flatten()
+        let arguments: Vec<_> = iter::once(object)
+            .chain(values)
             .map(|value| Some((at, value)))
             .collect();
         let count = arguments.len();
@@ -1289,7 +1288,7 @@ impl Emitter<'_, '_> {
                     let Some(sig) = sig else {
                         return scope.undeclared_class(node, RustType::None);
                     };
-                    scope.accessor(node.start(), sig, &object, concrete, Some(value.clone()))
+                    scope.accessor(node.start(), sig, &object, concrete, vec![value.clone()])
                 })?;
             let code = stmt::ungroup(code);
             self.push(quote!(#code;));
@@ -1464,7 +1463,7 @@ impl Emitter<'_, '_> {
                     let Some(sig) = sig else {
                         return scope.undeclared_class(attr, RustType::None);
                     };
-                    scope.accessor(attr.start(), sig, &object, concrete, None)
+                    scope.accessor(attr.start(), sig, &object, concrete, Vec::new())
                 })?;
             let code = stmt::ungroup(code);
             self.push(quote!(#code;));

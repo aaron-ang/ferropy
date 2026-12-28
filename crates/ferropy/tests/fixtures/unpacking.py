@@ -599,3 +599,18 @@ attempt(loop_steps)
 attempt(context, [1])
 attempt(multiline, [1])
 loop_errors([[1, 2], [3]])
+
+
+class Plain:
+    def __init__(self, v: int) -> None:
+        self.v = v
+
+
+def nested_plain(xs: list[tuple[tuple[int, int], Plain]]) -> None:
+    for (a, b), box in xs:
+        print(a, b, box.v)
+    (a, b), box = xs[0]
+    print(a, b, box.v)
+
+
+nested_plain([((1, 2), Plain(3))])

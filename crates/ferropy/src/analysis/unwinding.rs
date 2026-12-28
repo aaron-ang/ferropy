@@ -320,6 +320,13 @@ impl<'db> Scope<'_, 'db> {
             .is_some_and(|ty| matches!(ty, RustType::Object(_)))
     }
 
+    // Report whether evaluating `expr` can run a method of an object of the
+    // program: `expr` is such an object, or an item of one.
+    fn runs_method(&self, expr: &Expr) -> bool {
+        self.object(expr)
+            || matches!(expr, Expr::Subscript(subscript) if self.object(&subscript.value))
+    }
+
     fn place(&mut self, key: Key) -> &mut Place<'db> {
         let place = self.places.entry(key).or_default();
         place.used |= self.nested == 0;
@@ -408,8 +415,9 @@ impl<'db> Scope<'_, 'db> {
             return;
         }
         // An object runs a method that can return any type, so the variable
-        // may hold a value of a type that ty does not record.
-        let object = self.object(&assign.target) || self.object(&assign.value);
+        // may hold a value of a type that ty does not record. An item of an
+        // object runs `__getitem__` and `__setitem__`.
+        let object = self.runs_method(&assign.target) || self.runs_method(&assign.value);
         let place = self.place(key);
         place.augmented = true;
         place.unknown |= value.is_none() || object;
@@ -595,23 +603,24 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
                 self.harmless
                     .extend(call.arguments.args.iter().map(Ranged::range));
             }
-            // An object operand runs the method of its class, which receives the
-            // other operand and depends on its type.
+            // An object operand, or an item of one, runs the method of its
+            // class, which receives the other operand and depends on its type.
             Expr::BinOp(operation)
                 if self.computed(expr)
-                    && !self.object(&operation.left)
-                    && !self.object(&operation.right) =>
+                    && !self.runs_method(&operation.left)
+                    && !self.runs_method(&operation.right) =>
             {
                 self.harmless
                     .extend([operation.left.range(), operation.right.range()]);
             }
-            // An object operand runs `__eq__` or an ordering method of its class.
+            // An object operand, or an item of one, runs `__eq__` or an ordering
+            // method of its class.
             Expr::Compare(comparison)
                 if self.computed(expr)
                     && !comparison
                         .operands
                         .iter()
-                        .any(|operand| self.object(operand)) =>
+                        .any(|operand| self.runs_method(operand)) =>
             {
                 // ty narrows an operand of these kinds, or the argument of a
                 // call, by the literal type of the other operand. An ordering

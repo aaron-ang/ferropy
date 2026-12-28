@@ -70,4 +70,6 @@ __main__.identities: proven, a nested scope
 __main__.attempt: proven, a function with `*args` or `**kwargs`
 __main__.attempt_type: proven, a function with `*args` or `**kwargs`
 __main__.generate: proven, a generator or coroutine
+__main__.Plain.__init__: native
+__main__.nested_plain: native
 the top level of `__main__`: proven, a module's top level

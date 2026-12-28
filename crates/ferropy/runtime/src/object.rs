@@ -567,6 +567,19 @@ pub fn no_length<T>(class: &str) -> Result<T> {
     Err(raise!(TypeError, "object of type '{class}' has no len()"))
 }
 
+/// The `TypeError` for an item access, assignment or deletion on an object
+/// whose class does not define the method for it.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`, for the caller to propagate.
+pub fn no_item<T>(class: &str, operation: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "'{class}' object does not support {operation}"
+    ))
+}
+
 /// Check the value that `__len__` returned, as `CPython` checks it: it must be
 /// non-negative and fit a signed 64-bit integer.
 ///

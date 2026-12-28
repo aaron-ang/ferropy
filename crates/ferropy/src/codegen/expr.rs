@@ -560,6 +560,9 @@ impl Emitter<'_, '_> {
             Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
                 self.sliced(sub, slice)?
             }
+            Expr::Subscript(sub) if self.item_class(sub).is_some() => {
+                return self.object_item(sub, inferred);
+            }
             Expr::Subscript(sub) => {
                 let (container, ty, key) = self.subscript(sub)?;
                 return Ok(if ty == RustType::String {

@@ -119,6 +119,12 @@ pub(crate) enum Dunder {
     Len,
     #[strum(serialize = "__contains__")]
     Contains,
+    #[strum(serialize = "__getitem__")]
+    GetItem,
+    #[strum(serialize = "__setitem__")]
+    SetItem,
+    #[strum(serialize = "__delitem__")]
+    DelItem,
 }
 
 /// What a method does, which the predicates of [`Dunder`] answer for.
@@ -146,6 +152,9 @@ enum Kind {
     Truth,
     /// `__contains__`, which the `in` operator calls with the needle.
     Contains,
+    /// `__getitem__`, `__setitem__` and `__delitem__`, which an item access
+    /// calls with the key, and `__setitem__` also with the value.
+    Item,
 }
 
 impl Dunder {
@@ -199,6 +208,7 @@ impl Dunder {
             Self::Neg | Self::Pos | Self::Invert | Self::Abs => Kind::Unary,
             Self::Bool | Self::Len => Kind::Truth,
             Self::Contains => Kind::Contains,
+            Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
         }
     }
 
@@ -215,7 +225,8 @@ impl Dunder {
             | Kind::InPlace
             | Kind::Unary
             | Kind::Truth
-            | Kind::Contains => false,
+            | Kind::Contains
+            | Kind::Item => false,
         }
     }
 
@@ -230,7 +241,8 @@ impl Dunder {
             | Kind::Hash
             | Kind::Unary
             | Kind::Truth
-            | Kind::Contains => false,
+            | Kind::Contains
+            | Kind::Item => false,
         }
     }
 
@@ -238,17 +250,30 @@ impl Dunder {
     pub(crate) fn called_by_runtime(self) -> bool {
         match self.kind() {
             Kind::Del | Kind::Text | Kind::Eq | Kind::Hash | Kind::Ordering | Kind::Truth => true,
-            Kind::Init | Kind::Binary | Kind::InPlace | Kind::Unary | Kind::Contains => false,
+            Kind::Init
+            | Kind::Binary
+            | Kind::InPlace
+            | Kind::Unary
+            | Kind::Contains
+            | Kind::Item => false,
         }
     }
 
     /// The number of positional parameters that Python passes to the method,
     /// or `None` when the call site decides.
     pub(crate) fn positional_parameters(self) -> Option<usize> {
+        if self == Self::SetItem {
+            return Some(3);
+        }
         match self.kind() {
             Kind::Init => None,
             Kind::Del | Kind::Text | Kind::Hash | Kind::Unary | Kind::Truth => Some(1),
-            Kind::Eq | Kind::Ordering | Kind::Binary | Kind::InPlace | Kind::Contains => Some(2),
+            Kind::Eq
+            | Kind::Ordering
+            | Kind::Binary
+            | Kind::InPlace
+            | Kind::Contains
+            | Kind::Item => Some(2),
         }
     }
 }

@@ -47,7 +47,7 @@ impl<'db> Emitter<'_, 'db> {
             return;
         }
         enclosing.push(ty);
-        let members = self.members(ty);
+        let members = rust_type::elements(self.model.db(), ty);
         for &member in &members {
             let items = self.sequence_items(member);
             if items.is_none() || members.len() > 1 {
@@ -58,13 +58,6 @@ impl<'db> Emitter<'_, 'db> {
             }
         }
         enclosing.pop();
-    }
-
-    fn members(&self, ty: Type<'db>) -> Vec<Type<'db>> {
-        match ty {
-            Type::Union(union) => union.elements(self.model.db()).to_vec(),
-            _ => vec![ty],
-        }
     }
 
     // The element types of a list or tuple, or of each one in a union of them.
@@ -144,7 +137,7 @@ impl<'db> Emitter<'_, 'db> {
             .into_iter()
             .any(|class| ty.is_assignable_to(db, &environment, class.to_instance(db, &environment)))
         };
-        let members = self.members(ty);
+        let members = rust_type::elements(self.model.db(), ty);
         let mut object = None;
         let mut items = Vec::new();
         for &member in &members {

@@ -1,16 +1,19 @@
 //! Calls of the methods that a protocol of Python runs on an object of a class
 //! of the program: `__bool__` and `__len__` for truth, `len` and `bool`, and
-//! `__contains__` for `in`. Each method takes the object as its receiver, as
+//! `__contains__` for `in`, and `__getitem__`, `__setitem__` and `__delitem__`
+//! for items. Each method takes the object as its receiver, as
 //! [`operators`](super::operators) does.
 
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::TextRange;
+use ruff_python_ast::{ExprSubscript, StmtAugAssign};
+use ruff_text_size::{Ranged, TextRange};
 
 use super::{
     Emitter,
     expr::{Typed, discard},
+    functions, stmt,
 };
 use crate::{
     analysis::{classes::Role, dunder::Dunder},
@@ -84,14 +87,14 @@ impl Emitter<'_, '_> {
             self.dispatch(range.start(), object, class, |scope, concrete, handle| {
                 let test = if scope.classes.defined(concrete, Dunder::Bool).is_some() {
                     let Some(called) =
-                        scope.method_call(range, Dunder::Bool, concrete, &handle, None)?
+                        scope.method_call(range, Dunder::Bool, concrete, &handle, Vec::new())?
                     else {
                         return scope.undeclared_class(&range, RustType::Bool);
                     };
                     scope.converted(called, RustType::Bool, range.start())?
                 } else if scope.classes.defined(concrete, Dunder::Len).is_some() {
                     let Some(called) =
-                        scope.method_call(range, Dunder::Len, concrete, &handle, None)?
+                        scope.method_call(range, Dunder::Len, concrete, &handle, Vec::new())?
                     else {
                         return scope.undeclared_class(&range, RustType::Bool);
                     };
@@ -119,7 +122,7 @@ impl Emitter<'_, '_> {
                     return Ok((code, RustType::Int));
                 }
                 let Some(called) =
-                    scope.method_call(range, Dunder::Len, concrete, &handle, None)?
+                    scope.method_call(range, Dunder::Len, concrete, &handle, Vec::new())?
                 else {
                     return scope.undeclared_class(&range, RustType::Int);
                 };
@@ -151,7 +154,7 @@ impl Emitter<'_, '_> {
                     Dunder::Contains,
                     concrete,
                     &handle,
-                    Some(argument),
+                    vec![argument],
                 )?
                 else {
                     return scope.undeclared_class(&range, RustType::Bool);
@@ -165,6 +168,162 @@ impl Emitter<'_, '_> {
         Ok(quote!({ let needle = #needle_code; let haystack = #haystack_code; #value }))
     }
 
+    // The class of the object that `sub` indexes, or `None` when the container
+    // is not an object.
+    pub(super) fn item_class(&self, sub: &ExprSubscript) -> Option<&'static Class> {
+        match self.ty(sub.value.as_ref()).ok()? {
+            RustType::Object(class) => Some(class),
+            _ => None,
+        }
+    }
+
+    // Read `object[key]`, which evaluates the object, then the key. The class's
+    // `__getitem__` receives the key unchanged.
+    pub(super) fn object_item(&mut self, sub: &ExprSubscript, inferred: RustType) -> Result<Typed> {
+        let (container, class) = self.object(&sub.value)?;
+        let (key, key_ty) = self.expr(&sub.slice)?;
+        let key = stmt::ungroup(key);
+        let (value, ty) = self.object_get(sub.range(), class, &(quote!(key), key_ty), inferred)?;
+        Ok((
+            quote!({ let target = #container.clone(); let key = #key; #value }),
+            ty,
+        ))
+    }
+
+    // Emit `object[key] = value`. Python evaluates the value, then the object,
+    // then the key.
+    pub(super) fn object_item_store(
+        &mut self,
+        sub: &ExprSubscript,
+        (value, ty): Typed,
+    ) -> Result<()> {
+        let (container, class) = self.object(&sub.value)?;
+        let (key, key_ty) = self.expr(&sub.slice)?;
+        let key = stmt::ungroup(key);
+        let update = self.object_update(
+            sub.range(),
+            class,
+            Dunder::SetItem,
+            "item assignment",
+            &[(quote!(key), key_ty), (quote!(value), ty)],
+        )?;
+        self.push(quote!({ let value = #value; let target = #container.clone(); let key = #key; #update }));
+        Ok(())
+    }
+
+    // Emit `del object[key]`, which evaluates the object, then the key.
+    pub(super) fn object_item_delete(&mut self, sub: &ExprSubscript) -> Result<()> {
+        let (container, class) = self.object(&sub.value)?;
+        let (key, key_ty) = self.expr(&sub.slice)?;
+        let key = stmt::ungroup(key);
+        let update = self.object_update(
+            sub.range(),
+            class,
+            Dunder::DelItem,
+            "item deletion",
+            &[(quote!(key), key_ty)],
+        )?;
+        self.push(quote!({ let target = #container.clone(); let key = #key; #update }));
+        Ok(())
+    }
+
+    // Emit `object[key] op= value`. Python evaluates the object and key once,
+    // gets the item, evaluates the value, and stores the result; a raised
+    // exception leaves the item unchanged.
+    pub(super) fn augment_object_item(
+        &mut self,
+        assign: &StmtAugAssign,
+        sub: &ExprSubscript,
+    ) -> Result<()> {
+        let range = sub.range();
+        let (container, class) = self.object(&sub.value)?;
+        let (key, key_ty) = self.expr(&sub.slice)?;
+        let key = stmt::ungroup(key);
+        let inferred = self.ty(assign.target.as_ref())?;
+        let left = self.object_get(range, class, &(quote!(key.clone()), key_ty), inferred)?;
+        let right = self.expr(&assign.value)?;
+        let (value, ty) =
+            self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
+        let value = stmt::ungroup(value);
+        let update = self.object_update(
+            range,
+            class,
+            Dunder::SetItem,
+            "item assignment",
+            &[(quote!(key), key_ty), (quote!(value), ty)],
+        )?;
+        self.push(quote!({ let target = #container.clone(); let key = #key; let value = #value; #update }));
+        Ok(())
+    }
+
+    // Call the class's `__getitem__` on the object bound to `target`, with the
+    // key. A class without one raises `TypeError`.
+    fn object_get(
+        &mut self,
+        range: TextRange,
+        class: &'static Class,
+        key: &Typed,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        // A method can return a `bool` for an `int`, so it holds the wider type.
+        let inferred = functions::boundary(inferred);
+        self.dispatch(
+            range.start(),
+            &quote!(target),
+            class,
+            |scope, concrete, handle| {
+                if scope.classes.defined(concrete, Dunder::GetItem).is_none() {
+                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let code = quote!(rt::object::no_item::<#inferred>(#name, "item access")?);
+                    return Ok((code, inferred));
+                }
+                let Some(called) = scope.method_call(
+                    range,
+                    Dunder::GetItem,
+                    concrete,
+                    &handle,
+                    vec![key.clone()],
+                )?
+                else {
+                    return scope.undeclared_class(&range, inferred);
+                };
+                Ok((scope.converted(called, inferred, range.start())?, inferred))
+            },
+        )
+    }
+
+    // The statement that calls the class's `dunder` on the object bound to
+    // `target`, with `arguments`. Python ignores its result. A class without
+    // the method raises `TypeError`.
+    fn object_update(
+        &mut self,
+        range: TextRange,
+        class: &'static Class,
+        dunder: Dunder,
+        operation: &str,
+        arguments: &[Typed],
+    ) -> Result<TokenStream> {
+        let (update, _) = self.dispatch(
+            range.start(),
+            &quote!(target),
+            class,
+            |scope, concrete, handle| {
+                if scope.classes.defined(concrete, dunder).is_none() {
+                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let code = quote!({ rt::object::no_item::<()>(#name, #operation)?; });
+                    return Ok((code, RustType::None));
+                }
+                let Some((called, _)) =
+                    scope.method_call(range, dunder, concrete, &handle, arguments.to_vec())?
+                else {
+                    return scope.undeclared_class(&range, RustType::None);
+                };
+                Ok((quote!({ let _ = #called; }), RustType::None))
+            },
+        )?;
+        Ok(update)
+    }
+
     // Call the method `dunder` that objects of the class `concrete` run on the
     // object at `receiver`, or return `None` when its copy is not declared.
     fn method_call(
@@ -173,7 +332,7 @@ impl Emitter<'_, '_> {
         dunder: Dunder,
         concrete: usize,
         receiver: &TokenStream,
-        argument: Option<Typed>,
+        arguments: Vec<Typed>,
     ) -> Result<Option<Typed>> {
         let Some((owner, _)) = self.classes.defined(concrete, dunder) else {
             return Ok(None);
@@ -182,7 +341,7 @@ impl Emitter<'_, '_> {
         let Some(sig) = self.method_signature(owner, concrete, name, Role::Method) else {
             return Ok(None);
         };
-        self.accessor(range.start(), sig, receiver, concrete, argument)
+        self.accessor(range.start(), sig, receiver, concrete, arguments)
             .map(Some)
     }
 }

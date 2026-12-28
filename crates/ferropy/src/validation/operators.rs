@@ -7,7 +7,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 
-use super::Validator;
+use super::{Validator, items::Access};
 use crate::{
     analysis::{
         aliases::InferredType,
@@ -81,6 +81,14 @@ impl Validator<'_, '_> {
     // Check the methods that an augmented assignment calls, whose result is
     // stored in its target.
     pub(super) fn check_augmented(&mut self, assign: &StmtAugAssign) {
+        // An item of an object is read, then stored with the result of the operator.
+        if let Expr::Subscript(sub) = assign.target.as_ref() {
+            let read = self.check_item(&assign.target, sub, Access::Get, None);
+            let stored = self.operand_type(&assign.target);
+            if !read {
+                self.check_item(&assign.target, sub, Access::Set, stored);
+            }
+        }
         let Some(target) = self.operand_type(&assign.target) else {
             return;
         };
@@ -187,7 +195,7 @@ impl Validator<'_, '_> {
     }
 
     // The type of an operand, or `None` when ty gives it no Rust type.
-    fn operand_type(&self, operand: &Expr) -> Option<RustType> {
+    pub(super) fn operand_type(&self, operand: &Expr) -> Option<RustType> {
         operand
             .inferred_type(self.model)
             .and_then(|ty| self.rust_type(ty).ok())
@@ -195,7 +203,7 @@ impl Validator<'_, '_> {
 
     // The classes that an operand of type `ty` can be: each class of the
     // program in its family, or `None` for a value of another type.
-    fn concrete(&self, ty: RustType) -> Vec<Option<usize>> {
+    pub(super) fn concrete(&self, ty: RustType) -> Vec<Option<usize>> {
         match ty {
             RustType::Object(class) => self.program.classes.family(class.index).map(Some).collect(),
             _ => vec![None],

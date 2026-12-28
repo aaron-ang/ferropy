@@ -2,11 +2,13 @@
 
 mod aliases;
 mod classes;
+mod items;
 mod named;
 mod operators;
 mod patterns;
 mod stale;
 mod type_checking;
+mod unpacking;
 
 use std::{collections::HashSet, mem, ptr, slice};
 
@@ -504,6 +506,15 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
+        // ty takes an object with `__getitem__` for an iterable, but the emitter
+        // iterates only the builtin types.
+        if matches!(self.operand_type(iter), Some(RustType::Object(_))) {
+            self.unsupported(
+                iter.range(),
+                &Unsupported::new("iterating over an object", false),
+            );
+        }
+        self.check_iterated_unpacking(target, iter);
         let mut value = iter;
         if let Expr::Generator(generator) = iter {
             self.visit_consumed(iter, generator);
@@ -539,7 +550,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.check_union(iter);
             self.visit_expr(iter);
         }
-        self.visit_target(target, Some(value));
+        self.visit_iterated_target(target, value);
     }
 
     // A deleted name has no type to check, but the container and key of a
@@ -585,6 +596,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     }
                     key => self.visit_expr(key),
                 }
+                self.check_item(target, sub, items::Access::Delete, None);
             }
             _ => self.visit_expr(target),
         }
@@ -634,12 +646,32 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Visit an assignment target. Names assigned a value with a type error
     // repeat that error, so they are tainted instead of reported.
     fn visit_target(&mut self, target: &'a Expr, value: Option<&Expr>) {
+        self.taint_target(target, value);
+        let stored = value.and_then(|value| self.operand_type(value));
+        self.visit_stored(target, stored);
+    }
+
+    // Check the target of a `for` loop, which stores an element of `value`.
+    // The element's type is not known here, so an item target gets no value
+    // check.
+    fn visit_iterated_target(&mut self, target: &'a Expr, value: &Expr) {
+        self.taint_target(target, Some(value));
+        self.visit_stored(target, None);
+    }
+
+    fn visit_stored(&mut self, target: &'a Expr, stored: Option<RustType>) {
+        if let Expr::Subscript(sub) = target {
+            self.check_item(target, sub, items::Access::Set, stored);
+        }
+        self.visit_expr(target);
+    }
+
+    fn taint_target(&mut self, target: &Expr, value: Option<&Expr>) {
         if value.is_some_and(|value| {
             self.type_error(value).is_some() || self.ty_errors.contains(&value.range())
         }) {
             self.taint(target);
         }
-        self.visit_expr(target);
     }
 
     fn taint(&mut self, target: &Expr) {
@@ -1258,6 +1290,9 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.holders.insert(value.range());
             self.check_generator_binding(target, value);
         }
+        for target in targets {
+            self.check_unpacking(target, value);
+        }
         self.visit_expr(value);
     }
 
@@ -1736,6 +1771,15 @@ impl<'a, 'db> Validator<'a, 'db> {
                 }
             }
             Expr::YieldFrom(delegation) => {
+                if matches!(
+                    self.operand_type(&delegation.value),
+                    Some(RustType::Object(_))
+                ) {
+                    self.unsupported(
+                        delegation.value.range(),
+                        &Unsupported::new("iterating over an object", false),
+                    );
+                }
                 self.holders.insert(delegation.value.range());
                 if !self.visit_iterable_source(&delegation.value) {
                     self.visit_expr(&delegation.value);
@@ -2595,6 +2639,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             self.check_type(expr);
             self.check_operands(expr);
             self.check_hashable(expr);
+            self.check_load_item(expr);
         }
         match expr {
             // One report covers a chain of attributes such as `os.path.sep`.

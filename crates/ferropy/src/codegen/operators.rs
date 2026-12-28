@@ -118,7 +118,7 @@ impl Emitter<'_, '_> {
             else {
                 return scope.undeclared_class(&range, result);
             };
-            let called = scope.accessor(range.start(), sig, &handle, concrete, None)?;
+            let called = scope.accessor(range.start(), sig, &handle, concrete, Vec::new())?;
             Ok((scope.converted(called, result, range.start())?, result))
         })
     }
@@ -223,7 +223,7 @@ impl Emitter<'_, '_> {
                 sig,
                 &receiver.code,
                 attempt.concrete,
-                Some(argument),
+                vec![argument],
             )?;
             calls.push((called, attempt.defers));
         }

@@ -858,7 +858,9 @@ pub(crate) fn specialization<'db>(
     }
 }
 
-fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
+/// The members of a union, or the type itself, with aliases replaced by the
+/// types that they name.
+pub(crate) fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
     match aliases::expand(db, ty) {
         Type::Union(union) => union.elements(db).to_vec(),
         ty => vec![ty],
