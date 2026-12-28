@@ -34,8 +34,6 @@ mod deletion;
 mod differential;
 #[path = "codegen/effects.rs"]
 mod effects;
-#[path = "codegen/examples.rs"]
-mod examples;
 #[path = "codegen/exceptions.rs"]
 mod exceptions;
 #[path = "codegen/function_values.rs"]

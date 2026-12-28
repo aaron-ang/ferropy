@@ -67,7 +67,7 @@ jobs:
           restore-keys: host-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python }}-${{ steps.rust.outputs.cache-key }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-
       - name: Run the embedded interpreter's tests
         run: cargo nextest run -p ferropy --locked --all-features --test fallback
-      - name: Run the selected Python release's library, example and interpreter tests
+      - name: Run the selected Python release's library and interpreter tests
         run: cargo nextest run -p ferropy --locked --all-features --test codegen --test python_version -E 'test(::python_3_)'
       # PyO3 builds against each release's object layouts. Only programs
       # that fall back run on the free-threaded builds.

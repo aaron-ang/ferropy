@@ -136,7 +136,7 @@ and shared library.
 To run only the example workflows:
 
 ```sh
-cargo nextest run --locked --all-features --test codegen -E 'test(examples::)'
+cargo nextest run --locked --all-features --test fallback examples::
 ```
 
 The Rust workflow also checks its caller with `cargo fmt`, using the edition

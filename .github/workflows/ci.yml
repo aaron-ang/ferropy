@@ -85,7 +85,7 @@ jobs:
         env:
           FERROPY_OPTIMIZED: "1"
           FERROPY_TEST_PYTHON: ${{ needs.configuration.outputs.default-python }}
-        run: cargo nextest run --locked --all-features --test codegen -E 'not test(examples::)'
+        run: cargo nextest run --locked --all-features --test codegen
 
   embedded:
     needs: configuration
