@@ -1838,13 +1838,89 @@ fn unpacking_elements_of_an_iterable_reports_objects() {
 
         def comprehension(boxes: list[Box]) -> list[int]:
             return [a for a, b in boxes]
+
+
+        class Source:
+            def items(self) -> list[Box]:
+                return [Box()]
+
+            def values(self) -> list[Box]:
+                return [Box()]
+
+            def keys(self) -> list[tuple[int, int]]:
+                return [(1, 2)]
+
+
+        def methods(source: Source) -> None:
+            for a, b in source.items():
+                print(a, b)
+            for a, b in source.values():
+                print(a, b)
+            for a, b in source.keys():
+                print(a, b)
+
+
+        class Safe:
+            def items(self) -> list[tuple[str, tuple[int, int]]]:
+                return [('a', (1, 2))]
+
+            def values(self) -> list[tuple[int, int]]:
+                return [(1, 2)]
+
+
+        def either(table: dict[str, Box] | Safe, boxes: dict[str, tuple[int, int]] | Source) -> None:
+            for k, (a, b) in table.items():
+                print(k, a, b)
+            for a, b in table.values():
+                print(a, b)
+            for a, b in boxes.values():
+                print(a, b)
+
+
+        def keys(table: dict[Box, int] | Source) -> None:
+            for a, b in table.keys():
+                print(a, b)
+
+
+        class Keyed:
+            def keys(self) -> dict[tuple[int, int], Box]:
+                return {(1, 2): Box()}
+
+
+        def accepted(keyed: Keyed, table: dict[tuple[int, int], Box]) -> None:
+            for a, b in keyed.keys():
+                print(a, b)
+            for a, b in table.keys():
+                print(a, b)
+            for a, b in table:
+                print(a, b)
+
+
+        def rejected(table: dict[tuple[int, int], Box]) -> None:
+            for a, b in table.values():
+                print(a, b)
     "});
-    insta::assert_snapshot!(errors, @r#"
+    insta::assert_snapshot!(errors, @"
     input.py:7:17: error[unsupported-syntax] unpacking an object is not supported
     input.py:12:5: error[unsupported-syntax] unpacking an object is not supported
     input.py:17:12: error[unsupported-syntax] unpacking an object is not supported
     input.py:24:27: error[unsupported-syntax] unpacking an object is not supported
-    "#);
+    input.py:39:17: error[unsupported-syntax] unpacking an object is not supported
+    input.py:41:17: error[unsupported-syntax] unpacking an object is not supported
+    input.py:56:12: error[unsupported-syntax] unpacking an object is not supported
+    input.py:56:22: error[unsupported-union] `table` has union type dict[str, Box] | Safe where it needs one type
+    input.py:56:22: error[unsupported-type] `table.items()` has type dict_items[str, Box] | list[tuple[str, tuple[int, int]]]
+    input.py:58:17: error[unsupported-union] `table` has union type dict[str, Box] | Safe where it needs one type
+    input.py:58:17: error[unsupported-syntax] unpacking an object is not supported
+    input.py:58:17: error[unsupported-type] `table.values()` has type dict_values[str, Box] | list[tuple[int, int]]
+    input.py:60:17: error[unsupported-union] `boxes` has union type dict[str, tuple[int, int]] | Source where it needs one type
+    input.py:60:17: error[unsupported-syntax] unpacking an object is not supported
+    input.py:60:17: error[unsupported-type] `boxes.values()` has type dict_values[str, tuple[int, int]] | list[Box]
+    input.py:65:17: error[unsupported-union] `table` has union type dict[Box, int] | Source where it needs one type
+    input.py:65:17: error[unsupported-syntax] unpacking an object is not supported
+    input.py:65:17: error[unsupported-type] `table.keys()` has type dict_keys[Box, int] | list[tuple[int, int]]
+    input.py:84:17: error[unsupported-syntax] unpacking an object is not supported
+    ");
 }
 
 #[test]

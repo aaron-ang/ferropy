@@ -34,22 +34,40 @@ impl<'db> Validator<'_, 'db> {
             }
             return;
         }
-        // A dict view yields pairs of the dict's keys and values, or one of them.
-        if let Expr::Call(call) = iter
-            && call.arguments.is_empty()
-            && let Expr::Attribute(attribute) = call.func.as_ref()
-            && let Some(dict) = attribute.value.inferred_type(self.model)
-            && matches!(attribute.attr.as_str(), "items" | "keys" | "values")
-        {
-            if attribute.attr.as_str() == "items" {
-                self.unpack_iterated_pairs(target, dict, iter.range());
-            } else {
-                self.unpack_iterated(target, dict, iter.range());
-            }
-            return;
-        }
+        self.check_dict_view(target, iter);
         if let Some(ty) = iter.inferred_type(self.model) {
             self.unpack_iterated(target, ty, iter.range());
+        }
+    }
+
+    // Check a target that unpacks a view of a dict. The view's own type has no
+    // elements that `elements_of` sees, so they come from the dict. The object
+    // that the view is taken from may be a dict in only some cases.
+    fn check_dict_view(&mut self, target: &Expr, iter: &Expr) {
+        if let Expr::Call(call) = iter
+            && let Expr::Attribute(attribute) = call.func.as_ref()
+            && let method @ ("items" | "keys" | "values") = attribute.attr.as_str()
+            && let Some(ty) = attribute.value.inferred_type(self.model)
+        {
+            let db = self.model.db();
+            for member in rust_type::elements(db, ty) {
+                if rust_type::contains_dynamic(db, member)
+                    || self.rust_type(member) != Ok(RustType::Dict)
+                {
+                    continue;
+                }
+                let environment = self.model.program_environment();
+                let dict = rust_type::specialization(db, &environment, member, KnownClass::Dict);
+                match (method, dict.map(|dict| dict.types(db))) {
+                    // The pair itself is not an object.
+                    ("items", Some(items)) => self.unpack_elements(target, items),
+                    ("keys", Some([key, _])) => self.unpack_values(target, &[*key], iter.range()),
+                    ("values", Some([_, value])) => {
+                        self.unpack_values(target, &[*value], iter.range());
+                    }
+                    _ => self.report_unknown_elements(iter.range()),
+                }
+            }
         }
     }
 
@@ -79,16 +97,6 @@ impl<'db> Validator<'_, 'db> {
     fn unpack_iterated(&mut self, target: &Expr, ty: Type<'db>, at: TextRange) {
         match self.elements_of(ty) {
             Some(values) => self.unpack_values(target, &values, at),
-            None => self.report_unknown_elements(at),
-        }
-    }
-
-    // Check a target that unpacks the pairs that `dict.items()` yields. Each
-    // element of a pair is a key or a value of the dict, so the pair itself is
-    // not an object.
-    fn unpack_iterated_pairs(&mut self, target: &Expr, dict: Type<'db>, at: TextRange) {
-        match self.elements_of(dict) {
-            Some(items) => self.unpack_elements(target, &items),
             None => self.report_unknown_elements(at),
         }
     }
@@ -158,11 +166,11 @@ impl<'db> Validator<'_, 'db> {
             .any(|concrete| self.classes.defined(concrete, Dunder::GetItem).is_some())
     }
 
-    // The types of the elements that the values of `ty` hold, or `None` when
-    // ty does not give them. A list, set or frozenset holds its item. A tuple or
-    // dict holds all of its type arguments, since ty gives no type per position.
-    // A dynamic or unmapped type already has an error, and a scalar, a string,
-    // bytes, an object or a callable holds no elements that the gate needs to see.
+    // The types of the elements that iterating the values of `ty` gives, or
+    // `None` when ty does not give them. A dict gives its keys. A tuple gives all
+    // of its type arguments, since ty gives no type per position. A dynamic or
+    // unmapped type already has an error, and a scalar, a string, bytes, an object
+    // or a callable gives no elements that the gate needs to see.
     fn elements_of(&self, ty: Type<'db>) -> Option<Vec<Type<'db>>> {
         let db = self.model.db();
         let environment = self.model.program_environment();
@@ -176,6 +184,7 @@ impl<'db> Validator<'_, 'db> {
                 KnownClass::List,
                 KnownClass::Set,
                 KnownClass::FrozenSet,
+                KnownClass::Dict,
                 KnownClass::Generator,
                 KnownClass::GeneratorType,
                 KnownClass::Iterator,
@@ -185,10 +194,7 @@ impl<'db> Validator<'_, 'db> {
             .find_map(known)
             {
                 items.push(specialization.types(db).first().copied()?);
-            } else if let Some(specialization) = [KnownClass::Tuple, KnownClass::Dict]
-                .into_iter()
-                .find_map(known)
-            {
+            } else if let Some(specialization) = known(KnownClass::Tuple) {
                 items.extend(specialization.types(db).iter().copied());
             } else {
                 match self.rust_type(member) {
