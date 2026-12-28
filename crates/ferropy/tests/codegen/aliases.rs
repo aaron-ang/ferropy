@@ -1530,3 +1530,28 @@ fn rejects_classes_that_a_module_binds_in_a_block() {
     input.py:3:18: error[unsupported-operation] reading `Err`, which `lib` binds in a block is not supported
     ");
 }
+
+#[test]
+fn rejects_type_variables_that_run_code() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import Annotated, TypeVar
+
+
+        def one() -> int:
+            return 1
+
+
+        A = TypeVar("A", bound=Annotated[int, 1 // 0])
+        B = TypeVar("B", int, Annotated[str, one()])
+        C = TypeVar("C", bound="list[int]", covariant=True)
+        D = TypeVar("D", bound=list[int] | None)
+        E = TypeVar("E", int, str)
+
+
+        def f(a: A, b: B, d: D, e: E) -> None:
+            pass
+    "#}), @"
+    input.py:8:24: error[unsupported-syntax] a type variable whose bound, constraint or default runs code is not supported
+    input.py:9:23: error[unsupported-syntax] a type variable whose bound, constraint or default runs code is not supported
+    ");
+}

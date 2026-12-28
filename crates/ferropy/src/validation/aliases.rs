@@ -6,7 +6,7 @@
 use std::ptr;
 
 use ruff_python_ast::{
-    Expr, Operator, Stmt, TypeParams,
+    Expr, ExprCall, Operator, Stmt, TypeParams,
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
@@ -25,7 +25,8 @@ use crate::{
 };
 
 /// Report each value that reads a type alias in `suite`, the body of
-/// `module`, and each alias whose own value does more than name types.
+/// `module`, and each alias or type variable whose own value does more than
+/// name types.
 pub(super) fn check(
     program: &Program,
     classes: &Classes,
@@ -76,7 +77,13 @@ impl<'a> Visitor<'a> for Reads<'_, '_> {
                     self.unsupported(value, construct);
                 }
             }
-            Some(_) => {}
+            Some(TypeName { value: None, .. }) => {
+                if let Stmt::Assign(assign) = stmt
+                    && let Expr::Call(call) = assign.value.as_ref()
+                {
+                    self.check_type_variable(call);
+                }
+            }
             None => visitor::walk_stmt(self, stmt),
         }
     }
@@ -106,6 +113,18 @@ impl<'a> Visitor<'a> for Reads<'_, '_> {
 }
 
 impl Reads<'_, '_> {
+    // Check the constraints, the bound and the default of a type variable,
+    // which Python evaluates when the call runs.
+    fn check_type_variable(&mut self, call: &ExprCall) {
+        let keywords = call.arguments.keywords.iter().map(|keyword| &keyword.value);
+        for value in call.arguments.args.iter().chain(keywords) {
+            if !self.names_types(value) {
+                let construct = "a type variable whose bound, constraint or default runs code";
+                self.unsupported(value, construct.to_owned());
+            }
+        }
+    }
+
     // Report whether evaluating `value` only reads names, attributes and
     // literals and combines them into types.
     fn names_types(&self, value: &Expr) -> bool {
