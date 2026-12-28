@@ -7,8 +7,8 @@ use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Alias, Expr, ExprAttribute, ExprList, ExprName, ExprTuple, Identifier, Stmt, StmtClassDef,
-    StmtFunctionDef,
+    Alias, Decorator, Expr, ExprAttribute, ExprList, ExprName, ExprTuple, Identifier, Stmt,
+    StmtClassDef, StmtFunctionDef,
 };
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
@@ -18,6 +18,7 @@ use super::{Emitter, Signature, Unsupported, expr::Typed, finals, scope::Access}
 use crate::analysis::{
     self,
     aliases::{self, InferredType},
+    decorators,
 };
 use crate::program::{self, Binding, bound_name};
 use crate::rust_type::RustType;
@@ -56,7 +57,7 @@ impl Emitter<'_, '_> {
         let prefix = suite
             .iter()
             .copied()
-            .take_while(|&stmt| finals::inert(&self.model, stmt))
+            .take_while(|&stmt| finals::inert(self.program, self.module, stmt))
             .collect::<Vec<_>>();
         self.early = bound_names(prefix.iter().copied());
         for stmt in &prefix {
@@ -201,9 +202,21 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    // Check that the names a type alias reads are bound, as Python does when
-    // it evaluates the type.
-    pub(super) fn evaluate_type(&mut self, value: &Expr) -> Result<()> {
+    // Check that the names of the typing decorators in `decorators` are bound.
+    // Nothing else about them runs.
+    pub(super) fn check_markers(&mut self, decorators: &[Decorator]) -> Result<()> {
+        for decorator in decorators {
+            if decorators::marks(&self.model, decorator) {
+                self.check_bound(&decorator.expression)?;
+            }
+        }
+        Ok(())
+    }
+
+    // Check that the names in `value`, the type that an alias names or a
+    // default that nothing uses, are bound, as Python does when it evaluates
+    // the expression.
+    pub(super) fn check_bound(&mut self, value: &Expr) -> Result<()> {
         match value {
             Expr::Name(name) => {
                 let builtin = self
@@ -245,16 +258,16 @@ impl Emitter<'_, '_> {
                 }
             }
             Expr::Subscript(subscript) => {
-                self.evaluate_type(&subscript.value)?;
-                self.evaluate_type(&subscript.slice)?;
+                self.check_bound(&subscript.value)?;
+                self.check_bound(&subscript.slice)?;
             }
             Expr::BinOp(union) => {
-                self.evaluate_type(&union.left)?;
-                self.evaluate_type(&union.right)?;
+                self.check_bound(&union.left)?;
+                self.check_bound(&union.right)?;
             }
             Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
                 for element in elts {
-                    self.evaluate_type(element)?;
+                    self.check_bound(element)?;
                 }
             }
             _ => {}

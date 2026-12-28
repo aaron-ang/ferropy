@@ -15,7 +15,7 @@ fn f1(v0: &PyInt) -> rt::Result<PyInt> {
     } else if true {
         return Ok(PyInt::from(2i64));
     } else {
-        unreachable!();
+        { return Err(rt::Exception::MISMATCH) };
     }
 }
 fn f2(v0: &PyInt) -> rt::Result<PyInt> {
@@ -25,7 +25,7 @@ fn f2(v0: &PyInt) -> rt::Result<PyInt> {
     } else if true {
         v1 = PyInt::from(2i64);
     } else {
-        unreachable!();
+        { return Err(rt::Exception::MISMATCH) };
     }
     return Ok(v1);
 }
@@ -39,7 +39,7 @@ fn run() -> rt::Result<()> {
         }
     }
     if false {
-        unreachable!();
+        { return Err(rt::Exception::MISMATCH) };
     }
     {
         let p0 = f0(&PyInt::from(3i64))?;

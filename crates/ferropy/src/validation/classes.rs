@@ -64,7 +64,11 @@ impl<'a, 'db> Validator<'a, 'db> {
             let construct = format!("class `{}` with the name of an import", class.name);
             self.unsupported(name, &Unsupported::new(construct, false));
         }
-        if let Some(decorator) = class.decorator_list.first() {
+        // `typing.final` only marks the class for ty, so it runs nothing.
+        let found = class.decorator_list.iter().find(|decorator| {
+            !analysis::typing_function(self.model, &decorator.expression, &["final"])
+        });
+        if let Some(decorator) = found {
             self.unsupported(
                 decorator.range(),
                 &Unsupported::new("class decorator", true),
@@ -602,7 +606,8 @@ impl<'a, 'db> Validator<'a, 'db> {
                         let construct = format!("decorator on `{}`", member.name);
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     } else if role == Role::Decorated
-                        && let Some(decorator) = def.decorator_list.first()
+                        && let Some(decorator) =
+                            analysis::decorators::running(self.model, def).first()
                     {
                         self.unsupported(decorator.range(), &Unsupported::new("decorator", true));
                     }

@@ -5,6 +5,7 @@ pub(crate) mod class_patterns;
 pub(crate) mod classes;
 pub(crate) mod closure;
 pub(crate) mod dead;
+pub(crate) mod decorators;
 pub(crate) mod deletions;
 pub(crate) mod effects;
 pub(crate) mod exceptions;
@@ -19,6 +20,7 @@ pub(crate) mod unwinding;
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
+use ruff_python_ast::name::UnqualifiedName;
 use ruff_python_ast::{
     Alias, Expr, ExprAttribute, ExprName, ExprRef, Identifier, Pattern, PythonVersion, Stmt,
     StmtAssert, StmtFunctionDef, helpers,
@@ -71,6 +73,35 @@ pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> boo
         return false;
     };
     name.id == expected && unbound(model, name)
+}
+
+/// Report whether `expr` names one of the functions that the standard `typing`
+/// or `typing_extensions` module defines under one of `names`. ty resolves the
+/// name, so an import under another name counts too. Any other expression can
+/// run code before it returns the function, so it does not count.
+pub(crate) fn typing_function(model: &SemanticModel, expr: &Expr, names: &[&str]) -> bool {
+    if UnqualifiedName::from_expr(expr).is_none() {
+        return false;
+    }
+    let db = model.db();
+    let Some(ty @ Type::FunctionLiteral(_)) = expr.inferred_type(model) else {
+        return false;
+    };
+    let Some(definition) = ty
+        .definition(db, &model.program_environment())
+        .and_then(|found| found.definition())
+    else {
+        return false;
+    };
+    let module =
+        ty_module_resolver::file_to_module(db, definition.program_file(db).resolver_file(db));
+    definition.file(db).is_stub(db)
+        && module.is_some_and(|module| {
+            matches!(module.name(db).as_str(), "typing" | "typing_extensions")
+        })
+        && definition
+            .name(db)
+            .is_some_and(|name| names.contains(&name.as_str()))
 }
 
 /// Report whether `expr` calls the builtin `super`.
@@ -223,7 +254,11 @@ pub(crate) fn scope_functions<'s>(
                 return;
             }
             match stmt {
-                Stmt::FunctionDef(def) => self.found.push(def),
+                Stmt::FunctionDef(def) => {
+                    if !decorators::overload(self.model, def) {
+                        self.found.push(def);
+                    }
+                }
                 Stmt::ClassDef(_) => {}
                 _ => visitor::walk_stmt(self, stmt),
             }

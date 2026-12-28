@@ -31,7 +31,7 @@ use crate::{
         aliases::{InferredType, TypeName},
         classes::{Classes, Lookup, Role},
         closure::{self, Binding},
-        exceptions,
+        decorators, exceptions,
         literals::Uses,
         narrowing,
         rebinding::{self, Rebound},
@@ -82,6 +82,21 @@ pub(crate) fn validate(program: &Program, classes: &Classes, kind: Crate) -> Res
 // library resets its state.
 fn check_library(program: &Program, report: &mut Report) {
     let entry = &program.modules[0];
+    for stmt in entry.parsed.suite() {
+        if let Stmt::FunctionDef(def) = stmt
+            && exports::selected(program, def)
+            && decorators::decorated(program, 0, def)
+            && !analysis::unreachable(&entry.model, stmt.range())
+        {
+            let construct = "decorator on a function that a library build exports";
+            report.add(
+                entry.model.file(),
+                def.name.range(),
+                "unsupported-syntax",
+                Unsupported::new(construct, false).message(),
+            );
+        }
+    }
     for stmt in entry.parsed.suite() {
         if let Stmt::FunctionDef(def) = stmt
             && exports::selected(program, def)
@@ -1947,7 +1962,30 @@ impl<'a, 'db> Validator<'a, 'db> {
         self.typed = typed;
     }
 
+    // An overload signature has no native code, so of what runs when Python
+    // defines it, only the check that its defaults are bound can have an effect.
+    fn overload_signature(&mut self, def: &StmtFunctionDef) {
+        for decorator in decorators::running(self.model, def) {
+            if !decorators::is_overload(self.model, decorator) {
+                let unsupported = Unsupported::new("a decorator on an overload signature", false);
+                self.unsupported(decorator.range(), &unsupported);
+            }
+        }
+        for parameter in def.parameters.iter_non_variadic_params() {
+            let default = parameter.default.as_deref();
+            if let Some(default) = default.filter(|default| !inert_default(default)) {
+                let construct = "this default of an overload signature";
+                self.unsupported(default.range(), &Unsupported::new(construct, false));
+            }
+        }
+    }
+
     fn function(&mut self, stmt: &'a Stmt, def: &'a StmtFunctionDef, top_level: bool) {
+        // The implementation that follows an overload signature is the function.
+        if decorators::overload(self.model, def) {
+            self.overload_signature(def);
+            return;
+        }
         let marked = exports::marked(self.program, self.module, def);
         let unsupported = if marked {
             syntax::function(def)
@@ -1956,6 +1994,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         };
         if let Some(unsupported) = unsupported {
             self.unsupported(def.name.range(), &unsupported);
+        }
+        if decorators::decorated(self.program, self.module, def) {
+            self.decorated_function(def, top_level);
         }
         if self.in_method {
             self.unsupported(def.name.range(), &Unsupported::new("nested function", true));
@@ -1975,6 +2016,31 @@ impl<'a, 'db> Validator<'a, 'db> {
         self.enclosing.push((def, HashSet::new()));
         self.body(def);
         self.enclosing.pop();
+    }
+
+    // Check the decorators that run when a `def` runs. The emitter calls them
+    // once, when the module runs, so the def must be a statement of the module
+    // and its value must be one that the runtime can hold.
+    fn decorated_function(&mut self, def: &'a StmtFunctionDef, top_level: bool) {
+        let construct = if !top_level && self.enclosing.is_empty() {
+            Some("decorator on a function defined in a block")
+        } else if !top_level {
+            Some("decorator on a nested function")
+        } else if analysis::yields(def) {
+            Some("decorator on a generator function")
+        } else {
+            None
+        };
+        let running = decorators::running(self.model, def);
+        if let Some(construct) = construct {
+            let unsupported = Unsupported::new(construct, false);
+            self.unsupported(running[0].range(), &unsupported);
+        }
+        for decorator in running {
+            if !exports::marker(self.program, self.model, &decorator.expression) {
+                self.visit_expr(&decorator.expression);
+            }
+        }
     }
 
     // Check a function defined in the scope of `outer`, which the emitter
@@ -2582,4 +2648,13 @@ enum Member {
 
 fn args(call: &ExprCall, role: Member) -> Vec<(&Expr, Member)> {
     call.arguments.args.iter().map(|arg| (arg, role)).collect()
+}
+
+// Report whether evaluating a default does nothing but read names.
+fn inert_default(default: &Expr) -> bool {
+    match default {
+        Expr::UnaryOp(unary) => unary.operand.is_number_literal_expr(),
+        Expr::Tuple(tuple) => tuple.iter().all(inert_default),
+        default => default.is_name_expr() || default.is_literal_expr(),
+    }
 }

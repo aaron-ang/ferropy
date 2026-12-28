@@ -104,7 +104,8 @@ impl Emitter<'_, '_> {
         let fails = self.capture(|scope| {
             let message = match &assert.msg {
                 Some(_) if analysis::passes(&scope.model, assert) => {
-                    scope.push(quote!(unreachable!();));
+                    let mismatch = expr::mismatch();
+                    scope.push(quote!(#mismatch;));
                     return Ok(());
                 }
                 Some(message) => {

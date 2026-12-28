@@ -71,10 +71,10 @@ impl Emitter<'_, '_> {
             Stmt::While(stmt) => self.while_stmt(stmt)?,
             Stmt::For(stmt) => self.for_stmt(stmt)?,
             Stmt::Break(_) => {
-                let label = self
-                    .labels
-                    .last()
-                    .expect("ty rejects `break` outside a loop");
+                let Some(label) = self.labels.last() else {
+                    // ty reports it, but notes about a rejected program emit it too.
+                    return Err(Self::block(stmt.range(), "`break` outside a loop"));
+                };
                 let (exit, id) = (&label.exit, label.id);
                 if label.depth == self.depth {
                     quote!(break #exit;)
@@ -83,10 +83,10 @@ impl Emitter<'_, '_> {
                 }
             }
             Stmt::Continue(_) => {
-                let label = self
-                    .labels
-                    .last()
-                    .expect("ty rejects `continue` outside a loop");
+                let Some(label) = self.labels.last() else {
+                    // ty reports it, but notes about a rejected program emit it too.
+                    return Err(Self::block(stmt.range(), "`continue` outside a loop"));
+                };
                 let (repeat, id) = (label.repeat.clone(), label.id);
                 if label.depth == self.depth {
                     // `continue` jumps back, where `CPython` checks for

@@ -431,6 +431,162 @@ fn stored_functions_check_their_arguments() {
     "#});
 }
 
+// A `Callable[..., R]` annotation lets a `float` reach an `int` parameter, and
+// CPython runs the body with it.
+#[test]
+fn stored_functions_reject_a_float_for_an_int() {
+    differential::native_prints(
+        indoc! {r#"
+            from collections.abc import Callable
+
+
+            def plain(n: int) -> str:
+                match n:
+                    case int():
+                        return f"plain {n}"
+
+
+            def optional(n: int | None) -> str:
+                match n:
+                    case None:
+                        return "none"
+                    case int():
+                        return f"optional {n}"
+
+
+            def default(n: int = True) -> str:
+                match n:
+                    case int():
+                        return f"default {n}"
+
+
+            def call(f: Callable[..., str]) -> None:
+                print(f(1), f(True))
+                try:
+                    print(f(2.5))
+                except TypeError as error:
+                    print(error)
+
+
+            for f in [plain, optional, default]:
+                call(f)
+            print(plain(True), optional(None), default())
+        "#},
+        "3.14",
+        indoc! {"
+            plain 1 plain True
+            expected int, got float
+            optional 1 optional True
+            expected int, got float
+            default 1 default True
+            expected int, got float
+            plain True none default True
+        "},
+    );
+}
+
+// A value that does not match its annotation leads to code that ty proves
+// unreachable, which CPython runs.
+#[test]
+fn values_outside_an_annotation_raise_in_unreachable_code() {
+    differential::native_prints(
+        indoc! {r#"
+            from collections.abc import Callable
+            from typing import Literal
+
+
+            def exhausted(n: int | str) -> str:
+                match n:
+                    case int():
+                        return "int"
+                    case str():
+                        return "str"
+
+
+            def skipped(n: int | str) -> str:
+                if isinstance(n, int):
+                    print("int")
+                elif isinstance(n, str):
+                    print("str")
+                else:
+                    print("other")
+                return "end"
+
+
+            def chosen(n: int | str) -> str:
+                return "int" if isinstance(n, int) else "str" if isinstance(n, str) else "other"
+
+
+            def tested(n: int | str) -> str:
+                if isinstance(n, int) or isinstance(n, str) or print("other"):
+                    return "passed"
+                return "failed"
+
+
+            def caught(n: int | str) -> str:
+                try:
+                    if isinstance(n, int):
+                        return "int"
+                    elif isinstance(n, str):
+                        return "str"
+                    else:
+                        return "other"
+                except TypeError:
+                    return "caught"
+
+
+            def literal(n: Literal["a", "b"]) -> str:
+                if n == "a":
+                    return "a"
+                elif n == "b":
+                    return "b"
+                else:
+                    return "other"
+
+
+            def item(ns: list[int]) -> str:
+                match ns[0]:
+                    case int():
+                        return "int"
+                    case _:
+                        return "other"
+
+
+            def call(f: Callable[..., str]) -> None:
+                try:
+                    print(f(2.5))
+                except TypeError as error:
+                    print(error)
+
+
+            def call_others(text: Callable[..., str], items: Callable[..., str]) -> None:
+                try:
+                    print(text("z"))
+                except TypeError as error:
+                    print(error)
+                try:
+                    print(items([2.5]))
+                except TypeError as error:
+                    print(error)
+
+
+            for f in [exhausted, skipped, chosen, tested, caught]:
+                call(f)
+            call_others(literal, item)
+        "#},
+        "3.14",
+        indoc! {"
+            a value does not match its annotation
+            a value does not match its annotation
+            a value does not match its annotation
+            a value does not match its annotation
+            caught
+            a value does not match its annotation
+            a value does not match its annotation
+        "},
+    );
+}
+
 #[test]
 fn running_functions_outlive_their_last_reference() {
     differential::compare(indoc! {r#"

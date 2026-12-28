@@ -1012,7 +1012,7 @@ impl<'a> Visitor<'a> for Body<'_, 'a, '_> {
 fn role(model: &SemanticModel, def: &StmtFunctionDef) -> Role {
     let builtin =
         |decorator: &Decorator, name| analysis::builtin(model, &decorator.expression, name);
-    match def.decorator_list.as_slice() {
+    match analysis::decorators::running(model, def).as_slice() {
         [] => match def.name.as_str() {
             "__new__" => Role::Static,
             "__init_subclass__" | "__class_getitem__" => Role::Class,

@@ -178,6 +178,14 @@ impl Exception {
     );
     pub(crate) const TYPE: Self = Self::new(ExceptionKind::TypeError, "invalid numeric operand");
 
+    /// What code raises where a type checker proves that it never runs. Only a
+    /// value that does not match its annotation, which an unchecked call can
+    /// pass, leads there.
+    pub const MISMATCH: Self = Self::new(
+        ExceptionKind::TypeError,
+        "a value does not match its annotation",
+    );
+
     pub(crate) const fn new(kind: ExceptionKind, message: &'static str) -> Self {
         Self(if message.is_empty() {
             Repr::Bare(kind)

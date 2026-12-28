@@ -22,13 +22,13 @@ use super::{
     projection::Consumption,
     scope::Storage,
     state::{Capture, Fallback, Kind},
-    stmt,
+    stmt, stored,
 };
 use crate::analysis::{
     self,
     aliases::{self, InferredType},
     classes::{HOOKS, Role},
-    closure, flow, rebinding,
+    closure, decorators, flow, rebinding,
 };
 use crate::exports;
 use crate::rust_type::{Class, RustType};
@@ -45,9 +45,18 @@ pub(super) fn boundary(ty: RustType) -> RustType {
     }
 }
 
+// Report which parameters a function borrows. It reads its first `captured`
+// ones by value, and a generator outlives the call.
+fn borrows(params: &[RustType], captured: usize, yields: bool) -> Vec<bool> {
+    let parameters = params.iter().enumerate();
+    parameters
+        .map(|(index, ty)| index >= captured && !ty.is_copy() && !yields)
+        .collect()
+}
+
 // The type of a parameter that keeps the function it receives, instead of
 // borrowing it for the call.
-fn held(ty: RustType) -> RustType {
+pub(super) fn held(ty: RustType) -> RustType {
     match ty {
         RustType::Callable(_) => RustType::Function,
         other => other,
@@ -64,7 +73,9 @@ fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool, reads: Reads) -> 
     match stmt {
         _ if aliases::type_name(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => {
-            (def.decorator_list.is_empty() || marker)
+            (marker
+                || decorators::overload(model, def)
+                || decorators::running(model, def).is_empty())
                 && def
                     .parameters
                     .iter_non_variadic_params()
@@ -227,6 +238,7 @@ impl Emitter<'_, '_> {
             block: false,
             captures: Vec::new(),
             params: Vec::new(),
+            annotated: Vec::new(),
             borrowed: Vec::new(),
             names: Vec::new(),
             class_parameter: None,
@@ -376,13 +388,12 @@ impl Emitter<'_, '_> {
         Ok(captures)
     }
 
-    // Report whether the emitter supports the kind of function `def` is.
-    fn translates(&self, def: &StmtFunctionDef, role: Option<Role>) -> bool {
+    // Report whether the emitter supports the kind of function `def` is. A
+    // decorated function must be `top`, which the gate ensures.
+    fn translates(&self, def: &StmtFunctionDef, role: Option<Role>, top: bool) -> bool {
         let args = &def.parameters;
         let plain = match role {
-            None => {
-                def.decorator_list.is_empty() || exports::marked(self.program, self.module, def)
-            }
+            None => top || !decorators::decorated(self.program, self.module, def),
             Some(Role::Decorated) => false,
             Some(Role::Static) => true,
             Some(_) => !args.posonlyargs.is_empty() || !args.args.is_empty(),
@@ -405,7 +416,8 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         let args = &def.parameters;
         let implicit = role.is_some_and(|role| role != Role::Static);
-        if !self.translates(def, role) {
+        let top = captures.is_none() && !block;
+        if !self.translates(def, role, top) {
             bail!(
                 "{}: unsupported function signature",
                 self.location(def.start())
@@ -415,6 +427,7 @@ impl Emitter<'_, '_> {
         let nested = captures.is_some();
         let mut captures = captures.unwrap_or_default();
         let mut params = Vec::new();
+        let mut annotated = Vec::new();
         let mut names = Vec::new();
         let mut defaults = Vec::new();
         let mut class_parameter = None;
@@ -427,7 +440,9 @@ impl Emitter<'_, '_> {
                     class_parameter = name;
                 } else {
                     let class = self.class.expect("a class holds its methods");
-                    params.push(self.program.classes.exact(class));
+                    let ty = self.program.classes.exact(class);
+                    params.push(ty);
+                    annotated.push(ty);
                     names.push(name);
                     defaults.push(None);
                 }
@@ -443,6 +458,7 @@ impl Emitter<'_, '_> {
             if yields || param.default.is_some() {
                 ty = held(ty);
             }
+            annotated.push(ty);
             let default = match param.default.as_deref() {
                 Some(default) => {
                     let captures = nested.then_some(&mut captures);
@@ -461,12 +477,14 @@ impl Emitter<'_, '_> {
         ] {
             if let Some(param) = param {
                 params.push(ty);
+                annotated.push(ty);
                 names.push(Some((param.name.to_string(), kind)));
                 defaults.push(None);
             }
         }
         let count = captures.len();
         let (captures, types): (Vec<Capture>, Vec<RustType>) = captures.into_iter().unzip();
+        annotated.splice(0..0, types.iter().copied());
         params.splice(0..0, types);
         names.splice(0..0, vec![None; count]);
         defaults.splice(0..0, vec![None; count]);
@@ -484,14 +502,10 @@ impl Emitter<'_, '_> {
             last_effect,
             index: self.functions.len(),
             block,
-            // A function reads its captures by value.
-            borrowed: params
-                .iter()
-                .enumerate()
-                .map(|(index, ty)| index >= captures.len() && !ty.is_copy() && !yields)
-                .collect(),
+            borrowed: borrows(&params, captures.len(), yields),
             captures,
             params,
+            annotated,
             names,
             class_parameter,
             defaults,
@@ -754,7 +768,7 @@ impl Emitter<'_, '_> {
                 quote!(Ok(#none))
             } else {
                 // ty can prove more paths unreachable than rustc can.
-                quote!(unreachable!("ty ruled out implicit return"))
+                expr::mismatch()
             });
         }
         let borrowed = self.borrowed_parameters(&names, sig);
@@ -806,7 +820,7 @@ impl Emitter<'_, '_> {
     // Keep the runtime kind of a bool even when ty accepts it as an int.
     pub(super) fn return_value(&mut self, expr: &Expr, target: RustType) -> Result<TokenStream> {
         if analysis::unreachable(&self.model, expr.range()) {
-            return Ok(quote!(unreachable!()));
+            return Ok(expr::mismatch());
         }
         // The runtime reads `None` as `NotImplemented`.
         if analysis::builtin(&self.model, expr, "NotImplemented") {
@@ -897,6 +911,43 @@ impl Emitter<'_, '_> {
         }
         self.bind_import(name);
         Ok(())
+    }
+
+    // Run a def that has decorators, as Python does: evaluate the decorator
+    // expressions top to bottom, then the defaults, then make the function,
+    // then call the decorators bottom to top. The last call returns the value
+    // that the def's name holds.
+    pub(super) fn decorated_definition(&mut self, def: &StmtFunctionDef, key: &str) -> Result<()> {
+        // Only a rejected nested def is undeclared, and its rejection is reported.
+        let Some(sig) = self.functions.get(key).cloned() else {
+            return Ok(());
+        };
+        let mut callees = Vec::new();
+        for decorator in decorators::running(&self.model, def) {
+            let (code, ty) = self.expr(&decorator.expression)?;
+            if ty != RustType::Function {
+                return Err(Unsupported::error(
+                    &decorator.expression,
+                    "unsupported-operation",
+                    "a decorator that is not a function",
+                    false,
+                ));
+            }
+            let callee = format_ident!("d{}", decorator.range().start().to_u32());
+            let code = stmt::ungroup(code);
+            self.push(quote!(let #callee = #code;));
+            callees.push(callee);
+        }
+        self.store_defaults(def, key)?;
+        stored::check_storable(&sig, &def.name)?;
+        let function = self.stored_function(sig, &def.name)?;
+        let mut value = expr::boxed((function, RustType::Function));
+        for callee in callees.iter().rev() {
+            value = quote!(#callee.call(&mut [#value])?);
+        }
+        let ty = self.ty(def)?;
+        let value = expr::checked(value, ty)?;
+        self.bind(def.name.as_str(), def.name.range(), value.0, value.1)
     }
 
     // The parameter each argument binds, in the order Python evaluates the

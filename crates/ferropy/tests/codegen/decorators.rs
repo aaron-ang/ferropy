@@ -1,0 +1,823 @@
+use indoc::indoc;
+
+use crate::differential::{self, assert_translation};
+use crate::support::Program;
+
+#[test]
+fn stacked_decorators_apply_bottom_up() {
+    differential::compare(indoc! {r#"
+        from typing import Callable
+
+
+        def trace(tag: str) -> Callable[[Callable[[int], int]], Callable[[int], int]]:
+            print("factory", tag)
+
+            def outer(f: Callable[[int], int]) -> Callable[[int], int]:
+                print("apply", tag)
+
+                def inner(x: int) -> int:
+                    print("inner", tag)
+                    return f(x) + 1
+
+                return inner
+
+            return outer
+
+
+        def times(n: int) -> Callable[[Callable[[int], int]], Callable[[int], int]]:
+            def deco(f: Callable[[int], int]) -> Callable[[int], int]:
+                def run(x: int) -> int:
+                    return f(x) * n
+
+                return run
+
+            return deco
+
+
+        @trace("a")
+        @times(3)
+        @trace("b")
+        def value(x: int) -> int:
+            print("body", x)
+            return x
+
+
+        print(value(2))
+    "#});
+}
+
+#[test]
+fn memoized_recursion_through_decorated_name() {
+    assert_translation!(indoc! {r"
+        from typing import Callable
+
+
+        def memo(f: Callable[[int], int]) -> Callable[[int], int]:
+            cache: dict[int, int] = {}
+
+            def run(n: int) -> int:
+                if n in cache:
+                    return cache[n]
+                result = f(n)
+                cache[n] = result
+                return result
+
+            return run
+
+
+        @memo
+        def fib(n: int) -> int:
+            if n < 2:
+                return n
+            return fib(n - 1) + fib(n - 2)
+
+
+        print(fib(30))
+        print(fib(12))
+    "});
+}
+
+#[test]
+fn decorated_functions_are_values_and_nested_captures() {
+    differential::compare(indoc! {r"
+        from typing import Callable
+
+
+        def wrap(f: Callable[[int], int]) -> Callable[[int], int]:
+            def inner(x: int) -> int:
+                return f(x) * 2
+
+            return inner
+
+
+        @wrap
+        def add_one(x: int) -> int:
+            return x + 1
+
+
+        def use(f: Callable[[int], int]) -> int:
+            return f(5)
+
+
+        print(add_one(3))
+        apply = add_one
+        print(apply(5))
+        print(use(add_one))
+
+
+        def outer() -> int:
+            def nested() -> int:
+                return add_one(10)
+
+            return nested()
+
+
+        print(outer())
+    "});
+}
+
+#[test]
+fn decorator_that_returns_an_int() {
+    differential::compare(indoc! {r"
+        from typing import Callable
+
+
+        def ten(f: Callable[[int], int]) -> int:
+            return 10
+
+
+        @ten
+        def double(x: int) -> int:
+            return x * 2
+
+
+        print(double + 1)
+    "});
+}
+
+#[test]
+fn calls_before_definition_and_defaults() {
+    differential::compare(indoc! {r#"
+        from typing import Callable
+
+
+        def call_later() -> int:
+            return later(2)
+
+
+        def tag(f: Callable[[int], int]) -> Callable[[int], int]:
+            print("tag")
+            return f
+
+
+        @tag
+        def later(x: int, y: int = 10) -> int:
+            return x + y
+
+
+        print(call_later())
+    "#});
+}
+
+#[test]
+fn decorator_that_raises_stops_the_module() {
+    differential::compare_error(indoc! {r#"
+        from typing import Callable
+
+
+        def boom(f: Callable[[int], int]) -> int:
+            raise ValueError("nope")
+
+
+        @boom
+        def never(x: int) -> int:
+            return x
+
+
+        print("unreached")
+    "#});
+}
+
+#[test]
+fn decorator_that_catches_exception_groups() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def guard(f: Callable[[int], int]) -> Callable[[int], int]:
+            def run(x: int) -> int:
+                try:
+                    return f(x)
+                except* ValueError as group:
+                    print("caught", group.message, group.exceptions)
+                return -1
+
+            return run
+
+
+        @guard
+        def value(x: int) -> int:
+            if x == 1:
+                raise ExceptionGroup("one", [ValueError(x), ValueError("b")])
+            if x == 2:
+                raise ExceptionGroup("two", [ValueError(x), TypeError("t")])
+            return x
+
+
+        print(value(0), value(1))
+        try:
+            value(2)
+        except* TypeError as rest:
+            print(rest.message, rest.exceptions)
+    "#});
+}
+
+#[test]
+fn decorated_function_imported_from_another_module() {
+    differential::compare(Program::from([
+        (
+            "input.py",
+            indoc! {r"
+                from typing import Callable
+
+                from deco import helper
+
+
+                def use(f: Callable[[int], int]) -> int:
+                    return f(5)
+
+
+                print(helper(1))
+                print(use(helper))
+            "},
+        ),
+        (
+            "deco.py",
+            indoc! {r"
+                from typing import Callable
+
+
+                def double(f: Callable[[int], int]) -> Callable[[int], int]:
+                    def inner(x: int) -> int:
+                        return f(x) * 2
+
+                    return inner
+
+
+                @double
+                def helper(x: int) -> int:
+                    return x + 1
+            "},
+        ),
+    ]));
+}
+
+#[test]
+fn rejects_registry_method_as_decorator() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Callable
+
+
+        class Registry:
+            def add(self, f: Callable[[int], int]) -> Callable[[int], int]:
+                return f
+
+
+        r = Registry()
+
+
+        @r.add
+        def one(x: int) -> int:
+            return x + 1
+
+
+        print(one(1))
+    "}), @"input.py:12:2: error[unsupported-syntax] method `add` as a value is not supported yet");
+}
+
+#[test]
+fn rejects_decorators_on_functions_with_generators() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Callable, Iterable, Iterator
+
+
+        def returning(f: Callable[[], Iterable[int]]) -> int:
+            return 1
+
+
+        def taking(f: Callable[[Iterator[int]], int]) -> int:
+            return 1
+
+
+        @returning
+        def values() -> Iterable[int]:
+            return [1, 2]
+
+
+        @taking
+        def total(xs: Iterator[int]) -> int:
+            result = 0
+            for x in xs:
+                result += x
+            return result
+
+
+        print(values, total)
+    "}), @"
+    input.py:13:5: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:18:5: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    ");
+}
+
+#[test]
+fn decorated_functions_take_iterables() {
+    differential::compare(indoc! {"
+        from typing import Callable, Iterable
+
+
+        def pair(f: Callable[[Iterable[int]], int]) -> Callable[[int], int]:
+            return lambda n: f([n, n + 1])
+
+
+        @pair
+        def total(xs: Iterable[int]) -> int:
+            result = 0
+            for x in xs:
+                result += x
+            return result
+
+
+        print(total(1), total(5))
+    "});
+}
+
+#[test]
+fn rejects_decorators_on_nested_and_generator_functions() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Callable
+
+
+        def wrap(f: Callable[[int], int]) -> Callable[[int], int]:
+            return f
+
+
+        def outer() -> int:
+            @wrap
+            def inner(x: int) -> int:
+                return x
+
+            return inner(1)
+
+
+        def counted(n: int) -> int:
+            @wrap
+            def step(x: int) -> int:
+                return x + n
+
+            return step(1)
+
+
+        print(outer())
+        print(counted(2))
+    "}), @"
+    input.py:9:5: error[unsupported-syntax] decorator on a nested function is not supported
+    input.py:17:5: error[unsupported-syntax] decorator on a nested function is not supported
+    ");
+}
+
+#[test]
+fn rejects_decorators_in_a_block() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Callable
+
+
+        def wrap(f: Callable[[int], int]) -> Callable[[int], int]:
+            return f
+
+
+        for n in range(2):
+            @wrap
+            def step(x: int) -> int:
+                return x
+
+            print(step(n))
+    "}), @"input.py:9:5: error[unsupported-syntax] decorator on a function defined in a block is not supported");
+}
+
+#[test]
+fn rejects_decorated_generators() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Callable, Iterator, TypeVar
+
+        F = TypeVar('F', bound=Callable[..., object])
+
+
+        def keep(f: F) -> F:
+            return f
+
+
+        @keep
+        def count(n: int) -> Iterator[int]:
+            yield n
+
+
+        print(list(count(2)))
+    "}), @"
+    input.py:10:1: error[unsupported-syntax] decorator on a generator function is not supported
+    input.py:15:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method or the iterable of `min()`, `max()` or `sorted()` is not supported yet
+    ");
+}
+
+#[test]
+fn overloads_run_the_implementation() {
+    differential::compare(indoc! {r#"
+        from typing import overload
+
+
+        @overload
+        def pick(x: int, *, double: bool = False) -> int: ...
+        @overload
+        def pick(x: str, *, double: bool = False) -> str: ...
+        def pick(x: int | str, *, double: bool = False) -> int | str:
+            if double:
+                print("doubled")
+            return x
+
+
+        n: int = pick(1)
+        print(pick(1) + 1)
+        print(pick("ab") + "c")
+        print(n * 2)
+        print(pick(2, double=True))
+        print(pick(x="q"))
+    "#});
+}
+
+#[test]
+fn functions_call_overloaded_functions() {
+    differential::compare(indoc! {r#"
+        from typing import Callable, TypeVar, overload
+
+        F = TypeVar("F")
+
+
+        def same(f: F) -> F:
+            print("same")
+            return f
+
+
+        @overload
+        def count(x: int) -> int: ...
+        @overload
+        def count(x: str) -> str: ...
+        def count(x: int | str) -> int | str:
+            if isinstance(x, int) and x > 0:
+                return count(x - 1) + 1
+            return x
+
+
+        @overload
+        def kept(x: int) -> int: ...
+        @overload
+        def kept(x: str) -> str: ...
+        @same
+        def kept(x: int | str) -> int | str:
+            return x
+
+
+        class Reader:
+            def read(self) -> str:
+                return count("m") + kept("k")
+
+
+        def main() -> None:
+            def nested() -> int:
+                return count(2) + kept(3)
+
+            later: Callable[[int], int] = lambda x: count(x)
+            print(count(3) + 1, nested(), later(4), Reader().read())
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn rejects_call_between_overloads_and_their_implementation() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import overload
+
+
+        @overload
+        def pick(x: int) -> int: ...
+        @overload
+        def pick(x: str) -> str: ...
+
+
+        print(pick(1))
+
+
+        def pick(x: int | str) -> int | str:
+            return x
+    "}), @"input.py:10:7: error[possibly-unbound] calling `pick` where its definition may not have run is not supported");
+}
+
+#[test]
+fn rejects_overloaded_function_as_value() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import overload
+
+
+        @overload
+        def pick(x: int) -> int: ...
+        @overload
+        def pick(x: str) -> str: ...
+        def pick(x: int | str) -> int | str:
+            return x
+
+
+        f = pick
+        print(f(1))
+    "}), @"input.py:12:5: error[unsupported-operation] an overloaded function as a value is not supported");
+}
+
+#[test]
+fn decorated_functions_take_objects_with_text_and_equality() {
+    differential::compare(include_str!("../fixtures/decorated_objects.py"));
+}
+
+#[test]
+fn overloads_take_objects_with_text_and_equality() {
+    differential::compare(include_str!("../fixtures/overloaded_objects.py"));
+}
+
+#[test]
+fn functions_call_functions_defined_after_overloads() {
+    differential::compare(indoc! {r#"
+        from typing import overload
+
+
+        def early() -> str:
+            return show(1) + later("x")
+
+
+        @overload
+        def show(x: int) -> str: ...
+        @overload
+        def show(x: str) -> str: ...
+        def show(x: int | str) -> str:
+            return f"show {x}"
+
+
+        def later(x: str) -> str:
+            return "later " + show(x)
+
+
+        print(early())
+    "#});
+}
+
+#[test]
+fn overload_signatures_read_the_names_in_their_defaults() {
+    differential::compare(indoc! {r#"
+        from typing import overload
+
+        START = 4
+
+
+        @overload
+        def show(x: int = START, *, k: int = -1, t: tuple[int, ...] = ()) -> int: ...
+        @overload
+        def show(x: str, *, k: int = ..., t: tuple[int, ...] = (1, START)) -> str: ...
+        def show(x: int | str = START, *, k: int = -1, t: tuple[int, ...] = ()) -> int | str:
+            print(k, t)
+            return x
+
+
+        print(show(1), show(), show("a", k=2))
+    "#});
+}
+
+#[test]
+fn overload_defaults_read_locals_that_share_a_deleted_name() {
+    differential::compare(indoc! {"
+        from typing import overload
+
+        limit = 7
+
+
+        def clear() -> None:
+            global limit
+            del limit
+
+
+        def run(limit: int) -> None:
+            @overload
+            def show(x: int = limit) -> int: ...
+            @overload
+            def show(x: str) -> str: ...
+            def show(x: int | str = 1) -> int | str:
+                return x
+
+            print(show(2), show('a'))
+
+
+        clear()
+        run(1)
+    "});
+}
+
+#[test]
+fn overload_defaults_read_a_deleted_module_name() {
+    differential::compare_error(indoc! {"
+        from typing import overload
+
+        limit = 7
+
+
+        def clear() -> None:
+            global limit
+            del limit
+
+
+        def run() -> None:
+            @overload
+            def show(x: int = limit) -> int: ...
+            @overload
+            def show(x: str) -> str: ...
+            def show(x: int | str = 1) -> int | str:
+                return x
+
+            print(show(2), show('a'))
+
+
+        run()
+        clear()
+        run()
+    "});
+}
+
+#[test]
+fn overload_defaults_read_a_deleted_name_that_the_function_assigned() {
+    differential::compare_error(indoc! {"
+        from typing import overload
+
+        limit = 7
+
+
+        def clear() -> None:
+            global limit
+            del limit
+
+
+        def run() -> None:
+            global limit
+            limit = 2
+            clear()
+
+            @overload
+            def show(x: int = limit) -> int: ...
+            @overload
+            def show(x: str) -> str: ...
+            def show(x: int | str = 1) -> int | str:
+                return x
+
+            print(show(2), show('a'))
+
+
+        run()
+    "});
+}
+
+#[test]
+fn rejects_overload_signatures_that_run_code() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from collections.abc import Callable
+        from typing import overload
+
+
+        def noisy(f: Callable[[int], int]) -> Callable[[int], int]:
+            print("noisy")
+            return f
+
+
+        def number() -> int:
+            print("number")
+            return 1
+
+
+        @overload
+        @noisy
+        def show(x: int) -> int: ...
+        @overload
+        def show(x: str, y: int = number(), z: tuple[int, ...] = (1, number())) -> str: ...
+        def show(x: int | str, y: int = 1, z: tuple[int, ...] = ()) -> int | str:
+            return x
+
+
+        print(show(1))
+    "#}), @"
+    input.py:16:1: error[unsupported-syntax] a decorator on an overload signature is not supported
+    input.py:19:27: error[unsupported-syntax] this default of an overload signature is not supported
+    input.py:19:58: error[unsupported-syntax] this default of an overload signature is not supported
+    ");
+}
+
+#[test]
+fn rejects_overload_named_by_an_expression_that_runs_code() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import overload
+
+
+        @(print("marker") or overload)
+        def show(x: int) -> int: ...
+        @overload
+        def show(x: str) -> str: ...
+        def show(x: int | str) -> int | str:
+            return x
+
+
+        print(show(1))
+    "#}), @"
+    input.py:4:22: error[unsupported-syntax] a function the program does not define as a value is not supported yet
+    input.py:8:5: error[unsupported-syntax] redefinition of function `show` is not supported
+    ");
+}
+
+#[test]
+fn rejects_typing_decorators_that_can_be_unbound() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import TYPE_CHECKING
+
+        if TYPE_CHECKING:
+            import typing
+            from typing import final, overload
+
+
+        @overload
+        def show(x: int) -> int: ...
+        @typing.overload
+        def show(x: str) -> str: ...
+        def show(x: int | str) -> int | str:
+            return x
+
+
+        class Base:
+            def run(self) -> int:
+                return 1
+
+
+        class Derived(Base):
+            @typing.override
+            def run(self) -> int:
+                return 2
+
+
+        @final
+        class Last:
+            pass
+
+
+        print(show(1), Derived().run())
+    "}), @"
+    input.py:8:2: error[possibly-unbound] reading `overload` before every path assigns it is not supported
+    input.py:10:2: error[possibly-unbound] reading `typing` before every path assigns it is not supported
+    input.py:22:6: error[possibly-unbound] reading `typing` before every path assigns it is not supported
+    input.py:27:2: error[possibly-unbound] reading `final` before every path assigns it is not supported
+    ");
+}
+
+// A type checker does not compare what the implementation returns with the
+// signatures, so a result that does not convert raises at the call. CPython
+// returns it.
+#[test]
+fn overload_results_convert_to_the_type_of_the_signature() {
+    differential::native_prints(
+        indoc! {r#"
+            from typing import overload
+
+
+            @overload
+            def show(x: int) -> int: ...
+            @overload
+            def show(x: str) -> int | str: ...
+            def show(x: int | str) -> int | str:
+                return "text"
+
+
+            print(show("a"))
+            try:
+                print(show(1))
+            except TypeError as error:
+                print(error)
+        "#},
+        "3.14",
+        "text\nexpected a number, got str\n",
+    );
+}
+
+#[test]
+fn rejects_overload_default_that_can_be_unbound() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import overload
+
+
+        def flag() -> bool:
+            return False
+
+
+        if flag():
+            START = 1
+
+
+        @overload
+        def late(x: int = START) -> int: ...
+        @overload
+        def late(x: str) -> str: ...
+        def late(x: int | str = 1) -> int | str:
+            return x
+
+
+        print(late())
+    "}), @"input.py:13:19: error[possibly-unbound] reading `START` before every path assigns it is not supported");
+}

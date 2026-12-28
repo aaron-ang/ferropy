@@ -73,6 +73,9 @@ pub(super) struct Signature {
     // which every call passes first.
     pub(super) captures: Vec<Capture>,
     pub(super) params: Vec<RustType>,
+    // The type that each parameter's annotation gives it. `params` widens it
+    // to hold a `bool` that a default or a call passes for an `int`.
+    pub(super) annotated: Vec<RustType>,
     pub(super) borrowed: Vec<bool>,
     // The name of each parameter and how a call passes it, which captures
     // lack.

@@ -259,3 +259,27 @@ fn rejects_a_free_threaded_environment_too_old_to_follow() {
         "{stderr}"
     );
 }
+
+#[test]
+fn rejections_print_without_a_readable_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    Program::from(
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"x\"\nversion = \"0\"\nrequires-python = \">=3.12\"\n",
+            ),
+            ("main.py", "[1].clear()\n"),
+        ][..],
+    )
+    .write(dir);
+    let output = support::ferropy(dir)
+        .env("VIRTUAL_ENV", dir.join("missing"))
+        .env_remove("CONDA_PREFIX")
+        .args(["check", "--output-format", "concise", "main.py"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    insta::assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"main.py:1:1: error[unsupported-operation] method `clear` of `list[int]` is not supported");
+}

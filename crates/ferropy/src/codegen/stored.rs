@@ -15,7 +15,7 @@ use super::functions::{self, boundary};
 use super::operands::Operand;
 use super::state::{Capture, Fallback, Kind};
 use super::{Emitter, Signature, Unsupported, comprehensions, imports};
-use crate::analysis::{self, aliases::InferredType, closure};
+use crate::analysis::{self, aliases::InferredType, closure, decorators};
 use crate::program::FunctionRead;
 use crate::rust_type::RustType;
 
@@ -27,6 +27,7 @@ const BUILTINS: [&str; 5] = ["abs", "hash", "len", "repr", "str"];
 struct Parameter {
     name: String,
     kind: Kind,
+    // The type of the annotation.
     ty: RustType,
     // The value of the default where the function is made.
     default: Option<Typed>,
@@ -67,6 +68,14 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         check_storable(&sig, expr)?;
+        if decorators::overloaded(self.program, sig.module, &sig.name) {
+            return Err(Unsupported::error(
+                expr,
+                "unsupported-operation",
+                "an overloaded function as a value",
+                false,
+            ));
+        }
         if !sig.stored {
             self.update_signature(sig.module, &sig.name, |sig| sig.stored = true);
         }
@@ -155,7 +164,11 @@ impl Emitter<'_, '_> {
     // Make a function that takes tagged arguments and calls `sig` with them.
     // It holds the values that the function captures and those of its
     // defaults.
-    fn stored_function(&mut self, mut sig: Signature, at: &impl Ranged) -> Result<TokenStream> {
+    pub(super) fn stored_function(
+        &mut self,
+        mut sig: Signature,
+        at: &impl Ranged,
+    ) -> Result<TokenStream> {
         for index in 0..sig.params.len() {
             if matches!(sig.params[index], RustType::Callable(_)) {
                 self.update_signature(sig.module, &sig.name, |sig| {
@@ -196,7 +209,7 @@ impl Emitter<'_, '_> {
             parameters.push(Parameter {
                 name,
                 kind,
-                ty: boundary(sig.params[index]),
+                ty: functions::held(sig.annotated[index]),
                 default,
             });
         }
@@ -237,7 +250,7 @@ impl Emitter<'_, '_> {
             let values = ids
                 .iter()
                 .zip(parameters)
-                .map(|(id, parameter)| expr::checked(quote!(#id), parameter.ty))
+                .map(|(id, parameter)| argument(quote!(#id), parameter.ty))
                 .collect::<Result<_>>()?;
             let names = parameters.iter().map(|parameter| &parameter.name);
             let bindings = quote! {
@@ -249,10 +262,10 @@ impl Emitter<'_, '_> {
         for (index, parameter) in parameters.iter().enumerate() {
             let slot = Literal::usize_unsuffixed(index);
             let Some(default) = &parameter.default else {
-                values.push(expr::checked(quote!(bound.required(#slot)), parameter.ty)?);
+                values.push(argument(quote!(bound.required(#slot)), parameter.ty)?);
                 continue;
             };
-            let passed = expr::checked(quote!(value), parameter.ty)?;
+            let passed = argument(quote!(value), parameter.ty)?;
             let ty = match passed.1 {
                 RustType::Iterable => RustType::Iterable,
                 found => found.join(default.1),
@@ -334,11 +347,12 @@ impl Emitter<'_, '_> {
                     })
             });
         for (index, parameter, kind) in declared {
-            let ty = boundary(self.ty(parameter)?);
+            let ty = self.ty(parameter)?;
             let default = match parameter.default.as_deref() {
                 Some(default) => {
-                    let code = self.expected(default, ty)?;
-                    Some((held(&mut setup, index, &code), ty))
+                    let wide = boundary(ty);
+                    let code = self.expected(default, wide)?;
+                    Some((held(&mut setup, index, &code), wide))
                 }
                 None => None,
             };
@@ -471,6 +485,19 @@ impl Emitter<'_, '_> {
     }
 }
 
+// Unbox an argument for a parameter whose annotation has type `ty`. A caller
+// can pass any value through `Callable[..., R]`, but a parameter keeps the tag
+// of an `int`, which may be a `bool`, so only an integer may become one.
+fn argument(code: TokenStream, ty: RustType) -> Result<Typed> {
+    Ok(match ty {
+        RustType::Int => (quote!(#code.integral()?), boundary(ty)),
+        RustType::Optional(inner) if *inner == RustType::Int => {
+            (quote!(#code.optional(Value::integral)?), boundary(ty))
+        }
+        _ => expr::checked(code, ty)?,
+    })
+}
+
 // Bind `code` to a name that a stored function holds, and return the code
 // that reads it in a call.
 fn held(setup: &mut TokenStream, index: usize, code: &TokenStream) -> TokenStream {
@@ -479,7 +506,7 @@ fn held(setup: &mut TokenStream, index: usize, code: &TokenStream) -> TokenStrea
     quote!(#id.clone())
 }
 
-fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
+pub(super) fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
     let first = sig.captures.len();
     let suspended = matches!(sig.returns, RustType::Generator | RustType::Iterable)
         || sig.params[first..].contains(&RustType::Generator)

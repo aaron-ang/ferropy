@@ -557,7 +557,7 @@ fn statement_reports_cover_their_headers() {
     "});
     insta::assert_snapshot!(errors, @"
     input.py:1:8: error[unsupported-syntax] importing `functools` from outside the source root is not supported yet
-    input.py:5:5: error[unsupported-syntax] decorator is not supported yet
+    input.py:4:2: error[unsupported-syntax] a function the program does not define as a value is not supported yet
     input.py:9:9: error[unsupported-syntax] keyword argument of a class is not supported yet
     ");
 }

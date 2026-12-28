@@ -1,0 +1,121 @@
+---
+source: crates/ferropy/tests/codegen/decorators.rs
+expression: translation
+---
+thread_local! {
+    /// fib
+    static G0: rt::Global<rt::Function> = const { rt::Global::new() };
+    /// the function `memo`
+    static G1: rt::Global<rt::Function> = const { rt::Global::new() };
+}
+fn f0(v0: rt::Function) -> rt::Result<rt::Function> {
+    let v1: PyDict;
+    let v2: rt::Function;
+    v1 = PyDict::new();
+    v2 = {
+        let k0 = v1.clone();
+        let k1 = v0.clone();
+        rt::Function::new(
+            "memo.<locals>.run",
+            move |arguments| {
+                let [arg0] = rt::function::exact("memo.<locals>.run", ["n"], arguments)?;
+                Ok(Value::from(f1(k0.clone(), k1.clone(), arg0.integral()?)?))
+            },
+        )
+    };
+    return Ok(v2.clone());
+}
+fn f0_value() -> rt::Function {
+    rt::Global::cached(
+        &G1,
+        || {
+            rt::Function::new(
+                "memo",
+                move |arguments| {
+                    let [arg0] = rt::function::exact("memo", ["f"], arguments)?;
+                    Ok(Value::from(f0(arg0.function()?)?))
+                },
+            )
+        },
+    )
+}
+fn f1(v0: PyDict, v1: rt::Function, v2: PyNumber) -> rt::Result<PyNumber> {
+    let v3: PyNumber;
+    if v0.contains(&Value::from(v2.clone()))? {
+        return Ok(v0.get(Value::from(v2))?.number()?);
+    }
+    v3 = v1.call(&mut [Value::from(v2.clone())])?.number()?;
+    {
+        let value = Value::from(v3.clone());
+        v0.set(Value::from(v2), value)?;
+    }
+    return Ok(v3);
+}
+fn f2(v0: PyNumber) -> rt::Result<PyNumber> {
+    if v0 < PyNumber::from(PyInt::from(2i64)) {
+        return Ok(v0);
+    }
+    return Ok(
+        rt::Global::name(&G0, "fib")?
+            .call(
+                &mut [
+                    Value::from(
+                        v0
+                            .clone()
+                            .binary(Op::Sub, PyNumber::from(PyInt::from(1i64)), PYTHON)?,
+                    ),
+                ],
+            )?
+            .number()?
+            .binary(
+                Op::Add,
+                rt::Global::name(&G0, "fib")?
+                    .call(
+                        &mut [
+                            Value::from(
+                                v0
+                                    .binary(Op::Sub, PyNumber::from(PyInt::from(2i64)), PYTHON)?,
+                            ),
+                        ],
+                    )?
+                    .number()?,
+                PYTHON,
+            )?,
+    );
+}
+fn run() -> rt::Result<()> {
+    let d288 = f0_value();
+    rt::Global::store(
+        &G0,
+        d288
+            .call(
+                &mut [
+                    Value::from({
+                        rt::Function::new(
+                            "fib",
+                            move |arguments| {
+                                let [arg0] = rt::function::exact("fib", ["n"], arguments)?;
+                                Ok(Value::from(f2(arg0.integral()?)?))
+                            },
+                        )
+                    }),
+                ],
+            )?
+            .function()?,
+    );
+    rt::println!(
+        "{}",
+        rt::Global::name(&G0, "fib")?
+            .call(&mut [Value::from(PyInt::from(30i64))])?
+            .number()?
+            .to_str()?,
+    );
+    rt::println!(
+        "{}",
+        rt::Global::name(&G0, "fib")?
+            .call(&mut [Value::from(PyInt::from(12i64))])?
+            .number()?
+            .to_str()?,
+    );
+    Ok(())
+}

@@ -10,6 +10,7 @@ use ty_python_semantic::HasDefinition as _;
 use super::super::{Cause, Effect, Invocation, Phase, Values, graph::Body};
 use super::{Collector, plain, unknown};
 use crate::analysis;
+use crate::analysis::decorators;
 
 impl<'a> Collector<'_, 'a, '_> {
     fn annotations(&self) -> bool {
@@ -24,6 +25,9 @@ impl<'a> Collector<'_, 'a, '_> {
     fn definition(&mut self, def: &'a StmtFunctionDef) {
         let module = self.module();
         let model = &self.engine.program.modules[module].model;
+        if decorators::overload(model, def) {
+            return;
+        }
         let definition = def.definition(model);
         let Some(&function) = self.engine.definitions.get(&definition) else {
             self.uncertain(def, Cause::Unsupported);

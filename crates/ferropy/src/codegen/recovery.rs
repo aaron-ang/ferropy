@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_python_ast::{
-    Alias, Expr, ExprAttribute, Stmt,
+    Alias, Comprehension, ElifElseClause, Expr, ExprAttribute, MatchCase, Stmt, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -85,6 +85,102 @@ impl<'a> Visitor<'a> for PartialTypes<'_, '_, '_> {
             }
             visitor::walk_expr(self, expr);
         }
+    }
+}
+
+// The expressions of a statement that are emitted one by one.
+struct Expressions<'a, 'b> {
+    // Each expression, and whether the code only tests its truth.
+    found: Vec<(&'a Expr, bool)>,
+    gated: &'b [TextRange],
+}
+
+impl<'a> Expressions<'a, '_> {
+    fn statement(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::If(stmt) => {
+                self.condition(&stmt.test);
+                for clause in &stmt.elif_else_clauses {
+                    self.visit_elif_else_clause(clause);
+                }
+            }
+            Stmt::While(stmt) => self.condition(&stmt.test),
+            Stmt::Assert(stmt) => {
+                self.condition(&stmt.test);
+                if let Some(message) = &stmt.msg {
+                    self.visit_expr(message);
+                }
+            }
+            _ => visitor::walk_stmt(self, stmt),
+        }
+    }
+
+    fn condition(&mut self, expr: &'a Expr) {
+        self.found.push((expr, true));
+        if let Expr::BoolOp(boolean) = expr {
+            for value in &boolean.values {
+                self.condition(value);
+            }
+        } else {
+            self.nested(expr);
+        }
+    }
+
+    fn nested(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
+                self.condition(&unary.operand);
+            }
+            Expr::If(choice) => {
+                self.condition(&choice.test);
+                self.visit_expr(&choice.body);
+                self.visit_expr(&choice.orelse);
+            }
+            _ => visitor::walk_expr(self, expr),
+        }
+    }
+}
+
+impl<'a> Visitor<'a> for Expressions<'a, '_> {
+    fn visit_stmt(&mut self, _: &'a Stmt) {}
+
+    fn visit_annotation(&mut self, _: &'a Expr) {}
+
+    fn visit_elif_else_clause(&mut self, clause: &'a ElifElseClause) {
+        if let Some(test) = &clause.test {
+            self.condition(test);
+        }
+    }
+
+    fn visit_match_case(&mut self, case: &'a MatchCase) {
+        self.visit_pattern(&case.pattern);
+        if let Some(guard) = &case.guard {
+            self.condition(guard);
+        }
+    }
+
+    fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
+        self.visit_expr(&comprehension.iter);
+        self.visit_expr(&comprehension.target);
+        for condition in &comprehension.ifs {
+            self.condition(condition);
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        // The body of a lambda reads the parameters that the gate
+        // reported.
+        if let Expr::Lambda(lambda) = expr
+            && let Some(parameters) = &lambda.parameters
+            && self
+                .gated
+                .iter()
+                .any(|range| range.intersect(parameters.range()).is_some())
+        {
+            return;
+        }
+        self.found.push((expr, false));
+        self.nested(expr);
     }
 }
 
@@ -215,40 +311,15 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn independent_rejections(&mut self, stmt: &Stmt) {
-        struct Expressions<'a, 'b> {
-            found: Vec<&'a Expr>,
-            gated: &'b [TextRange],
-        }
-        impl<'a> Visitor<'a> for Expressions<'a, '_> {
-            fn visit_stmt(&mut self, _: &'a Stmt) {}
-
-            fn visit_annotation(&mut self, _: &'a Expr) {}
-
-            fn visit_expr(&mut self, expr: &'a Expr) {
-                // The body of a lambda reads the parameters that the gate
-                // reported.
-                if let Expr::Lambda(lambda) = expr
-                    && let Some(parameters) = &lambda.parameters
-                    && self
-                        .gated
-                        .iter()
-                        .any(|range| range.intersect(parameters.range()).is_some())
-                {
-                    return;
-                }
-                self.found.push(expr);
-                visitor::walk_expr(self, expr);
-            }
-        }
         let mut expressions = Expressions {
             found: Vec::new(),
             gated: &self.shared.gated[self.module],
         };
-        visitor::walk_stmt(&mut expressions, stmt);
+        expressions.statement(stmt);
         // Each probe owns its transient state: collecting diagnostics cannot
         // widen signatures or change ownership decisions in normal emission.
         let mut checked: Vec<TextRange> = Vec::new();
-        for expression in expressions.found {
+        for (expression, condition) in expressions.found {
             if checked
                 .iter()
                 .any(|range| range.contains_range(expression.range()))
@@ -285,9 +356,13 @@ impl<'db> Emitter<'_, 'db> {
                     }
                 }
             }
-            let result = scope.expr(expression);
+            let result = if condition {
+                scope.truth(expression).map(drop)
+            } else {
+                scope.expr(expression).map(drop)
+            };
             match result {
-                Ok(_) => checked.push(expression.range()),
+                Ok(()) => checked.push(expression.range()),
                 Err(error) => {
                     if let Ok(rejection) = error.downcast::<Unsupported>()
                         && !self.rejected.iter().any(|known| {

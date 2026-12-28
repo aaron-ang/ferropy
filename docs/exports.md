@@ -28,8 +28,14 @@ def greet(name: str) -> str:
 When any top-level function is marked, only marked functions are exported.
 A marker can export a leading-underscore name. Without markers, Ferropy exports
 every top-level function whose name does not start with an underscore. Import
-aliases of the export marker are supported. Other decorators remain subject to
-the strict gate.
+aliases of the export marker are supported. `typing.final` and
+`typing.override` run nothing. An `@overload` signature is skipped, and the
+implementation after it runs and is what a library exports. Native code
+[checks its results](differences.md#results-of-overloaded-functions-in-native-code).
+Other decorators run when their `def` runs, as in CPython, on top-level
+functions that take no generator and return neither a generator nor an
+`Iterable`; the strict gate rejects them on methods, nested functions and
+library exports. A Python extension accepts no decorator but the export marker.
 
 ## Rust libraries
 

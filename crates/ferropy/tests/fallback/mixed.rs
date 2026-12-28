@@ -30,6 +30,7 @@ per_release!(unpacking_like_cpython);
 per_release!(drop_order_like_cpython);
 per_release!(drops_in_handlers_like_cpython);
 per_release!(identity_like_cpython);
+per_release!(decorators_like_cpython);
 per_release!(global_lifetime_like_cpython);
 per_release!(native_lists_like_cpython);
 per_release!(boolean_boundaries_like_cpython);
@@ -369,6 +370,41 @@ fn runs_free_threaded_from_source(python: &str) {
         warning.contains("so all 3 of its 3 units run from source in the embedded CPython"),
         "{warning}"
     );
+}
+
+// A module with a decorated function and a function that the strict gate
+// rejects falls back as a whole, and its output matches CPython. The
+// decorator's wrapper and the calls through the decorated name run from
+// source with the rest of the module.
+fn decorators_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(indoc! {"
+        from typing import Callable
+
+
+        def twice(f: Callable[[int], int]) -> Callable[[int], int]:
+            def inner(x: int) -> int:
+                return f(x) * 2
+
+            return inner
+
+
+        @twice
+        def add(x: int) -> int:
+            return x + 1
+
+
+        def untyped(x: int) -> int:
+            values = range(3)
+            return add(x) + len(values)
+
+
+        print(add(3))
+        print(untyped(4))
+    "});
+    let (binary, warning) = build(&dir, &program, python);
+    assert!(warning.contains("run from source"), "{warning}");
+    same_output(&dir, &binary, &program, python);
 }
 
 // Numbers that native code computes or counts keep one identity however

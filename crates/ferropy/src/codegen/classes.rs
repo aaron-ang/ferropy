@@ -1428,6 +1428,7 @@ impl Emitter<'_, '_> {
     // name.
     pub(super) fn class_definition(&mut self, class: &StmtClassDef) -> Result<()> {
         let index = self.classes.defined_by(&self.model, class);
+        self.check_markers(&class.decorator_list)?;
         for base in class.bases() {
             if let Some((_, true)) = self.class_of(base)?
                 && let ClassGuard::Declared(Some(guard)) = self.class_guard(base, "reading")?
@@ -1452,6 +1453,7 @@ impl Emitter<'_, '_> {
         }
         let (target, value) = match stmt {
             Stmt::FunctionDef(def) => {
+                self.check_markers(&def.decorator_list)?;
                 let (name, role) = self.classes.role_of(class, def);
                 let owner = &self.classes.entries[class].statement.name;
                 return self.store_defaults(def, &method_key(owner, &name, role));

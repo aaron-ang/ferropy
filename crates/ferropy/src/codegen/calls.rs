@@ -212,7 +212,11 @@ impl Emitter<'_, '_> {
                 false,
             ));
         };
-        if self.unbound(name) {
+        // Python binds the name to a signature until the implementation runs.
+        let signature = self.returns.is_none()
+            && !self.bound.contains(name.id.as_str())
+            && self.program.reads_overload(self.module, name);
+        if self.unbound(name) || signature {
             return Err(unrun(name, verb));
         }
         // A callback during initialization can precede a later def.

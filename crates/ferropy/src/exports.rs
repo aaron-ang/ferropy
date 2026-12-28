@@ -5,7 +5,7 @@ use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
 use ty_python_semantic::{SemanticModel, types::Type};
 
-use crate::analysis::{self, aliases::InferredType};
+use crate::analysis::{self, aliases::InferredType, decorators};
 use crate::db::TranspilerDb;
 use crate::program::{self, Program};
 
@@ -28,7 +28,7 @@ pub(crate) fn embedded(db: &TranspilerDb, programs: &[Program]) -> Embedded {
     }
 }
 
-fn marker(program: &Program, model: &SemanticModel, expr: &Expr) -> bool {
+pub(crate) fn marker(program: &Program, model: &SemanticModel, expr: &Expr) -> bool {
     let db = model.db();
     expr.inferred_type(model)
         .and_then(|ty| ty.definition(db, &model.program_environment()))
@@ -68,8 +68,13 @@ pub(crate) fn functions<'a>(program: &'a Program) -> impl Iterator<Item = &'a St
     })
 }
 
+/// Report whether a library build exports `def`, a top-level function of the
+/// first module. The implementation of an overloaded function stands for its
+/// signatures.
 pub(crate) fn selected(program: &Program, def: &StmtFunctionDef) -> bool {
-    if program.explicit_exports.is_empty() {
+    if decorators::overload(&program.modules[0].model, def) {
+        false
+    } else if program.explicit_exports.is_empty() {
         !def.name.starts_with('_')
     } else {
         program.explicit_exports.contains(&def.name.range().start())

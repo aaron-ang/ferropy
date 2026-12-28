@@ -935,3 +935,25 @@ fn names_bound_around_try_in_loop_else() {
         print(deleted([1, 2]), deleted([1]))
     "#});
 }
+
+#[test]
+fn rejects_jumps_outside_a_loop_once() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def stop(n: int) -> None:
+            for _ in range(n):
+                print(n)
+            else:
+                break
+
+
+        def skip() -> None:
+            continue
+
+
+        stop(1)
+        skip()
+    "}), @"
+    input.py:5:9: error[invalid-syntax] `break` outside loop
+    input.py:9:5: error[invalid-syntax] `continue` outside loop
+    ");
+}

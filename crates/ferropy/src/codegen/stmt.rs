@@ -14,7 +14,7 @@ use super::{Emitter, Unsupported, classes, expr, projection::Consumption};
 use crate::analysis::{
     self,
     aliases::{self, TypeName},
-    flow, named,
+    decorators, flow, named,
     ownership::Operations,
 };
 use crate::rust_type::RustType;
@@ -35,14 +35,17 @@ impl Emitter<'_, '_> {
             let reachable = analysis::reachable(&scope.model, body);
             // Statements that ty proves never run still count as diverging when
             // deciding returns and bound names, so the block must diverge in
-            // Rust without them.
-            let diverges = flow::diverges(&scope.model, body)
-                && !flow::diverges(&scope.model, reachable.iter().copied());
+            // Rust without them. A block of nothing else must not pass for one
+            // that ran.
+            let skipped = reachable.is_empty() && !body.is_empty()
+                || flow::diverges(&scope.model, body)
+                    && !flow::diverges(&scope.model, reachable.iter().copied());
             for stmt in reachable {
                 scope.checked(stmt)?;
             }
-            if diverges {
-                scope.push(quote!(unreachable!();));
+            if skipped {
+                let mismatch = expr::mismatch();
+                scope.push(quote!(#mismatch;));
             }
             Ok(())
         })
@@ -85,8 +88,10 @@ impl Emitter<'_, '_> {
             self.bound.insert(class.name.to_string());
             return Ok(());
         }
+        // A rejected decorated def also has no function, and its name is
+        // read through storage that the rejected statement never created.
         if let Stmt::FunctionDef(def) = stmt {
-            if self.returns.is_some() {
+            if self.returns.is_some() || decorators::decorated(self.program, self.module, def) {
                 self.poison(&def.name);
             } else {
                 self.bound.insert(def.name.to_string());
@@ -224,6 +229,16 @@ impl Emitter<'_, '_> {
     }
 
     fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
+        self.check_markers(&def.decorator_list)?;
+        // An overload signature defines nothing: the implementation after it does.
+        if decorators::overload(&self.model, def) {
+            for parameter in def.parameters.iter_non_variadic_params() {
+                if let Some(default) = &parameter.default {
+                    self.check_bound(default)?;
+                }
+            }
+            return Ok(());
+        }
         let key = if self.returns.is_none() {
             def.name.to_string()
         } else {
@@ -231,6 +246,9 @@ impl Emitter<'_, '_> {
             key.ok_or_else(|| anyhow!("{}: undeclared function", self.location(def.start())))?
                 .clone()
         };
+        if decorators::decorated(self.program, self.module, def) {
+            return self.decorated_definition(def, &key);
+        }
         self.store_defaults(def, &key)?;
         self.define(def, &key)
     }
@@ -246,7 +264,7 @@ impl Emitter<'_, '_> {
 
     fn type_name(&mut self, name: &ExprName, value: Option<&Expr>) -> Result<()> {
         if let Some(value) = value {
-            self.evaluate_type(value)?;
+            self.check_bound(value)?;
         }
         self.bind_type(name.id.as_str());
         Ok(())
