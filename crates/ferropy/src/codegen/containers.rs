@@ -4,12 +4,14 @@ use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
+use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
-use super::{Emitter, Unsupported};
+use super::{Emitter, Unsupported, sets};
 use crate::analysis;
+use crate::analysis::ownership::Operations;
 use crate::rust_type::RustType::{self, Dict, List};
 
 /// Report whether `callee` is `dict.fromkeys`, which the emitter calls on the
@@ -141,6 +143,25 @@ impl Emitter<'_, '_> {
         }
         let code = self.dict_block(quote!(PyDict::new()), positional, &call.arguments.keywords)?;
         Ok((quote!({ #code receiver }), Dict))
+    }
+
+    // Emit `dict |= other`, which updates the dict `target` in place with the
+    // entries of a dict or of an iterable of pairs, and yields the dict.
+    pub(super) fn dict_augmented_union(
+        &mut self,
+        right: &Expr,
+        target: TokenStream,
+        (b, r): Typed,
+    ) -> Result<Typed> {
+        let target = Operations::owned(target);
+        let code = if r == Dict {
+            quote!({ let (dict, other) = (#target, &#b); dict.update(other)?; dict })
+        } else {
+            let python = Some(self.python_type(right));
+            let source = sets::typed_source((b, r), right.range(), python)?;
+            quote!({ let (dict, source) = (#target, #source); dict.update_pairs(source)?; dict })
+        };
+        Ok((code, Dict))
     }
 
     // Emit `dict.fromkeys` with its iterable of keys and its value, which is

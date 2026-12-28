@@ -531,3 +531,69 @@ fn dict_rejects_an_object_mapping() {
         print(dict(Table()))
     "}), @"input.py:8:12: error[unsupported-syntax] a dict built from an object is not supported");
 }
+
+#[test]
+fn dict_union_builds_a_new_dict() {
+    differential::compare(indoc! {"
+        def merged(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
+            return a | b
+
+        a = {'x': 1, 'y': 2}
+        b = {'y': 3, 'z': 4}
+        print(a | b, b | a, merged(a, b), a)
+        print(a | {}, {} | a, {'k': 1} | {'k': 2})
+    "});
+}
+
+#[test]
+fn dict_union_update_changes_the_target_in_place() {
+    differential::compare(indoc! {"
+        a = {'x': 1, 'y': 2}
+        b = {'y': 3, 'z': 4}
+        c = a
+        c |= b
+        print(a, c)
+        c |= [('w', 9)]
+        c |= ((k, v * 10) for k, v in [('g', 1)])
+        print(a)
+        c |= c
+        a |= a
+        print(a, c)
+    "});
+}
+
+#[test]
+fn dict_union_targets_attributes_and_items() {
+    differential::compare(indoc! {"
+        class Holder:
+            def __init__(self) -> None:
+                self.items: dict[str, int] = {}
+
+        h = Holder()
+        h.items |= {'k': 1}
+        rows: list[dict[str, int]] = [{}]
+        rows[0] |= {'n': 4}
+        print(h.items, rows, rows[0] | {'m': 5})
+    "});
+}
+
+#[test]
+fn dict_union_evaluates_the_left_operand_first() {
+    differential::compare(indoc! {"
+        d: dict[str, int] = {'k': 1}
+        e: dict[str, int] = {'p': 1}
+
+        def grow() -> dict[str, int]:
+            d['new'] = 2
+            return {'z': 0}
+
+        def clear_e() -> dict[str, int]:
+            e.clear()
+            return {'q': 5}
+
+        print(d | grow(), d)
+        print(e | clear_e(), e)
+        d |= grow()
+        print(d)
+    "});
+}

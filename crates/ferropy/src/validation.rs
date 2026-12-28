@@ -204,10 +204,15 @@ struct Validator<'a, 'db> {
 impl<'a, 'db> Validator<'a, 'db> {
     fn visit_augmented(&mut self, stmt: &'a Stmt, assign: &'a StmtAugAssign) {
         self.check_augmented(assign);
-        if assign.op != Operator::Add || self.operand_type(&assign.target) != Some(RustType::List) {
+        let target = self.operand_type(&assign.target);
+        if !matches!(
+            (assign.op, target),
+            (Operator::Add, Some(RustType::List)) | (Operator::BitOr, Some(RustType::Dict))
+        ) {
             return visitor::walk_stmt(self, stmt);
         }
-        // A list takes the items of any iterable on `+=`, as `extend` does.
+        // A list takes the items of any iterable on `+=`, as `extend` does, and
+        // a dict takes the pairs of an iterable on `|=`, as `update` does.
         self.visit_expr(&assign.target);
         self.holders.insert(assign.value.range());
         match assign.value.as_ref() {
