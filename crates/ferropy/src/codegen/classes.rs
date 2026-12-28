@@ -120,6 +120,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let texts = texts(classes, shared, index)?;
         let equality = equality(classes, shared, index);
         let truth = truth(classes, shared, index)?;
+        let conversion = conversion(classes, shared, index)?;
         let finalize = finalizer.map(|sig| {
             let finalize = run(sig, shared, None);
             quote! {
@@ -161,6 +162,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
                 #texts
                 #equality
                 #truth
+                #conversion
             }
         });
         if let RustType::Object(class) = program.classes.object(index)
@@ -335,27 +337,53 @@ fn truth(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream
             }
         }
     });
-    let length = hook(classes, shared, index, Dunder::Len)
-        .map(|sig| -> Result<Option<TokenStream>> {
-            // The length converts as the protocol call does, so a method that
-            // returns `True` has length 1, as `int` gives it.
-            let Some(length) = expr::convert((quote!(length), sig.returns), RustType::Int) else {
-                // The gate rejects a `__len__` that returns another type.
-                if shared.rejected() {
-                    return Ok(None);
-                }
-                return Err(anyhow!("internal error: `__len__` returns {}", sig.returns));
-            };
-            let call = run(sig, shared, None);
-            Ok(Some(quote! {
-                fn length(object: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
-                    #call.and_then(|length| rt::object::sized(#length)).map(Some)
-                }
-            }))
-        })
-        .transpose()?
-        .flatten();
+    let length = integer(classes, shared, index, Dunder::Len)?.map(|length| {
+        quote! {
+            fn length(object: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
+                rt::object::sized(#length).map(Some)
+            }
+        }
+    });
     Ok(quote!(#bool_test #length))
+}
+
+// Emit the integer that the runtime reads for an object in a container that
+// `bytes` converts, when the class at `index` defines `__index__`.
+fn conversion(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream> {
+    let integer = integer(classes, shared, index, Dunder::Index)?.map(|integer| {
+        quote! {
+            fn index(object: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
+                Ok(Some(#integer))
+            }
+        }
+    });
+    Ok(quote!(#integer))
+}
+
+// Emit the integer that the class's `dunder` returns for `object`. It converts
+// as a direct call does, so a method that returns `True` gives 1, as `int`
+// does.
+fn integer(
+    classes: &Classes,
+    shared: &Shared,
+    index: usize,
+    dunder: Dunder,
+) -> Result<Option<TokenStream>> {
+    let Some(sig) = hook(classes, shared, index, dunder) else {
+        return Ok(None);
+    };
+    let call = run(sig, shared, None);
+    let Some(value) = expr::convert((quote!(#call?), sig.returns), RustType::Int) else {
+        // The gate rejects a method that returns another type.
+        if shared.rejected() {
+            return Ok(None);
+        }
+        return Err(anyhow!(
+            "internal error: `{dunder}` returns {}",
+            sig.returns
+        ));
+    };
+    Ok(Some(value))
 }
 
 // Emit the method that the runtime calls for an ordering operator on an object

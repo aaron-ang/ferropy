@@ -247,10 +247,10 @@ impl Emitter<'_, '_> {
         right: &Operand,
     ) -> Result<TokenStream> {
         let haystack = self.operand_type(right)?;
-        if let RustType::Object(class) = haystack {
+        if let RustType::Object(_) = haystack {
             let needle = self.value_operand(left)?;
             let haystack = self.value_operand(right)?;
-            return self.object_contains(cmp.range(), needle, haystack, class);
+            return self.object_contains(cmp.range(), needle, haystack);
         }
         if haystack == RustType::String {
             let needle = self.string_operand(left)?;

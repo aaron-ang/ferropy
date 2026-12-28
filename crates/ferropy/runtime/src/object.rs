@@ -180,6 +180,17 @@ pub trait Instance: Sized + 'static {
         Ok(None)
     }
 
+    /// Call the class's `__index__`, which `None` answers for a class without
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__index__` raises.
+    fn index(object: &Object<Self>) -> Result<Option<PyInt>> {
+        let _ = object;
+        Ok(None)
+    }
+
     /// Call the class's `__hash__`. A class without one answers `None`, and its
     /// objects hash by identity.
     ///
@@ -340,6 +351,7 @@ trait Erased: Any {
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>>;
     fn truth(self: Rc<Self>) -> Result<bool>;
     fn length(self: Rc<Self>) -> Result<Option<PyInt>>;
+    fn index(self: Rc<Self>) -> Result<Option<PyInt>>;
 }
 
 impl<T: Instance> Erased for Body<T> {
@@ -402,6 +414,10 @@ impl<T: Instance> Erased for Body<T> {
     fn length(self: Rc<Self>) -> Result<Option<PyInt>> {
         T::length(&Object(self))
     }
+
+    fn index(self: Rc<Self>) -> Result<Option<PyInt>> {
+        T::index(&Object(self))
+    }
 }
 
 impl AnyObject {
@@ -457,6 +473,10 @@ impl AnyObject {
 
     pub(crate) fn length(&self) -> Result<Option<PyInt>> {
         Rc::clone(&self.0).length()
+    }
+
+    pub(crate) fn index(&self) -> Result<Option<PyInt>> {
+        Rc::clone(&self.0).index()
     }
 
     pub(crate) fn hash(&self) -> result::Result<i64, Refusal> {

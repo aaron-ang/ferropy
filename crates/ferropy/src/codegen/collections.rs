@@ -67,11 +67,13 @@ impl Emitter<'_, '_> {
             .collect();
         let mut bindings = Vec::new();
         for (index, operand) in operands.iter().copied().enumerate() {
-            let value = match (operand, &types[index]) {
+            let value = match (operand, types[index]) {
                 (None, _) => quote!(None),
                 (Some(operand), Some(RustType::Object(_))) => {
-                    let object = self.expr(operand)?;
-                    stmt::ungroup(object.0)
+                    // The code can have a narrower class than ty gives.
+                    let (object, ty) = self.expr(operand)?;
+                    types[index] = Some(ty);
+                    stmt::ungroup(object)
                 }
                 (Some(operand), _) => self.expected(operand, target)?,
             };

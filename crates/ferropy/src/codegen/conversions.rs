@@ -19,7 +19,7 @@ impl Emitter<'_, '_> {
             [arg] => (self.borrowed_operand(arg)?, None),
             [arg, base] => (
                 self.borrowed_operand(arg)?,
-                Some(self.expected_operand(base, RustType::Int)?),
+                Some(self.integer_operand(base)?),
             ),
             _ => return Err(unsupported(node, "`int` with more than two arguments")),
         };

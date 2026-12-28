@@ -9,7 +9,7 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{ExprSubscript, StmtAugAssign};
+use ruff_python_ast::{Expr, ExprSubscript, StmtAugAssign};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{
@@ -141,10 +141,11 @@ impl Emitter<'_, '_> {
         range: TextRange,
         needle: Typed,
         haystack: Typed,
-        class: &'static Class,
     ) -> Result<TokenStream> {
         let (needle_code, needle_ty) = needle;
-        let (haystack_code, _) = haystack;
+        let (haystack_code, RustType::Object(class)) = haystack else {
+            unreachable!("only an object has a `__contains__` to call")
+        };
         let (value, _) = self.dispatch(
             range.start(),
             &quote!(haystack),
@@ -294,6 +295,12 @@ impl Emitter<'_, '_> {
         )
     }
 
+    // Report whether `ty` is an object of a class that defines `__index__`.
+    pub(super) fn has_index(&self, ty: RustType) -> bool {
+        matches!(ty, RustType::Object(class)
+            if self.classes.defined(class.index, Dunder::Index).is_some())
+    }
+
     // Convert an object to the integer that an index, a slice bound or a
     // repeat count takes, by calling its `__index__`. A class without one
     // raises `TypeError`.
@@ -397,6 +404,30 @@ impl Emitter<'_, '_> {
                 ))
             })?;
         Ok((value, RustType::Number))
+    }
+
+    // Evaluate both arguments of `complex(real, imaginary)`, then convert each
+    // object among them, with statements that bind `real` and `imaginary`.
+    pub(super) fn object_parts(
+        &mut self,
+        range: TextRange,
+        real: &Expr,
+        imaginary: &Expr,
+    ) -> Result<(TokenStream, TokenStream)> {
+        let (a, b) = (self.expr(real)?, self.expr(imaginary)?);
+        let mut part = |name: TokenStream, ty: RustType| {
+            if matches!(ty, RustType::Object(_)) {
+                Ok(self.object_float(range, (name, ty))?.0)
+            } else {
+                self.converted((name, ty), RustType::Number, range.start())
+            }
+        };
+        let (real, imaginary) = (part(quote!(real), a.1)?, part(quote!(imaginary), b.1)?);
+        let (a, b) = (a.0, b.0);
+        Ok((
+            quote!(let (real, imaginary) = (#a, #b);),
+            quote!(let (real, imaginary) = (#real, #imaginary);),
+        ))
     }
 
     // Emit `round(object)` or `round(object, digits)`, which calls the class's

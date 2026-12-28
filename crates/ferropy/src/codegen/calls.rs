@@ -335,6 +335,20 @@ impl Emitter<'_, '_> {
             }
             (List | Tuple, "index", [item, bounds @ ..]) if bounds.len() <= 2 => {
                 let item = self.boxed_operand(item)?;
+                if let [Operand::Expr(start), Operand::Expr(stop)] = bounds
+                    && self.has_index(self.ty(*start)?)
+                {
+                    // Both bounds are evaluated before `__index__` runs.
+                    let bounds = [Some(*start), Some(*stop)];
+                    let (bindings, bounds) = self.integer_operands(&bounds, false, &[0, 1])?;
+                    let code = quote!({
+                        let receiver = &#value;
+                        let item = #item;
+                        #(#bindings)*
+                        receiver.index(&item, #(Some(&#bounds)),*)?
+                    });
+                    return Ok((code, RustType::Int));
+                }
                 let mut bounds = bounds.iter();
                 let mut bound = || match bounds.next() {
                     Some(bound) => self.index_operand(bound).map(|bound| quote!(Some(#bound))),
@@ -529,6 +543,17 @@ impl Emitter<'_, '_> {
                 (quote!(#value.to_str()?), RustType::String)
             }
             ("complex", []) => (quote!(Complex64::default()), Complex),
+            ("complex", [Operand::Expr(arg)]) if self.object_operand(arg) => {
+                let value = self.expr(arg)?;
+                let (value, _) = self.object_float(node.range(), value)?;
+                (quote!(#value.complex()?), Complex)
+            }
+            ("complex", [Operand::Expr(a), Operand::Expr(b)])
+                if self.object_operand(a) || self.object_operand(b) =>
+            {
+                let (a, b) = self.object_parts(node.range(), a, b)?;
+                (quote!({ #a #b real.pair(&imaginary)? }), Complex)
+            }
             ("complex", [arg]) => {
                 let value = self.numeric_operand(arg)?;
                 (quote!(#value.complex()?), Complex)
@@ -546,7 +571,7 @@ impl Emitter<'_, '_> {
                 self.check_unknown_object(node, name, arg, Dunder::Round)?;
                 let n = self.numeric_operand(arg)?;
                 let digits = if let Some(d) = args.get(1) {
-                    let digits = self.expected_operand(d, RustType::Int)?;
+                    let digits = self.integer_operand(d)?;
                     quote!(Some(#digits))
                 } else {
                     quote!(None)

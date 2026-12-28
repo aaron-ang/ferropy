@@ -65,14 +65,14 @@ impl PyBytes {
         let mut out = Buffer::default();
         for item in source.iterate() {
             let item = item?;
-            let number = byte(&item).ok_or_else(|| {
+            let number = byte(&item)?.ok_or_else(|| {
                 raise!(
                     TypeError,
                     "'{}' object cannot be interpreted as an integer",
                     item.type_name()
                 )
             })?;
-            out.push(number?)?;
+            out.push(number)?;
         }
         Ok(out.into())
     }
@@ -157,7 +157,9 @@ impl PyBytes {
         if let Value::Bytes(needle) = value {
             return Ok(memmem::find(&self.0, &needle.0).is_some());
         }
-        let byte = byte(value).ok_or_else(|| not_bytes(value))??;
+        // `CPython` drops the exception of an `__index__` here.
+        let number = number_of(value).ok().flatten();
+        let byte = in_range(number.ok_or_else(|| not_bytes(value))?)?;
         Ok(self.0.contains(&byte))
     }
 
@@ -257,16 +259,26 @@ fn integer(byte: u8) -> PyInt {
     PyInt::from(i64::from(byte))
 }
 
-// The byte that an integer stands for, or `None` for any other kind.
-fn byte(value: &Value) -> Option<Result<u8>> {
-    let number = match value {
-        Value::Bool(value) => i64::from(*value),
-        Value::Int(value) => value.small().unwrap_or(-1),
-        _ => return None,
-    };
-    let byte =
-        u8::try_from(number).map_err(|_| raise!(ValueError, "byte must be in range(0, 256)"));
-    Some(byte)
+// The byte that an integer or an object with `__index__` stands for, or `None`
+// for any other kind.
+fn byte(value: &Value) -> Result<Option<u8>> {
+    number_of(value)?.map(in_range).transpose()
+}
+
+// The number that `value` is or that its `__index__` gives, where every number
+// outside the range of `i64` is -1, or `None` for any other kind.
+fn number_of(value: &Value) -> Result<Option<i64>> {
+    let small = |value: &PyInt| value.small().unwrap_or(-1);
+    Ok(match value {
+        Value::Bool(value) => Some(i64::from(*value)),
+        Value::Int(value) => Some(small(value)),
+        Value::Object(object) => object.index()?.as_ref().map(small),
+        _ => None,
+    })
+}
+
+fn in_range(number: i64) -> Result<u8> {
+    u8::try_from(number).map_err(|_| raise!(ValueError, "byte must be in range(0, 256)"))
 }
 
 fn not_bytes(value: &Value) -> Exception {
