@@ -163,7 +163,7 @@ impl Truth for Value {
             Self::Tuple(value) => value.truth(),
             Self::Set(value) => value.truth(),
             Self::FrozenSet(value) => value.truth(),
-            Self::Object(_) => true,
+            Self::Object(_) | Self::Class(_) => true,
             Self::Function(value) => value.truth(),
         }
     }

@@ -51,6 +51,11 @@ fn single(value: &Value) -> Result<i64, Refusal> {
             function.hash(&mut state);
             signed(state.finish().cast_signed())
         }
+        Value::Class(class) => {
+            let mut state = state();
+            class.hash(&mut state);
+            signed(state.finish().cast_signed())
+        }
         Value::Tuple(tuple) => sequence(tuple)?,
         Value::List(_) | Value::Dict(_) | Value::Set(_) => {
             return Err(Refusal::Unhashable(value.type_name()));

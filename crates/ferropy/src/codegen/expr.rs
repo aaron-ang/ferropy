@@ -231,7 +231,7 @@ impl Emitter<'_, '_> {
                 Tuple => quote!(rt::Class::Tuple),
                 RustType::Set => quote!(rt::Class::Set),
                 RustType::FrozenSet => quote!(rt::Class::FrozenSet),
-                RustType::None => quote!(rt::Class::None),
+                RustType::None => quote!(rt::Class::NoneType),
                 RustType::Function | RustType::Callable(_) => {
                     // An object of a class with `__call__` is callable too.
                     let callable = (0..self.classes.entries.len())

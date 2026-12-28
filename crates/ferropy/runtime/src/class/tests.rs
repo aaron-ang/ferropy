@@ -1,0 +1,268 @@
+use super::Class;
+use crate::{
+    Description, ExceptionKind, Function, Instance, Object, Order, PyDict, PyInt, PyList, PySet,
+    PyTuple, Python, Value, compare, raise,
+};
+
+static A: Description = Description {
+    name: "A",
+    module: "__main__",
+    bases: &[],
+};
+
+// Same name as `A`, but a different class.
+static B: Description = Description {
+    name: "A",
+    module: "__main__",
+    bases: &[],
+};
+
+static SUB: Description = Description {
+    name: "Sub",
+    module: "__main__",
+    bases: &[&A],
+};
+
+static POINT: Description = Description {
+    name: "Point",
+    module: "__main__",
+    bases: &[],
+};
+
+#[derive(Default)]
+struct Point;
+
+impl Instance for Point {
+    const CLASS: &'static Description = &POINT;
+}
+
+fn int(value: i64) -> Value {
+    Value::from(PyInt::from(value))
+}
+
+fn function() -> Value {
+    Value::Function(Function::builtin("f", |_| Ok(Value::None)))
+}
+
+#[test]
+fn classes_fit_in_two_words() {
+    assert!(size_of::<Class>() <= 2 * size_of::<usize>());
+}
+
+#[test]
+fn builtin_classes_have_names_modules_and_reprs() {
+    assert_eq!(Class::Int.name(), "int");
+    assert_eq!(Class::Int.module(), "builtins");
+    assert_eq!(Class::Int.repr(), "<class 'int'>");
+    assert_eq!(Class::NoneType.repr(), "<class 'NoneType'>");
+    assert_eq!(Class::Object.repr(), "<class 'object'>");
+    assert_eq!(Class::Type.repr(), "<class 'type'>");
+    assert_eq!(Class::Function.repr(), "<class 'function'>");
+}
+
+#[test]
+fn built_in_exceptions_have_no_module_prefix() {
+    let class = Class::Program(ExceptionKind::ValueError.class());
+    assert_eq!(class.name(), "ValueError");
+    assert_eq!(class.module(), "builtins");
+    assert_eq!(class.repr(), "<class 'ValueError'>");
+}
+
+#[test]
+fn program_classes_show_their_module() {
+    let class = Class::Program(&A);
+    assert_eq!(class.name(), "A");
+    assert_eq!(class.module(), "__main__");
+    assert_eq!(class.repr(), "<class '__main__.A'>");
+}
+
+#[test]
+fn classes_are_equal_only_to_themselves() {
+    assert_eq!(Class::Int, Class::Int);
+    assert_ne!(Class::Int, Class::Bool);
+    assert_ne!(Class::Object, Class::Type);
+    assert_eq!(Class::Program(&A), Class::Program(&A));
+    assert_ne!(Class::Program(&A), Class::Program(&B));
+    assert_ne!(Class::Program(&A), Class::Program(&SUB));
+    assert_ne!(Class::Program(&A), Class::Int);
+    assert_ne!(
+        Class::Program(ExceptionKind::Exception.class()),
+        Class::Object
+    );
+}
+
+#[test]
+fn bool_is_a_subclass_of_int_and_everything_of_object() {
+    assert!(Class::Bool.is_subclass(&[Class::Int]));
+    assert!(!Class::Int.is_subclass(&[Class::Bool]));
+    assert!(Class::Bool.is_subclass(&[Class::Bool]));
+    assert!(Class::Int.is_subclass(&[Class::Object]));
+    assert!(Class::Program(&A).is_subclass(&[Class::Object]));
+    assert!(Class::Type.is_subclass(&[Class::Object]));
+    assert!(!Class::Object.is_subclass(&[Class::Int]));
+    assert!(!Class::Int.is_subclass(&[Class::Str, Class::Float]));
+    assert!(Class::Int.is_subclass(&[Class::Str, Class::Int]));
+    assert!(!Class::Program(&A).is_subclass(&[Class::Int]));
+    assert!(!Class::Int.is_subclass(&[Class::Program(&A)]));
+}
+
+#[test]
+fn program_classes_are_subclasses_of_their_bases() {
+    assert!(Class::Program(&SUB).is_subclass(&[Class::Program(&A)]));
+    assert!(!Class::Program(&A).is_subclass(&[Class::Program(&SUB)]));
+    assert!(!Class::Program(&SUB).is_subclass(&[Class::Program(&B)]));
+    assert!(
+        Class::Program(ExceptionKind::ValueError.class())
+            .is_subclass(&[Class::Program(ExceptionKind::Exception.class())])
+    );
+}
+
+#[test]
+fn values_hold_classes_and_unbox_them() {
+    let value = Value::from(Class::Int);
+    assert_eq!(value.type_name(), "type");
+    assert_eq!(value.clone().class(), Ok(Class::Int));
+    assert_eq!(
+        int(1).class().unwrap_err(),
+        raise!(TypeError, "expected a class, got int")
+    );
+}
+
+#[test]
+fn class_of_gives_the_type_of_every_kind() {
+    assert_eq!(Value::None.class_of(), Class::NoneType);
+    assert_eq!(Value::Bool(true).class_of(), Class::Bool);
+    assert_eq!(int(1).class_of(), Class::Int);
+    assert_eq!(Value::Str(String::new()).class_of(), Class::Str);
+    assert_eq!(Value::Tuple(PyTuple::new(vec![])).class_of(), Class::Tuple);
+    assert_eq!(function().class_of(), Class::Function);
+    assert_eq!(Value::from(Class::Int).class_of(), Class::Type);
+    let object = Value::from(Object::new(Point));
+    assert_eq!(object.class_of(), Class::Program(&POINT));
+}
+
+#[test]
+fn isinstance_tests_the_class_of_each_value() {
+    assert!(Value::None.is_instance(&[Class::NoneType]));
+    assert!(Value::None.is_instance(&[Class::Object]));
+    assert!(!Value::None.is_instance(&[Class::Int]));
+    assert!(Value::Bool(true).is_instance(&[Class::Int]));
+    assert!(!int(1).is_instance(&[Class::Bool]));
+    assert!(Value::from(Class::Int).is_instance(&[Class::Type]));
+    assert!(Value::from(Class::Int).is_instance(&[Class::Object]));
+    assert!(!Value::from(Class::Int).is_instance(&[Class::Int]));
+    assert!(function().is_instance(&[Class::Function]));
+    let object = Value::from(Object::new(Point));
+    assert!(object.is_instance(&[Class::Program(&POINT)]));
+    assert!(object.is_instance(&[Class::Object]));
+    assert!(!object.is_instance(&[Class::Program(&A)]));
+}
+
+#[test]
+fn equal_classes_are_the_same_object_for_is() {
+    assert!(Value::from(Class::Int).is(&Value::from(Class::Int)));
+    assert!(!Value::from(Class::Int).is(&Value::from(Class::Bool)));
+    assert!(!Value::from(Class::Program(&A)).is(&Value::from(Class::Program(&B))));
+    assert!(!Value::from(Class::Int).is(&Value::None));
+}
+
+#[test]
+fn classes_compare_by_identity() {
+    assert!(
+        Value::from(Class::Int)
+            .equals(&Value::from(Class::Int))
+            .unwrap()
+    );
+    assert!(
+        !Value::from(Class::Int)
+            .equals(&Value::from(Class::Bool))
+            .unwrap()
+    );
+    assert!(!Value::from(Class::Int).equals(&int(1)).unwrap());
+    assert!(
+        Value::from(Class::Program(&A))
+            .not_equals(&Value::from(Class::Program(&B)))
+            .unwrap()
+    );
+}
+
+#[test]
+fn classes_do_not_order_or_take_length_or_iteration() {
+    let class = Value::from(Class::Int);
+    assert_eq!(
+        compare::order(&class, &class, Order::Lt).unwrap_err(),
+        raise!(
+            TypeError,
+            "'<' not supported between instances of 'type' and 'type'"
+        )
+    );
+    assert_eq!(
+        class.length().unwrap_err(),
+        raise!(TypeError, "object of type 'type' has no len()")
+    );
+    assert_eq!(
+        class.clone().iterable().err().unwrap(),
+        raise!(TypeError, "expected an iterable, got type")
+    );
+}
+
+#[test]
+fn classes_format_as_their_repr_and_reject_a_format_spec() {
+    let class = Value::from(Class::Int);
+    assert_eq!(class.repr().unwrap(), "<class 'int'>");
+    assert_eq!(class.to_str().unwrap(), "<class 'int'>");
+    assert_eq!(
+        Value::from(Class::Program(&A)).repr().unwrap(),
+        "<class '__main__.A'>"
+    );
+    assert_eq!(class.format("", Python::V3_14).unwrap(), "<class 'int'>");
+    assert_eq!(
+        class.format("x", Python::V3_14).unwrap_err(),
+        raise!(
+            TypeError,
+            "unsupported format string passed to type.__format__"
+        )
+    );
+    let list = Value::List(PyList::new(vec![class]));
+    assert_eq!(list.repr().unwrap(), "[<class 'int'>]");
+}
+
+#[test]
+fn classes_are_always_true() {
+    assert!(Value::from(Class::NoneType).truth());
+    assert!(Value::from(Class::Program(&A)).truth());
+}
+
+#[test]
+fn classes_hash_by_identity_and_key_dicts_and_sets() {
+    assert_eq!(
+        Value::from(Class::Program(&A)).hash().unwrap(),
+        Value::from(Class::Program(&A)).hash().unwrap()
+    );
+    let dict = PyDict::new();
+    dict.set(Value::from(Class::Program(&A)), int(1)).unwrap();
+    dict.set(Value::from(Class::Program(&B)), int(2)).unwrap();
+    dict.set(Value::from(Class::Int), int(3)).unwrap();
+    assert_eq!(dict.length(), PyInt::from(3_i64));
+    assert_eq!(
+        dict.get(Value::from(Class::Program(&A)))
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "1"
+    );
+    assert_eq!(
+        dict.get(Value::from(Class::Program(&B)))
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "2"
+    );
+    let set = PySet::new();
+    set.add(Value::from(Class::Int)).unwrap();
+    set.add(Value::from(Class::Int)).unwrap();
+    set.add(Value::from(Class::Bool)).unwrap();
+    assert_eq!(set.len(), 2);
+    assert!(set.contains(&Value::from(Class::Int)).unwrap());
+    assert!(!set.contains(&Value::from(Class::Program(&A))).unwrap());
+}

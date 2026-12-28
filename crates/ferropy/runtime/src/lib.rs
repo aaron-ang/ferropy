@@ -11,6 +11,7 @@
 pub mod arguments;
 mod bytes;
 mod cell;
+mod class;
 mod compare;
 pub mod complex;
 mod dict;
@@ -51,6 +52,7 @@ mod value;
 
 pub use bytes::{Encoding, Errors, PyBytes};
 pub use cell::Cell;
+pub use class::Class;
 pub use compare::Order;
 pub use dict::{DictIter, PyDict, View};
 use error::raise;
@@ -71,7 +73,7 @@ pub use set::{PyFrozenSet, PySet, SetIter, Source};
 pub use slice::Slice;
 pub use truth::{Truth, TryTruth};
 pub use tuple::{PyTuple, TupleIter};
-pub use value::{Class, Value};
+pub use value::Value;
 
 /// The global allocator that generated programs install. Benchmarks favored
 /// mimalloc for small allocations.
