@@ -2,53 +2,49 @@ use std::collections::HashSet;
 
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
 
-use super::signatures::{Function, Type};
+use super::signatures::{Function, Scalar, Type};
 use crate::codegen::library;
 
 pub(super) fn function(function: &Function, strings: bool) -> TokenStream {
     let name = Ident::new(&function.symbol, Span::call_site());
     let inner = Ident::new_raw(&function.definition.name, Span::call_site());
-    let mut signature = Vec::new();
+    let mut signature = TokenStream::new();
     let mut conversions = TokenStream::new();
     let mut values = Vec::new();
     for parameter in parameters(function) {
-        match parameter {
-            Parameter::Scalar { name, ty } => {
-                let argument = ty.value();
-                signature.push(quote!(#name: #argument));
-                values.push(match ty {
-                    Type::Float => quote!(super::rt::PyNumber::Float(#name)),
-                    Type::Int => quote!(super::rt::PyNumber::Int(super::rt::PyInt::from(#name))),
-                    Type::Bool | Type::Str => quote!(#name),
-                });
-            }
-            Parameter::Text {
-                python,
-                pointer,
-                length,
-                value,
-            } => {
-                signature.push(quote!(#pointer: *const ::std::ffi::c_char, #length: usize));
-                conversions.extend(quote! {
-                    let #value = unsafe { self::text(#python, #pointer, #length) }?;
-                });
-                values.push(quote!(#value));
-            }
-        }
+        let argument = argument(parameter);
+        signature.extend(argument.signature);
+        conversions.extend(argument.conversion);
+        values.push(argument.value);
     }
-    let text_argument = if function.parameters.iter().any(|ty| matches!(ty, Type::Str)) {
+    let text_argument = if function
+        .parameters
+        .iter()
+        .any(|ty| ty.scalar == Scalar::Str)
+    {
         quote!(#[doc = " A `str` argument needs `length` readable bytes, or a null pointer when `length` is zero."])
     } else {
         TokenStream::new()
     };
-    let result = function.returns.storage();
+    let storage = function.returns.storage();
     let value = function.returns.value();
     let call = quote!(super::#inner(#(#values),*).map_err(Failure::Python));
-    let call = match function.returns {
-        Type::Bool | Type::Str => call,
-        Type::Float => quote!(#call.and_then(self::float)),
-        Type::Int => quote!(#call.and_then(self::integer)),
+    let call = match (function.returns.scalar, function.returns.optional) {
+        (Scalar::Bool | Scalar::Str, _) => call,
+        (Scalar::Float, false) => quote!(#call.and_then(self::float)),
+        (Scalar::Int, false) => quote!(#call.and_then(self::integer)),
+        (Scalar::Float, true) => quote!(#call.and_then(|value| self::present(value, self::float))),
+        (Scalar::Int, true) => quote!(#call.and_then(|value| self::present(value, self::integer))),
+    };
+    let (result, output) = if function.returns.optional {
+        (
+            quote!(has_result: *mut bool, result: *mut #storage),
+            quote!(self::OptionalOutput(has_result, result)),
+        )
+    } else {
+        (quote!(result: *mut #storage), quote!(result))
     };
     let discard = strings.then(|| quote!(self::discard();));
     let doc = format!(
@@ -79,16 +75,71 @@ pub(super) fn function(function: &Function, strings: bool) -> TokenStream {
         #text_argument
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn #name(
-            #(#signature,)*
-            result: *mut #result,
+            #signature
+            #result,
             error: *mut AbiError,
         ) -> u32 {
             #discard
             unsafe {
-                self::invoke(result, error, || -> Result<#value, Failure> {
+                self::invoke(#output, error, || -> Result<#value, Failure> {
                     #conversions
                     #call
                 })
+            }
+        }
+    }
+}
+
+/// The C parameters of one argument, the code that converts them, and the
+/// expression that passes the converted value to the Python function.
+struct Argument {
+    signature: TokenStream,
+    conversion: TokenStream,
+    value: TokenStream,
+}
+
+fn argument(parameter: Parameter) -> Argument {
+    match parameter {
+        Parameter::Scalar { name, ty, flag } => {
+            let c_type = ty.scalar.value();
+            let value = match ty.scalar {
+                Scalar::Float => quote!(super::rt::PyNumber::Float(#name)),
+                Scalar::Int => quote!(super::rt::PyNumber::Int(super::rt::PyInt::from(#name))),
+                Scalar::Bool | Scalar::Str => quote!(#name),
+            };
+            match flag {
+                Some(flag) => Argument {
+                    signature: quote!(#flag: bool, #name: #c_type,),
+                    conversion: TokenStream::new(),
+                    value: quote!(#flag.then(|| #value)),
+                },
+                None => Argument {
+                    signature: quote!(#name: #c_type,),
+                    conversion: TokenStream::new(),
+                    value,
+                },
+            }
+        }
+        Parameter::Text {
+            python,
+            pointer,
+            length,
+            value,
+            flag,
+        } => {
+            let signature = quote!(#pointer: *const ::std::ffi::c_char, #length: usize,);
+            let text = quote!(unsafe { self::text(#python, #pointer, #length) }?);
+            let (signature, text) = match flag {
+                Some(flag) => (
+                    quote!(#flag: bool, #signature),
+                    quote!(if #flag { Some(#text) } else { None }),
+                ),
+                None => (signature, text),
+            };
+            Argument {
+                signature,
+                conversion: quote!(let #value = #text;),
+                value: quote!(#value),
             }
         }
     }
@@ -116,22 +167,25 @@ pub(super) fn take_string(module: &str) -> TokenStream {
     }
 }
 
-/// A parameter after naming. A `str` argument is two C parameters.
+/// A parameter after naming. A `str` argument is two C parameters, and an
+/// optional one has a flag before its value.
 enum Parameter {
     Scalar {
         name: Ident,
         ty: Type,
+        flag: Option<Ident>,
     },
     Text {
         python: String,
         pointer: Ident,
         length: Ident,
         value: Ident,
+        flag: Option<Ident>,
     },
 }
 
-impl Type {
-    /// The Rust type of the value the Python function produces.
+impl Scalar {
+    /// The Rust type of a value the Python function accepts or produces.
     fn value(self) -> TokenStream {
         match self {
             Self::Float => quote!(f64),
@@ -150,9 +204,30 @@ impl Type {
     }
 }
 
+impl Type {
+    /// The Rust type of the value the Python function produces.
+    fn value(self) -> TokenStream {
+        let value = self.scalar.value();
+        if self.optional {
+            quote!(Option<#value>)
+        } else {
+            value
+        }
+    }
+
+    /// The Rust type behind the result pointer, which an optional result also has.
+    fn storage(self) -> TokenStream {
+        self.scalar.storage()
+    }
+}
+
 fn parameters(function: &Function) -> Vec<Parameter> {
     let mut taken = HashSet::from(["result".to_owned(), "error".to_owned()]);
-    function
+    if function.returns.optional {
+        taken.insert("has_result".to_owned());
+    }
+    // Values take their names first, so a flag never displaces a parameter's own name.
+    let values: Vec<_> = function
         .definition
         .parameters
         .iter_non_variadic_params()
@@ -162,15 +237,32 @@ fn parameters(function: &Function) -> Vec<Parameter> {
             let python = parameter.name().as_str().to_owned();
             let base = c_base(&python, index);
             let name = unique(&mut taken, &base);
-            match ty {
-                Type::Str => Parameter::Text {
+            match ty.scalar {
+                Scalar::Str => {
+                    let length = unique(&mut taken, &format!("{base}_length"));
+                    (python, name, Some(length), ty)
+                }
+                _ => (python, name, None, ty),
+            }
+        })
+        .collect();
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(index, (python, name, length, ty))| {
+            let flag = ty
+                .optional
+                .then(|| unique(&mut taken, &format!("has_{}", name.unraw())));
+            match length {
+                Some(length) => Parameter::Text {
                     python,
                     pointer: name,
-                    length: unique(&mut taken, &format!("{base}_length")),
+                    length,
                     // `c_base` never yields `__`, so this local cannot shadow a C name.
                     value: format_ident!("__value{index}"),
+                    flag,
                 },
-                ty => Parameter::Scalar { name, ty },
+                None => Parameter::Scalar { name, ty, flag },
             }
         })
         .collect()

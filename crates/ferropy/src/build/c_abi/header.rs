@@ -27,18 +27,24 @@ pub(super) fn generate(source: &Path, name: &str) -> Result<Vec<u8>> {
              * ferropy_{name}_take_string copies it, or until this thread calls any other\n\
              * exported function, even with invalid arguments. Calling the function again\n\
              * repeats its side effects; take_string does not run Python. It is declared\n\
-             * only if a function returns str.\n\
+             * only if a function returns str or an optional str.\n\
+             * An optional argument is a bool flag, then its value. A false flag means None:\n\
+             * the value, pointer and length are then ignored and not checked.\n\
+             * An optional result is a bool *has_result, then the result. OK writes the flag\n\
+             * with the result, or with false for None. A string result that does not fit also\n\
+             * sets it. Other statuses leave both untouched.\n\
              * All arguments are required. No allocation or runtime value is transferred.\n\
              * The first calling thread owns the module. Other threads receive\n\
              * {prefix}_EXCEPTION with RuntimeError, even after that thread exits.\n\
              * Keep the library loaded while its calling threads remain alive.\n\
-             * Non-null result and error pointers must address writable, aligned storage.\n\
+             * Non-null has_result, result and error pointers must address writable, aligned storage.\n\
              * Initialize error buffer/capacity fields; nonzero capacity requires that many\n\
              * writable bytes. Result, descriptor and buffer regions must not overlap.\n\
              * A null error pointer discards details; zero capacity permits a null buffer.\n\
              * On failure, required includes the trailing NUL; short buffers receive a UTF-8\n\
              * prefix without splitting characters.\n\
-             * Only OK writes a scalar result. Conversion errors occur after Python executes,\n\
+             * Only OK writes a result, except that a string result that does not fit reports its size.\n\
+             * Conversion errors occur after Python executes,\n\
              * including side effects. A result outside int64_t is never truncated.\n\
              * Integers and booleans are never converted to one another or to float.\n\
              */"

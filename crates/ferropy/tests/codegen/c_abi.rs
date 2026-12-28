@@ -155,7 +155,7 @@ fn unsupported_signatures_are_rejected_before_writing() {
                     pass
 
                 def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
-                              data: bytes, optional: int | None, text: str | None,
+                              data: bytes, optional: int | str, text: int | float | None,
                               point: Point) -> None:
                     return None
             "},
@@ -163,74 +163,74 @@ fn unsupported_signatures_are_rejected_before_writing() {
         &["--c-abi"],
     );
     insta::assert_snapshot!(error, @r"
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
      --> finance.py:4:23
       |
     2 |     pass
     3 |
     4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
       |                       ^^^^^^^^^
-    5 |               data: bytes, optional: int | None, text: str | None,
+    5 |               data: bytes, optional: int | str, text: int | float | None,
     6 |               point: Point) -> None:
       |
 
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
      --> finance.py:4:43
       |
     2 |     pass
     3 |
     4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
       |                                           ^^^^^^^^^^^^^^
-    5 |               data: bytes, optional: int | None, text: str | None,
+    5 |               data: bytes, optional: int | str, text: int | float | None,
     6 |               point: Point) -> None:
       |
 
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
      --> finance.py:4:65
       |
     2 |     pass
     3 |
     4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
       |                                                                 ^^^^^
-    5 |               data: bytes, optional: int | None, text: str | None,
+    5 |               data: bytes, optional: int | str, text: int | float | None,
     6 |               point: Point) -> None:
       |
 
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
      --> finance.py:5:21
       |
     4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
-    5 |               data: bytes, optional: int | None, text: str | None,
+    5 |               data: bytes, optional: int | str, text: int | float | None,
       |                     ^^^^^
     6 |               point: Point) -> None:
     7 |     return None
       |
 
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
      --> finance.py:5:38
       |
     4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
-    5 |               data: bytes, optional: int | None, text: str | None,
-      |                                      ^^^^^^^^^^
+    5 |               data: bytes, optional: int | str, text: int | float | None,
+      |                                      ^^^^^^^^^
     6 |               point: Point) -> None:
     7 |     return None
       |
 
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
-     --> finance.py:5:56
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+     --> finance.py:5:55
       |
     4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
-    5 |               data: bytes, optional: int | None, text: str | None,
-      |                                                        ^^^^^^^^^^
+    5 |               data: bytes, optional: int | str, text: int | float | None,
+      |                                                       ^^^^^^^^^^^^^^^^^^
     6 |               point: Point) -> None:
     7 |     return None
       |
 
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
      --> finance.py:6:22
       |
     4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
-    5 |               data: bytes, optional: int | None, text: str | None,
+    5 |               data: bytes, optional: int | str, text: int | float | None,
     6 |               point: Point) -> None:
       |                      ^^^^^
     7 |     return None
@@ -240,17 +240,17 @@ fn unsupported_signatures_are_rejected_before_writing() {
      --> finance.py:6:22
       |
     4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
-    5 |               data: bytes, optional: int | None, text: str | None,
+    5 |               data: bytes, optional: int | str, text: int | float | None,
     6 |               point: Point) -> None:
       |                      ^^^^^
     7 |     return None
       |
 
-    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    error[unsupported-syntax]: a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
      --> finance.py:6:32
       |
     4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
-    5 |               data: bytes, optional: int | None, text: str | None,
+    5 |               data: bytes, optional: int | str, text: int | float | None,
     6 |               point: Point) -> None:
       |                                ^^^^
     7 |     return None
@@ -263,7 +263,7 @@ fn unsupported_signatures_are_rejected_before_writing() {
     3 |
     4 | def calculate(values: list[int], mapping: dict[str, int], pair: tuple,
       |     ^^^^^^^^^
-    5 |               data: bytes, optional: int | None, text: str | None,
+    5 |               data: bytes, optional: int | str, text: int | float | None,
     6 |               point: Point) -> None:
       |
     ");

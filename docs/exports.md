@@ -169,18 +169,22 @@ The initial interface accepts builtin annotations on all parameters and returns:
 | `bool`            | `bool`      | `bool`    |
 | `int`             | `int64_t`   | `int64_t` |
 | `str`             | `const char *` and `size_t` byte length | `struct Ferropy_<module>_String` buffer |
+| `X \| None`       | `bool` flag, then `X`'s parameter | `bool *has_result`, then `X`'s result |
 
 Defaults still require an argument from C. Names must use portable ASCII
-identifiers. Container, optional, class and ownership interfaces are not
-supported yet.
+identifiers. Container, class and ownership interfaces are not supported yet.
 
 A `str` parameter is a UTF-8 pointer and byte length. The bytes need no NUL, and
-embedded NULs are allowed. A `str` result is written to a caller-owned buffer.
+embedded NULs are allowed. A null pointer is the empty string when its length is
+zero, and status 3 otherwise. Invalid UTF-8 is status 3.
+A `str` result is written to a caller-owned buffer.
 When the buffer is too small, the function has already run, and calling it again
 would repeat its side effects. The library therefore keeps the text for the calling
 thread, and `take_string` copies it into a larger buffer without running Python.
 The text is kept until it is taken or until that thread calls another exported
-function. A library exports `take_string` only if one of its functions returns `str`:
+function. An optional `str` result is stored and kept the same way. A library
+exports `take_string` only if one of its functions returns `str` or an optional
+`str`:
 
 ```c
 char small[4];
@@ -195,6 +199,16 @@ if (status == FERROPY_FINANCE_BUFFER_TOO_SMALL) {
 }
 ```
 
+`X | None`, `None | X`, `Optional[X]` and `Union[X, None]` accept `X` of `bool`,
+`float`, `int` or `str`, with `Optional` and `Union` from `typing`. An optional
+argument is a `bool` flag followed by its value. A false flag means
+`None`: the value, pointer and length are then ignored and not checked, so a null
+pointer is accepted. With a true flag the `str` rules above apply, so a null
+pointer with length zero is a present empty string, not `None`.
+An optional result is a `bool *has_result` followed by the result pointer. Both
+pointers must be non-null; a null one is status 3 before Python runs.
+Status 0 with a false `*has_result` means `None` and leaves the result untouched.
+
 For `calculate_tax(amount: float) -> float` in `finance.py`, the header declares:
 
 ```c
@@ -205,8 +219,9 @@ uint32_t ferropy_finance_calculate_tax(
 );
 ```
 
-Status zero writes `result`. Other statuses leave it untouched, except that
-status 5 sets the string result's `required`. Status 1 reports a Python exception,
+Status zero writes `result`, and `*has_result` for an optional result. Other
+statuses leave both untouched, except that status 5 sets the string result's
+`required` and makes `*has_result` true. Status 1 reports a Python exception,
 2 a caught Rust panic, 3 an invalid null output or error buffer, an invalid
 `str` argument, or `take_string` with no kept text, and 4 a result the declared C
 type cannot represent exactly. Ferropy reports status 4 instead of coercing or

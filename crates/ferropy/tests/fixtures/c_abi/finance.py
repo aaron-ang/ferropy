@@ -1,3 +1,6 @@
+import typing
+from typing import Optional, Union
+
 from ferropy import export
 
 print("loaded")
@@ -151,3 +154,133 @@ def parameter_names(double: bool, double_: bool, result: bool, error: bool,
     return (double and double_ and result and error and _leading and réel and restrict and NULL
             and invoke and and_eq and and_eq2 and bitand and bitor and compl and not_eq
             and or_eq and xor and xor2 and xor_eq)
+
+
+@export
+def optional_integer(count: int | None) -> int | None:
+    return count
+
+
+@export
+def optional_float(value: float | None) -> float | None:
+    return value
+
+
+@export
+def optional_bool(flag: bool | None) -> bool | None:
+    return flag
+
+
+@export
+def optional_text(text: str | None) -> str | None:
+    return text
+
+
+@export
+def counted_optional_text(text: str | None) -> str | None:
+    global _string_calls
+    _string_calls += 1
+    return text
+
+
+@export
+def overflow_or_none(select: bool) -> int | None:
+    return 1208925819614629174706177 if select else None
+
+
+@export
+def wrong_kind_or_none(select: bool) -> int | None:
+    return True if select else None
+
+
+@export
+def failing_or_none(select: bool) -> int | None:
+    if select:
+        return 1 // len("")
+    return None
+
+
+@export
+def spelled_pipe(value: int | None) -> int:
+    return -1 if value is None else value
+
+
+@export
+def spelled_reversed(value: None | int) -> int:
+    return -1 if value is None else value
+
+
+@export
+def spelled_optional(value: Optional[int]) -> int:
+    return -1 if value is None else value
+
+
+@export
+def spelled_union(value: Union[int, None]) -> int:
+    return -1 if value is None else value
+
+
+@export
+def spelled_attribute(value: typing.Optional[int]) -> int:
+    return -1 if value is None else value
+
+
+@export
+def result_pipe(select: bool) -> str | None:
+    return "pipe" if select else None
+
+
+@export
+def result_reversed(select: bool) -> None | str:
+    return "reversed" if select else None
+
+
+@export
+def result_optional(select: bool) -> Optional[str]:
+    return "optional" if select else None
+
+
+@export
+def result_union(select: bool) -> Union[str, None]:
+    return "union" if select else None
+
+
+@export
+def result_attribute(select: bool) -> typing.Optional[str]:
+    return "attribute" if select else None
+
+
+@export
+def flags_before(has_count: int, count: int | None) -> int:
+    return has_count + (0 if count is None else count)
+
+
+@export
+def flags_after(count: int | None, has_count: int) -> int:
+    return has_count + (0 if count is None else count)
+
+
+@export
+def keep_flag(has_result: int, value: int | None) -> int | None:
+    return None if has_result == 0 else value
+
+
+@export
+def plain_flag(has_result: int) -> int:
+    return has_result
+
+
+@export
+def optional_double(double: float | None) -> float | None:
+    return double
+
+
+@export
+def optional_restrict(restrict: int | None) -> int | None:
+    return restrict
+
+
+@export
+def mixed(small: bool | None, count: int, ratio: float | None, text: str | None,
+          last: int) -> str:
+    return f"{small!r}|{count}|{ratio!r}|{text!r}|{last}"

@@ -40,7 +40,7 @@ pub(crate) fn emit(
         .context("internal error: invalid C ABI boundary support")?;
     let strings = functions
         .iter()
-        .any(|function| matches!(function.returns, signatures::Type::Str));
+        .any(|function| function.returns.scalar == signatures::Scalar::Str);
     let wrappers = functions
         .iter()
         .map(|function| wrappers::function(function, strings));

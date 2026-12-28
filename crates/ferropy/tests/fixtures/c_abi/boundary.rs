@@ -22,6 +22,28 @@ mod ffi {
     pub unsafe extern "C" fn take_string(result: *mut AbiString, error: *mut AbiError) -> u32 {
         unsafe { invoke(result, error, || take()) }
     }
+
+    pub unsafe extern "C" fn optional_float(
+        present: bool,
+        has: *mut bool,
+        result: *mut f64,
+        error: *mut AbiError,
+    ) -> u32 {
+        unsafe { invoke(OptionalOutput(has, result), error, || Ok(present.then_some(42.0))) }
+    }
+
+    pub unsafe extern "C" fn optional_text(
+        present: bool,
+        has: *mut bool,
+        result: *mut AbiString,
+        error: *mut AbiError,
+    ) -> u32 {
+        unsafe {
+            invoke(OptionalOutput(has, result), error, || {
+                Ok(present.then(|| "ab".to_owned()))
+            })
+        }
+    }
 }
 
 use std::ffi::{CStr, c_char};
@@ -147,5 +169,92 @@ fn short_string_is_kept_until_taken() {
     assert_eq!(
         unsafe { ffi::take_string(&mut result, ptr::null_mut()) },
         ffi::ABI_INVALID_ARGUMENT
+    );
+}
+
+#[test]
+fn optional_output_writes_the_flag_only_when_present() {
+    let mut has = MaybeUninit::<bool>::uninit();
+    let mut value = 5.0_f64;
+    assert_eq!(
+        unsafe { ffi::optional_float(false, has.as_mut_ptr(), &mut value, ptr::null_mut()) },
+        ffi::ABI_OK
+    );
+    assert!(!unsafe { has.assume_init() });
+    assert_eq!(value, 5.0);
+    assert_eq!(
+        unsafe { ffi::optional_float(true, has.as_mut_ptr(), &mut value, ptr::null_mut()) },
+        ffi::ABI_OK
+    );
+    assert!(unsafe { has.assume_init() });
+    assert_eq!(value, 42.0);
+}
+
+#[test]
+fn optional_output_rejects_a_null_flag_before_python_runs() {
+    let mut value = 5.0_f64;
+    let mut message: [c_char; 128] = [0; 128];
+    let mut error = ffi::AbiError {
+        buffer: message.as_mut_ptr(),
+        capacity: message.len(),
+        required: 0,
+    };
+    assert_eq!(
+        unsafe { ffi::optional_float(true, ptr::null_mut(), &mut value, &mut error) },
+        ffi::ABI_INVALID_ARGUMENT
+    );
+    assert_eq!(value, 5.0);
+    assert_eq!(
+        unsafe { CStr::from_ptr(message.as_ptr()) }.to_bytes(),
+        b"the has_result pointer must not be null"
+    );
+}
+
+#[test]
+fn absent_optional_string_leaves_the_result_untouched() {
+    let mut buffer: [c_char; 8] = [b'!' as c_char; 8];
+    let mut has = true;
+    let mut result = ffi::AbiString {
+        buffer: buffer.as_mut_ptr(),
+        capacity: buffer.len(),
+        required: 77,
+    };
+    assert_eq!(
+        unsafe { ffi::optional_text(false, &mut has, &mut result, ptr::null_mut()) },
+        ffi::ABI_OK
+    );
+    assert!(!has);
+    assert_eq!(result.required, 77);
+    assert!(buffer.iter().all(|&byte| byte == b'!' as c_char));
+}
+
+#[test]
+fn short_optional_string_sets_the_flag_and_keeps_the_text() {
+    let mut buffer: [c_char; 2] = [0; 2];
+    let mut has = false;
+    let mut result = ffi::AbiString {
+        buffer: buffer.as_mut_ptr(),
+        capacity: buffer.len(),
+        required: 0,
+    };
+    assert_eq!(
+        unsafe { ffi::optional_text(true, &mut has, &mut result, ptr::null_mut()) },
+        ffi::ABI_BUFFER_TOO_SMALL
+    );
+    assert!(has);
+    assert_eq!(result.required, 3);
+    let mut buffer: [c_char; 8] = [0; 8];
+    let mut result = ffi::AbiString {
+        buffer: buffer.as_mut_ptr(),
+        capacity: buffer.len(),
+        required: 0,
+    };
+    assert_eq!(
+        unsafe { ffi::take_string(&mut result, ptr::null_mut()) },
+        ffi::ABI_OK
+    );
+    assert_eq!(
+        unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_bytes(),
+        b"ab"
     );
 }

@@ -223,6 +223,44 @@ impl Output for *mut AbiString {
     }
 }
 
+/// Storage for an optional result: the presence flag, then the inner storage.
+/// `None` writes only the flag, so the inner storage stays untouched.
+#[derive(Clone, Copy)]
+struct OptionalOutput<O>(*mut bool, O);
+
+impl<O: Output> Output for OptionalOutput<O> {
+    type Value = Option<O::Value>;
+
+    fn check(self) -> Result<(), &'static str> {
+        if self.0.is_null() {
+            return Err("the has_result pointer must not be null");
+        }
+        self.1.check()
+    }
+
+    unsafe fn write(self, value: Option<O::Value>) -> Result<(), Failure> {
+        match value {
+            None => {
+                unsafe { ptr::write(self.0, false) };
+                Ok(())
+            }
+            Some(value) => {
+                // Writing the value fails only when the caller must take it separately.
+                let outcome = unsafe { self.1.write(value) };
+                unsafe { ptr::write(self.0, true) };
+                outcome
+            }
+        }
+    }
+}
+
+fn present<T, U>(
+    value: Option<T>,
+    convert: impl FnOnce(T) -> Result<U, Failure>,
+) -> Result<Option<U>, Failure> {
+    value.map(convert).transpose()
+}
+
 impl Failure {
     fn report(self) -> (u32, String) {
         match self {
