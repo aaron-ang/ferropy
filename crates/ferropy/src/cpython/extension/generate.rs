@@ -293,7 +293,7 @@ impl Emitter {
         });
         let model = &program.modules[module].model;
         let line = source::line_index(model.db(), model.file())
-            .line_index(def.start())
+            .line_index(cpython::first_line(def))
             .get();
         let def_line = keyword_line(&program.modules[module].model, def)?;
         self.lines[module].push((def_line, index));

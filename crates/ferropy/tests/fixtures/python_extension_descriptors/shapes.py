@@ -28,7 +28,9 @@ class Temperature:
     def doubled(self) -> float:
         return self._celsius * 2
 
-    @staticmethod
+    @(
+        staticmethod
+    )
     def scale(value: float) -> float:
         return value * 10
 
