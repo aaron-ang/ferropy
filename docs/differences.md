@@ -130,13 +130,13 @@ clause there that iterates over the finishing generator raises `ValueError`,
 which skips the rest of the clause. In CPython the finishing generator has
 no more items.
 
-In a program built without CPython, `except` and `finally` do not run when
-the stack overflows, when the allocator runs out of memory, when Ctrl-C
-interrupts the program, or when `print` cannot write its output. The program
-ends instead. A sequence repetition whose result does not fit in memory
-raises `MemoryError`, which they do handle. Generators and objects with a
-`__next__` share the stack when one iterates over another, so a chain of
-20,000 of them can overflow it where CPython has no such limit.
+In a program built without CPython, `except`, `finally` and the `__exit__` of
+a `with` statement do not run when the stack overflows, when the allocator
+runs out of memory, when Ctrl-C interrupts the program, or when `print` cannot
+write its output. The program ends instead. A sequence repetition whose result
+does not fit in memory raises `MemoryError`, which they do handle. Generators
+and objects with a `__next__` share the stack when one iterates over another,
+so a chain of 20,000 of them can overflow it where CPython has no such limit.
 
 ## Functions as values in native code
 

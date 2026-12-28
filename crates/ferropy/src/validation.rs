@@ -2,6 +2,7 @@
 
 mod aliases;
 mod classes;
+mod exits;
 mod items;
 mod module_getattr;
 mod named;
@@ -39,7 +40,7 @@ use crate::{
         dunder::Dunder,
         exceptions,
         literals::Uses,
-        narrowing,
+        managers, narrowing,
         rebinding::{self, Rebound},
         unwinding,
     },
@@ -245,6 +246,7 @@ fn validate_module(
         supers: HashSet::new(),
         deferred: HashSet::new(),
         in_method: false,
+        parameters: ParameterKind::Plain,
         functions: HashSet::new(),
         imported: imported(model, parsed.suite()),
         tainted: HashSet::new(),
@@ -300,6 +302,9 @@ struct Validator<'a, 'db> {
     // Whether the outermost enclosing function is a method, whose nested
     // functions the emitter does not lift.
     in_method: bool,
+    // Whether the parameters being checked are those of an `__exit__` method,
+    // which can have the types of `managers::opaque_annotation`.
+    parameters: ParameterKind,
     functions: HashSet<&'a str>,
     // Names the module's imports bind, which its functions must not reuse.
     imported: HashSet<&'a str>,
@@ -418,8 +423,20 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn visit_with(&mut self, statement: &'a StmtWith) {
         for item in &statement.items {
             self.untyped(|validator| validator.visit_with_item(item));
+            // The emitter calls `__enter__` and `__exit__` of an object of
+            // the program's classes, and of no other value.
+            if !matches!(
+                self.operand_type(&item.context_expr),
+                Some(RustType::Object(_))
+            ) {
+                let construct = "a `with` statement over a value that is not an object of the program's classes";
+                self.unsupported(
+                    item.context_expr.range(),
+                    &Unsupported::new(construct, false),
+                );
+            }
             if let Some(target) = &item.optional_vars {
-                self.taint(target);
+                self.visit_stored(target, None);
             }
         }
         self.visit_body(&statement.body);
@@ -509,7 +526,9 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     fn visit_import_from(&mut self, import: &'a StmtImportFrom) {
         let range = import.module.as_ref().map_or(import.range(), Ranged::range);
-        if self.import(import.module.as_deref(), import.level, range) {
+        if !Self::traceback_import(import)
+            && self.import(import.module.as_deref(), import.level, range)
+        {
             for alias in &import.names {
                 let name = alias.asname.as_ref().unwrap_or(&alias.name);
                 self.tainted.insert(name.range());
@@ -810,6 +829,13 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Report whether a parameter annotation has no representation. Each
     // part of a `Callable` annotation needs one.
     fn annotation_error(&self, annotation: &Expr) -> bool {
+        // A parameter with no type of its own is tainted: its reads are
+        // checked by the `__exit__` rules, not by their types.
+        if self.parameters == ParameterKind::Exit
+            && managers::opaque_annotation(self.model, annotation)
+        {
+            return true;
+        }
         match analysis::callable_annotation(self.model, annotation) {
             Some(CallableAnnotation {
                 params: Some(params),
@@ -820,6 +846,17 @@ impl<'a, 'db> Validator<'a, 'db> {
                 .any(|part| self.type_error(part).is_some()),
             _ => self.type_error(annotation).is_some(),
         }
+    }
+
+    // Report whether `import` binds `TracebackType` from `types`, which the
+    // `__exit__` parameters can annotate.
+    fn traceback_import(import: &StmtImportFrom) -> bool {
+        import.level == 0
+            && import.module.as_deref() == Some("types")
+            && import
+                .names
+                .iter()
+                .all(|alias| alias.name.as_str() == "TracebackType")
     }
 
     // Report a type error once, where it starts: not at an expression whose
@@ -2281,6 +2318,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn body(&mut self, def: &'a StmtFunctionDef) {
         let class_body = mem::replace(&mut self.class_body, false);
         self.visit_parameters(&def.parameters);
+        self.parameters = ParameterKind::Plain;
         // The clause unbinds its exception before the body may run.
         let clauses = mem::take(&mut self.clauses);
         if let Some(returns) = &def.returns
@@ -2316,6 +2354,11 @@ impl<'a, 'db> Validator<'a, 'db> {
             let construct = "default value of an instance or class parameter";
             self.unsupported(default.range(), &Unsupported::new(construct, false));
         }
+        self.parameters = if def.name.as_str() == <&str>::from(Dunder::Exit) {
+            ParameterKind::Exit
+        } else {
+            ParameterKind::Plain
+        };
         self.signature(def, implicit.map(|param| param.parameter.name.range()));
         if role != Role::Static {
             let mut supers = classes::Supers::new(self.model);
@@ -2691,6 +2734,11 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         let Some(annotation) = parameter.annotation.as_deref() else {
             return;
         };
+        if self.parameters == ParameterKind::Exit
+            && managers::opaque_annotation(self.model, annotation)
+        {
+            return;
+        }
         let Some(callable) = analysis::callable_annotation(self.model, annotation) else {
             self.visit_annotation(annotation);
             return;
@@ -2824,6 +2872,13 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             _ => visitor::walk_expr(self, expr),
         }
     }
+}
+
+#[derive(PartialEq)]
+enum ParameterKind {
+    Plain,
+    // The parameters of an `__exit__` method.
+    Exit,
 }
 
 // A clause of a `try` statement that can run while an exception is handled.

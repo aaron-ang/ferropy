@@ -12,6 +12,7 @@ pub(crate) mod effects;
 pub(crate) mod exceptions;
 pub(crate) mod flow;
 pub(crate) mod literals;
+pub(crate) mod managers;
 pub(crate) mod named;
 pub(crate) mod narrowing;
 pub(crate) mod operators;

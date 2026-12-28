@@ -365,6 +365,7 @@ impl Emitter<'_, '_> {
             Stmt::Raise(raise) => self.raise(raise)?,
             Stmt::Assert(assert) => self.assert(assert)?,
             Stmt::Try(clauses) => self.try_statement(clauses)?,
+            Stmt::With(statement) => self.with_items(&statement.items, &statement.body)?,
             Stmt::Expr(s) if let Expr::Call(call) = s.value.as_ref() => {
                 self.call_statement(&s.value, call)?;
             }

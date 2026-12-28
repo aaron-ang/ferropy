@@ -141,6 +141,10 @@ pub(crate) enum Dunder {
     Next,
     #[strum(serialize = "__call__")]
     Call,
+    #[strum(serialize = "__enter__")]
+    Enter,
+    #[strum(serialize = "__exit__")]
+    Exit,
 }
 
 /// What a method does, which the predicates of [`Dunder`] answer for.
@@ -186,6 +190,9 @@ enum Kind {
     Iteration,
     /// `__call__`, which a call of an object calls with the arguments of the call.
     Call,
+    /// `__enter__` and `__exit__`, which a `with` statement calls. The runtime
+    /// does not call them.
+    Context,
 }
 
 impl Dunder {
@@ -246,6 +253,7 @@ impl Dunder {
             Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
             Self::Iter | Self::Next => Kind::Iteration,
             Self::Call => Kind::Call,
+            Self::Enter | Self::Exit => Kind::Context,
         }
     }
 
@@ -269,7 +277,8 @@ impl Dunder {
             | Kind::Round
             | Kind::Format
             | Kind::Iteration
-            | Kind::Call => false,
+            | Kind::Call
+            | Kind::Context => false,
         }
     }
 
@@ -291,7 +300,8 @@ impl Dunder {
             | Kind::Round
             | Kind::Format
             | Kind::Iteration
-            | Kind::Call => false,
+            | Kind::Call
+            | Kind::Context => false,
         }
     }
 
@@ -315,7 +325,8 @@ impl Dunder {
             | Kind::Item
             | Kind::Convert
             | Kind::Round
-            | Kind::Call => false,
+            | Kind::Call
+            | Kind::Context => false,
         }
     }
 
@@ -324,6 +335,9 @@ impl Dunder {
     pub(crate) fn positional_parameters(self) -> Option<usize> {
         if self == Self::SetItem {
             return Some(3);
+        }
+        if self == Self::Exit {
+            return Some(4);
         }
         match self.kind() {
             Kind::Init | Kind::Round | Kind::Call => None,
@@ -334,7 +348,8 @@ impl Dunder {
             | Kind::Truth
             | Kind::Index
             | Kind::Convert
-            | Kind::Iteration => Some(1),
+            | Kind::Iteration
+            | Kind::Context => Some(1),
             Kind::Eq
             | Kind::Ordering
             | Kind::Binary

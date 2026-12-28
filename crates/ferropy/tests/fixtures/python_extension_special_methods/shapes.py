@@ -171,3 +171,33 @@ def join(shelf: Shelf) -> str:
 @export
 def step(c: Countdown) -> int:
     return next(c)
+
+
+@export
+class Scale:
+    def __init__(self, factor: int) -> None:
+        self.factor = factor
+
+    def __call__(self, n: int, shift: int = 0) -> int:
+        return n * self.factor + shift
+
+
+@export
+def scaled(scale: Scale, n: int) -> int:
+    return scale(n) + scale(n, shift=1)
+
+
+@export
+class Guard:
+    def __init__(self) -> None:
+        self.log: list[str] = []
+
+    def __enter__(self) -> list[str]:
+        self.log.append("enter")
+        return self.log
+
+    def __exit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, trace: object
+    ) -> bool:
+        self.log.append("exit" if kind is None else str(error))
+        return True

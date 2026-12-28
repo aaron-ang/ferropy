@@ -13,7 +13,7 @@ use ty_python_semantic::{
     types::{BoundTypeVarInstance, KnownInstanceType, Type, TypeVarKind, list_members},
 };
 
-use super::Validator;
+use super::{Validator, exits};
 use crate::{
     analysis::{
         self,
@@ -24,6 +24,7 @@ use crate::{
         decorators,
         dunder::Dunder,
         exceptions::{self, Attribute},
+        managers,
     },
     exports,
     rust_type::{self, RustType},
@@ -820,6 +821,66 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // `__exit__` returns `bool` or `None`, which decides whether the statement
+    // suppresses an exception. Its parameters can have the types of the
+    // exception that a `with` statement passes, which a parameter with no type
+    // of its own holds, and which it can only test or pass on.
+    fn check_exit_method(&mut self, def: &StmtFunctionDef) {
+        let returns = def.returns.as_deref();
+        let result = returns
+            .and_then(|returns| returns.inferred_type(self.model))
+            .map(|ty| self.rust_type(ty));
+        if !matches!(result, Some(Ok(RustType::Bool | RustType::None))) {
+            let range = returns.map_or(def.name.range(), Ranged::range);
+            let construct = "`__exit__` that does not return `bool` or `None`";
+            self.unsupported(range, &Unsupported::new(construct, false));
+        }
+        let mut exit_only = Vec::new();
+        for param in def
+            .parameters
+            .posonlyargs
+            .iter()
+            .chain(&def.parameters.args)
+            .skip(1)
+        {
+            let Some(annotation) = param.parameter.annotation.as_deref() else {
+                continue;
+            };
+            if managers::opaque_annotation(self.model, annotation)
+                || managers::object_annotation(self.model, annotation)
+            {
+                exit_only.push(param.parameter.name.as_str());
+                continue;
+            }
+            let optional = annotation
+                .inferred_type(self.model)
+                .and_then(|ty| self.rust_type(ty).ok())
+                == Some(RustType::Exception.optional());
+            if !optional {
+                let construct = "`__exit__` parameter whose annotation is not `type[BaseException] | None`, `TracebackType | None`, `BaseException | None`, `Exception | None` or `object`";
+                self.unsupported(annotation.range(), &Unsupported::new(construct, false));
+            }
+        }
+        if let Some(vararg) = &def.parameters.vararg {
+            match vararg.annotation.as_deref() {
+                Some(annotation) if managers::object_annotation(self.model, annotation) => {
+                    exit_only.push(vararg.name.as_str());
+                }
+                annotation => {
+                    let range = annotation.map_or(vararg.range(), Ranged::range);
+                    let construct = "`__exit__` with `*args` annotated other than `object`";
+                    self.unsupported(range, &Unsupported::new(construct, false));
+                }
+            }
+        }
+        for (range, name) in exits::disallowed_reads(def, &exit_only) {
+            let construct = format!(
+                "reading `{name}`, a parameter of `__exit__` that has no type of its own, other than to test it or pass it to `super().__exit__`"
+            );
+            self.unsupported(range, &Unsupported::new(construct, false));
+        }
+    }
+
     // `__round__` takes the instance, and one number of digits when `round` is
     // given digits. The digits can have a default, which `round` without digits
     // passes. ty rejects a `round` call that leaves out a required digits argument.
@@ -892,7 +953,13 @@ impl<'a, 'db> Validator<'a, 'db> {
                     };
                     let parameters = &def.parameters;
                     let positional = parameters.posonlyargs.len() + parameters.args.len();
-                    if positional != accessed || parameters.len() != accessed {
+                    // `__exit__` may take the instance and `*args` instead.
+                    let varargs = member.dunder == Some(Dunder::Exit)
+                        && role == Role::Method
+                        && positional == 1
+                        && parameters.vararg.is_some()
+                        && parameters.len() == 2;
+                    if !varargs && (positional != accessed || parameters.len() != accessed) {
                         let construct = format!(
                             "`{}` with parameters other than the {accessed} that Python passes by position",
                             member.name
@@ -930,6 +997,8 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.check_result_method(def, dunder);
         } else if member.dunder == Some(Dunder::Iter) && role == Role::Method {
             self.check_iterator_method(def);
+        } else if member.dunder == Some(Dunder::Exit) && role == Role::Method {
+            self.check_exit_method(def);
         } else if role == Role::Method
             && let Some(returns) = def.returns.as_deref()
             && self.confuses_deferral(class, def, member.dunder, returns)

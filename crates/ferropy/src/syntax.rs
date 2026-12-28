@@ -35,7 +35,7 @@ const UNPLANNED: bool = false;
 pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
     match stmt {
-        Stmt::With(_) => unsupported("`with` statement", PLANNED),
+        Stmt::With(with) if with.is_async => unsupported("`async with` statement", PLANNED),
         Stmt::ImportFrom(import) if import.names.iter().any(|alias| &alias.name == "*") => {
             unsupported("`import *`", UNPLANNED)
         }
