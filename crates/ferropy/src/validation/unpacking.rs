@@ -197,6 +197,7 @@ impl<'db> Validator<'_, 'db> {
                     | Ok(
                         RustType::Bool
                         | RustType::Int
+                        | RustType::F64
                         | RustType::Complex
                         | RustType::Number
                         | RustType::None
