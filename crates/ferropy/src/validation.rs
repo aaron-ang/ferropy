@@ -660,10 +660,27 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn visit_stored(&mut self, target: &'a Expr, stored: Option<RustType>) {
-        if let Expr::Subscript(sub) = target {
-            self.check_item(target, sub, items::Access::Set, stored);
-        }
+        self.check_stored_items(target, stored);
         self.visit_expr(target);
+    }
+
+    // Check each item that an assignment to `target` stores. The types of the
+    // elements that a tuple or list target unpacks are not known here.
+    fn check_stored_items(&mut self, target: &Expr, stored: Option<RustType>) {
+        match target {
+            Expr::Subscript(sub) => {
+                self.check_item(target, sub, items::Access::Set, stored);
+            }
+            Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                for elt in elts {
+                    self.check_stored_items(elt, None);
+                }
+            }
+            Expr::Starred(starred) => {
+                self.check_stored_items(&starred.value, Some(RustType::List));
+            }
+            _ => {}
+        }
     }
 
     fn taint_target(&mut self, target: &Expr, value: Option<&Expr>) {

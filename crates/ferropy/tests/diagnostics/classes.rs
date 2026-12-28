@@ -1907,3 +1907,24 @@ fn conversion_methods_report_their_types() {
     input.py:12:40: error[unsupported-syntax] `__format__` that returns a type other than `str` is not supported
     ");
 }
+
+#[test]
+fn slices_of_objects_are_rejected_in_every_target() {
+    let errors = report(indoc! {"
+        class Box:
+            def __setitem__(self, key: object, value: object) -> None:
+                pass
+
+
+        def store(box: Box) -> None:
+            a, *box[1:2] = [1, 2]
+            [(box[2:3], a), a] = (1, 2), 3
+            for box[3:4], a in [(1, 2)]:
+                print(a)
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:7:9: error[unsupported-syntax] assigning to a slice of an object is not supported
+    input.py:8:7: error[unsupported-syntax] assigning to a slice of an object is not supported
+    input.py:9:9: error[unsupported-syntax] assigning to a slice of an object is not supported
+    ");
+}
