@@ -1,3 +1,5 @@
+use std::iter;
+
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -335,6 +337,20 @@ impl Emitter<'_, '_> {
             }
             (List | Tuple, "index", [item, bounds @ ..]) if bounds.len() <= 2 => {
                 let item = self.boxed_operand(item)?;
+                if let [Operand::Expr(start), Operand::Expr(stop)] = bounds
+                    && self.has_index(self.ty(*start)?)
+                {
+                    // Both bounds are evaluated before `__index__` runs.
+                    let bounds = [Some(*start), Some(*stop)];
+                    let (bindings, bounds) = self.integer_operands(&bounds, false, &[0, 1])?;
+                    let code = quote!({
+                        let receiver = &#value;
+                        let item = #item;
+                        #(#bindings)*
+                        receiver.index(&item, #(Some(&#bounds)),*)?
+                    });
+                    return Ok((code, RustType::Int));
+                }
                 let mut bounds = bounds.iter();
                 let mut bound = || match bounds.next() {
                     Some(bound) => self.index_operand(bound).map(|bound| quote!(Some(#bound))),
@@ -385,30 +401,102 @@ impl Emitter<'_, '_> {
         consumption.project(node, code, inferred, available)
     }
 
-    // Reject a builtin as a function value that receives a value of any type
-    // when a class of the program defines `dunder`, since the runtime does not
-    // call the method. The strict gate checks the argument of a direct call.
-    fn check_unknown_object(
-        &self,
+    // Report whether an operand is an object, which a conversion builtin calls
+    // a method of.
+    fn object_operand(&self, arg: &Operand) -> bool {
+        matches!(self.operand_type(arg), Ok(RustType::Object(_)))
+    }
+
+    // Emit `format(object, spec)`, which evaluates the object, then the spec.
+    // An object formats with its class's `__format__`, or as `str` with the
+    // empty spec.
+    fn object_format(&mut self, arg: &Operand, spec: Option<&Operand>) -> Result<Typed> {
+        let object = self.boxed_operand(arg)?;
+        let spec = if let Some(spec) = spec {
+            self.expected_operand(spec, RustType::String)?
+        } else {
+            quote!("")
+        };
+        let code = quote!({ let value = #object; let spec = #spec; value.format(&spec, PYTHON)? });
+        Ok((code, RustType::String))
+    }
+
+    // Emit a call of a builtin that calls a method of the object that is its
+    // first argument, or return `None` for any other call.
+    fn object_builtin(
+        &mut self,
         node: &impl Ranged,
         name: &str,
-        arg: &Operand,
-        dunder: Dunder,
-    ) -> Result<()> {
-        let mut classes = 0..self.classes.entries.len();
-        if matches!(arg, Operand::Value((_, RustType::Value), _))
-            && classes.any(|class| self.classes.defined(class, dunder).is_some())
-        {
-            return Err(Unsupported::error(
-                node,
-                "unsupported-operation",
-                format!(
-                    "`{name}` as a function value that can receive an object with a `{dunder}`"
-                ),
-                false,
-            ));
+        args: &[Operand],
+        inferred: RustType,
+    ) -> Result<Option<Typed>> {
+        let [arg, rest @ ..] = args else {
+            return Ok(None);
+        };
+        if !self.object_operand(arg) {
+            return Ok(None);
         }
-        Ok(())
+        let range = node.range();
+        Ok(Some(match (name, rest) {
+            ("len", []) => {
+                let value = self.value_operand(arg)?;
+                self.object_len(range, value)?
+            }
+            ("abs", []) => {
+                let value = self.value_operand(arg)?;
+                self.object_unary(range, Dunder::Abs, "abs()", value, inferred)?
+            }
+            ("round", [] | [_]) => {
+                let value = self.value_operand(arg)?;
+                // The digits keep their type, so a `bool` reaches `__round__` as a `bool`.
+                let digits = match rest.first() {
+                    Some(digits) => Some(self.value_operand(digits)?),
+                    None => None,
+                };
+                self.object_round(range, value, digits.as_ref(), inferred)?
+            }
+            ("int", []) => {
+                let value = self.value_operand(arg)?;
+                self.object_int(range, value)?
+            }
+            ("float", []) => {
+                let value = self.value_operand(arg)?;
+                self.object_float(range, value)?
+            }
+            ("format", [] | [_]) => self.object_format(arg, rest.first())?,
+            _ => return Ok(None),
+        }))
+    }
+
+    // Emit `complex(value)` or `complex(real, imaginary)`.
+    fn complex_call(
+        &mut self,
+        node: &impl Ranged,
+        value: &Operand,
+        imaginary: Option<&Operand>,
+    ) -> Result<TokenStream> {
+        for arg in iter::once(value).chain(imaginary) {
+            self.check_unknown_float(arg)?;
+        }
+        Ok(match (value, imaginary) {
+            (arg, None) if self.object_operand(arg) => {
+                let value = self.value_operand(arg)?;
+                let (value, _) = self.object_float(node.range(), value)?;
+                quote!(#value.complex()?)
+            }
+            (a, Some(b)) if self.object_operand(a) || self.object_operand(b) => {
+                let (a, b) = self.object_parts(node.range(), a, b)?;
+                quote!({ #a #b real.pair(&imaginary)? })
+            }
+            (a, Some(b)) => {
+                let (a, b) = (self.numeric_operand(a)?, self.numeric_operand(b)?);
+                quote!(#a.pair(&#b)?)
+            }
+            (arg, None) => {
+                let value = self.numeric_operand(arg)?;
+                quote!(#value.complex()?)
+            }
+        })
     }
 
     // Emit a call of a builtin, whose result has the type `inferred` when a
@@ -420,8 +508,12 @@ impl Emitter<'_, '_> {
         args: &[Operand],
         inferred: RustType,
     ) -> Result<Typed> {
+        if let Some(called) = self.object_builtin(node, name, args, inferred)? {
+            return Ok(called);
+        }
         let result = match (name, args) {
             ("len", [arg]) => {
+                self.check_unknown_object(arg, Dunder::Len)?;
                 let (value, ty) = self.borrowed_operand(arg)?;
                 let code = match ty {
                     RustType::String => quote!(rt::strings::length(&#value)),
@@ -444,6 +536,14 @@ impl Emitter<'_, '_> {
                 };
                 (test, Bool)
             }
+            ("int", [] | [_] | [_, _]) => (self.int_call(node, args)?, RustType::Int),
+            ("float", [] | [_]) => (self.float_call(node, args)?, RustType::F64),
+            ("bool", []) => (quote!(false), Bool),
+            ("bool", [Operand::Expr(arg)]) => (self.truth(arg)?, Bool),
+            ("bool", [arg]) => {
+                let (value, ty) = self.borrowed_operand(arg)?;
+                (self.truth_of(arg.range(), &value, ty)?, Bool)
+            }
             ("repr", [arg]) => {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.repr()?), RustType::String)
@@ -454,27 +554,19 @@ impl Emitter<'_, '_> {
                 (quote!(#value.to_str()?), RustType::String)
             }
             ("complex", []) => (quote!(Complex64::default()), Complex),
-            ("complex", [arg]) => {
-                let value = self.numeric_operand(arg)?;
-                (quote!(#value.complex()?), Complex)
-            }
-            ("complex", [a, b]) => {
-                let (a, b) = (self.numeric_operand(a)?, self.numeric_operand(b)?);
-                (quote!(#a.pair(&#b)?), Complex)
-            }
-            ("abs", [arg]) if matches!(self.operand_type(arg)?, RustType::Object(_)) => {
-                let value = self.value_operand(arg)?;
-                self.object_unary(node.range(), Dunder::Abs, "abs()", value, inferred)?
+            ("complex", [value, imaginary @ ..]) if imaginary.len() <= 1 => {
+                (self.complex_call(node, value, imaginary.first())?, Complex)
             }
             ("abs", [arg]) => {
-                self.check_unknown_object(node, name, arg, Dunder::Abs)?;
+                self.check_unknown_object(arg, Dunder::Abs)?;
                 let value = self.numeric_operand(arg)?;
                 (quote!(#value.absolute()?), RustType::Number)
             }
             ("round", [arg] | [arg, _]) => {
+                self.check_unknown_object(arg, Dunder::Round)?;
                 let n = self.numeric_operand(arg)?;
                 let digits = if let Some(d) = args.get(1) {
-                    let digits = self.expected_operand(d, RustType::Int)?;
+                    let digits = self.integer_operand(d)?;
                     quote!(Some(#digits))
                 } else {
                     quote!(None)

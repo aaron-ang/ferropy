@@ -8,8 +8,8 @@ use ruff_python_ast::Expr;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::expr::{self, Typed};
-use super::{Emitter, sets};
-use crate::rust_type::RustType;
+use super::{Emitter, Unsupported, sets};
+use crate::{analysis::dunder::Dunder, rust_type::RustType};
 
 /// An argument of a builtin function or method.
 pub(super) enum Operand<'e> {
@@ -28,6 +28,13 @@ impl Operand<'_> {
         match self {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => expr.start(),
             Operand::Value(_, at) => *at,
+        }
+    }
+
+    pub(super) fn range(&self) -> TextRange {
+        match self {
+            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => expr.range(),
+            Operand::Value(_, at) => TextRange::empty(*at),
         }
     }
 }
@@ -126,13 +133,50 @@ impl Emitter<'_, '_> {
         })
     }
 
+    // An integer argument that a call converts after it evaluates the others,
+    // so an object's `__index__` runs where the argument is the last one.
+    pub(super) fn integer_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
+        if self.has_index(self.operand_type(operand)?) {
+            let object = self.value_operand(operand)?;
+            return self.object_index(operand.range(), object);
+        }
+        self.check_unknown_object(operand, Dunder::Index)?;
+        self.expected_operand(operand, RustType::Int)
+    }
+
     pub(super) fn index_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
         if let Operand::Expr(expr) = operand {
             self.index(expr)
         } else {
-            let value = self.expected_operand(operand, RustType::Int)?;
-            Ok(quote!(&#value))
+            let value = self.integer_operand(operand)?;
+            Ok(quote!(&{ #value }))
         }
+    }
+
+    // Reject a builtin as a function value that receives a value of any type
+    // when a class of the program defines `dunder`, since the runtime does not
+    // call the method. The strict gate checks the argument of a direct call.
+    pub(super) fn check_unknown_object(&self, operand: &Operand, dunder: Dunder) -> Result<()> {
+        let mut classes = 0..self.classes.entries.len();
+        if matches!(operand, Operand::Value((_, RustType::Value), _))
+            && classes.any(|class| self.classes.defined(class, dunder).is_some())
+        {
+            return Err(Unsupported::error(
+                &operand.range(),
+                "unsupported-operation",
+                format!(
+                    "a builtin as a function value that can receive an object with a `{dunder}`"
+                ),
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    // As `check_unknown_object`, for an argument that converts to a `float`.
+    pub(super) fn check_unknown_float(&self, operand: &Operand) -> Result<()> {
+        self.check_unknown_object(operand, Dunder::Float)?;
+        self.check_unknown_object(operand, Dunder::Index)
     }
 
     pub(super) fn source_operand(&mut self, operand: &Operand) -> Result<TokenStream> {

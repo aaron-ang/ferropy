@@ -8,6 +8,7 @@ mod classes;
 mod collections;
 mod comparisons;
 mod comprehensions;
+mod conversions;
 mod exceptions;
 mod expr;
 mod finals;
@@ -22,6 +23,7 @@ mod operators;
 mod ordering;
 mod patterns;
 mod projection;
+mod protocols;
 mod recovery;
 mod scope;
 mod sets;
@@ -861,7 +863,7 @@ fn emit<'db>(
         quote!(const PYTHON: rt::Python = rt::Python::#release;)
     });
     let library = kind == Crate::Library;
-    let mut code = classes::define(program, classes, &shared);
+    let mut code = classes::define(program, classes, &shared)?;
     if library {
         code.extend(library::root(program, db, &shared.signatures[0]));
     }

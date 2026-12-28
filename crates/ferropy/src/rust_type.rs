@@ -308,6 +308,15 @@ impl RustType {
         )
     }
 
+    /// Report whether the type is a sequence that `*` repeats.
+    #[must_use]
+    pub fn is_sequence(self) -> bool {
+        matches!(
+            self,
+            RustType::List | RustType::Tuple | RustType::String | RustType::Bytes
+        )
+    }
+
     /// Report whether the type is a `set` or `frozenset`.
     #[must_use]
     pub fn is_set(self) -> bool {
@@ -858,7 +867,9 @@ pub(crate) fn specialization<'db>(
     }
 }
 
-fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
+/// The members of a union, or the type itself, with aliases replaced by the
+/// types that they name.
+pub(crate) fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
     match aliases::expand(db, ty) {
         Type::Union(union) => union.elements(db).to_vec(),
         ty => vec![ty],

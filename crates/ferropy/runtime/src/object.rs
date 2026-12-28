@@ -19,9 +19,11 @@ use std::{
     thread::LocalKey,
 };
 
+use num_traits::Zero;
+
 use crate::{
-    Exception, Global, Order, PyInt, Raisable, Result, Value, eprintln, error, function, hash,
-    key::Refusal, raise, repr, value,
+    Exception, Global, Order, PyInt, PyNumber, Raisable, Result, Value, eprintln, error, function,
+    hash, key::Refusal, raise, repr, value,
 };
 
 /// What the runtime knows about a class of the program.
@@ -109,6 +111,18 @@ pub trait Instance: Sized + 'static {
         Ok(None)
     }
 
+    /// The text that the class's `__format__` gives for `spec`, or `None` for a
+    /// class that inherits the one of `object`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__format__` raises, and `TypeError` if it returns anything
+    /// but a string.
+    fn format(object: &Object<Self>, spec: &str) -> Result<Option<String>> {
+        let _ = (object, spec);
+        Ok(None)
+    }
+
     /// Whether the class has an `__eq__`. Objects of any other class are equal
     /// only to themselves.
     const COMPARES: bool = false;
@@ -142,6 +156,38 @@ pub trait Instance: Sized + 'static {
     /// Raises what the method raises.
     fn order(object: &Object<Self>, other: &Value, op: Order) -> Result<Option<bool>> {
         let _ = (object, other, op);
+        Ok(None)
+    }
+
+    /// Test the truth of an object of the class, with its `__bool__`, or else
+    /// its `__len__`, and otherwise true.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__bool__` or `__len__` raises.
+    fn truth(object: &Object<Self>) -> Result<bool> {
+        Ok(Self::length(object)?.is_none_or(|length| !length.is_zero()))
+    }
+
+    /// Call the class's `__len__`, which `None` answers for a class without one.
+    /// The length is checked as [`sized`] checks it.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__len__` raises, and the errors of [`sized`].
+    fn length(object: &Object<Self>) -> Result<Option<PyInt>> {
+        let _ = object;
+        Ok(None)
+    }
+
+    /// Call the class's `__index__`, which `None` answers for a class without
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__index__` raises.
+    fn index(object: &Object<Self>) -> Result<Option<PyInt>> {
+        let _ = object;
         Ok(None)
     }
 
@@ -297,11 +343,15 @@ trait Erased: Any {
     fn release(&self, values: &mut Vec<Value>);
     fn repr(self: Rc<Self>) -> Result<Option<String>>;
     fn to_str(self: Rc<Self>) -> Result<Option<String>>;
+    fn format(self: Rc<Self>, spec: &str) -> Result<Option<String>>;
     fn compares(&self) -> bool;
     fn equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
     fn not_equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
     fn order(self: Rc<Self>, other: &Value, op: Order) -> Result<Option<bool>>;
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>>;
+    fn truth(self: Rc<Self>) -> Result<bool>;
+    fn length(self: Rc<Self>) -> Result<Option<PyInt>>;
+    fn index(self: Rc<Self>) -> Result<Option<PyInt>>;
 }
 
 impl<T: Instance> Erased for Body<T> {
@@ -333,6 +383,10 @@ impl<T: Instance> Erased for Body<T> {
         T::to_str(&Object(self))
     }
 
+    fn format(self: Rc<Self>, spec: &str) -> Result<Option<String>> {
+        T::format(&Object(self), spec)
+    }
+
     fn compares(&self) -> bool {
         T::COMPARES
     }
@@ -351,6 +405,18 @@ impl<T: Instance> Erased for Body<T> {
 
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>> {
         T::hash(&Object(self))
+    }
+
+    fn truth(self: Rc<Self>) -> Result<bool> {
+        T::truth(&Object(self))
+    }
+
+    fn length(self: Rc<Self>) -> Result<Option<PyInt>> {
+        T::length(&Object(self))
+    }
+
+    fn index(self: Rc<Self>) -> Result<Option<PyInt>> {
+        T::index(&Object(self))
     }
 }
 
@@ -379,6 +445,10 @@ impl AnyObject {
         Rc::clone(&self.0).to_str()
     }
 
+    pub(crate) fn own_format(&self, spec: &str) -> Result<Option<String>> {
+        Rc::clone(&self.0).format(spec)
+    }
+
     // Report whether an `__eq__` decides which values the object equals.
     pub(crate) fn compares(&self) -> bool {
         self.0.compares()
@@ -394,6 +464,19 @@ impl AnyObject {
 
     pub(crate) fn order(&self, other: &Value, op: Order) -> Result<Option<bool>> {
         Rc::clone(&self.0).order(other, op)
+    }
+
+    // Test the truth of the object, which calls its `__bool__` or `__len__`.
+    pub(crate) fn truth(&self) -> Result<bool> {
+        Rc::clone(&self.0).truth()
+    }
+
+    pub(crate) fn length(&self) -> Result<Option<PyInt>> {
+        Rc::clone(&self.0).length()
+    }
+
+    pub(crate) fn index(&self) -> Result<Option<PyInt>> {
+        Rc::clone(&self.0).index()
     }
 
     pub(crate) fn hash(&self) -> result::Result<i64, Refusal> {
@@ -514,6 +597,102 @@ pub fn unordered<T>(operator: &str, left: &str, right: &str) -> Result<T> {
         TypeError,
         "'{operator}' not supported between instances of '{left}' and '{right}'"
     ))
+}
+
+/// The `TypeError` for `len` of an object whose class has no `__len__`.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`.
+pub fn no_length<T>(class: &str) -> Result<T> {
+    Err(raise!(TypeError, "object of type '{class}' has no len()"))
+}
+
+/// The `TypeError` for `int()` of an object whose class has neither `__int__`
+/// nor `__index__`.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`.
+pub fn no_int<T>(class: &str) -> Result<T> {
+    Err(raise!(TypeError, "int() cannot convert '{class}' object"))
+}
+
+/// The `TypeError` for `float()` of an object whose class has neither
+/// `__float__` nor `__index__`.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`.
+pub fn no_float<T>(class: &str) -> Result<T> {
+    Err(raise!(TypeError, "float() cannot convert '{class}' object"))
+}
+
+/// Read the number that a `__float__` returned, which must be a float.
+///
+/// # Errors
+///
+/// Raises `TypeError` for an integer or a boolean.
+pub fn float_result(value: PyNumber) -> Result<PyNumber> {
+    match value {
+        PyNumber::Float(_) => Ok(value),
+        other => {
+            let name = match other {
+                PyNumber::Bool(_) => "bool",
+                PyNumber::Int(_) => "int",
+                _ => "complex",
+            };
+            Err(raise!(
+                TypeError,
+                "__float__ returned non-float (type {name})"
+            ))
+        }
+    }
+}
+
+/// The `TypeError` for an index of an object whose class has no `__index__`.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`.
+pub fn no_index<T>(class: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "'{class}' object cannot be interpreted as an integer"
+    ))
+}
+
+/// The `TypeError` for an item access, assignment or deletion on an object
+/// whose class does not define the method for it.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`, for the caller to propagate.
+pub fn no_item<T>(class: &str, operation: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "'{class}' object does not support {operation}"
+    ))
+}
+
+/// Check the value that `__len__` returned, as `CPython` checks it: it must be
+/// non-negative and fit a signed 64-bit integer.
+///
+/// # Errors
+///
+/// Raises `ValueError` for a negative value, and `OverflowError` for one that
+/// does not fit.
+pub fn sized(length: PyInt) -> Result<PyInt> {
+    if length < PyInt::from(0) {
+        return Err(raise!(ValueError, "__len__() should return >= 0"));
+    }
+    if length.small().is_none() {
+        return Err(raise!(
+            OverflowError,
+            "cannot fit 'int' into an index-sized integer"
+        ));
+    }
+    Ok(length)
 }
 
 /// The `TypeError` for a unary operator or `abs` that the operand's class does

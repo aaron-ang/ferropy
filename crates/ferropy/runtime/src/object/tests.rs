@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 
 use super::{Attribute, Description, Finalizer, Instance, Object};
-use crate::{Class, ExceptionKind, PyFrozenSet, PyInt, PyList, PySet, Result, Value, raise};
+use crate::{
+    Class, ExceptionKind, PyFrozenSet, PyInt, PyList, PySet, Result, TryTruth, Value, raise,
+};
 
 static NODE: Description = Description {
     name: "Node",
@@ -190,7 +192,7 @@ fn a_list_does_not_hold_a_borrow_while_an_element_drops() {
 fn objects_behave_as_values() {
     let object = Object::new(Node::default());
     let value = Value::from(object.clone());
-    assert!(value.truth());
+    assert!(TryTruth::try_truth(&value).unwrap());
     assert_eq!(value.type_name(), "Node");
     assert!(value.is_instance(&[Class::Program(Node::CLASS)]));
     assert!(!value.is_instance(&[Class::Program(Loud::CLASS)]));

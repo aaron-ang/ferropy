@@ -59,6 +59,25 @@ fn nearest(n: &BigInt, d: &BigInt) -> BigInt {
     }
 }
 
+/// Truncate a float toward zero, as `int` does, which is exact.
+///
+/// # Errors
+/// Raises `ValueError` for NaN and `OverflowError` for an infinity.
+pub(crate) fn truncate(value: f64) -> Result<PyInt> {
+    if value.is_nan() {
+        return Err(raise!(ValueError, "cannot convert float NaN to integer"));
+    }
+    if value.is_infinite() {
+        return Err(raise!(
+            OverflowError,
+            "cannot convert float infinity to integer"
+        ));
+    }
+    BigInt::from_f64(value.trunc())
+        .map(PyInt::from)
+        .ok_or(Exception::OVERFLOW)
+}
+
 pub(crate) fn round_integer(n: PyInt, digits: Option<PyInt>) -> PyInt {
     let Some(digits) = digits else {
         return n;

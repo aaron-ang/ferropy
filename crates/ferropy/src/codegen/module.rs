@@ -220,6 +220,7 @@ pub(super) fn runtime_imports(used: &HashSet<String>) -> TokenStream {
         "PyTuple",
         "Source",
         "Truth",
+        "TryTruth",
         "Value",
     ]
     .into_iter()

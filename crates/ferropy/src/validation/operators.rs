@@ -7,7 +7,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 
-use super::Validator;
+use super::{Validator, items::Access};
 use crate::{
     analysis::{
         aliases::InferredType,
@@ -58,9 +58,37 @@ impl Validator<'_, '_> {
         }
     }
 
+    // Check the `__contains__` that `in` calls on an object of each class of
+    // the haystack, which must exist and accept each class of the needle.
+    pub(super) fn check_membership(&mut self, compare: &ExprCompare) {
+        for (index, &op) in compare.ops.iter().enumerate() {
+            if !matches!(op, CmpOp::In | CmpOp::NotIn) {
+                continue;
+            }
+            let (needle, haystack) = (&compare.operands[index], &compare.operands[index + 1]);
+            let (Some(needle_ty), Some(RustType::Object(class))) =
+                (self.operand_type(needle), self.operand_type(haystack))
+            else {
+                continue;
+            };
+            let range = needle.range().cover(haystack.range());
+            if let Some(construct) = self.membership_error(class.index, needle_ty) {
+                self.unsupported(range, &Unsupported::new(construct, false));
+            }
+        }
+    }
+
     // Check the methods that an augmented assignment calls, whose result is
     // stored in its target.
     pub(super) fn check_augmented(&mut self, assign: &StmtAugAssign) {
+        // An item of an object is read, then stored with the result of the operator.
+        if let Expr::Subscript(sub) = assign.target.as_ref() {
+            let read = self.check_item(&assign.target, sub, Access::Get, None);
+            let stored = self.operand_type(&assign.target);
+            if !read {
+                self.check_item(&assign.target, sub, Access::Set, stored);
+            }
+        }
         let Some(target) = self.operand_type(&assign.target) else {
             return;
         };
@@ -162,12 +190,44 @@ impl Validator<'_, '_> {
                         return;
                     }
                 }
+                if attempts.last().is_none_or(|attempt| attempt.defers)
+                    && let Some(repeated) = self.repeated(operation, (left, a), (right, b))
+                    && result.join(repeated) != result
+                {
+                    let construct = format!(
+                        "{} that can repeat a sequence and get a type that the expression does not have",
+                        pair.subject
+                    );
+                    self.unsupported(range, &Unsupported::new(construct, false));
+                    return;
+                }
             }
         }
     }
 
+    // The type of the sequence that `operation` repeats by an object when no
+    // method of the pair gives a value. Each operand is its static type and
+    // the class it has.
+    fn repeated(
+        &self,
+        operation: Operation,
+        left: (RustType, Option<usize>),
+        right: (RustType, Option<usize>),
+    ) -> Option<RustType> {
+        let exact = |(ty, class): (RustType, Option<usize>)| {
+            class.map_or(ty, |class| self.program.classes.exact(class))
+        };
+        let (left, right) = (exact(left), exact(right));
+        operation
+            .repeats(self.classes, left, right)
+            .map(|side| match side {
+                Side::Left => right,
+                Side::Right => left,
+            })
+    }
+
     // The type of an operand, or `None` when ty gives it no Rust type.
-    fn operand_type(&self, operand: &Expr) -> Option<RustType> {
+    pub(super) fn operand_type(&self, operand: &Expr) -> Option<RustType> {
         operand
             .inferred_type(self.model)
             .and_then(|ty| self.rust_type(ty).ok())
@@ -175,11 +235,46 @@ impl Validator<'_, '_> {
 
     // The classes that an operand of type `ty` can be: each class of the
     // program in its family, or `None` for a value of another type.
-    fn concrete(&self, ty: RustType) -> Vec<Option<usize>> {
+    pub(super) fn concrete(&self, ty: RustType) -> Vec<Option<usize>> {
         match ty {
             RustType::Object(class) => self.program.classes.family(class.index).map(Some).collect(),
             _ => vec![None],
         }
+    }
+
+    // The construct that keeps `in` from calling `__contains__` on an object
+    // of the class `class` with a needle of type `needle`, or `None`.
+    fn membership_error(&self, class: usize, needle: RustType) -> Option<String> {
+        for concrete in self.program.classes.family(class) {
+            let Some((owner, def)) = self.classes.defined(concrete, Dunder::Contains) else {
+                let name = self.classes.entries[concrete].statement.name.as_str();
+                return Some(format!(
+                    "`in` on an object of `{name}`, which has no `__contains__`"
+                ));
+            };
+            let module = &self.program.modules[self.classes.entries[owner].module].model;
+            let parameter = def
+                .parameters
+                .iter_non_variadic_params()
+                .nth(1)
+                .and_then(|parameter| parameter.annotation());
+            for other in self.concrete(needle) {
+                let other = other.map_or(needle, |class| self.program.classes.exact(class));
+                let accepts = parameter
+                    .and_then(|annotation| annotation.inferred_type(module))
+                    .is_none_or(|ty| {
+                        self.type_for(concrete, ty)
+                            .is_ok_and(|param| operators::accepts(param, other))
+                    });
+                if !accepts {
+                    let name = self.classes.entries[concrete].statement.name.as_str();
+                    return Some(format!(
+                        "`in` that can call `{name}.__contains__` with a type that it does not accept"
+                    ));
+                }
+            }
+        }
+        None
     }
 
     // The construct that keeps the emitter from calling one attempt, or

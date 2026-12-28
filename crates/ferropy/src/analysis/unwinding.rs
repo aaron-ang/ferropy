@@ -320,6 +320,47 @@ impl<'db> Scope<'_, 'db> {
             .is_some_and(|ty| matches!(ty, RustType::Object(_)))
     }
 
+    // Report whether evaluating `expr` can run a method of an object of the
+    // program: `expr` is such an object, an item of one, or an item whose
+    // index or slice bound is one, which runs its `__index__`.
+    fn runs_method(&self, expr: &Expr) -> bool {
+        let Expr::Subscript(subscript) = expr else {
+            return self.object(expr) || self.converts_object(expr);
+        };
+        self.object(expr)
+            || self.object(&subscript.value)
+            || self.object(&subscript.slice)
+            || matches!(subscript.slice.as_ref(), Expr::Slice(slice)
+                if [&slice.lower, &slice.upper, &slice.step]
+                    .into_iter()
+                    .flatten()
+                    .any(|bound| self.object(bound)))
+    }
+
+    // Report whether `expr` runs a method of an object of the program as a
+    // conversion: `int`, `float`, `round` or `format` of an object, or an
+    // f-string that formats an object.
+    fn converts_object(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Call(call) => {
+                ["int", "float", "round", "format"]
+                    .iter()
+                    .any(|name| analysis::builtin(self.model, &call.func, name))
+                    && call
+                        .arguments
+                        .args
+                        .first()
+                        .is_some_and(|arg| self.object(arg))
+            }
+            Expr::FString(string) => string
+                .value
+                .elements()
+                .filter_map(|element| element.as_interpolation())
+                .any(|field| self.object(&field.expression)),
+            _ => false,
+        }
+    }
+
     fn place(&mut self, key: Key) -> &mut Place<'db> {
         let place = self.places.entry(key).or_default();
         place.used |= self.nested == 0;
@@ -408,8 +449,9 @@ impl<'db> Scope<'_, 'db> {
             return;
         }
         // An object runs a method that can return any type, so the variable
-        // may hold a value of a type that ty does not record.
-        let object = self.object(&assign.target) || self.object(&assign.value);
+        // may hold a value of a type that ty does not record. An item of an
+        // object runs `__getitem__` and `__setitem__`.
+        let object = self.runs_method(&assign.target) || self.runs_method(&assign.value);
         let place = self.place(key);
         place.augmented = true;
         place.unknown |= value.is_none() || object;
@@ -595,23 +637,24 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
                 self.harmless
                     .extend(call.arguments.args.iter().map(Ranged::range));
             }
-            // An object operand runs the method of its class, which receives the
-            // other operand and depends on its type.
+            // An object operand, or an item of one, runs the method of its
+            // class, which receives the other operand and depends on its type.
             Expr::BinOp(operation)
                 if self.computed(expr)
-                    && !self.object(&operation.left)
-                    && !self.object(&operation.right) =>
+                    && !self.runs_method(&operation.left)
+                    && !self.runs_method(&operation.right) =>
             {
                 self.harmless
                     .extend([operation.left.range(), operation.right.range()]);
             }
-            // An object operand runs `__eq__` or an ordering method of its class.
+            // An object operand, or an item of one, runs `__eq__` or an ordering
+            // method of its class.
             Expr::Compare(comparison)
                 if self.computed(expr)
                     && !comparison
                         .operands
                         .iter()
-                        .any(|operand| self.object(operand)) =>
+                        .any(|operand| self.runs_method(operand)) =>
             {
                 // ty narrows an operand of these kinds, or the argument of a
                 // call, by the literal type of the other operand. An ordering
@@ -634,12 +677,14 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
                 }
             }
             Expr::FString(string) if self.computed(expr) => {
-                let fields = string
+                let fields: Vec<_> = string
                     .value
                     .elements()
-                    .filter_map(|element| element.as_interpolation());
-                self.harmless
-                    .extend(fields.map(|field| field.expression.range()));
+                    .filter_map(|element| element.as_interpolation())
+                    .filter(|field| !self.runs_method(&field.expression))
+                    .map(|field| field.expression.range())
+                    .collect();
+                self.harmless.extend(fields);
             }
             _ => {}
         }

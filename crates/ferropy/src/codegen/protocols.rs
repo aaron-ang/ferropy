@@ -1,0 +1,532 @@
+//! Calls of the methods that a protocol of Python runs on an object of a class
+//! of the program: `__bool__` and `__len__` for truth, `len` and `bool`,
+//! `__contains__` for `in`, `__getitem__`, `__setitem__` and `__delitem__` for
+//! items, `__index__` for indexes, `__int__`, `__float__` and `__round__` for
+//! `int`, `float` and `round`, and `__format__` for f-strings and `format`.
+//! Each method takes the object as its receiver, as
+//! [`operators`](super::operators) does.
+
+use anyhow::Result;
+use proc_macro2::TokenStream;
+use quote::quote;
+use ruff_python_ast::{ExprSubscript, StmtAugAssign};
+use ruff_text_size::{Ranged, TextRange};
+
+use super::operands::Operand;
+use super::{
+    Emitter,
+    expr::{Typed, discard},
+    functions, stmt,
+};
+use crate::{
+    analysis::{classes::Role, dunder::Dunder},
+    rust_type::{Class, RustType},
+};
+
+// Report whether a value of `ty` can hold an object whose methods can raise.
+fn fallible(ty: RustType) -> bool {
+    match ty {
+        RustType::Value | RustType::Exception => true,
+        RustType::Optional(inner) => fallible(*inner),
+        _ => false,
+    }
+}
+
+impl Emitter<'_, '_> {
+    // Emit the truth of `code`, a value of type `ty`. Only a class that defines
+    // `__bool__` or `__len__` can run code here, so a program without them keeps
+    // the plain test.
+    pub(super) fn truth_of(
+        &mut self,
+        range: TextRange,
+        code: &TokenStream,
+        ty: RustType,
+    ) -> Result<TokenStream> {
+        Ok(match ty {
+            RustType::Object(class) if self.family_defines_truth(class.index) => {
+                self.object_truth(range, code, class)?
+            }
+            RustType::Optional(&RustType::Object(class))
+                if self.family_defines_truth(class.index) =>
+            {
+                let test = self.object_truth(range, &quote!(object), class)?;
+                quote!(match &#code { Some(object) => #test, None => false })
+            }
+            _ if fallible(ty) && self.program_defines_truth() => {
+                quote!(TryTruth::try_truth(&#code)?)
+            }
+            _ => quote!(Truth::truth(&#code)),
+        })
+    }
+
+    // Report whether the class at `index` or one of its subclasses defines
+    // `__bool__` or `__len__`.
+    fn family_defines_truth(&self, index: usize) -> bool {
+        self.program
+            .classes
+            .family(index)
+            .any(|class| self.defines_truth(class))
+    }
+
+    // Report whether any class of the program defines `__bool__` or `__len__`.
+    fn program_defines_truth(&self) -> bool {
+        (0..self.classes.entries.len()).any(|class| self.defines_truth(class))
+    }
+
+    fn defines_truth(&self, class: usize) -> bool {
+        self.classes.defined(class, Dunder::Bool).is_some()
+            || self.classes.defined(class, Dunder::Len).is_some()
+    }
+
+    // The truth of the object that `object` evaluates to: its class's
+    // `__bool__`, else its `__len__`, else true.
+    fn object_truth(
+        &mut self,
+        range: TextRange,
+        object: &TokenStream,
+        class: &'static Class,
+    ) -> Result<TokenStream> {
+        let (value, _) =
+            self.dispatch(range.start(), object, class, |scope, concrete, handle| {
+                let test = if scope.classes.defined(concrete, Dunder::Bool).is_some() {
+                    let Some(called) =
+                        scope.method_call(range, Dunder::Bool, concrete, &handle, Vec::new())?
+                    else {
+                        return scope.undeclared_class(&range, RustType::Bool);
+                    };
+                    scope.converted(called, RustType::Bool, range.start())?
+                } else if scope.classes.defined(concrete, Dunder::Len).is_some() {
+                    let Some(called) =
+                        scope.method_call(range, Dunder::Len, concrete, &handle, Vec::new())?
+                    else {
+                        return scope.undeclared_class(&range, RustType::Bool);
+                    };
+                    let length = scope.converted(called, RustType::Int, range.start())?;
+                    quote!(Truth::truth(&rt::object::sized(#length)?))
+                } else {
+                    discard(&handle, quote!(true))
+                };
+                Ok((test, RustType::Bool))
+            })?;
+        Ok(value)
+    }
+
+    // Emit `len(object)`, which calls the class's `__len__` and checks the
+    // length. A class without one raises `TypeError`.
+    pub(super) fn object_len(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has a `__len__` to call")
+        };
+        let (value, _) =
+            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+                if scope.classes.defined(concrete, Dunder::Len).is_none() {
+                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let code = quote!(rt::object::no_length::<PyInt>(#name)?);
+                    return Ok((code, RustType::Int));
+                }
+                let Some(called) =
+                    scope.method_call(range, Dunder::Len, concrete, &handle, Vec::new())?
+                else {
+                    return scope.undeclared_class(&range, RustType::Int);
+                };
+                let length = scope.converted(called, RustType::Int, range.start())?;
+                Ok((quote!(rt::object::sized(#length)?), RustType::Int))
+            })?;
+        Ok((value, RustType::Int))
+    }
+
+    // Emit `needle in haystack` where the haystack is an object: its class's
+    // `__contains__` receives the needle. The needle is evaluated first.
+    pub(super) fn object_contains(
+        &mut self,
+        range: TextRange,
+        needle: Typed,
+        haystack: Typed,
+    ) -> Result<TokenStream> {
+        let (needle_code, needle_ty) = needle;
+        let (haystack_code, RustType::Object(class)) = haystack else {
+            unreachable!("only an object has a `__contains__` to call")
+        };
+        let (value, _) = self.dispatch(
+            range.start(),
+            &quote!(haystack),
+            class,
+            |scope, concrete, handle| {
+                let argument = (quote!(needle), needle_ty);
+                let Some(called) = scope.method_call(
+                    range,
+                    Dunder::Contains,
+                    concrete,
+                    &handle,
+                    vec![argument],
+                )?
+                else {
+                    return scope.undeclared_class(&range, RustType::Bool);
+                };
+                Ok((
+                    scope.converted(called, RustType::Bool, range.start())?,
+                    RustType::Bool,
+                ))
+            },
+        )?;
+        Ok(quote!({ let needle = #needle_code; let haystack = #haystack_code; #value }))
+    }
+
+    // The class of the object that `sub` indexes, or `None` when the container
+    // is not an object.
+    pub(super) fn item_class(&self, sub: &ExprSubscript) -> Option<&'static Class> {
+        match self.ty(sub.value.as_ref()).ok()? {
+            RustType::Object(class) => Some(class),
+            _ => None,
+        }
+    }
+
+    // Read `object[key]`, which evaluates the object, then the key. The class's
+    // `__getitem__` receives the key unchanged.
+    pub(super) fn object_item(&mut self, sub: &ExprSubscript, inferred: RustType) -> Result<Typed> {
+        let (container, class) = self.object(&sub.value)?;
+        let (key, key_ty) = self.expr(&sub.slice)?;
+        let key = stmt::ungroup(key);
+        let (value, ty) = self.object_get(sub.range(), class, &(quote!(key), key_ty), inferred)?;
+        Ok((
+            quote!({ let target = #container.clone(); let key = #key; #value }),
+            ty,
+        ))
+    }
+
+    // Emit `object[key] = value`. Python evaluates the value, then the object,
+    // then the key.
+    pub(super) fn object_item_store(
+        &mut self,
+        sub: &ExprSubscript,
+        (value, ty): Typed,
+    ) -> Result<()> {
+        let (container, class) = self.object(&sub.value)?;
+        let (key, key_ty) = self.expr(&sub.slice)?;
+        let key = stmt::ungroup(key);
+        let update = self.object_update(
+            sub.range(),
+            class,
+            Dunder::SetItem,
+            "item assignment",
+            &[(quote!(key), key_ty), (quote!(value), ty)],
+        )?;
+        self.push(quote!({ let value = #value; let target = #container.clone(); let key = #key; #update }));
+        Ok(())
+    }
+
+    // Emit `del object[key]`, which evaluates the object, then the key.
+    pub(super) fn object_item_delete(&mut self, sub: &ExprSubscript) -> Result<()> {
+        let (container, class) = self.object(&sub.value)?;
+        let (key, key_ty) = self.expr(&sub.slice)?;
+        let key = stmt::ungroup(key);
+        let update = self.object_update(
+            sub.range(),
+            class,
+            Dunder::DelItem,
+            "item deletion",
+            &[(quote!(key), key_ty)],
+        )?;
+        self.push(quote!({ let target = #container.clone(); let key = #key; #update }));
+        Ok(())
+    }
+
+    // Emit `object[key] op= value`. Python evaluates the object and key once,
+    // gets the item, evaluates the value, and stores the result; a raised
+    // exception leaves the item unchanged.
+    pub(super) fn augment_object_item(
+        &mut self,
+        assign: &StmtAugAssign,
+        sub: &ExprSubscript,
+    ) -> Result<()> {
+        let range = sub.range();
+        let (container, class) = self.object(&sub.value)?;
+        let (key, key_ty) = self.expr(&sub.slice)?;
+        let key = stmt::ungroup(key);
+        let inferred = self.ty(assign.target.as_ref())?;
+        let left = self.object_get(range, class, &(quote!(key.clone()), key_ty), inferred)?;
+        let right = self.expr(&assign.value)?;
+        let (value, ty) =
+            self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
+        let value = stmt::ungroup(value);
+        let update = self.object_update(
+            range,
+            class,
+            Dunder::SetItem,
+            "item assignment",
+            &[(quote!(key), key_ty), (quote!(value), ty)],
+        )?;
+        self.push(quote!({ let target = #container.clone(); let key = #key; let value = #value; #update }));
+        Ok(())
+    }
+
+    // Call the class's `__getitem__` on the object bound to `target`, with the
+    // key. A class without one raises `TypeError`.
+    fn object_get(
+        &mut self,
+        range: TextRange,
+        class: &'static Class,
+        key: &Typed,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        // A method can return a `bool` for an `int`, so it holds the wider type.
+        let inferred = functions::boundary(inferred);
+        self.dispatch(
+            range.start(),
+            &quote!(target),
+            class,
+            |scope, concrete, handle| {
+                if scope.classes.defined(concrete, Dunder::GetItem).is_none() {
+                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let code = quote!(rt::object::no_item::<#inferred>(#name, "item access")?);
+                    return Ok((code, inferred));
+                }
+                let Some(called) = scope.method_call(
+                    range,
+                    Dunder::GetItem,
+                    concrete,
+                    &handle,
+                    vec![key.clone()],
+                )?
+                else {
+                    return scope.undeclared_class(&range, inferred);
+                };
+                Ok((scope.converted(called, inferred, range.start())?, inferred))
+            },
+        )
+    }
+
+    // Report whether `ty` is an object of a class that defines `__index__`.
+    pub(super) fn has_index(&self, ty: RustType) -> bool {
+        matches!(ty, RustType::Object(class)
+            if self.classes.defined(class.index, Dunder::Index).is_some())
+    }
+
+    // Convert an object to the integer that an index, a slice bound or a
+    // repeat count takes, by calling its `__index__`. A class without one
+    // raises `TypeError`.
+    pub(super) fn object_index(
+        &mut self,
+        range: TextRange,
+        (code, ty): Typed,
+    ) -> Result<TokenStream> {
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has an `__index__` to call")
+        };
+        let (value, _) =
+            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+                if scope.classes.defined(concrete, Dunder::Index).is_none() {
+                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let code = quote!(rt::object::no_index::<PyInt>(#name)?);
+                    return Ok((code, RustType::Int));
+                }
+                let Some(called) =
+                    scope.method_call(range, Dunder::Index, concrete, &handle, Vec::new())?
+                else {
+                    return scope.undeclared_class(&range, RustType::Int);
+                };
+                // A method annotated `int` can return a `bool`, which converts too.
+                let number = scope.converted(called, RustType::Number, range.start())?;
+                Ok((quote!(#number.integer()?), RustType::Int))
+            })?;
+        Ok(value)
+    }
+
+    // Report whether the program has a class that defines `__format__`, so that
+    // an f-string field of an object or of a dynamic value calls it.
+    pub(super) fn program_defines_format(&self) -> bool {
+        (0..self.classes.entries.len())
+            .any(|class| self.classes.defined(class, Dunder::Format).is_some())
+    }
+
+    // Emit `int(object)`, which calls the class's `__int__`, else its `__index__`.
+    // A class with neither raises `TypeError`.
+    pub(super) fn object_int(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has a conversion to call")
+        };
+        let (value, _) =
+            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+                if scope.classes.defined(concrete, Dunder::Int).is_some() {
+                    let Some(called) =
+                        scope.method_call(range, Dunder::Int, concrete, &handle, Vec::new())?
+                    else {
+                        return scope.undeclared_class(&range, RustType::Int);
+                    };
+                    let number = scope.converted(called, RustType::Int, range.start())?;
+                    return Ok((number, RustType::Int));
+                }
+                if scope.classes.defined(concrete, Dunder::Index).is_some() {
+                    let Some(called) =
+                        scope.method_call(range, Dunder::Index, concrete, &handle, Vec::new())?
+                    else {
+                        return scope.undeclared_class(&range, RustType::Int);
+                    };
+                    let number = scope.converted(called, RustType::Number, range.start())?;
+                    return Ok((quote!(#number.integer()?), RustType::Int));
+                }
+                let name = scope.classes.entries[concrete].statement.name.as_str();
+                Ok((quote!(rt::object::no_int::<PyInt>(#name)?), RustType::Int))
+            })?;
+        Ok((value, RustType::Int))
+    }
+
+    // Emit `float(object)`, which calls the class's `__float__`, else its
+    // `__index__`, whose integer converts to a float. A class with neither
+    // raises `TypeError`.
+    pub(super) fn object_float(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has a conversion to call")
+        };
+        let (value, _) =
+            self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+                if scope.classes.defined(concrete, Dunder::Float).is_some() {
+                    let Some(called) =
+                        scope.method_call(range, Dunder::Float, concrete, &handle, Vec::new())?
+                    else {
+                        return scope.undeclared_class(&range, RustType::Number);
+                    };
+                    let number = scope.converted(called, RustType::Number, range.start())?;
+                    return Ok((quote!(rt::object::float_result(#number)?), RustType::Number));
+                }
+                if scope.classes.defined(concrete, Dunder::Index).is_some() {
+                    let Some(called) =
+                        scope.method_call(range, Dunder::Index, concrete, &handle, Vec::new())?
+                    else {
+                        return scope.undeclared_class(&range, RustType::Number);
+                    };
+                    let number = scope.converted(called, RustType::Number, range.start())?;
+                    return Ok((quote!(PyNumber::Float(#number.float()?)), RustType::Number));
+                }
+                let name = scope.classes.entries[concrete].statement.name.as_str();
+                Ok((
+                    quote!(rt::object::no_float::<PyNumber>(#name)?),
+                    RustType::Number,
+                ))
+            })?;
+        Ok((value, RustType::Number))
+    }
+
+    // Evaluate both arguments of `complex(real, imaginary)`, then convert each
+    // object among them, with statements that bind `real` and `imaginary`.
+    pub(super) fn object_parts(
+        &mut self,
+        range: TextRange,
+        real: &Operand,
+        imaginary: &Operand,
+    ) -> Result<(TokenStream, TokenStream)> {
+        let (a, b) = (self.value_operand(real)?, self.value_operand(imaginary)?);
+        let mut part = |name: TokenStream, ty: RustType| {
+            if matches!(ty, RustType::Object(_)) {
+                Ok(self.object_float(range, (name, ty))?.0)
+            } else {
+                self.converted((name, ty), RustType::Number, range.start())
+            }
+        };
+        let (real, imaginary) = (part(quote!(real), a.1)?, part(quote!(imaginary), b.1)?);
+        let (a, b) = (a.0, b.0);
+        Ok((
+            quote!(let (real, imaginary) = (#a, #b);),
+            quote!(let (real, imaginary) = (#real, #imaginary);),
+        ))
+    }
+
+    // Emit `round(object)` or `round(object, digits)`, which calls the class's
+    // `__round__` with the digits that are given. Digits of `None` count as
+    // omitted, and the gate rejects digits that can be either. The result has
+    // the type that `inferred` gives the call. ty rejects a class without
+    // `__round__`.
+    pub(super) fn object_round(
+        &mut self,
+        range: TextRange,
+        (code, ty): Typed,
+        digits: Option<&Typed>,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let result = functions::boundary(inferred);
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has a `__round__` to call")
+        };
+        let (omitted, given) = match digits {
+            Some((digits, RustType::None)) => (Some(digits), None),
+            given => (None, given),
+        };
+        // Digits of `None` can have side effects, which come after the object's.
+        let object = if omitted.is_some() {
+            quote!(object)
+        } else {
+            code.clone()
+        };
+        let (rounded, _) =
+            self.dispatch(range.start(), &object, class, |scope, concrete, handle| {
+                let arguments = given.cloned().into_iter().collect();
+                let Some(called) =
+                    scope.method_call(range, Dunder::Round, concrete, &handle, arguments)?
+                else {
+                    return scope.undeclared_class(&range, result);
+                };
+                Ok((scope.converted(called, result, range.start())?, result))
+            })?;
+        let rounded = match omitted {
+            Some(digits) => {
+                let rounded = discard(digits, rounded);
+                quote!({ let object = #code; #rounded })
+            }
+            None => rounded,
+        };
+        Ok((rounded, result))
+    }
+
+    // The statement that calls the class's `dunder` on the object bound to
+    // `target`, with `arguments`. Python ignores its result. A class without
+    // the method raises `TypeError`.
+    fn object_update(
+        &mut self,
+        range: TextRange,
+        class: &'static Class,
+        dunder: Dunder,
+        operation: &str,
+        arguments: &[Typed],
+    ) -> Result<TokenStream> {
+        let (update, _) = self.dispatch(
+            range.start(),
+            &quote!(target),
+            class,
+            |scope, concrete, handle| {
+                if scope.classes.defined(concrete, dunder).is_none() {
+                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let code = quote!({ rt::object::no_item::<()>(#name, #operation)?; });
+                    return Ok((code, RustType::None));
+                }
+                let Some((called, _)) =
+                    scope.method_call(range, dunder, concrete, &handle, arguments.to_vec())?
+                else {
+                    return scope.undeclared_class(&range, RustType::None);
+                };
+                Ok((quote!({ let _ = #called; }), RustType::None))
+            },
+        )?;
+        Ok(update)
+    }
+
+    // Call the method `dunder` that objects of the class `concrete` run on the
+    // object at `receiver`, or return `None` when its copy is not declared.
+    fn method_call(
+        &mut self,
+        range: TextRange,
+        dunder: Dunder,
+        concrete: usize,
+        receiver: &TokenStream,
+        arguments: Vec<Typed>,
+    ) -> Result<Option<Typed>> {
+        let Some((owner, _)) = self.classes.defined(concrete, dunder) else {
+            return Ok(None);
+        };
+        let name: &str = dunder.into();
+        let Some(sig) = self.method_signature(owner, concrete, name, Role::Method) else {
+            return Ok(None);
+        };
+        self.accessor(range.start(), sig, receiver, concrete, arguments)
+            .map(Some)
+    }
+}

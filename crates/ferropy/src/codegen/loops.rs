@@ -415,21 +415,31 @@ impl Emitter<'_, '_> {
 
     // Emit a `range` call with positional arguments as a runtime range.
     pub(super) fn range(&mut self, call: &ExprCall) -> Result<TokenStream> {
-        let (start, end, step) = match call.arguments.args.as_ref() {
-            [end] => (quote!(PyInt::from(0)), self.expected(end, Int)?, 1),
-            [start, end] => (self.expected(start, Int)?, self.expected(end, Int)?, 1),
-            [start, end, step] => (
-                self.expected(start, Int)?,
-                self.expected(end, Int)?,
-                self.step(step)?,
-            ),
+        let args = call.arguments.args.as_ref();
+        let (bindings, values) = match args {
+            [end] => self.integer_operands(&[Some(end)], false, &[0])?,
+            [start, end] | [start, end, _] => {
+                self.integer_operands(&[Some(start), Some(end)], false, &[0, 1])?
+            }
             _ => bail!(
                 "{}: expected one to three range arguments",
                 self.location(call.start())
             ),
         };
+        let (start, end) = match values.as_slice() {
+            [end] => (quote!(PyInt::from(0)), end.clone()),
+            [start, end] => (start.clone(), end.clone()),
+            _ => unreachable!("one or two range operands"),
+        };
+        let step = match args {
+            [_, _, step] => self.step(step)?,
+            _ => 1,
+        };
         let step = Literal::i64_unsuffixed(step);
-        Ok(quote!(rt::range(#start, #end, #step)))
+        if bindings.is_empty() {
+            return Ok(quote!(rt::range(#start, #end, #step)));
+        }
+        Ok(quote!({ #(#bindings)* rt::range(#start, #end, #step) }))
     }
 
     fn step(&self, expr: &Expr) -> Result<i64> {

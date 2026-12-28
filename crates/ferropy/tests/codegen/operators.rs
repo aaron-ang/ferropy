@@ -198,8 +198,8 @@ fn abs_as_a_function_value_that_can_receive_any_object() {
         stored: Callable[[A], int] = abs
         print(stored(A()), sorted([A()], key=abs))
     "}), @"
-    input.py:13:12: error[unsupported-operation] `abs` as a function value that can receive an object with a `__abs__` is not supported
-    input.py:14:30: error[unsupported-operation] `abs` as a function value that can receive an object with a `__abs__` is not supported
+    input.py:13:12: error[unsupported-operation] a builtin as a function value that can receive an object with a `__abs__` is not supported
+    input.py:14:30: error[unsupported-operation] a builtin as a function value that can receive an object with a `__abs__` is not supported
     input.py:15:20: error[unsupported-operation] ordering by the keys that `abs` returns with `sorted` is not supported
     ");
 }

@@ -91,6 +91,26 @@ impl Operation {
             Self::Ordering(op) => ordering_attempts(program, classes, op, left, right),
         }
     }
+
+    /// The side of the object whose `__index__` counts the repetitions of the
+    /// sequence on the other side, or `None` when the operation repeats no
+    /// sequence. `CPython` repeats it after every attempt gave up.
+    pub(crate) fn repeats(
+        self,
+        classes: &Classes<'_, '_>,
+        left: RustType,
+        right: RustType,
+    ) -> Option<Side> {
+        let (Self::Binary(Operator::Mult) | Self::Augmented(Operator::Mult)) = self else {
+            return None;
+        };
+        let (side, class) = match (left, right) {
+            (RustType::Object(class), other) if other.is_sequence() => (Side::Left, class),
+            (other, RustType::Object(class)) if other.is_sequence() => (Side::Right, class),
+            _ => return None,
+        };
+        classes.defined(class.index, Dunder::Index).map(|_| side)
+    }
 }
 
 // The attempts of `op` between operands of the classes `left` and `right`. An

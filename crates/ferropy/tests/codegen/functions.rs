@@ -1809,7 +1809,6 @@ fn rejects_function_arguments() {
         double = lambda v: v * 2
         print((lambda v: v)(1))
     "}), @"
-    input.py:8:13: error[unsupported-operation] builtin `int` is not supported yet
     input.py:9:20: error[dynamic-type] `*vs` has type tuple[Unknown, ...]
     input.py:10:23: error[dynamic-type] `n` has type Unknown | Literal[1]
     input.py:11:17: error[dynamic-type] `v` has type Unknown

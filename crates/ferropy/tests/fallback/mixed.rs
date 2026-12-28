@@ -271,9 +271,9 @@ fn unpacking_like_cpython(python: &str) {
     let program = Program::from(include_str!("../fixtures/unpacking.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = if python == "3.11" {
-        "so all 69 of its 69 units run from source in the embedded CPython interpreter"
+        "so all 71 of its 71 units run from source in the embedded CPython interpreter"
     } else {
-        "so 7 of its 69 units run from source in the embedded CPython interpreter"
+        "so 7 of its 71 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

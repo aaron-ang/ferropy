@@ -1,10 +1,10 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprDict, ExprSlice, ExprStarred, ExprSubscript};
 use ruff_text_size::Ranged;
 
-use super::{Emitter, Unsupported, expr};
+use super::{Emitter, Unsupported, expr, stmt};
 use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
@@ -16,8 +16,87 @@ impl Emitter<'_, '_> {
                 return Ok(quote!(&#value));
             }
         }
+        if let RustType::Object(_) = self.ty(expr)? {
+            let object = self.expr(expr)?;
+            let index = self.object_index(expr.range(), object)?;
+            return Ok(quote!(&{ #index }));
+        }
         let value = self.expected(expr, RustType::Int)?;
         Ok(quote!(&#value))
+    }
+
+    // Evaluate the operands of a range or a slice left to right, as CPython
+    // does, then convert each object among them with `__index__`, in the
+    // order that `conversions` lists their positions. An absent operand is
+    // `None` and needs `optional`. Returns the bindings that the values use,
+    // which are empty unless an operand is an object.
+    pub(super) fn integer_operands(
+        &mut self,
+        operands: &[Option<&Expr>],
+        optional: bool,
+        conversions: &[usize],
+    ) -> Result<(Vec<TokenStream>, Vec<TokenStream>)> {
+        let mut types = Vec::new();
+        for operand in operands.iter().copied() {
+            types.push(match operand {
+                Some(operand) => Some(self.ty(operand)?),
+                None => None,
+            });
+        }
+        let objects = types
+            .iter()
+            .any(|ty| matches!(ty, Some(RustType::Object(_))));
+        let target = if optional {
+            RustType::Int.optional()
+        } else {
+            RustType::Int
+        };
+        if !objects {
+            let mut values = Vec::new();
+            for operand in operands.iter().copied() {
+                values.push(if let Some(operand) = operand {
+                    self.expected(operand, target)?
+                } else {
+                    quote!(None)
+                });
+            }
+            return Ok((Vec::new(), values));
+        }
+        let names: Vec<_> = (0..operands.len())
+            .map(|index| format_ident!("operand{index}"))
+            .collect();
+        let mut bindings = Vec::new();
+        for (index, operand) in operands.iter().copied().enumerate() {
+            let value = match (operand, types[index]) {
+                (None, _) => quote!(None),
+                (Some(operand), Some(RustType::Object(_))) => {
+                    // The code can have a narrower class than ty gives.
+                    let (object, ty) = self.expr(operand)?;
+                    types[index] = Some(ty);
+                    stmt::ungroup(object)
+                }
+                (Some(operand), _) => self.expected(operand, target)?,
+            };
+            let name = &names[index];
+            bindings.push(quote!(let #name = #value;));
+        }
+        for &index in conversions {
+            let Some(ty @ RustType::Object(_)) = &types[index] else {
+                continue;
+            };
+            let name = &names[index];
+            let index_code = match operands[index] {
+                Some(operand) => self.object_index(operand.range(), (quote!(#name), *ty))?,
+                None => unreachable!("an absent operand has no type"),
+            };
+            let value = if optional {
+                quote!(Some(#index_code))
+            } else {
+                index_code
+            };
+            bindings.push(quote!(let #name = #value;));
+        }
+        Ok((bindings, names.iter().map(|name| quote!(#name)).collect()))
     }
 
     // Evaluate the container, then the key, as Python does.
@@ -41,17 +120,25 @@ impl Emitter<'_, '_> {
         Ok((container, ty, key))
     }
 
-    // Evaluate the bounds left to right into a runtime slice.
+    // Evaluate the bounds left to right, then convert the step, the lower
+    // bound and the upper bound with `__index__`, in that order, as CPython
+    // does. Then build a runtime slice.
     pub(super) fn slice(&mut self, slice: &ExprSlice) -> Result<TokenStream> {
-        let mut bounds = Vec::new();
-        for bound in [&slice.lower, &slice.upper, &slice.step] {
-            bounds.push(if let Some(bound) = bound {
-                self.expected(bound, RustType::Int.optional())?
-            } else {
-                quote!(None)
-            });
+        let bounds = [&slice.lower, &slice.upper, &slice.step].map(|bound| bound.as_deref());
+        let (mut bindings, values) = self.integer_operands(&bounds, true, &[2, 0, 1])?;
+        if bindings.is_empty() {
+            return Ok(quote!(rt::Slice::new(#(#values),*)?));
         }
-        Ok(quote!(rt::Slice::new(#(#bounds),*)?))
+        // A step of zero raises before the bounds convert.
+        if let Some(step) = bounds[2] {
+            let converted = usize::from(matches!(self.ty(step)?, RustType::Object(_)));
+            let step = &values[2];
+            bindings.insert(
+                bounds.len() + converted,
+                quote!(rt::Slice::step(#step.as_ref())?;),
+            );
+        }
+        Ok(quote!({ #(#bindings)* rt::Slice::new(#(#values),*)? }))
     }
 
     // Evaluate the container, then the bounds, and copy what they select.

@@ -397,6 +397,10 @@ impl Emitter<'_, '_> {
                 self.assign(name, value, ty)?;
             }
             // Python evaluates the value before the container and key.
+            Expr::Subscript(sub) if self.item_class(sub).is_some() => {
+                let (value, ty) = self.expr(&assign.value)?;
+                self.object_item_store(sub, (ungroup(value), ty))?;
+            }
             Expr::Subscript(sub) => {
                 let value = expr::boxed(self.expr(&assign.value)?);
                 let block = self.capture(|scope| {
@@ -701,6 +705,9 @@ impl Emitter<'_, '_> {
                 let slice = self.slice(slice)?;
                 self.push(quote!(#container.delete_slice(#slice);));
             }
+            Expr::Subscript(sub) if self.item_class(sub).is_some() => {
+                self.object_item_delete(sub)?;
+            }
             Expr::Subscript(sub) => {
                 let (container, ty, key) = self.subscript(sub)?;
                 if !matches!(ty, RustType::List | RustType::Dict) {
@@ -733,6 +740,13 @@ impl Emitter<'_, '_> {
                     Source::Boxed => expr::unbox(value, self.ty(target)?)?,
                 };
                 self.assign(name, value, ty)
+            }
+            Expr::Subscript(sub) if self.item_class(sub).is_some() => {
+                let ty = match source {
+                    Source::Typed(ty) => ty,
+                    Source::Boxed => RustType::Value,
+                };
+                self.object_item_store(sub, (value, ty))
             }
             Expr::Subscript(sub) => {
                 let value = match source {
@@ -845,6 +859,9 @@ impl Emitter<'_, '_> {
     // Python evaluates the container and key once, reads the item, then
     // evaluates the right side.
     fn augment_item(&mut self, assign: &StmtAugAssign, sub: &ExprSubscript) -> Result<()> {
+        if self.item_class(sub).is_some() {
+            return self.augment_object_item(assign, sub);
+        }
         let (container, ty) = self.expr(&sub.value)?;
         if let Expr::Slice(slice) = sub.slice.as_ref() {
             self.slice_target(sub, ty, "assigning to")?;
@@ -865,11 +882,21 @@ impl Emitter<'_, '_> {
             return Ok(());
         }
         let (key, read, write) = match ty {
-            RustType::List => (
-                self.expected(&sub.slice, RustType::Int)?,
-                quote!(&key),
-                quote!(&key),
-            ),
+            RustType::List => match self.ty(sub.slice.as_ref())? {
+                // CPython calls `__index__` for the read and again for the store.
+                RustType::Object(_) => {
+                    let (key, key_ty) = self.expr(&sub.slice)?;
+                    let range = sub.slice.as_ref().range();
+                    let read = self.object_index(range, (quote!(key), key_ty))?;
+                    let write = self.object_index(range, (quote!(key), key_ty))?;
+                    (ungroup(key), quote!(&{ #read }), quote!(&{ #write }))
+                }
+                _ => (
+                    self.expected(&sub.slice, RustType::Int)?,
+                    quote!(&key),
+                    quote!(&key),
+                ),
+            },
             RustType::Dict => (self.boxed(&sub.slice)?, quote!(key.clone()), quote!(key)),
             _ => bail!(
                 "{}: item assignment needs a list or dict",

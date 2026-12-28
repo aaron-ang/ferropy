@@ -330,7 +330,8 @@ impl Emitter<'_, '_> {
     }
 
     // Match a call's arguments to the parameters. Python evaluates them, and
-    // `receiver` before them, in the order the call has them.
+    // `receiver` before them, in the order the call has them. An object is an
+    // integer argument, which its `__index__` gives once all are evaluated.
     fn arguments<'e>(
         &mut self,
         names: &[&str],
@@ -349,7 +350,13 @@ impl Emitter<'_, '_> {
             given.push((index, Operand::Expr(&keyword.value)));
         }
         let mut setup = TokenStream::new();
-        if !given.is_sorted_by_key(|&(index, _)| index) {
+        let mut objects = Vec::new();
+        for (index, operand) in &given {
+            if matches!(self.operand_type(operand), Ok(ty) if self.has_index(ty)) {
+                objects.push(*index);
+            }
+        }
+        if !objects.is_empty() || !given.is_sorted_by_key(|&(index, _)| index) {
             if let Some(receiver) = receiver {
                 setup.extend(quote!(let receiver = &#receiver;));
                 *receiver = quote!(receiver);
@@ -371,6 +378,20 @@ impl Emitter<'_, '_> {
         slots.resize_with(count.unwrap_or(0), || None);
         for (index, operand) in given {
             slots[index] = Some(operand);
+        }
+        // `CPython` converts the bounds of a search before the byte to find,
+        // and no other call takes two integers.
+        objects.sort_by_key(|&index| (index == 0, index));
+        for index in objects {
+            if let Some(operand) = &mut slots[index]
+                && let range = operand.range()
+                && let Operand::Held(value, _) | Operand::Value(value, _) = operand
+            {
+                let id = format_ident!("argument{index}");
+                let code = self.object_index(range, value.clone())?;
+                setup.extend(quote!(let #id = #code;));
+                *value = (quote!(#id), RustType::Int);
+            }
         }
         Ok(Arguments { slots, setup })
     }

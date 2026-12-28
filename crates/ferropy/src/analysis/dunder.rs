@@ -113,6 +113,28 @@ pub(crate) enum Dunder {
     Invert,
     #[strum(serialize = "__abs__")]
     Abs,
+    #[strum(serialize = "__bool__")]
+    Bool,
+    #[strum(serialize = "__len__")]
+    Len,
+    #[strum(serialize = "__index__")]
+    Index,
+    #[strum(serialize = "__int__")]
+    Int,
+    #[strum(serialize = "__float__")]
+    Float,
+    #[strum(serialize = "__round__")]
+    Round,
+    #[strum(serialize = "__format__")]
+    Format,
+    #[strum(serialize = "__contains__")]
+    Contains,
+    #[strum(serialize = "__getitem__")]
+    GetItem,
+    #[strum(serialize = "__setitem__")]
+    SetItem,
+    #[strum(serialize = "__delitem__")]
+    DelItem,
 }
 
 /// What a method does, which the predicates of [`Dunder`] answer for.
@@ -135,6 +157,24 @@ enum Kind {
     InPlace,
     /// A method that a unary operator or `abs` calls, which takes no other operand.
     Unary,
+    /// `__bool__` and `__len__`, which the runtime calls to test an object's truth,
+    /// and which the emitter calls for `len` and `bool`.
+    Truth,
+    /// `__contains__`, which the `in` operator calls with the needle.
+    Contains,
+    /// `__getitem__`, `__setitem__` and `__delitem__`, which an item access
+    /// calls with the key, and `__setitem__` also with the value.
+    Item,
+    /// `__index__`, which an index, a slice bound or a repeat count calls to
+    /// take an object as an integer.
+    Index,
+    /// `__int__` and `__float__`, which `int()` and `float()` call on an object.
+    Convert,
+    /// `__round__`, which `round()` calls with the optional number of digits.
+    Round,
+    /// `__format__`, which an f-string field and `format()` call with the spec,
+    /// and which the runtime calls for an object it formats.
+    Format,
 }
 
 impl Dunder {
@@ -186,6 +226,13 @@ impl Dunder {
             | Self::IBitXor
             | Self::IBitOr => Kind::InPlace,
             Self::Neg | Self::Pos | Self::Invert | Self::Abs => Kind::Unary,
+            Self::Bool | Self::Len => Kind::Truth,
+            Self::Contains => Kind::Contains,
+            Self::Index => Kind::Index,
+            Self::Int | Self::Float => Kind::Convert,
+            Self::Round => Kind::Round,
+            Self::Format => Kind::Format,
+            Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
         }
     }
 
@@ -200,7 +247,14 @@ impl Dunder {
             | Kind::Ordering
             | Kind::Binary
             | Kind::InPlace
-            | Kind::Unary => false,
+            | Kind::Unary
+            | Kind::Truth
+            | Kind::Contains
+            | Kind::Item
+            | Kind::Index
+            | Kind::Convert
+            | Kind::Round
+            | Kind::Format => false,
         }
     }
 
@@ -209,25 +263,65 @@ impl Dunder {
     pub(crate) fn can_defer(self) -> bool {
         match self.kind() {
             Kind::Eq | Kind::Ordering | Kind::Binary | Kind::InPlace => true,
-            Kind::Init | Kind::Del | Kind::Text | Kind::Hash | Kind::Unary => false,
+            Kind::Init
+            | Kind::Del
+            | Kind::Text
+            | Kind::Hash
+            | Kind::Unary
+            | Kind::Truth
+            | Kind::Contains
+            | Kind::Item
+            | Kind::Index
+            | Kind::Convert
+            | Kind::Round
+            | Kind::Format => false,
         }
     }
 
     /// Report whether the runtime calls the method on an object.
     pub(crate) fn called_by_runtime(self) -> bool {
         match self.kind() {
-            Kind::Del | Kind::Text | Kind::Eq | Kind::Hash | Kind::Ordering => true,
-            Kind::Init | Kind::Binary | Kind::InPlace | Kind::Unary => false,
+            Kind::Del
+            | Kind::Text
+            | Kind::Eq
+            | Kind::Hash
+            | Kind::Ordering
+            | Kind::Truth
+            | Kind::Index
+            | Kind::Format => true,
+            Kind::Init
+            | Kind::Binary
+            | Kind::InPlace
+            | Kind::Unary
+            | Kind::Contains
+            | Kind::Item
+            | Kind::Convert
+            | Kind::Round => false,
         }
     }
 
     /// The number of positional parameters that Python passes to the method,
     /// or `None` when the call site decides.
     pub(crate) fn positional_parameters(self) -> Option<usize> {
+        if self == Self::SetItem {
+            return Some(3);
+        }
         match self.kind() {
-            Kind::Init => None,
-            Kind::Del | Kind::Text | Kind::Hash | Kind::Unary => Some(1),
-            Kind::Eq | Kind::Ordering | Kind::Binary | Kind::InPlace => Some(2),
+            Kind::Init | Kind::Round => None,
+            Kind::Del
+            | Kind::Text
+            | Kind::Hash
+            | Kind::Unary
+            | Kind::Truth
+            | Kind::Index
+            | Kind::Convert => Some(1),
+            Kind::Eq
+            | Kind::Ordering
+            | Kind::Binary
+            | Kind::InPlace
+            | Kind::Contains
+            | Kind::Item
+            | Kind::Format => Some(2),
         }
     }
 }

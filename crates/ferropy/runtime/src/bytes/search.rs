@@ -23,7 +23,7 @@ impl PyBytes {
         let needle = if let Value::Bytes(needle) = needle {
             &needle.0
         } else {
-            number = byte(needle).ok_or_else(|| not_bytes(needle))??;
+            number = byte(needle)?.ok_or_else(|| not_bytes(needle))?;
             slice::from_ref(&number)
         };
         Ok(within.window(self.0.len()).and_then(|window| {

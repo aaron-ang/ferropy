@@ -22,6 +22,8 @@ mod comparisons;
 mod comprehensions;
 #[path = "codegen/control_flow.rs"]
 mod control_flow;
+#[path = "codegen/conversions.rs"]
+mod conversions;
 #[path = "codegen/cycles.rs"]
 mod cycles;
 #[path = "codegen/decorators.rs"]
@@ -48,6 +50,10 @@ mod generics;
 mod handling;
 #[path = "codegen/imports.rs"]
 mod imports;
+#[path = "codegen/indexes.rs"]
+mod indexes;
+#[path = "codegen/items.rs"]
+mod items;
 #[path = "codegen/iterables.rs"]
 mod iterables;
 #[path = "codegen/library.rs"]
@@ -68,6 +74,8 @@ mod ordering;
 mod outer_names;
 #[path = "codegen/ownership.rs"]
 mod ownership;
+#[path = "codegen/protocols.rs"]
+mod protocols;
 #[path = "codegen/python.rs"]
 mod python_extension;
 #[path = "codegen/repr.rs"]

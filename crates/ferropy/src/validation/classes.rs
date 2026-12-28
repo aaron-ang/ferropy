@@ -18,7 +18,7 @@ use crate::{
     analysis::{
         self,
         aliases::InferredType,
-        classes::{Action, Base, Classes, Lookup, MemberKind, Role, Scope},
+        classes::{Action, Base, Classes, Lookup, Member, MemberKind, Role, Scope},
         dunder::Dunder,
         exceptions::{self, Attribute},
     },
@@ -597,6 +597,40 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // The methods that the truth, `len`, `in`, an index and the conversions use
+    // return the type that the runtime tests or converts: a `bool` for `__bool__`
+    // and `__contains__`, an `int` or a `bool` for `__len__`, `__index__` and
+    // `__int__`, a float for `__float__`, and a string for `__format__`.
+    fn check_result_method(&mut self, def: &StmtFunctionDef, dunder: Dunder) {
+        let name: &str = dunder.into();
+        let (accepted, expected): (&[RustType], &str) = match dunder {
+            Dunder::Len | Dunder::Index | Dunder::Int => (&[RustType::Int, RustType::Bool], "int"),
+            Dunder::Float => (&[RustType::Number, RustType::F64], "float"),
+            Dunder::Format => (&[RustType::String], "str"),
+            _ => (&[RustType::Bool], "bool"),
+        };
+        if let Some(returns) = def.returns.as_deref()
+            && let Some(ty) = returns.inferred_type(self.model)
+            && !self.rust_type(ty).is_ok_and(|ty| accepted.contains(&ty))
+        {
+            let construct = format!("`{name}` that returns a type other than `{expected}`");
+            self.unsupported(returns.range(), &Unsupported::new(construct, false));
+        }
+    }
+
+    // `__round__` takes the instance, and one number of digits when `round` is
+    // given digits. The digits can have a default, which `round` without digits
+    // passes. ty rejects a `round` call that leaves out a required digits argument.
+    fn check_round_parameters(&mut self, def: &StmtFunctionDef, range: TextRange) {
+        let parameters = &def.parameters;
+        let positional = parameters.posonlyargs.len() + parameters.args.len();
+        if !(1..=2).contains(&positional) || parameters.len() != positional {
+            let construct =
+                "`__round__` with parameters other than the instance and one number of digits";
+            self.unsupported(range, &Unsupported::new(construct, false));
+        }
+    }
+
     fn check_members(&mut self, index: usize) {
         let classes = self.classes;
         let members = &classes.entries[index].members;
@@ -646,6 +680,9 @@ impl<'a, 'db> Validator<'a, 'db> {
                             "method without a positional parameter for its instance or class";
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     }
+                    if member.dunder == Some(Dunder::Round) {
+                        self.check_round_parameters(def, member.range);
+                    }
                     let accessed = match role {
                         Role::Getter | Role::Deleter => 1,
                         Role::Setter => 2,
@@ -663,33 +700,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                         );
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     }
-                    if let Some(
-                        dunder @ (Dunder::Eq
-                        | Dunder::Ne
-                        | Dunder::Lt
-                        | Dunder::Le
-                        | Dunder::Gt
-                        | Dunder::Ge),
-                    ) = member.dunder
-                    {
-                        self.check_comparison_method(def, dunder);
-                    } else if role == Role::Method
-                        && let Some(returns) = def.returns.as_deref()
-                        && self.confuses_deferral(index, def, member.dunder, returns)
-                    {
-                        let construct = format!(
-                            "`{}` that can return `NotImplemented` and whose other results can be `None` or have no single type",
-                            member.name
-                        );
-                        self.unsupported(returns.range(), &Unsupported::new(construct, false));
-                    } else if role == Role::Method
-                        && member.dunder != Some(Dunder::Del)
-                        && let Some(returns) = def.returns.as_deref()
-                        && self.handle(returns).is_some()
-                    {
-                        let construct = format!("`{}` that returns an iterator", member.name);
-                        self.unsupported(returns.range(), &Unsupported::new(construct, false));
-                    }
+                    self.check_method_result(index, member, def, role);
                 }
                 _ if special && !matches!(member.name.as_str(), "__slots__" | "__match_args__") => {
                     let construct = format!("binding `{}` in a class body", member.name);
@@ -697,6 +708,43 @@ impl<'a, 'db> Validator<'a, 'db> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    // Check what `def`, a method in the body of `class`, returns.
+    fn check_method_result(
+        &mut self,
+        class: usize,
+        member: &Member,
+        def: &StmtFunctionDef,
+        role: Role,
+    ) {
+        if let Some(
+            dunder @ (Dunder::Eq | Dunder::Ne | Dunder::Lt | Dunder::Le | Dunder::Gt | Dunder::Ge),
+        ) = member.dunder
+        {
+            self.check_comparison_method(def, dunder);
+        } else if let Some(dunder) = member.dunder
+            && returns_result(dunder)
+            && role == Role::Method
+        {
+            self.check_result_method(def, dunder);
+        } else if role == Role::Method
+            && let Some(returns) = def.returns.as_deref()
+            && self.confuses_deferral(class, def, member.dunder, returns)
+        {
+            let construct = format!(
+                "`{}` that can return `NotImplemented` and whose other results can be `None` or have no single type",
+                member.name
+            );
+            self.unsupported(returns.range(), &Unsupported::new(construct, false));
+        } else if role == Role::Method
+            && member.dunder != Some(Dunder::Del)
+            && let Some(returns) = def.returns.as_deref()
+            && self.handle(returns).is_some()
+        {
+            let construct = format!("`{}` that returns an iterator", member.name);
+            self.unsupported(returns.range(), &Unsupported::new(construct, false));
         }
     }
 
@@ -1220,6 +1268,20 @@ impl<'a> Visitor<'a> for PrivateNames<'_, 'a, '_> {
 // does not translate.
 pub(super) fn builtin_attribute(name: &str) -> Unsupported {
     Unsupported::new(format!("attribute `{name}` of a built-in exception"), true)
+}
+
+// Report whether a method returns a value that the runtime tests or converts.
+fn returns_result(dunder: Dunder) -> bool {
+    matches!(
+        dunder,
+        Dunder::Bool
+            | Dunder::Len
+            | Dunder::Contains
+            | Dunder::Index
+            | Dunder::Int
+            | Dunder::Float
+            | Dunder::Format
+    )
 }
 
 // Report whether Python gives `name` a meaning of its own.

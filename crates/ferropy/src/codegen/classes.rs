@@ -81,9 +81,9 @@ pub(super) fn original(key: &str) -> &str {
 }
 
 // Emit the module that holds the struct of each class.
-pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> TokenStream {
+pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> Result<TokenStream> {
     if classes.entries.is_empty() {
-        return TokenStream::new();
+        return Ok(TokenStream::new());
     }
     let mut items = TokenStream::new();
     for (index, class) in classes.entries.iter().enumerate() {
@@ -117,8 +117,10 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
             }
         });
         let finalizer = hook(classes, shared, index, Dunder::Del);
-        let texts = texts(classes, shared, index);
+        let texts = texts(classes, shared, index)?;
         let equality = equality(classes, shared, index);
+        let truth = truth(classes, shared, index)?;
+        let conversion = conversion(classes, shared, index)?;
         let finalize = finalizer.map(|sig| {
             let finalize = run(sig, shared, None);
             quote! {
@@ -159,6 +161,8 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
                 #finalize
                 #texts
                 #equality
+                #truth
+                #conversion
             }
         });
         if let RustType::Object(class) = program.classes.object(index)
@@ -168,7 +172,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> T
         }
     }
     let imports = runtime_imports(&identifiers(&items));
-    quote!(mod classes { #imports #items })
+    Ok(quote!(mod classes { #imports #items }))
 }
 
 // The descriptions of the classes after `class` in its resolution order.
@@ -219,7 +223,7 @@ fn run(sig: &Signature, shared: &Shared, other: Option<&Ident>) -> TokenStream {
 }
 
 // Emit the conversions to text that the class at `index` defines or inherits.
-fn texts(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
+fn texts(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream> {
     let methods = [(Dunder::Repr, quote!(repr)), (Dunder::Str, quote!(to_str))];
     let methods = methods.into_iter().filter_map(|(name, id)| {
         let sig = hook(classes, shared, index, name)?;
@@ -235,7 +239,38 @@ fn texts(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
             }
         })
     });
-    methods.collect()
+    let methods: TokenStream = methods.collect();
+    let format = format_method(classes, shared, index)?;
+    Ok(quote!(#methods #format))
+}
+
+// Emit the `__format__` that the runtime calls with the spec for an object of
+// the class at `index`, when the class defines one.
+fn format_method(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream> {
+    let Some(sig) = hook(classes, shared, index, Dunder::Format) else {
+        return Ok(TokenStream::new());
+    };
+    let id = shared.path(sig.module, &sig.id());
+    let object = if sig.borrowed[0] {
+        quote!(object)
+    } else {
+        quote!(object.clone())
+    };
+    let (declared, borrowed) = (sig.params[1], sig.borrowed[1]);
+    let text = (quote!(spec.to_owned()), RustType::String);
+    let Some(spec) = expr::convert(text, declared) else {
+        // ty rejects a parameter that does not take a `str`.
+        if shared.rejected() {
+            return Ok(TokenStream::new());
+        }
+        return Err(anyhow!("internal error: `__format__` takes {declared}"));
+    };
+    let spec = if borrowed { quote!(&#spec) } else { spec };
+    Ok(quote! {
+        fn format(object: &rt::Object<Self>, spec: &str) -> rt::Result<Option<String>> {
+            #id(#object, #spec).map(Some)
+        }
+    })
 }
 
 // Emit the comparison and the hash that the class at `index` defines or
@@ -288,6 +323,67 @@ fn equality(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
         })
     };
     quote!(#compares #equals #not_equals #order #hash)
+}
+
+// Emit the truth and the length that the runtime calls for an object of the
+// class at `index`, when the class defines `__bool__` or `__len__`. Without
+// them the runtime answers that objects are true.
+fn truth(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream> {
+    let bool_test = hook(classes, shared, index, Dunder::Bool).map(|sig| {
+        let call = run(sig, shared, None);
+        quote! {
+            fn truth(object: &rt::Object<Self>) -> rt::Result<bool> {
+                #call
+            }
+        }
+    });
+    let length = integer(classes, shared, index, Dunder::Len)?.map(|length| {
+        quote! {
+            fn length(object: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
+                rt::object::sized(#length).map(Some)
+            }
+        }
+    });
+    Ok(quote!(#bool_test #length))
+}
+
+// Emit the integer that the runtime reads for an object in a container that
+// `bytes` converts, when the class at `index` defines `__index__`.
+fn conversion(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream> {
+    let integer = integer(classes, shared, index, Dunder::Index)?.map(|integer| {
+        quote! {
+            fn index(object: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
+                Ok(Some(#integer))
+            }
+        }
+    });
+    Ok(quote!(#integer))
+}
+
+// Emit the integer that the class's `dunder` returns for `object`. It converts
+// as a direct call does, so a method that returns `True` gives 1, as `int`
+// does.
+fn integer(
+    classes: &Classes,
+    shared: &Shared,
+    index: usize,
+    dunder: Dunder,
+) -> Result<Option<TokenStream>> {
+    let Some(sig) = hook(classes, shared, index, dunder) else {
+        return Ok(None);
+    };
+    let call = run(sig, shared, None);
+    let Some(value) = expr::convert((quote!(#call?), sig.returns), RustType::Int) else {
+        // The gate rejects a method that returns another type.
+        if shared.rejected() {
+            return Ok(None);
+        }
+        return Err(anyhow!(
+            "internal error: `{dunder}` returns {}",
+            sig.returns
+        ));
+    };
+    Ok(Some(value))
 }
 
 // Emit the method that the runtime calls for an ordering operator on an object
@@ -802,7 +898,7 @@ impl Emitter<'_, '_> {
             let Some(sig) = sig else {
                 return scope.undeclared_class(call, RustType::String);
             };
-            scope.accessor(call.start(), sig, &object, concrete, None)
+            scope.accessor(call.start(), sig, &object, concrete, Vec::new())
         })
     }
 
@@ -929,7 +1025,7 @@ impl Emitter<'_, '_> {
                     return self.undeclared_class(attr, narrowed);
                 };
                 let (object, _) = self.this(attr, false)?;
-                self.accessor(attr.start(), sig, &object, class, None)
+                self.accessor(attr.start(), sig, &object, class, Vec::new())
             }
             _ => self.undeclared_class(attr, narrowed),
         }
@@ -1113,7 +1209,7 @@ impl Emitter<'_, '_> {
                 let Some(sig) = sig else {
                     return self.undeclared_class(node, narrowed);
                 };
-                return self.accessor(node.start(), sig, receiver, class.index, None);
+                return self.accessor(node.start(), sig, receiver, class.index, Vec::new());
             }
             _ => return self.undeclared_class(node, narrowed),
         };
@@ -1157,7 +1253,7 @@ impl Emitter<'_, '_> {
         sig: Signature,
         receiver: &TokenStream,
         class: usize,
-        value: Option<Typed>,
+        mut values: Vec<Typed>,
     ) -> Result<Typed> {
         let object = if sig.borrowed[0] {
             receiver.clone()
@@ -1165,9 +1261,12 @@ impl Emitter<'_, '_> {
             quote!(#receiver.clone())
         };
         let object = (object, self.program.classes.exact(class));
-        let arguments: Vec<_> = [Some(object), value]
-            .into_iter()
-            .flatten()
+        // A call that gives no argument for a parameter passes its default.
+        for index in values.len() + 1..sig.params.len() {
+            values.push(self.fallback(&sig, index, at)?);
+        }
+        let arguments: Vec<_> = iter::once(object)
+            .chain(values)
             .map(|value| Some((at, value)))
             .collect();
         let count = arguments.len();
@@ -1252,7 +1351,7 @@ impl Emitter<'_, '_> {
                     let Some(sig) = sig else {
                         return scope.undeclared_class(node, RustType::None);
                     };
-                    scope.accessor(node.start(), sig, &object, concrete, Some(value.clone()))
+                    scope.accessor(node.start(), sig, &object, concrete, vec![value.clone()])
                 })?;
             let code = stmt::ungroup(code);
             self.push(quote!(#code;));
@@ -1427,7 +1526,7 @@ impl Emitter<'_, '_> {
                     let Some(sig) = sig else {
                         return scope.undeclared_class(attr, RustType::None);
                     };
-                    scope.accessor(attr.start(), sig, &object, concrete, None)
+                    scope.accessor(attr.start(), sig, &object, concrete, Vec::new())
                 })?;
             let code = stmt::ungroup(code);
             self.push(quote!(#code;));

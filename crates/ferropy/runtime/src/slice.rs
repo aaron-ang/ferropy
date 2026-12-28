@@ -34,6 +34,15 @@ fn clamp(bound: &PyInt) -> isize {
     }
 }
 
+// Negating the result must not overflow.
+fn stride(step: Option<isize>) -> Result<isize> {
+    match step {
+        None => Ok(1),
+        Some(0) => Err(raise!(ValueError, "slice step cannot be zero")),
+        Some(n) => Ok(n.max(-isize::MAX)),
+    }
+}
+
 /// The positions that `index(value, start, stop)` searches in a sequence of
 /// `len` elements, which can reach beyond its end.
 pub(crate) fn span(start: Option<&PyInt>, stop: Option<&PyInt>, len: usize) -> Range<usize> {
@@ -54,17 +63,20 @@ impl Slice {
     /// # Errors
     /// Raises a value error for a zero step.
     pub fn new(lower: Option<PyInt>, upper: Option<PyInt>, step: Option<PyInt>) -> Result<Self> {
-        let step = match step.map(|n| clamp(&n)) {
-            None => 1,
-            Some(0) => return Err(raise!(ValueError, "slice step cannot be zero")),
-            // Negating the step must not overflow.
-            Some(n) => n.max(-isize::MAX),
-        };
         Ok(Self {
             lower: lower.map(|n| clamp(&n)),
             upper: upper.map(|n| clamp(&n)),
-            step,
+            step: stride(step.map(|n| clamp(&n)))?,
         })
+    }
+
+    /// Evaluate a slice's step, which Python does before it converts the
+    /// bounds.
+    ///
+    /// # Errors
+    /// Raises a value error for a zero step.
+    pub fn step(step: Option<&PyInt>) -> Result<isize> {
+        stride(step.map(clamp))
     }
 
     /// The part of a sequence that a method such as `find` searches, or

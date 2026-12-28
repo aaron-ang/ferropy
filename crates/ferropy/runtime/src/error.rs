@@ -168,6 +168,14 @@ macro_rules! raise {
 pub(crate) use raise;
 
 impl Exception {
+    // The object of a program's exception, which holds its own methods.
+    pub(crate) fn held_object(&self) -> Option<&AnyObject> {
+        match &self.0 {
+            Repr::Object(object) => Some(object),
+            _ => None,
+        }
+    }
+
     pub(crate) const ZERO: Self = Self::new(ExceptionKind::ZeroDivisionError, "division by zero");
     pub(crate) const OVERFLOW: Self =
         Self::new(ExceptionKind::OverflowError, "result too large for a float");
