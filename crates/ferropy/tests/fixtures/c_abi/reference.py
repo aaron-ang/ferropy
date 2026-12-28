@@ -97,7 +97,7 @@ for value in [False, True]:
     print(f"optional_bool:0:1:{int(finance.optional_bool(value))}")
 print("optional_bool_none:0:0:0")
 
-for text in ["", "a\x00b", multibyte]:
+for text in ["", "", "a\x00b", multibyte]:
     show_optional("optional_text", 0, True, finance.optional_text(text).encode())
 show_optional("optional_text_none", 0, False, b"")
 show_optional("optional_text_absent_null", 0, False, b"")

@@ -425,7 +425,7 @@ static void optional_texts(void) {
     struct {
         const char *text;
         size_t length;
-    } cases[] = {{"", 0}, {embedded, 3}, {multibyte, multibyte_length}};
+    } cases[] = {{"", 0}, {NULL, 0}, {embedded, 3}, {multibyte, multibyte_length}};
     for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
         char buffer[64];
         memset(buffer, '!', sizeof(buffer));

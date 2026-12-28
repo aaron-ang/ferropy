@@ -175,7 +175,9 @@ Defaults still require an argument from C. Names must use portable ASCII
 identifiers. Container, class and ownership interfaces are not supported yet.
 
 A `str` parameter is a UTF-8 pointer and byte length. The bytes need no NUL, and
-embedded NULs are allowed. A `str` result is written to a caller-owned buffer.
+embedded NULs are allowed. A null pointer is the empty string when its length is
+zero, and status 3 otherwise. Invalid UTF-8 is status 3.
+A `str` result is written to a caller-owned buffer.
 When the buffer is too small, the function has already run, and calling it again
 would repeat its side effects. The library therefore keeps the text for the calling
 thread, and `take_string` copies it into a larger buffer without running Python.
@@ -201,7 +203,8 @@ if (status == FERROPY_FINANCE_BUFFER_TOO_SMALL) {
 `float`, `int` or `str`, with `Optional` and `Union` from `typing`. An optional
 argument is a `bool` flag followed by its value. A false flag means
 `None`: the value, pointer and length are then ignored and not checked, so a null
-pointer is accepted. A true flag with a null pointer or invalid UTF-8 is status 3.
+pointer is accepted. With a true flag the `str` rules above apply, so a null
+pointer with length zero is a present empty string, not `None`.
 An optional result is a `bool *has_result` followed by the result pointer. Both
 pointers must be non-null; a null one is status 3 before Python runs.
 Status 0 with a false `*has_result` means `None` and leaves the result untouched.
