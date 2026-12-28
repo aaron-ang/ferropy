@@ -17,18 +17,24 @@ expression: header
 * ferropy_finance_take_string copies it, or until this thread calls any other
 * exported function, even with invalid arguments. Calling the function again
 * repeats its side effects; take_string does not run Python. It is declared
-* only if a function returns str.
+* only if a function returns str or an optional str.
+* An optional argument is a bool flag, then its value. A false flag means None:
+* the value, pointer and length are then ignored and not checked.
+* An optional result is a bool *has_result, then the result. OK writes the flag
+* with the result, or with false for None. A string result that does not fit also
+* sets it. Other statuses leave both untouched.
 * All arguments are required. No allocation or runtime value is transferred.
 * The first calling thread owns the module. Other threads receive
 * FERROPY_FINANCE_EXCEPTION with RuntimeError, even after that thread exits.
 * Keep the library loaded while its calling threads remain alive.
-* Non-null result and error pointers must address writable, aligned storage.
+* Non-null has_result, result and error pointers must address writable, aligned storage.
 * Initialize error buffer/capacity fields; nonzero capacity requires that many
 * writable bytes. Result, descriptor and buffer regions must not overlap.
 * A null error pointer discards details; zero capacity permits a null buffer.
 * On failure, required includes the trailing NUL; short buffers receive a UTF-8
 * prefix without splitting characters.
-* Only OK writes a scalar result. Conversion errors occur after Python executes,
+* Only OK writes a result, except that a string result that does not fit reports its size.
+* Conversion errors occur after Python executes,
 * including side effects. A result outside int64_t is never truncated.
 * Integers and booleans are never converted to one another or to float.
 */
@@ -314,6 +320,225 @@ uint32_t ferropy_finance_parameter_names(bool double_,
                                          bool xor_eq2,
                                          bool *result,
                                          struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `optional_integer`.
+ */
+uint32_t ferropy_finance_optional_integer(bool has_count,
+                                          int64_t count,
+                                          bool *has_result,
+                                          int64_t *result,
+                                          struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `optional_float`.
+ */
+uint32_t ferropy_finance_optional_float(bool has_value,
+                                        double value,
+                                        bool *has_result,
+                                        double *result,
+                                        struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `optional_bool`.
+ */
+uint32_t ferropy_finance_optional_bool(bool has_flag,
+                                       bool flag,
+                                       bool *has_result,
+                                       bool *result,
+                                       struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `optional_text`.
+ */
+uint32_t ferropy_finance_optional_text(bool has_text,
+                                       const char *text,
+                                       size_t text_length,
+                                       bool *has_result,
+                                       struct Ferropy_finance_String *result,
+                                       struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `counted_optional_text`.
+ */
+uint32_t ferropy_finance_counted_optional_text(bool has_text,
+                                               const char *text,
+                                               size_t text_length,
+                                               bool *has_result,
+                                               struct Ferropy_finance_String *result,
+                                               struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `overflow_or_none`.
+ */
+uint32_t ferropy_finance_overflow_or_none(bool select,
+                                          bool *has_result,
+                                          int64_t *result,
+                                          struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `wrong_kind_or_none`.
+ */
+uint32_t ferropy_finance_wrong_kind_or_none(bool select,
+                                            bool *has_result,
+                                            int64_t *result,
+                                            struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `failing_or_none`.
+ */
+uint32_t ferropy_finance_failing_or_none(bool select,
+                                         bool *has_result,
+                                         int64_t *result,
+                                         struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `spelled_pipe`.
+ */
+uint32_t ferropy_finance_spelled_pipe(bool has_value,
+                                      int64_t value,
+                                      int64_t *result,
+                                      struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `spelled_reversed`.
+ */
+uint32_t ferropy_finance_spelled_reversed(bool has_value,
+                                          int64_t value,
+                                          int64_t *result,
+                                          struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `spelled_optional`.
+ */
+uint32_t ferropy_finance_spelled_optional(bool has_value,
+                                          int64_t value,
+                                          int64_t *result,
+                                          struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `spelled_union`.
+ */
+uint32_t ferropy_finance_spelled_union(bool has_value,
+                                       int64_t value,
+                                       int64_t *result,
+                                       struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `spelled_attribute`.
+ */
+uint32_t ferropy_finance_spelled_attribute(bool has_value,
+                                           int64_t value,
+                                           int64_t *result,
+                                           struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `result_pipe`.
+ */
+uint32_t ferropy_finance_result_pipe(bool select,
+                                     bool *has_result,
+                                     struct Ferropy_finance_String *result,
+                                     struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `result_reversed`.
+ */
+uint32_t ferropy_finance_result_reversed(bool select,
+                                         bool *has_result,
+                                         struct Ferropy_finance_String *result,
+                                         struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `result_optional`.
+ */
+uint32_t ferropy_finance_result_optional(bool select,
+                                         bool *has_result,
+                                         struct Ferropy_finance_String *result,
+                                         struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `result_union`.
+ */
+uint32_t ferropy_finance_result_union(bool select,
+                                      bool *has_result,
+                                      struct Ferropy_finance_String *result,
+                                      struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `result_attribute`.
+ */
+uint32_t ferropy_finance_result_attribute(bool select,
+                                          bool *has_result,
+                                          struct Ferropy_finance_String *result,
+                                          struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `flags_before`.
+ */
+uint32_t ferropy_finance_flags_before(int64_t has_count,
+                                      bool has_count2,
+                                      int64_t count,
+                                      int64_t *result,
+                                      struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `flags_after`.
+ */
+uint32_t ferropy_finance_flags_after(bool has_count2,
+                                     int64_t count,
+                                     int64_t has_count,
+                                     int64_t *result,
+                                     struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `keep_flag`.
+ */
+uint32_t ferropy_finance_keep_flag(int64_t has_result2,
+                                   bool has_value,
+                                   int64_t value,
+                                   bool *has_result,
+                                   int64_t *result,
+                                   struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `plain_flag`.
+ */
+uint32_t ferropy_finance_plain_flag(int64_t has_result,
+                                    int64_t *result,
+                                    struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `optional_double`.
+ */
+uint32_t ferropy_finance_optional_double(bool has_double,
+                                         double double_,
+                                         bool *has_result,
+                                         double *result,
+                                         struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `optional_restrict`.
+ */
+uint32_t ferropy_finance_optional_restrict(bool has_restrict2,
+                                           int64_t restrict2,
+                                           bool *has_result,
+                                           int64_t *result,
+                                           struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `mixed`.
+ */
+uint32_t ferropy_finance_mixed(bool has_small2,
+                               bool small2,
+                               int64_t count,
+                               bool has_ratio,
+                               double ratio,
+                               bool has_text,
+                               const char *text,
+                               size_t text_length,
+                               int64_t last,
+                               struct Ferropy_finance_String *result,
+                               struct Ferropy_finance_Error *error);
 
 /**
  * Copies the kept string into `result`, without running Python.

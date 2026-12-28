@@ -352,6 +352,274 @@ static void names(void) {
     show_bytes("reversed", status, (const unsigned char *)buffer, result.required - 1);
 }
 
+static void show_optional(const char *name, uint32_t status, bool has, const unsigned char *bytes,
+                          size_t length) {
+    char label[64];
+    snprintf(label, sizeof(label), "%s:%d", name, (int)has);
+    show_bytes(label, status, bytes, length);
+}
+
+static void optional_integer_line(const char *label, uint32_t status, bool has, int64_t value) {
+    printf("%s:%u:%d:%" PRId64 "\n", label, (unsigned)status, (int)has, has ? value : 0);
+}
+
+static void optional_float_line(const char *label, uint32_t status, bool has, double value) {
+    uint64_t bits = 0;
+    if (has) {
+        memcpy(&bits, &value, sizeof(bits));
+    }
+    printf("%s:%u:%d:%016" PRIx64 "\n", label, (unsigned)status, (int)has, bits);
+}
+
+static void optional_integers(void) {
+    int64_t values[] = {INT64_MIN, -1, 0, 1, INT64_MAX};
+    for (size_t index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
+        bool has = false;
+        int64_t value = 123;
+        uint32_t status = ferropy_finance_optional_integer(true, values[index], &has, &value, NULL);
+        optional_integer_line("optional_integer", status, has, value);
+    }
+    bool has = true;
+    int64_t value = 123;
+    uint32_t status = ferropy_finance_optional_integer(false, 4242, &has, &value, NULL);
+    assert(!has && value == 123);
+    optional_integer_line("optional_integer_none", status, has, value);
+}
+
+static void optional_floats(void) {
+    uint64_t nan_bits = UINT64_C(0x7ff8000000000042);
+    double nan;
+    memcpy(&nan, &nan_bits, sizeof(nan));
+    double values[] = {-0.0, nan, INFINITY};
+    for (size_t index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
+        bool has = false;
+        double value = 123.5;
+        uint32_t status = ferropy_finance_optional_float(true, values[index], &has, &value, NULL);
+        optional_float_line("optional_float", status, has, value);
+    }
+    bool has = true;
+    double value = 123.5;
+    uint32_t status = ferropy_finance_optional_float(false, 9.0, &has, &value, NULL);
+    assert(!has && value == 123.5);
+    optional_float_line("optional_float_none", status, has, value);
+}
+
+static void optional_bools(void) {
+    bool values[] = {false, true};
+    for (size_t index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
+        bool has = false;
+        bool value = false;
+        uint32_t status = ferropy_finance_optional_bool(true, values[index], &has, &value, NULL);
+        printf("optional_bool:%u:%d:%d\n", (unsigned)status, (int)has, has ? (int)value : 0);
+    }
+    bool has = true;
+    bool value = true;
+    uint32_t status = ferropy_finance_optional_bool(false, true, &has, &value, NULL);
+    assert(!has && value);
+    printf("optional_bool_none:%u:%d:%d\n", (unsigned)status, (int)has, has ? (int)value : 0);
+}
+
+static void optional_texts(void) {
+    static const char embedded[3] = {'a', '\0', 'b'};
+    static const char invalid[] = "\x80";
+    struct {
+        const char *text;
+        size_t length;
+    } cases[] = {{"", 0}, {embedded, 3}, {multibyte, multibyte_length}};
+    for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+        char buffer[64];
+        memset(buffer, '!', sizeof(buffer));
+        bool has = false;
+        Ferropy_finance_String result = {buffer, sizeof(buffer), 0};
+        uint32_t status = ferropy_finance_optional_text(true, cases[index].text, cases[index].length,
+                                                        &has, &result, NULL);
+        show_optional("optional_text", status, has, (const unsigned char *)buffer,
+                      result.required - 1);
+    }
+
+    char buffer[64];
+    memset(buffer, '!', sizeof(buffer));
+    bool has = true;
+    Ferropy_finance_String result = {buffer, sizeof(buffer), 77};
+    uint32_t status = ferropy_finance_optional_text(false, NULL, 0, &has, &result, NULL);
+    assert(!has && result.required == 77 && buffer[0] == '!' && buffer[sizeof(buffer) - 1] == '!');
+    show_optional("optional_text_none", status, has, (const unsigned char *)buffer, 0);
+
+    has = true;
+    status = ferropy_finance_optional_text(false, NULL, 5, &has, &result, NULL);
+    assert(!has && result.required == 77);
+    show_optional("optional_text_absent_null", status, has, (const unsigned char *)buffer, 0);
+    has = true;
+    status = ferropy_finance_optional_text(false, invalid, 1, &has, &result, NULL);
+    assert(!has && result.required == 77);
+    show_optional("optional_text_absent_invalid", status, has, (const unsigned char *)buffer, 0);
+
+    char message[160];
+    Ferropy_finance_Error error = {message, sizeof(message), 0};
+    has = true;
+    status = ferropy_finance_optional_text(true, NULL, 5, &has, &result, &error);
+    assert(has && result.required == 77);
+    printf("optional_text_null:%u:%d:%s\n", (unsigned)status, (int)has, message);
+    status = ferropy_finance_optional_text(true, invalid, 1, &has, &result, &error);
+    assert(has && result.required == 77);
+    printf("optional_text_invalid:%u:%d:%s\n", (unsigned)status, (int)has, message);
+
+    int64_t before = 0;
+    int64_t after = 0;
+    assert(ferropy_finance_string_calls(&before, NULL) == FERROPY_FINANCE_OK);
+    status = ferropy_finance_counted_optional_text(true, "a", 1, NULL, &result, &error);
+    printf("counted_null_flag:%u:%s\n", (unsigned)status, message);
+    status = ferropy_finance_counted_optional_text(true, "a", 1, &has, NULL, &error);
+    printf("counted_null_result:%u:%s\n", (unsigned)status, message);
+    assert(ferropy_finance_string_calls(&after, NULL) == FERROPY_FINANCE_OK);
+    printf("counted_calls:%" PRId64 "\n", after - before);
+}
+
+static void optional_short_text(void) {
+    char buffer[2];
+    memset(buffer, '!', sizeof(buffer));
+    bool has = false;
+    Ferropy_finance_String result = {buffer, sizeof(buffer), 0};
+    uint32_t status = ferropy_finance_optional_text(true, multibyte, multibyte_length, &has,
+                                                    &result, NULL);
+    assert(buffer[0] == '!' && buffer[1] == '!');
+    printf("optional_short:%u:%d:%u\n", (unsigned)status, (int)has, (unsigned)result.required);
+    char taken[16];
+    Ferropy_finance_String take = {taken, sizeof(taken), 0};
+    status = ferropy_finance_take_string(&take, NULL);
+    show_bytes("optional_take", status, (const unsigned char *)taken, take.required - 1);
+}
+
+static void optional_failures(void) {
+    bool has = true;
+    int64_t value = 123;
+    char message[160];
+    Ferropy_finance_Error error = {message, sizeof(message), 0};
+    uint32_t status = ferropy_finance_overflow_or_none(true, &has, &value, &error);
+    assert(has && value == 123);
+    printf("overflow_or_none:%u:%d:%s\n", (unsigned)status, (int)has, message);
+
+    has = true;
+    status = ferropy_finance_wrong_kind_or_none(true, &has, &value, &error);
+    assert(has && value == 123);
+    printf("wrong_kind_or_none:%u:%d:%s\n", (unsigned)status, (int)has, message);
+
+    has = true;
+    status = ferropy_finance_wrong_kind_or_none(false, &has, &value, &error);
+    assert(!has && value == 123);
+    optional_integer_line("wrong_kind_none", status, has, value);
+
+    has = true;
+    status = ferropy_finance_failing_or_none(true, &has, &value, &error);
+    assert(has && value == 123);
+    printf("failing_or_none:%u:%d:%s\n", (unsigned)status, (int)has, message);
+}
+
+static void optional_names(void) {
+    int64_t result = 0;
+    uint32_t status = ferropy_finance_flags_before(5, true, 7, &result, NULL);
+    printf("flags_before:%u:%" PRId64 "\n", (unsigned)status, result);
+    status = ferropy_finance_flags_before(5, false, 7, &result, NULL);
+    printf("flags_before_none:%u:%" PRId64 "\n", (unsigned)status, result);
+    status = ferropy_finance_flags_after(true, 7, 5, &result, NULL);
+    printf("flags_after:%u:%" PRId64 "\n", (unsigned)status, result);
+    status = ferropy_finance_flags_after(false, 7, 5, &result, NULL);
+    printf("flags_after_none:%u:%" PRId64 "\n", (unsigned)status, result);
+
+    bool has = false;
+    int64_t value = 0;
+    status = ferropy_finance_keep_flag(1, true, 9, &has, &value, NULL);
+    optional_integer_line("keep_flag", status, has, value);
+    has = true;
+    value = 123;
+    status = ferropy_finance_keep_flag(0, true, 9, &has, &value, NULL);
+    assert(!has && value == 123);
+    optional_integer_line("keep_flag_none", status, has, value);
+    status = ferropy_finance_plain_flag(4, &result, NULL);
+    printf("plain_flag:%u:%" PRId64 "\n", (unsigned)status, result);
+
+    has = false;
+    double number = 0.0;
+    status = ferropy_finance_optional_double(true, 2.5, &has, &number, NULL);
+    optional_float_line("optional_double", status, has, number);
+    has = true;
+    number = 123.5;
+    status = ferropy_finance_optional_double(false, 9.0, &has, &number, NULL);
+    assert(!has && number == 123.5);
+    optional_float_line("optional_double_none", status, has, number);
+
+    has = false;
+    status = ferropy_finance_optional_restrict(true, 6, &has, &value, NULL);
+    optional_integer_line("optional_restrict", status, has, value);
+}
+
+static void optional_mixed(void) {
+    char buffer[64];
+    Ferropy_finance_String result = {buffer, sizeof(buffer), 0};
+    uint32_t status = ferropy_finance_mixed(true, true, 7, true, 2.5, true, "ab", 2, 9,
+                                            &result, NULL);
+    show_bytes("mixed", status, (const unsigned char *)buffer, result.required - 1);
+    status = ferropy_finance_mixed(false, true, 7, false, 9.9, false, NULL, 5, 9, &result, NULL);
+    show_bytes("mixed_absent", status, (const unsigned char *)buffer, result.required - 1);
+}
+
+typedef uint32_t (*OptionalArgument)(bool, int64_t, int64_t *, Ferropy_finance_Error *);
+typedef uint32_t (*OptionalText)(bool, bool *, Ferropy_finance_String *, Ferropy_finance_Error *);
+
+static void optional_spellings(void) {
+    OptionalArgument arguments[] = {
+        ferropy_finance_spelled_pipe,
+        ferropy_finance_spelled_reversed,
+        ferropy_finance_spelled_optional,
+        ferropy_finance_spelled_union,
+        ferropy_finance_spelled_attribute,
+    };
+    const char *argument_names[] = {"spelled_pipe", "spelled_reversed", "spelled_optional",
+                                    "spelled_union", "spelled_attribute"};
+    for (size_t index = 0; index < sizeof(arguments) / sizeof(arguments[0]); index++) {
+        int64_t value = 0;
+        uint32_t status = arguments[index](true, 3, &value, NULL);
+        printf("%s:%u:%" PRId64 "\n", argument_names[index], (unsigned)status, value);
+        status = arguments[index](false, 0, &value, NULL);
+        printf("%s_none:%u:%" PRId64 "\n", argument_names[index], (unsigned)status, value);
+    }
+
+    OptionalText results[] = {
+        ferropy_finance_result_pipe,
+        ferropy_finance_result_reversed,
+        ferropy_finance_result_optional,
+        ferropy_finance_result_union,
+        ferropy_finance_result_attribute,
+    };
+    const char *result_names[] = {"result_pipe", "result_reversed", "result_optional",
+                                  "result_union", "result_attribute"};
+    for (size_t index = 0; index < sizeof(results) / sizeof(results[0]); index++) {
+        char buffer[32];
+        bool has = false;
+        Ferropy_finance_String result = {buffer, sizeof(buffer), 0};
+        uint32_t status = results[index](true, &has, &result, NULL);
+        show_optional(result_names[index], status, has, (const unsigned char *)buffer,
+                      has ? result.required - 1 : 0);
+        has = false;
+        result.required = 0;
+        status = results[index](false, &has, &result, NULL);
+        assert(!has && result.required == 0);
+        show_optional(result_names[index], status, has, (const unsigned char *)buffer, 0);
+    }
+}
+
+static void optionals(void) {
+    optional_integers();
+    optional_floats();
+    optional_bools();
+    optional_texts();
+    optional_short_text();
+    optional_failures();
+    optional_names();
+    optional_mixed();
+    optional_spellings();
+}
+
 static void strings(void) {
     round_trips();
     invalid_arguments();
@@ -429,6 +697,7 @@ int main(void) {
     integer_results();
     integer_conversions();
     exceptions();
+    optionals();
     uint32_t status = ferropy_finance_identity(1.0, NULL, NULL);
     assert(status == FERROPY_FINANCE_INVALID_ARGUMENT);
     strings();

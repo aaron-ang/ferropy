@@ -56,21 +56,21 @@ fn reports_every_unsupported_boundary() {
             pass
 
         def unsupported(values: list[int], mapping: dict[str, int], pair: tuple,
-                        data: bytes, optional: int | None, text: str | None,
+                        data: bytes, optional: int | str, text: int | float | None,
                         point: Point) -> None:
             return None
     "})
     .unwrap_err();
     insta::assert_snapshot!(error.to_string(), @"
-    finance.py:4:25: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
-    finance.py:4:45: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
-    finance.py:4:67: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
-    finance.py:5:23: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
-    finance.py:5:40: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
-    finance.py:5:58: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
-    finance.py:6:24: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    finance.py:4:25: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:4:45: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:4:67: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:5:23: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:5:40: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:5:57: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:6:24: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
     finance.py:6:24: error[unsupported-type] an object in the signature of a library function is not supported yet
-    finance.py:6:34: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    finance.py:6:34: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
     finance.py:4:5: info[fallback] `unsupported` needs the interpreter: it has an error
     ");
 }
@@ -105,7 +105,7 @@ fn take_string_clashes_only_with_a_str_result() {
     .unwrap_err();
     insta::assert_snapshot!(error.to_string(), @"
     finance.py:4:5: error[unsupported-syntax] a C ABI export named `take_string` in a module that exports a `str` result is not supported
-    finance.py:8:17: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str` is not supported
+    finance.py:8:17: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
     ");
     emit(indoc! {"
         from ferropy import export
@@ -115,4 +115,27 @@ fn take_string_clashes_only_with_a_str_result() {
             return value
     "})
     .unwrap();
+}
+
+#[test]
+fn rejects_other_optional_spellings() {
+    let error = emit(indoc! {"
+        from typing import Optional, Union
+
+        Count = int | None
+
+        def f(a: list[int] | None, b: Optional[Optional[int]], c: 'int | None', d: Count,
+              e: Union[int, str, None], f: Optional[list[int]]) -> 'str | None':
+            return None
+    "})
+    .unwrap_err();
+    insta::assert_snapshot!(error.to_string(), @"
+    finance.py:5:10: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:5:31: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:5:59: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:5:76: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:6:10: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:6:36: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:6:60: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    ");
 }

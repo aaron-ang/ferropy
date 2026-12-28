@@ -74,6 +74,70 @@ NOT_KEPT = "no string result is kept for this thread"
 multibyte = "\u00e9\u65e5\U0001f600"
 multibyte_bytes = multibyte.encode()
 
+def show_optional(name, status, has, data):
+    if all(0x20 <= byte < 0x7F for byte in data):
+        text = data.decode()
+    else:
+        text = "hex:" + data.hex()
+    print(f"{name}:{int(has)}:{status}:{text}")
+
+
+INT64_MIN = -(2**63)
+INT64_MAX = 2**63 - 1
+for value in [INT64_MIN, -1, 0, 1, INT64_MAX]:
+    print(f"optional_integer:0:1:{finance.optional_integer(value)}")
+print("optional_integer_none:0:0:0")
+
+nan_value = struct.unpack("=d", struct.pack("=Q", 0x7FF8000000000042))[0]
+for value in [-0.0, nan_value, float("inf")]:
+    print(f"optional_float:0:1:{bits(finance.optional_float(value)):016x}")
+print("optional_float_none:0:0:0000000000000000")
+
+for value in [False, True]:
+    print(f"optional_bool:0:1:{int(finance.optional_bool(value))}")
+print("optional_bool_none:0:0:0")
+
+for text in ["", "a\x00b", multibyte]:
+    show_optional("optional_text", 0, True, finance.optional_text(text).encode())
+show_optional("optional_text_none", 0, False, b"")
+show_optional("optional_text_absent_null", 0, False, b"")
+show_optional("optional_text_absent_invalid", 0, False, b"")
+print("optional_text_null:3:1:the argument `text` must not be null when its length is nonzero")
+print("optional_text_invalid:3:1:the argument `text` is not valid UTF-8")
+print("counted_null_flag:3:the has_result pointer must not be null")
+print("counted_null_result:3:the result pointer must not be null")
+print("counted_calls:0")
+print("optional_short:5:1:10")
+show("optional_take", 0, multibyte_bytes)
+
+print("overflow_or_none:4:1:the C ABI requires an int result that fits in int64_t")
+print("wrong_kind_or_none:4:1:the C ABI requires an int result; Python returned bool")
+print("wrong_kind_none:0:0:0")
+print("failing_or_none:1:1:ZeroDivisionError: division by zero")
+
+print(f"flags_before:0:{finance.flags_before(5, 7)}")
+print(f"flags_before_none:0:{finance.flags_before(5, None)}")
+print(f"flags_after:0:{finance.flags_after(7, 5)}")
+print(f"flags_after_none:0:{finance.flags_after(None, 5)}")
+print(f"keep_flag:0:1:{finance.keep_flag(1, 9)}")
+print("keep_flag_none:0:0:0")
+print(f"plain_flag:0:{finance.plain_flag(4)}")
+print(f"optional_double:0:1:{bits(finance.optional_double(2.5)):016x}")
+print("optional_double_none:0:0:0000000000000000")
+print(f"optional_restrict:0:1:{finance.optional_restrict(6)}")
+
+show("mixed", 0, finance.mixed(True, 7, 2.5, "ab", 9).encode())
+show("mixed_absent", 0, finance.mixed(None, 7, None, None, 9).encode())
+
+for name in ["pipe", "reversed", "optional", "union", "attribute"]:
+    function = getattr(finance, f"spelled_{name}")
+    print(f"spelled_{name}:0:{function(3)}")
+    print(f"spelled_{name}_none:0:{function(None)}")
+for name in ["pipe", "reversed", "optional", "union", "attribute"]:
+    function = getattr(finance, f"result_{name}")
+    show_optional(f"result_{name}", 0, True, function(True).encode())
+    show_optional(f"result_{name}", 0, False, b"")
+
 for text in ["", "ascii", "\u00e9", "\u65e5\u672c", "\U0001f600", "\U0010ffff", "a\x00b", "x" * 100000, "abc", ""]:
     show("text", 0, finance.text_identity(text).encode())
 
