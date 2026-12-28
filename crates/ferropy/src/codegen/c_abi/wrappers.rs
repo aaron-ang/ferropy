@@ -209,6 +209,9 @@ fn c_base(original: &str, index: usize) -> String {
             | "co_yield"
             | "int64_t"
             | "size_t"
+            // GCC defines these as macros unless a strict `-std` is set.
+            | "unix"
+            | "linux"
     ) {
         base.push('2');
     }

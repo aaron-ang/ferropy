@@ -215,6 +215,8 @@ uint32_t ferropy_finance_integer_names(int64_t integer,
                                        int64_t co_await2,
                                        int64_t co_return2,
                                        int64_t co_yield2,
+                                       int64_t unix2,
+                                       int64_t linux2,
                                        int64_t *result,
                                        struct Ferropy_finance_Error *error);
 
