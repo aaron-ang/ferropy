@@ -298,7 +298,7 @@ struct Reference {
     star: Option<String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     /// Calls a function.
     Call,
@@ -310,11 +310,24 @@ enum Kind {
     Write,
 }
 
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Call => "calls",
+            Self::Use => "uses",
+            Self::Read => "reads",
+            Self::Write => "binds",
+        })
+    }
+}
+
 enum Reason {
     Rejected,
     Failed,
     Signature,
     Depends(Kind, String),
+    /// Uses a function whose decorator falls back.
+    Decorated(Kind, String),
     Star(Kind, String, String),
 }
 
@@ -325,13 +338,13 @@ impl fmt::Display for Reason {
             Self::Failed => f.write_str("the emitter failed on a statement in it"),
             Self::Signature => f.write_str("the emitter failed on its signature"),
             Self::Star(kind, name, import) => {
-                let verb = match kind {
-                    Kind::Call => "calls",
-                    Kind::Use => "uses",
-                    Kind::Read => "reads",
-                    Kind::Write => "binds",
-                };
-                write!(f, "it {verb} `{name}`, which `{import}` may bind")
+                write!(f, "it {kind} `{name}`, which `{import}` may bind")
+            }
+            Self::Decorated(kind, name) => {
+                write!(
+                    f,
+                    "it {kind} `{name}`, whose decorator needs the interpreter"
+                )
             }
             Self::Depends(Kind::Call, name) => {
                 write!(f, "it calls `{name}`, which needs the interpreter")

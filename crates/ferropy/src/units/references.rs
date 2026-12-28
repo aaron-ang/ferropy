@@ -62,8 +62,13 @@ pub(super) fn collect(
             }));
     }
     for (index, unit) in units.iter_mut().enumerate() {
+        // A decorated function that uses its own name depends on its
+        // decorators, whatever its body needs.
+        let decorated = unit
+            .function
+            .is_some_and(|def| !def.decorator_list.is_empty());
         unit.references
-            .retain(|reference| reference.target != index);
+            .retain(|reference| decorated || reference.target != index);
         unit.references
             .sort_by_key(|reference| reference.range.start());
     }

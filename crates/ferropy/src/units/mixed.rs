@@ -66,6 +66,11 @@ pub(crate) struct Placement<'a> {
 /// value of a type it has no Rust type for, which native code handles as
 /// an object.
 ///
+/// A decorator runs with the enclosing top level, and whatever it returns
+/// calls the function itself, so it does not decide how the function runs.
+/// It does decide what the decorated name holds, so code that uses the name
+/// falls back with the decorator.
+///
 /// Units come in program order: each module's functions and methods, then
 /// its top level.
 pub(crate) fn mixed<'a>(
@@ -77,7 +82,9 @@ pub(crate) fn mixed<'a>(
     let (mut units, layout) = classify(program, report, dynamic, true, |code| {
         !RUNTIME_ONLY.contains(&code)
     });
-    spread::fall_back(&mut units, |kind| matches!(kind, Kind::Call | Kind::Use));
+    let spreads = |kind| matches!(kind, Kind::Call | Kind::Use);
+    spread::fall_back(&mut units, spreads);
+    let fallbacks = spread::undecorated(&mut units, spreads);
     let mut proven: Vec<Option<(TextRange, String)>> = vec![None; units.len()];
     for (module, range, construct) in blocked {
         let unit = layout.unit(program, *module, *range);
@@ -90,9 +97,10 @@ pub(crate) fn mixed<'a>(
     }
     units
         .into_iter()
+        .zip(fallbacks)
         .zip(proven)
-        .map(|(unit, proven)| {
-            let mode = match (unit.fallback, proven) {
+        .map(|((unit, fallback), proven)| {
+            let mode = match (fallback, proven) {
                 (Some((reason, range)), _) => Mode::Unproven(range, reason.unproven()),
                 (None, Some((range, construct))) => Mode::Proven(range, construct),
                 (None, None) => Mode::Native,
@@ -112,7 +120,7 @@ impl Reason {
         match self {
             Self::Rejected => "ty cannot prove its types".to_owned(),
             Self::Failed | Self::Signature => "the emitter cannot prove its types".to_owned(),
-            Self::Depends(..) | Self::Star(..) => self.to_string(),
+            Self::Depends(..) | Self::Decorated(..) | Self::Star(..) => self.to_string(),
         }
     }
 }
