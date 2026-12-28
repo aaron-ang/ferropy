@@ -1,8 +1,6 @@
 //! Collect ty's diagnostics and the strict gate's findings in source order,
 //! and render them with ty's own formatter.
 
-pub(crate) mod effects;
-
 use std::{
     env,
     error::Error,

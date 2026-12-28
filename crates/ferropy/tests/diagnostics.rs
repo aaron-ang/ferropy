@@ -2,8 +2,6 @@ mod support;
 
 #[path = "diagnostics/classes.rs"]
 mod classes;
-#[path = "diagnostics/effects.rs"]
-mod execution_effects;
 
 use std::{fmt::Write as _, fs, path::Path};
 
@@ -76,12 +74,6 @@ fn full_format_shows_code_frames() {
       |     ^^^^^^ ------ Parameter declared here
     2 |     return n * 2
       |
-
-    info[execution-effects]: Execution effects of initialization of `__main__`: has unproven calls or cleanup (unresolved call); single-threaded Rust execution is not established
-     --> input.py:5:1
-      |
-    5 | print(double("a"))
-      | ^^^^^^^^^^^^^^^^^^
 
     info[fallback]: the top level of `__main__` needs the interpreter: ty cannot prove its types
      --> input.py:5:14
@@ -864,29 +856,6 @@ fn full_format_marks_fallback_causes() {
       |     ^^^^^^^^
     2 |     return x
       |
-
-    info[execution-effects]: Execution effects of initialization of `__main__`: has unproven calls or cleanup (destruction or deferred cleanup); single-threaded Rust execution is not established
-     --> input.py:1:13
-      |
-    1 | def rejected(x):
-      |             ^^^
-    2 |     return x
-      |
-
-    info[execution-effects]: Execution effects of the body of `caller`: has unproven calls or cleanup (destruction or deferred cleanup); single-threaded Rust execution is not established
-     --> input.py:1:13
-      |
-    1 | def rejected(x):
-      |             ^^^
-    2 |     return x
-      |
-
-    info[execution-effects]: Execution effects of the body of `rejected`: has unproven calls or cleanup (unresolved binding); single-threaded Rust execution is not established
-     --> input.py:2:12
-      |
-    1 | def rejected(x):
-    2 |     return x
-      |            ^
 
     info[fallback]: `caller` needs the interpreter: it calls `rejected`, which needs the interpreter
      --> input.py:5:5

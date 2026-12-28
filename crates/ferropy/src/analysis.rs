@@ -1,4 +1,4 @@
-//! Shared Python loading, name resolution, control flow, ownership and execution effects.
+//! Shared Python loading, name resolution, control flow and ownership.
 
 pub(crate) mod aliases;
 pub(crate) mod class_patterns;
@@ -8,7 +8,6 @@ pub(crate) mod dead;
 pub(crate) mod decorators;
 pub(crate) mod deletions;
 pub(crate) mod dunder;
-pub(crate) mod effects;
 pub(crate) mod exceptions;
 pub(crate) mod flow;
 pub(crate) mod literals;
