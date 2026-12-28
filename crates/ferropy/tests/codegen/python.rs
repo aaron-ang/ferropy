@@ -44,7 +44,7 @@ per_release!(
     rejects_other_names_for_packages,
     bundled_marked_names,
 );
-per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: overrides, generics);
+per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: overrides, generics, exception_groups);
 per_release!(free_threaded_only: rejects_free_threaded);
 
 fn imports_without_source(python: &str) {
@@ -184,6 +184,11 @@ fn overrides(python: &str) {
 // 3.12 introduced type parameters.
 fn generics(python: &str) {
     imports_like_source(python, "python_extension_generics", "boxes.py");
+}
+
+// 3.11 exports nothing that builds what `except*` clauses raise.
+fn exception_groups(python: &str) {
+    imports_like_source(python, "python_extension_groups", "groups.py");
 }
 
 fn module_namespace(python: &str) {
@@ -576,6 +581,59 @@ fn reports_unsupported_methods() {
     input.py:5:9: error[unsupported-syntax] a function with `*args` or `**kwargs` is not supported
     input.py:9:13: error[unsupported-syntax] unbinding the first parameter of a method that calls `super()` is not supported
     input.py:13:13: error[unsupported-syntax] a function that reads the calling frame is not supported
+    ");
+}
+
+#[test]
+fn reports_except_star_before_its_c_api() {
+    let error = support::rejection(
+        indoc! {"
+        def handles() -> None:
+            try:
+                print(1)
+            except* ValueError:
+                print(2)
+    "},
+        &[
+            "--python",
+            "--python-version",
+            "3.11",
+            "--output-format",
+            "concise",
+        ],
+    );
+    insta::assert_snapshot!(error, @"input.py:2:5: error[unsupported-syntax] an `except*` clause is not supported");
+}
+
+#[test]
+fn reports_jumps_out_of_except_star() {
+    let error = support::rejection(
+        indoc! {"
+        def returns() -> int:
+            try:
+                return 1
+            except* ValueError:
+                return 2
+        def breaks() -> None:
+            for i in range(3):
+                try:
+                    print(i)
+                except* ValueError:
+                    for j in range(3):
+                        break
+                    break
+    "},
+        &[
+            "--python",
+            "--python-version",
+            "3.14",
+            "--output-format",
+            "concise",
+        ],
+    );
+    insta::assert_snapshot!(error, @"
+    input.py:5:9: error[unsupported-syntax] `return` in an `except*` clause is not supported
+    input.py:13:13: error[unsupported-syntax] `break` in an `except*` clause is not supported
     ");
 }
 
