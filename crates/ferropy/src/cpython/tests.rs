@@ -169,7 +169,7 @@ fn places_methods_of_generic_classes() {
     "};
     let mixed = mixed(source, PythonVersion::PY314).unwrap();
     insta::assert_snapshot!(modes(&mixed), @"
-    __main__.Box.kind: proven, a method of a generic class
+    __main__.Box.kind: proven, a method of a class with type parameters
     __main__.Plain.kind: native
     __main__.untyped: unproven, ty cannot prove its types
     the top level of `__main__`: proven, a module's top level

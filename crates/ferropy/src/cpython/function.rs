@@ -356,7 +356,7 @@ fn method(def: &StmtFunctionDef, class: &StmtClassDef) -> Result<()> {
     }
 
     if class.type_params.is_some() {
-        let construct = "a method of a generic class".to_owned();
+        let construct = "a method of a class with type parameters".to_owned();
         return Err(Blocked::Proven(def.name.range(), construct).into());
     }
     let mut find = Find {

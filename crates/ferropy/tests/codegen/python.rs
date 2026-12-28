@@ -12,6 +12,7 @@ per_release!(
     classes,
     descriptors,
     private_attributes,
+    special_methods,
     module_namespace,
     split_definitions,
 );
@@ -98,6 +99,10 @@ fn classes(python: &str) {
 
 fn private_attributes(python: &str) {
     imports_like_source(python, "python_extension_private", "shapes.py");
+}
+
+fn special_methods(python: &str) {
+    imports_like_source(python, "python_extension_special_methods", "shapes.py");
 }
 
 fn descriptors(python: &str) {
@@ -365,6 +370,42 @@ fn reports_private_names_in_methods() {
 }
 
 #[test]
+fn reports_unsupported_special_methods() {
+    let error = support::rejection(
+        indoc! {"
+        from collections.abc import Callable, Iterator
+        from typing import overload
+
+        def same(f: Callable[..., int]) -> Callable[..., int]:
+            return f
+        class Box[T]:
+            def __init__(self, value: T) -> None:
+                self.value = value
+        class Items:
+            def __iter__(self) -> Iterator[int]:
+                yield 1
+            @same
+            def decorated(self) -> int:
+                return 1
+            @overload
+            def item(self, key: int) -> int: ...
+            @overload
+            def item(self, key: str) -> str: ...
+            def item(self, key: int | str) -> int | str:
+                return key
+    "},
+        &["--python", "--output-format", "concise"],
+    );
+    insta::assert_snapshot!(error, @"
+    input.py:7:9: error[unsupported-syntax] a method of a class with type parameters is not supported
+    input.py:11:9: error[unsupported-syntax] a generator or coroutine is not supported
+    input.py:13:9: error[unsupported-syntax] a decorated function is not supported
+    input.py:16:9: error[unsupported-syntax] a decorated function is not supported
+    input.py:18:9: error[unsupported-syntax] a decorated function is not supported
+    ");
+}
+
+#[test]
 fn reports_unsupported_methods() {
     let error = support::rejection(
         indoc! {"
@@ -391,7 +432,7 @@ fn reports_unsupported_methods() {
     insta::assert_snapshot!(error, @"
     input.py:2:21: error[unsupported-type] a value without a proven type is not supported
     input.py:5:9: error[unsupported-syntax] a function with `*args` or `**kwargs` is not supported
-    input.py:8:9: error[unsupported-syntax] a method of a generic class is not supported
+    input.py:8:9: error[unsupported-syntax] a method of a class with type parameters is not supported
     input.py:12:13: error[unsupported-syntax] unbinding the first parameter of a method that calls `super()` is not supported
     input.py:16:13: error[unsupported-syntax] a function that reads the calling frame is not supported
     ");
