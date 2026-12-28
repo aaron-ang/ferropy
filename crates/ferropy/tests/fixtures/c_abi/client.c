@@ -1,6 +1,5 @@
-#include "finance.h"
-
 #include <assert.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdint.h>
@@ -13,6 +12,9 @@
 #else
 #include <pthread.h>
 #endif
+
+/* Last, so that the macros of the system headers cannot break it. */
+#include "finance.h"
 
 static void number(const char *name, uint32_t status, double value) {
     uint64_t bits;
@@ -88,6 +90,9 @@ static void integer_results(void) {
     status = ferropy_finance_integer_names(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
                                            &value, NULL);
     integer_status("integer_names", status, value);
+    status = ferropy_finance_macro_names(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+                                         &value, NULL);
+    integer_status("macro_names", status, value);
     double named = 0.0;
     status = ferropy_finance_float_name(2.5, &named, NULL);
     number("float_name", status, named);
@@ -277,12 +282,12 @@ static void takes(void) {
     Ferropy_finance_Error error = {message, sizeof(message), 0};
     take_empty();
     short_count(4);
-    Ferropy_finance_String small = {buffer, 4, 0};
-    uint32_t status = ferropy_finance_take_string(&small, &error);
+    Ferropy_finance_String partial = {buffer, 4, 0};
+    uint32_t status = ferropy_finance_take_string(&partial, &error);
     for (size_t index = 0; index < sizeof(buffer); index++) {
         assert(buffer[index] == '!');
     }
-    printf("take_small:%u:%zu\n", (unsigned)status, small.required);
+    printf("take_small:%u:%zu\n", (unsigned)status, partial.required);
     take_big();
     take_empty();
 

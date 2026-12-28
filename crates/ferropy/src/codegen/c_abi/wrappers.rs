@@ -212,6 +212,20 @@ fn c_base(original: &str, index: usize) -> String {
             // GCC defines these as macros unless a strict `-std` is set.
             | "unix"
             | "linux"
+            // Macros of the C library and of `windows.h`.
+            | "complex"
+            | "errno"
+            | "noreturn"
+            | "stdin"
+            | "stdout"
+            | "stderr"
+            | "small"
+            | "near"
+            | "far"
+            | "interface"
+            | "hyper"
+            | "cdecl"
+            | "pascal"
     ) {
         base.push('2');
     }

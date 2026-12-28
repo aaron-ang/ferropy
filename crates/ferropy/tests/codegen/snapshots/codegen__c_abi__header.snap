@@ -221,6 +221,25 @@ uint32_t ferropy_finance_integer_names(int64_t integer,
                                        struct Ferropy_finance_Error *error);
 
 /**
+ * Call the selected Python function `macro_names`.
+ */
+uint32_t ferropy_finance_macro_names(int64_t small2,
+                                     int64_t near2,
+                                     int64_t far2,
+                                     int64_t interface2,
+                                     int64_t hyper2,
+                                     int64_t cdecl2,
+                                     int64_t pascal2,
+                                     int64_t stdin2,
+                                     int64_t stdout2,
+                                     int64_t stderr2,
+                                     int64_t errno2,
+                                     int64_t complex2,
+                                     int64_t noreturn2,
+                                     int64_t *result,
+                                     struct Ferropy_finance_Error *error);
+
+/**
  * Call the selected Python function `text_identity`.
  */
 uint32_t ferropy_finance_text_identity(const char *text,

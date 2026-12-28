@@ -95,6 +95,14 @@ def integer_names(integer: int, int64_t: int, asm: int, typeof: int, typeof_unqu
             + constinit + co_await + co_return + co_yield + unix + linux)
 
 
+@export
+def macro_names(small: int, near: int, far: int, interface: int, hyper: int, cdecl: int,
+                pascal: int, stdin: int, stdout: int, stderr: int, errno: int, complex: int,
+                noreturn: int) -> int:
+    return (small + near + far + interface + hyper + cdecl + pascal + stdin + stdout
+            + stderr + errno + complex + noreturn)
+
+
 _string_calls = 0
 
 
