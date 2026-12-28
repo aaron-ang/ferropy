@@ -31,7 +31,6 @@ jobs:
       FERROPY_TEST_PYTHON: ${{ inputs.python }}
       # Outside `target`, which rust-cache strips.
       FERROPY_CACHE_DIR: ${{ github.workspace }}/.ferropy-cache
-      FERROPY_TEST_ROOT: target/tmp/ferropy
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,7 +40,6 @@ jobs:
           python: ${{ inputs.python }}
           default-python: ${{ inputs.python }}
       - uses: ./.github/actions/setup-rust
-        id: rust
         with:
           components: rustfmt,clippy
           tools: nextest
@@ -54,17 +52,6 @@ jobs:
         with:
           path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
           key: cpython-archive-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**') }}
-      - name: Prepare private test artifacts
-        if: runner.os != 'Windows'
-        run: install -d -m700 "$FERROPY_TEST_ROOT"
-      # A change to the host restores its last build, and Cargo rebuilds what
-      # changed. A new Rust, CPython build or Cargo.lock starts over.
-      - uses: actions/cache/restore@v6
-        id: host
-        with:
-          path: ${{ env.FERROPY_TEST_ROOT }}/target/ferropy
-          key: host-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python }}-${{ steps.rust.outputs.cache-key }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-${{ hashFiles('crates/ferropy/host/**', 'crates/ferropy/src/build/**') }}
-          restore-keys: host-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python }}-${{ steps.rust.outputs.cache-key }}-${{ hashFiles('crates/ferropy/src/build/fallback/distribution/**', 'Cargo.lock') }}-
       # Each build has its own step, so that test times leave it out.
       - name: Build the tests
         run: cargo nextest run -p ferropy --locked --all-features --test codegen --test fallback --test python_version --no-run
@@ -90,8 +77,3 @@ jobs:
         with:
           path: ${{ env.FERROPY_CACHE_DIR }}/python/*.tar.zst
           key: ${{ steps.cpython.outputs.cache-primary-key }}
-      - uses: actions/cache/save@v6
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.host.outputs.cache-hit != 'true' }}
-        with:
-          path: ${{ env.FERROPY_TEST_ROOT }}/target/ferropy
-          key: ${{ steps.host.outputs.cache-primary-key }}
