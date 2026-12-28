@@ -2070,3 +2070,77 @@ fn slices_of_objects_are_rejected_in_every_target() {
     input.py:9:9: error[unsupported-syntax] assigning to a slice of an object is not supported
     ");
 }
+
+#[test]
+fn union_rejections() {
+    let errors = report(indoc! {"
+        class A:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+
+        class B:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+
+        def attr_none(v: A | B | None) -> int:
+            return v.x
+
+
+        def mixed(v: A | str) -> int:
+            return v.x
+
+
+        def classes(v: type[A] | type[B]) -> int:
+            return 0
+
+
+        def type_variable[X](v: X | A) -> int:
+            return v.x
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:12:12: error[unsupported-union] `v` has union type A | B | None where it needs one type
+    input.py:12:12: error[missing-union-attribute] Attribute `x` is not defined on `None` in union `A | B | None`
+    input.py:16:12: error[unsupported-union] `v` has union type A | str where it needs one type
+    input.py:16:12: error[missing-union-attribute] Attribute `x` is not defined on `str` in union `A | str`
+    input.py:19:16: error[unsupported-type] `type[A] | type[B]` has type type[A | B]
+    input.py:24:12: error[unsupported-union] `v` has union type X@type_variable | A where it needs one type
+    input.py:24:12: error[missing-union-attribute] Attribute `x` is not defined on `X@type_variable` in union `X@type_variable | A`
+    ");
+}
+
+#[test]
+fn union_protocols_stay_rejected_where_a_member_lacks_them() {
+    let errors = report(indoc! {"
+        from collections.abc import Iterator
+
+
+        class Iter:
+            def __iter__(self) -> Iterator[int]:
+                yield 1
+
+
+        class NoIter:
+            def __getitem__(self, i: object) -> int:
+                return 0
+
+
+        class Keyed:
+            def __getitem__(self, i: object) -> int:
+                return 0
+
+
+        def loop(x: Iter | NoIter) -> None:
+            for item in x:
+                print(item)
+
+
+        def cut(x: Keyed | NoIter) -> int:
+            return x[1:2]
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:20:17: error[unsupported-syntax] iterating over an object is not supported
+    input.py:25:12: error[unsupported-syntax] slicing an object is not supported
+    ");
+}
