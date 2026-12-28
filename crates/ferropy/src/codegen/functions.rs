@@ -1339,7 +1339,7 @@ impl Emitter<'_, '_> {
                     }
                     let general = targets[general].1.params[general_index];
                     let value = match runs {
-                        true => expr::specialized(value, general, sig.params[index]),
+                        true => override_argument(&sig, index, value, general, *arg)?,
                         false => (value.0, sig.params[index]),
                     };
                     reachable[index] = *runs;
@@ -2011,6 +2011,32 @@ fn keyword_name<'c>(call: &'c ExprCall, arg: &Expr) -> &'c str {
 fn keyword_item(call: &ExprCall, arg: &Expr, value: &TokenStream) -> TokenStream {
     let name = keyword_name(call, arg);
     quote!((Value::Str(#name.to_owned()), #value))
+}
+
+// Convert an argument to the parameter at `index` of an override, `sig`, where
+// the overridden method takes `general`. ty lets an argument be wider than a
+// parameter typed `Self`, which this rejects. An object never has a class
+// whose type variables do not fit, so those need no check.
+pub(super) fn override_argument(
+    sig: &Signature,
+    index: usize,
+    value: Typed,
+    general: RustType,
+    at: &impl Ranged,
+) -> Result<Typed> {
+    let target = sig.params[index];
+    if general != RustType::Value && expr::casts(value.1, target) {
+        return Err(Unsupported::error(
+            at,
+            "unsupported-operation",
+            format!(
+                "code that can call `{}` with a type that it does not accept",
+                classes::original(&sig.name)
+            ),
+            false,
+        ));
+    }
+    Ok(expr::specialized(value, general, target))
 }
 
 // Pass `positional` and `keywords` to the parameters of `sig` that collect

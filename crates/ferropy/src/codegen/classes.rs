@@ -24,7 +24,7 @@ use ty_python_semantic::types::Type;
 use super::{
     Emitter, Mismatch, Shared, Signature, Unsupported, calls, comparisons, exceptions,
     expr::{self, Typed},
-    functions::{Passed, Receiver},
+    functions::{self, Passed, Receiver},
     imports,
     module::{self, identifiers, runtime_imports},
     operands::Operand,
@@ -1509,7 +1509,8 @@ impl Emitter<'_, '_> {
                         _ => None,
                     };
                     let general = general.map_or(RustType::None, |sig| sig.params[1]);
-                    let value = expr::specialized(value.clone(), general, sig.params[1]);
+                    let value =
+                        functions::override_argument(&sig, 1, value.clone(), general, node)?;
                     scope.accessor(node.start(), sig, &object, concrete, vec![value])
                 })?;
             let code = stmt::ungroup(code);

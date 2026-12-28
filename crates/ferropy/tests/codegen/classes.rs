@@ -1568,6 +1568,51 @@ fn methods_rebind_self_and_pass_it_to_functions() {
 }
 
 #[test]
+fn rejects_calls_of_overrides_with_a_wider_self_type() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import Self
+
+        class A:
+            def __init__(self) -> None:
+                self.next: Self | None = None
+
+            def join(self, o: Self | None) -> None:
+                self.next = o
+
+            @property
+            def tail(self) -> Self | None:
+                return self.next
+
+            @tail.setter
+            def tail(self, o: Self) -> None:
+                self.next = o
+
+        class B(A):
+            def join(self, o: Self | None) -> None:
+                print("B")
+
+            @property
+            def tail(self) -> Self | None:
+                return self.next
+
+            @tail.setter
+            def tail(self, o: Self) -> None:
+                print("B")
+
+        def link(a: A, b: A) -> None:
+            a.join(b)
+            a.tail = b
+
+        link(A(), A())
+        link(B(), B())
+        B().join(B())
+    "#}), @"
+    input.py:31:12: error[unsupported-operation] code that can call `B.join` with a type that it does not accept is not supported
+    input.py:32:5: error[unsupported-operation] code that can call `B.tail.setter` with a type that it does not accept is not supported
+    ");
+}
+
+#[test]
 fn rejects_a_call_through_a_base_with_another_kind_of_method() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         class A:
