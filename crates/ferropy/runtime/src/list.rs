@@ -133,7 +133,14 @@ impl PyList {
             return Ok(());
         }
         let values = repeat::repeat(&self.items(), count)?;
-        let removed = mem::replace(&mut *self.0.borrow_mut(), values);
+        let mut items = self.0.borrow_mut();
+        // An empty list keeps its storage, which `sort_with` tests.
+        let removed = if values.is_empty() {
+            items.drain(..).collect()
+        } else {
+            mem::replace(&mut *items, values)
+        };
+        drop(items);
         value::release(removed);
         Ok(())
     }
@@ -174,7 +181,7 @@ impl PyList {
                     kept.push(value);
                 }
             }
-            *values = kept;
+            values.extend(kept);
             removed
         };
         drop(values);
@@ -207,7 +214,7 @@ impl PyList {
     /// Raises a type error for elements that `<` does not order, which
     /// leaves the elements in an unspecified order.
     pub fn sort(&self, reverse: bool) -> Result<()> {
-        order::sort(&mut self.0.borrow_mut(), reverse)
+        self.sort_with(|values| order::sort(values, reverse))
     }
 
     /// Sort the list in place by the keys of its elements, as `list.sort`
@@ -219,9 +226,17 @@ impl PyList {
     /// error for keys that `<` does not order, and a value error when `key`
     /// changed the list.
     pub fn sort_by(&self, reverse: bool, key: impl FnMut(&Value) -> Result<Value>) -> Result<()> {
+        self.sort_with(|values| order::sort_by(values, reverse, key))
+    }
+
+    // Sort the elements out of the list, so that no borrow is held while an
+    // `<` or a key runs Python code. The list is empty meanwhile, and a change
+    // made to it then is discarded.
+    fn sort_with(&self, sort: impl FnOnce(&mut [Value]) -> Result<()>) -> Result<()> {
         let mut values = mem::take(&mut *self.0.borrow_mut());
-        let sorted = order::sort_by(&mut values, reverse, key);
-        // CPython detects a change by the storage the list allocated since.
+        let sorted = sort(&mut values);
+        // CPython detects a change by the storage the list allocated since,
+        // which no later change gives back.
         let added = self.0.replace(values);
         sorted?;
         if added.capacity() != 0 {

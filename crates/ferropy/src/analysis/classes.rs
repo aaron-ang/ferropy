@@ -15,6 +15,7 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
+use strum::IntoEnumIterator;
 use ty_python_semantic::{
     SemanticModel,
     types::{KnownClass, Type, TypeVarKind},
@@ -24,21 +25,24 @@ use crate::{
     analysis::{
         self,
         aliases::{self, InferredType},
+        dunder::Dunder,
         exceptions::{self, Builtin},
     },
     program::Program,
     rust_type::{self, ClassTable, Declared},
 };
 
-/// The methods that convert an object to text.
-pub(crate) const TEXT: [&str; 2] = ["__repr__", "__str__"];
-
-/// The methods that the runtime calls.
-pub(crate) const HOOKS: [&str; 5] = ["__del__", TEXT[0], TEXT[1], "__eq__", "__hash__"];
-
-/// Report whether `def`, an `__eq__`, can return `NotImplemented`, itself or
-/// from the method it overrides.
-pub(crate) fn defers(model: &SemanticModel, def: &StmtFunctionDef) -> bool {
+/// Report whether `def`, a method in the body of `owner` that can defer, can
+/// return `NotImplemented` for an object of the class `concrete`, itself or
+/// from the method that `super()` finds.
+pub(crate) fn defers(
+    program: &Program,
+    classes: &Classes,
+    concrete: usize,
+    owner: usize,
+    def: &StmtFunctionDef,
+) -> bool {
+    let model = &program.modules[classes.entries[owner].module].model;
     let mut returns = ReturnStatementVisitor::default();
     returns.visit_body(&def.body);
     let mut values = returns
@@ -46,14 +50,30 @@ pub(crate) fn defers(model: &SemanticModel, def: &StmtFunctionDef) -> bool {
         .iter()
         .filter_map(|ret| ret.value.as_deref());
     values.any(|value| {
-        analysis::builtin(model, value, "NotImplemented") || overridden(model, value).is_some()
+        if analysis::builtin(model, value, "NotImplemented") {
+            return true;
+        }
+        let Some(function) = overridden(model, value) else {
+            return false;
+        };
+        match classes.lookup_after(concrete, owner, &function.attr) {
+            Lookup::Function { owner, def, .. } => defers(program, classes, concrete, owner, def),
+            // The methods of `object` return `NotImplemented`.
+            _ => true,
+        }
     })
 }
 
-/// The function of a call `super().__eq__(other)`.
+/// The function of a call `super().__eq__(other)` or another method that can
+/// defer, such as `super().__add__(other)`.
 pub(crate) fn overridden<'a>(model: &SemanticModel, expr: &'a Expr) -> Option<&'a ExprAttribute> {
     let function = expr.as_call_expr()?.func.as_attribute_expr()?;
-    (&function.attr == "__eq__" && analysis::is_super(model, &function.value)).then_some(function)
+    let defers = function
+        .attr
+        .as_str()
+        .parse::<Dunder>()
+        .is_ok_and(Dunder::can_defer);
+    (defers && analysis::is_super(model, &function.value)).then_some(function)
 }
 
 /// Every class statement in the program that can run.
@@ -113,6 +133,8 @@ pub(crate) enum Base<'db> {
 pub(crate) struct Member<'a> {
     /// The attribute's name, after private name mangling.
     pub(crate) name: String,
+    /// The special method that `name` is, if any.
+    pub(crate) dunder: Option<Dunder>,
     pub(crate) range: TextRange,
     pub(crate) kind: MemberKind<'a>,
 }
@@ -532,16 +554,18 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// Report whether any class defines how its objects convert to text, so
     /// that formatting a value can run the program's code.
     pub(crate) fn formats(&self) -> bool {
-        (0..self.entries.len())
-            .any(|class| TEXT.iter().any(|name| self.defined(class, name).is_some()))
+        (0..self.entries.len()).any(|class| {
+            Dunder::iter()
+                .any(|name| name.converts_to_text() && self.defined(class, name).is_some())
+        })
     }
 
     /// Report whether any class defines `__eq__` or `__hash__`, so that
     /// comparing or hashing a value can run the program's code.
     pub(crate) fn compares(&self) -> bool {
         (0..self.entries.len()).any(|class| {
-            ["__eq__", "__hash__"]
-                .iter()
+            [Dunder::Eq, Dunder::Hash]
+                .into_iter()
                 .any(|name| self.defined(class, name).is_some())
         })
     }
@@ -550,14 +574,14 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// first class with an `__eq__` in its method resolution order comes
     /// before any `__hash__`.
     pub(crate) fn unhashable(&self, class: usize) -> bool {
-        let binds = |class: usize, name: &str| {
+        let binds = |class: usize, name: Dunder| {
             let mut members = self.entries[class].members.iter();
-            members.any(|member| member.name == name)
+            members.any(|member| member.dunder == Some(name))
         };
         self.line(class)
             .into_iter()
-            .find(|&class| binds(class, "__eq__") || binds(class, "__hash__"))
-            .is_some_and(|class| !binds(class, "__hash__"))
+            .find(|&class| binds(class, Dunder::Eq) || binds(class, Dunder::Hash))
+            .is_some_and(|class| !binds(class, Dunder::Hash))
     }
 
     /// Report whether hashing or comparing objects of the class at `class` runs
@@ -565,20 +589,24 @@ impl<'a, 'db> Classes<'a, 'db> {
     pub(crate) fn compares_with_code(&self, class: usize) -> bool {
         self.line(class).into_iter().any(|class| {
             let mut members = self.entries[class].members.iter();
-            members.any(|member| matches!(member.name.as_str(), "__eq__" | "__hash__"))
+            members.any(|member| matches!(member.dunder, Some(Dunder::Eq | Dunder::Hash)))
         })
     }
 
     /// The `__del__` method of the class at `class`, with the class whose
     /// body defines it.
     pub(crate) fn finalizer(&self, class: usize) -> Option<(usize, &'a StmtFunctionDef)> {
-        self.defined(class, "__del__")
+        self.defined(class, Dunder::Del)
     }
 
     /// The method `name` of the class at `class`, with the class whose body
     /// defines it.
-    pub(crate) fn defined(&self, class: usize, name: &str) -> Option<(usize, &'a StmtFunctionDef)> {
-        match self.lookup(class, name) {
+    pub(crate) fn defined(
+        &self,
+        class: usize,
+        name: Dunder,
+    ) -> Option<(usize, &'a StmtFunctionDef)> {
+        match self.lookup(class, name.into()) {
             Lookup::Function {
                 owner,
                 def,
@@ -914,8 +942,10 @@ struct Body<'f, 'a, 'db> {
 
 impl<'a> Body<'_, 'a, '_> {
     fn bind(&mut self, name: &str, range: TextRange, kind: MemberKind<'a>) {
+        let name = mangle(&self.class.name, name);
         self.members.push(Member {
-            name: mangle(&self.class.name, name),
+            dunder: name.parse().ok(),
+            name,
             range,
             kind,
         });

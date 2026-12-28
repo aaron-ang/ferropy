@@ -18,6 +18,7 @@ mod library;
 mod loops;
 mod module;
 mod operands;
+mod operators;
 mod ordering;
 mod patterns;
 mod projection;

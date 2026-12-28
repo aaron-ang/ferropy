@@ -2,14 +2,14 @@ use anyhow::{Result, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    BoolOp, CmpOp, Expr, ExprAttribute, ExprBoolOp, ExprIf, ExprUnaryOp, Int, Number, Operator,
-    UnaryOp,
+    BoolOp, CmpOp, Expr, ExprAttribute, ExprBinOp, ExprBoolOp, ExprIf, ExprUnaryOp, Int, Number,
+    Operator, UnaryOp,
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::{
-    Emitter, Mismatch, Unsupported, functions, imports, operands::Operand, projection::Consumption,
-    scope::Access, sets, stmt,
+    Emitter, Mismatch, Unsupported, functions, imports, operands::Operand, operators::Operation,
+    projection::Consumption, scope::Access, sets, stmt,
 };
 use crate::analysis::{self, ownership::Operations};
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
@@ -584,12 +584,8 @@ impl Emitter<'_, '_> {
                 let test = self.truth(&unary.operand)?;
                 quote!((!#test))
             }
-            Expr::UnaryOp(unary) => return self.unary(expr, unary),
-            Expr::BinOp(binary) => {
-                let left = self.expr(&binary.left)?;
-                let right = self.expr(&binary.right)?;
-                return self.binary([&binary.left, &binary.right], left, binary.op, right);
-            }
+            Expr::UnaryOp(unary) => return self.unary(expr, unary, inferred),
+            Expr::BinOp(binary) => return self.binary_expr(expr, binary, inferred),
             // Python returns an operand, so only `bool` operands keep its value.
             Expr::BoolOp(boolean) if inferred == Bool => {
                 self.boolean(expr, boolean, BooleanContext::Value)?
@@ -686,11 +682,17 @@ impl Emitter<'_, '_> {
         Ok(quote!((#(#tests)*)))
     }
 
-    fn unary(&mut self, expr: &Expr, unary: &ExprUnaryOp) -> Result<Typed> {
+    fn unary(&mut self, expr: &Expr, unary: &ExprUnaryOp, inferred: RustType) -> Result<Typed> {
         if let Some(value) = signed_literal(expr) {
             return Ok((quote!(PyInt::from(#value)), RustType::Int));
         }
         let (value, ty) = self.expr(&unary.operand)?;
+        if let RustType::Object(_) = ty
+            && let Some(dunder) = analysis::operators::unary_method(unary.op)
+        {
+            let label = format!("unary {}", unary.op);
+            return self.object_unary(expr.range(), dunder, &label, (value, ty), inferred);
+        }
         Ok(match (unary.op, ty) {
             (UnaryOp::UAdd, RustType::Int | F64 | Complex) => (value, ty),
             (UnaryOp::USub, RustType::Int) => (quote!((-#value)), ty),
@@ -759,8 +761,10 @@ impl Emitter<'_, '_> {
 
     // A `set` or `list` target updates in place, so every alias sees the
     // change; other targets rebind to the result.
+    // An object of a class of the program runs its in-place method, or the
+    // methods of the binary operator, and the target keeps its type.
     pub(super) fn augmented(
-        &self,
+        &mut self,
         operands: [&Expr; 2],
         (a, l): Typed,
         op: Operator,
@@ -781,6 +785,22 @@ impl Emitter<'_, '_> {
                 let count = convert((b, r), RustType::Int).expect("a count converts to int");
                 quote!(list.repeat_in_place(&#count)?;)
             }
+            _ if (matches!(l, RustType::Object(_)) || matches!(r, RustType::Object(_)))
+                && !analysis::operators::formats_text(op, l) =>
+            {
+                let operation = Operation {
+                    range: operands[0].range().cover(operands[1].range()),
+                    kind: analysis::operators::Operation::Augmented(op),
+                };
+                let left = self.operator_operand(operands[0], (a, l));
+                let right = self.operator_operand(operands[1], (b, r));
+                // A method can return an instance of a subclass of the target's class.
+                let result = match l {
+                    RustType::Object(class) => self.program.classes.object(class.index),
+                    _ => l,
+                };
+                return self.object_binary(operation, left, right, result);
+            }
             _ => return self.binary(operands, (a, l), op, (b, r)),
         };
         let list = Operations::owned(a);
@@ -792,6 +812,29 @@ impl Emitter<'_, '_> {
             }),
             l,
         ))
+    }
+
+    // A binary operation. An object operand runs the methods of its class.
+    fn binary_expr(
+        &mut self,
+        expr: &Expr,
+        binary: &ExprBinOp,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let left = self.expr(&binary.left)?;
+        let right = self.expr(&binary.right)?;
+        let object =
+            matches!(left.1, RustType::Object(_)) || matches!(right.1, RustType::Object(_));
+        if object && !analysis::operators::formats_text(binary.op, left.1) {
+            let operation = Operation {
+                range: expr.range(),
+                kind: analysis::operators::Operation::Binary(binary.op),
+            };
+            let left = self.operator_operand(&binary.left, left);
+            let right = self.operator_operand(&binary.right, right);
+            return self.object_binary(operation, left, right, inferred);
+        }
+        self.binary([&binary.left, &binary.right], left, binary.op, right)
     }
 
     pub(super) fn binary(

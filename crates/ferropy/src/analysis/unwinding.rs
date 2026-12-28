@@ -313,6 +313,13 @@ impl<'db> Scope<'_, 'db> {
         })
     }
 
+    // Report whether `expr` is an object of a class that the program defines.
+    fn object(&self, expr: &Expr) -> bool {
+        expr.inferred_type(self.model)
+            .and_then(|ty| represented(self.model, self.classes, ty))
+            .is_some_and(|ty| matches!(ty, RustType::Object(_)))
+    }
+
     fn place(&mut self, key: Key) -> &mut Place<'db> {
         let place = self.places.entry(key).or_default();
         place.used |= self.nested == 0;
@@ -400,9 +407,12 @@ impl<'db> Scope<'_, 'db> {
         {
             return;
         }
+        // An object runs a method that can return any type, so the variable
+        // may hold a value of a type that ty does not record.
+        let object = self.object(&assign.target) || self.object(&assign.value);
         let place = self.place(key);
         place.augmented = true;
-        place.unknown |= value.is_none();
+        place.unknown |= value.is_none() || object;
         place.types.extend(value);
         if matches!(assign.op, Operator::Div | Operator::Pow) {
             place
@@ -585,11 +595,24 @@ impl<'a> Visitor<'a> for Scope<'_, '_> {
                 self.harmless
                     .extend(call.arguments.args.iter().map(Ranged::range));
             }
-            Expr::BinOp(operation) if self.computed(expr) => {
+            // An object operand runs the method of its class, which receives the
+            // other operand and depends on its type.
+            Expr::BinOp(operation)
+                if self.computed(expr)
+                    && !self.object(&operation.left)
+                    && !self.object(&operation.right) =>
+            {
                 self.harmless
                     .extend([operation.left.range(), operation.right.range()]);
             }
-            Expr::Compare(comparison) if self.computed(expr) => {
+            // An object operand runs `__eq__` or an ordering method of its class.
+            Expr::Compare(comparison)
+                if self.computed(expr)
+                    && !comparison
+                        .operands
+                        .iter()
+                        .any(|operand| self.object(operand)) =>
+            {
                 // ty narrows an operand of these kinds, or the argument of a
                 // call, by the literal type of the other operand. An ordering
                 // narrows only the argument of `len`.

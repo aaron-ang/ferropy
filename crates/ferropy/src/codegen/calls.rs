@@ -10,7 +10,7 @@ use super::{
     Emitter, Signature, Unsupported, bytes, classes, imports, projection::Consumption,
     scope::Access,
 };
-use crate::analysis::{self, exceptions};
+use crate::analysis::{self, dunder::Dunder, exceptions};
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
@@ -83,7 +83,7 @@ impl Emitter<'_, '_> {
             }
             self.check_no_keywords(call)?;
             let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
-            return self.builtin(call, name.id.as_str(), &args);
+            return self.builtin(call, name.id.as_str(), &args, inferred);
         }
         let Some((sig, guard)) = self.named_function(call, name, "calling")? else {
             return Ok((quote!(unreachable!()), inferred));
@@ -385,11 +385,40 @@ impl Emitter<'_, '_> {
         consumption.project(node, code, inferred, available)
     }
 
+    // Reject a builtin as a function value that receives a value of any type
+    // when a class of the program defines `dunder`, since the runtime does not
+    // call the method. The strict gate checks the argument of a direct call.
+    fn check_unknown_object(
+        &self,
+        node: &impl Ranged,
+        name: &str,
+        arg: &Operand,
+        dunder: Dunder,
+    ) -> Result<()> {
+        let mut classes = 0..self.classes.entries.len();
+        if matches!(arg, Operand::Value((_, RustType::Value), _))
+            && classes.any(|class| self.classes.defined(class, dunder).is_some())
+        {
+            return Err(Unsupported::error(
+                node,
+                "unsupported-operation",
+                format!(
+                    "`{name}` as a function value that can receive an object with a `{dunder}`"
+                ),
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    // Emit a call of a builtin, whose result has the type `inferred` when a
+    // method of an object gives it.
     pub(super) fn builtin(
         &mut self,
         node: &impl Ranged,
         name: &str,
         args: &[Operand],
+        inferred: RustType,
     ) -> Result<Typed> {
         let result = match (name, args) {
             ("len", [arg]) => {
@@ -433,7 +462,12 @@ impl Emitter<'_, '_> {
                 let (a, b) = (self.numeric_operand(a)?, self.numeric_operand(b)?);
                 (quote!(#a.pair(&#b)?), Complex)
             }
+            ("abs", [arg]) if matches!(self.operand_type(arg)?, RustType::Object(_)) => {
+                let value = self.value_operand(arg)?;
+                self.object_unary(node.range(), Dunder::Abs, "abs()", value, inferred)?
+            }
             ("abs", [arg]) => {
+                self.check_unknown_object(node, name, arg, Dunder::Abs)?;
                 let value = self.numeric_operand(arg)?;
                 (quote!(#value.absolute()?), RustType::Number)
             }

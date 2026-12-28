@@ -1,0 +1,233 @@
+//! The special methods that the emitter and the runtime handle by name.
+
+use strum::{Display, EnumIter, EnumString, IntoStaticStr};
+
+/// A special method that the program can define.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Display, EnumString, EnumIter, IntoStaticStr)]
+pub(crate) enum Dunder {
+    #[strum(serialize = "__init__")]
+    Init,
+    #[strum(serialize = "__del__")]
+    Del,
+    #[strum(serialize = "__repr__")]
+    Repr,
+    #[strum(serialize = "__str__")]
+    Str,
+    #[strum(serialize = "__eq__")]
+    Eq,
+    #[strum(serialize = "__hash__")]
+    Hash,
+    #[strum(serialize = "__ne__")]
+    Ne,
+    #[strum(serialize = "__lt__")]
+    Lt,
+    #[strum(serialize = "__le__")]
+    Le,
+    #[strum(serialize = "__gt__")]
+    Gt,
+    #[strum(serialize = "__ge__")]
+    Ge,
+    #[strum(serialize = "__add__")]
+    Add,
+    #[strum(serialize = "__sub__")]
+    Sub,
+    #[strum(serialize = "__mul__")]
+    Mul,
+    #[strum(serialize = "__matmul__")]
+    MatMul,
+    #[strum(serialize = "__truediv__")]
+    TrueDiv,
+    #[strum(serialize = "__floordiv__")]
+    FloorDiv,
+    #[strum(serialize = "__mod__")]
+    Mod,
+    #[strum(serialize = "__pow__")]
+    Pow,
+    #[strum(serialize = "__lshift__")]
+    LShift,
+    #[strum(serialize = "__rshift__")]
+    RShift,
+    #[strum(serialize = "__and__")]
+    BitAnd,
+    #[strum(serialize = "__xor__")]
+    BitXor,
+    #[strum(serialize = "__or__")]
+    BitOr,
+    #[strum(serialize = "__radd__")]
+    RAdd,
+    #[strum(serialize = "__rsub__")]
+    RSub,
+    #[strum(serialize = "__rmul__")]
+    RMul,
+    #[strum(serialize = "__rmatmul__")]
+    RMatMul,
+    #[strum(serialize = "__rtruediv__")]
+    RTrueDiv,
+    #[strum(serialize = "__rfloordiv__")]
+    RFloorDiv,
+    #[strum(serialize = "__rmod__")]
+    RMod,
+    #[strum(serialize = "__rpow__")]
+    RPow,
+    #[strum(serialize = "__rlshift__")]
+    RLShift,
+    #[strum(serialize = "__rrshift__")]
+    RRShift,
+    #[strum(serialize = "__rand__")]
+    RBitAnd,
+    #[strum(serialize = "__rxor__")]
+    RBitXor,
+    #[strum(serialize = "__ror__")]
+    RBitOr,
+    #[strum(serialize = "__iadd__")]
+    IAdd,
+    #[strum(serialize = "__isub__")]
+    ISub,
+    #[strum(serialize = "__imul__")]
+    IMul,
+    #[strum(serialize = "__imatmul__")]
+    IMatMul,
+    #[strum(serialize = "__itruediv__")]
+    ITrueDiv,
+    #[strum(serialize = "__ifloordiv__")]
+    IFloorDiv,
+    #[strum(serialize = "__imod__")]
+    IMod,
+    #[strum(serialize = "__ipow__")]
+    IPow,
+    #[strum(serialize = "__ilshift__")]
+    ILShift,
+    #[strum(serialize = "__irshift__")]
+    IRShift,
+    #[strum(serialize = "__iand__")]
+    IBitAnd,
+    #[strum(serialize = "__ixor__")]
+    IBitXor,
+    #[strum(serialize = "__ior__")]
+    IBitOr,
+    #[strum(serialize = "__neg__")]
+    Neg,
+    #[strum(serialize = "__pos__")]
+    Pos,
+    #[strum(serialize = "__invert__")]
+    Invert,
+    #[strum(serialize = "__abs__")]
+    Abs,
+}
+
+/// What a method does, which the predicates of [`Dunder`] answer for.
+#[derive(Clone, Copy)]
+enum Kind {
+    Init,
+    Del,
+    /// `__repr__` and `__str__`, which convert an object to text.
+    Text,
+    /// `__eq__` and `__ne__`, which the runtime calls and which can return
+    /// `NotImplemented`.
+    Eq,
+    Hash,
+    /// `__lt__`, `__le__`, `__gt__` and `__ge__`, which can return
+    /// `NotImplemented`.
+    Ordering,
+    /// A method of a binary operator, which can return `NotImplemented`.
+    Binary,
+    /// A method of an augmented assignment, which can return `NotImplemented`.
+    InPlace,
+    /// A method that a unary operator or `abs` calls, which takes no other operand.
+    Unary,
+}
+
+impl Dunder {
+    fn kind(self) -> Kind {
+        match self {
+            Self::Init => Kind::Init,
+            Self::Del => Kind::Del,
+            Self::Repr | Self::Str => Kind::Text,
+            Self::Eq | Self::Ne => Kind::Eq,
+            Self::Hash => Kind::Hash,
+            Self::Lt | Self::Le | Self::Gt | Self::Ge => Kind::Ordering,
+            Self::Add
+            | Self::Sub
+            | Self::Mul
+            | Self::MatMul
+            | Self::TrueDiv
+            | Self::FloorDiv
+            | Self::Mod
+            | Self::Pow
+            | Self::LShift
+            | Self::RShift
+            | Self::BitAnd
+            | Self::BitXor
+            | Self::BitOr
+            | Self::RAdd
+            | Self::RSub
+            | Self::RMul
+            | Self::RMatMul
+            | Self::RTrueDiv
+            | Self::RFloorDiv
+            | Self::RMod
+            | Self::RPow
+            | Self::RLShift
+            | Self::RRShift
+            | Self::RBitAnd
+            | Self::RBitXor
+            | Self::RBitOr => Kind::Binary,
+            Self::IAdd
+            | Self::ISub
+            | Self::IMul
+            | Self::IMatMul
+            | Self::ITrueDiv
+            | Self::IFloorDiv
+            | Self::IMod
+            | Self::IPow
+            | Self::ILShift
+            | Self::IRShift
+            | Self::IBitAnd
+            | Self::IBitXor
+            | Self::IBitOr => Kind::InPlace,
+            Self::Neg | Self::Pos | Self::Invert | Self::Abs => Kind::Unary,
+        }
+    }
+
+    /// Report whether the method converts an object to text.
+    pub(crate) fn converts_to_text(self) -> bool {
+        match self.kind() {
+            Kind::Text => true,
+            Kind::Init
+            | Kind::Del
+            | Kind::Eq
+            | Kind::Hash
+            | Kind::Ordering
+            | Kind::Binary
+            | Kind::InPlace
+            | Kind::Unary => false,
+        }
+    }
+
+    /// Report whether the method can return `NotImplemented`, so that Python
+    /// then tries the other operand or the reflected method.
+    pub(crate) fn can_defer(self) -> bool {
+        match self.kind() {
+            Kind::Eq | Kind::Ordering | Kind::Binary | Kind::InPlace => true,
+            Kind::Init | Kind::Del | Kind::Text | Kind::Hash | Kind::Unary => false,
+        }
+    }
+
+    /// Report whether the runtime calls the method on an object.
+    pub(crate) fn called_by_runtime(self) -> bool {
+        match self.kind() {
+            Kind::Del | Kind::Text | Kind::Eq | Kind::Hash | Kind::Ordering => true,
+            Kind::Init | Kind::Binary | Kind::InPlace | Kind::Unary => false,
+        }
+    }
+
+    /// The number of positional parameters that Python passes to the method,
+    /// or `None` when the call site decides.
+    pub(crate) fn positional_parameters(self) -> Option<usize> {
+        match self.kind() {
+            Kind::Init => None,
+            Kind::Del | Kind::Text | Kind::Hash | Kind::Unary => Some(1),
+            Kind::Eq | Kind::Ordering | Kind::Binary | Kind::InPlace => Some(2),
+        }
+    }
+}

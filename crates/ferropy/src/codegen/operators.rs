@@ -1,0 +1,279 @@
+//! Binary operators with an object of a class of the program as an operand.
+//! Python calls the methods of the operands in the order that
+//! [`operators::attempts`] gives, and tries the next one only when a method
+//! returns `NotImplemented`.
+
+use anyhow::Result;
+use proc_macro2::TokenStream;
+use quote::quote;
+use ruff_python_ast::{CmpOp, Expr};
+use ruff_text_size::TextRange;
+
+use super::{Emitter, expr::Typed, functions};
+use crate::{
+    analysis::{classes::Role, dunder::Dunder, operators},
+    rust_type::RustType,
+};
+
+// An operand of a binary operator and the name of its type in messages.
+#[derive(Clone)]
+pub(super) struct Operand {
+    pub(super) code: TokenStream,
+    pub(super) ty: RustType,
+    pub(super) name: String,
+}
+
+// The operation of an expression or of an augmented assignment.
+#[derive(Clone, Copy)]
+pub(super) struct Operation {
+    pub(super) range: TextRange,
+    pub(super) kind: operators::Operation,
+}
+
+impl Operation {
+    // The operator as Python writes it in a message.
+    fn symbol(self) -> String {
+        match self.kind {
+            operators::Operation::Binary(op) => op.as_str().to_owned(),
+            operators::Operation::Augmented(op) => format!("{}=", op.as_str()),
+            operators::Operation::Ordering(op) => op.as_str().to_owned(),
+        }
+    }
+}
+
+impl Emitter<'_, '_> {
+    // The operand `expr` evaluates to `value`.
+    pub(super) fn operator_operand(&self, expr: &Expr, (code, ty): Typed) -> Operand {
+        let name = class_name(ty).map_or_else(|| self.python_type(expr), str::to_owned);
+        Operand { code, ty, name }
+    }
+
+    // Emit `left OP right`, whose value has the type `result`. Both operands
+    // are evaluated, left first, and bound before any method runs.
+    pub(super) fn object_binary(
+        &mut self,
+        operation: Operation,
+        left: Operand,
+        right: Operand,
+        result: RustType,
+    ) -> Result<Typed> {
+        // A method can return a `bool` for an `int`, so it holds the wider type.
+        let result = functions::boundary(result);
+        let (a, b) = (left.code.clone(), right.code.clone());
+        let left = Operand {
+            code: quote!(left),
+            ..left
+        };
+        let right = Operand {
+            code: quote!(right),
+            ..right
+        };
+        let body = self.left_operand(operation, &left, &right, result)?;
+        Ok((quote!({ let (left, right) = (#a, #b); #body }), result))
+    }
+
+    // Emit an ordering comparison, `left < right` and the like, where an
+    // operand is an object. Its result is a `bool`.
+    pub(super) fn object_ordering(
+        &mut self,
+        range: TextRange,
+        op: CmpOp,
+        left: Operand,
+        right: Operand,
+    ) -> Result<Typed> {
+        let operation = Operation {
+            range,
+            kind: operators::Operation::Ordering(op),
+        };
+        self.object_binary(operation, left, right, RustType::Bool)
+    }
+
+    // Emit a unary operator or `abs` on an object: the method of its class,
+    // which takes no other operand and returns a value. `label` names the
+    // operator in the `TypeError` for a class that lacks the method.
+    pub(super) fn object_unary(
+        &mut self,
+        range: TextRange,
+        dunder: Dunder,
+        label: &str,
+        (code, ty): Typed,
+        result: RustType,
+    ) -> Result<Typed> {
+        let result = functions::boundary(result);
+        let RustType::Object(class) = ty else {
+            unreachable!("only an object has a method to call")
+        };
+        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
+            let Some(attempt) =
+                operators::unary_attempt(scope.program, scope.classes, dunder, concrete)
+            else {
+                let name = scope.classes.entries[concrete].statement.name.as_str();
+                return Ok((
+                    quote!(rt::object::bad_operand::<#result>(#label, #name)?),
+                    result,
+                ));
+            };
+            let name: &str = dunder.into();
+            let Some(sig) = scope.method_signature(attempt.owner, concrete, name, Role::Method)
+            else {
+                return scope.undeclared_class(&range, result);
+            };
+            let called = scope.accessor(range.start(), sig, &handle, concrete, None)?;
+            Ok((scope.converted(called, result, range.start())?, result))
+        })
+    }
+
+    // Dispatch on the left operand, then on the right one.
+    fn left_operand(
+        &mut self,
+        operation: Operation,
+        left: &Operand,
+        right: &Operand,
+        result: RustType,
+    ) -> Result<TokenStream> {
+        let RustType::Object(class) = left.ty else {
+            return self.right_operand(operation, left, right, result);
+        };
+        let extended = class.extended;
+        let (value, _) = self.dispatch(
+            operation.range.start(),
+            &left.code,
+            class,
+            |scope, concrete, handle| {
+                // The right operand's arms bind `object` again, so keep this one.
+                let (code, bind) = if extended {
+                    (quote!(operand_left), quote!(let operand_left = #handle;))
+                } else {
+                    (handle.clone(), quote!())
+                };
+                let left = Operand {
+                    code,
+                    ty: scope.program.classes.exact(concrete),
+                    name: scope.classes.entries[concrete].statement.name.to_string(),
+                };
+                let body = scope.right_operand(operation, &left, right, result)?;
+                Ok((quote!({ #bind #body }), result))
+            },
+        )?;
+        Ok(value)
+    }
+
+    // Dispatch on the right operand, then emit the methods for the pair.
+    fn right_operand(
+        &mut self,
+        operation: Operation,
+        left: &Operand,
+        right: &Operand,
+        result: RustType,
+    ) -> Result<TokenStream> {
+        let RustType::Object(class) = right.ty else {
+            return self.attempts_on(operation, left, right, result);
+        };
+        let (value, _) = self.dispatch(
+            operation.range.start(),
+            &right.code,
+            class,
+            |scope, concrete, handle| {
+                let right = Operand {
+                    code: handle,
+                    ty: scope.program.classes.exact(concrete),
+                    name: scope.classes.entries[concrete].statement.name.to_string(),
+                };
+                let body = scope.attempts_on(operation, left, &right, result)?;
+                Ok((body, result))
+            },
+        )?;
+        Ok(value)
+    }
+
+    // Emit the methods that `op` tries on a pair of operands, from the last
+    // one back, so that each one falls through to the next.
+    fn attempts_on(
+        &mut self,
+        operation: Operation,
+        left: &Operand,
+        right: &Operand,
+        result: RustType,
+    ) -> Result<TokenStream> {
+        let class = |operand: &Operand| match operand.ty {
+            RustType::Object(class) => Some(class.index),
+            _ => None,
+        };
+        let (left_class, right_class) = (class(left), class(right));
+        let attempts = operation
+            .kind
+            .attempts(self.program, self.classes, left_class, right_class);
+        let range = operation.range;
+        let mut calls = Vec::new();
+        for attempt in &attempts {
+            let (receiver, other) = match attempt.side {
+                operators::Side::Left => (left, right),
+                operators::Side::Right => (right, left),
+            };
+            let name: &str = attempt.dunder.into();
+            let Some(sig) =
+                self.method_signature(attempt.owner, attempt.concrete, name, Role::Method)
+            else {
+                return Ok(self.undeclared_class(&range, result)?.0);
+            };
+            let other_code = &other.code;
+            let argument = (quote!(#other_code.clone()), other.ty);
+            let called = self.accessor(
+                range.start(),
+                sig,
+                &receiver.code,
+                attempt.concrete,
+                Some(argument),
+            )?;
+            calls.push((called, attempt.defers));
+        }
+        let mut rest = Self::operator_error(operation, left, right, result);
+        for ((code, ty), defers) in calls.into_iter().rev() {
+            rest = match ty {
+                RustType::Optional(inner) if defers => {
+                    let value = self.converted((quote!(value), *inner), result, range.start())?;
+                    quote!(match #code { Some(value) => #value, None => #rest })
+                }
+                _ => self.converted((code, ty), result, range.start())?,
+            };
+        }
+        Ok(rest)
+    }
+
+    // The `TypeError` for when no method gives a value.
+    fn operator_error(
+        operation: Operation,
+        left: &Operand,
+        right: &Operand,
+        result: RustType,
+    ) -> TokenStream {
+        let symbol = operation.symbol();
+        let (left, right) = (left.name.as_str(), right.name.as_str());
+        if matches!(operation.kind, operators::Operation::Ordering(_)) {
+            quote!(rt::object::unordered::<#result>(#symbol, #left, #right)?)
+        } else {
+            quote!(rt::object::unsupported_operands::<#result>(#symbol, #left, #right)?)
+        }
+    }
+}
+
+// The name of the class of every value of the static type `ty`, as
+// `type(value).__name__` gives it. `None` for a type that does not fix one,
+// such as a union or an object, whose class the program decides.
+fn class_name(ty: RustType) -> Option<&'static str> {
+    Some(match ty {
+        RustType::Bool => "bool",
+        RustType::Int => "int",
+        RustType::F64 => "float",
+        RustType::Complex => "complex",
+        RustType::String => "str",
+        RustType::Bytes => "bytes",
+        RustType::List => "list",
+        RustType::Dict => "dict",
+        RustType::Tuple => "tuple",
+        RustType::Set => "set",
+        RustType::FrozenSet => "frozenset",
+        RustType::None => "NoneType",
+        _ => return None,
+    })
+}

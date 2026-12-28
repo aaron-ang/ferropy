@@ -103,3 +103,103 @@ fn rejects_unproven_operators() {
     input.py:8:11: error[unsupported-operator] Unary operator `~` is not supported for object of type `float`
     ");
 }
+
+#[test]
+fn binary_operators_call_the_methods_of_objects() {
+    differential::compare(include_str!("../fixtures/arithmetic_methods.py"));
+}
+
+#[test]
+fn binary_operators_raise_when_no_method_handles_them() {
+    differential::compare_error(include_str!("../fixtures/arithmetic_errors.py"));
+}
+
+#[test]
+fn binary_methods_raise_their_exceptions() {
+    differential::compare_error(include_str!("../fixtures/arithmetic_raises.py"));
+}
+
+#[test]
+fn in_place_operators_call_the_methods_of_objects() {
+    differential::compare(include_str!("../fixtures/arithmetic_inplace.py"));
+}
+
+#[test]
+fn in_place_operators_raise_when_no_method_handles_them() {
+    differential::compare_error(include_str!("../fixtures/arithmetic_inplace_errors.py"));
+}
+
+#[test]
+fn in_place_methods_raise_their_exceptions() {
+    differential::compare_error(include_str!("../fixtures/arithmetic_inplace_raises.py"));
+}
+
+#[test]
+fn unary_operators_call_the_methods_of_objects() {
+    differential::compare(include_str!("../fixtures/arithmetic_unary.py"));
+}
+
+#[test]
+fn ordering_methods_call_the_methods_of_objects() {
+    differential::compare(include_str!("../fixtures/ordering_methods.py"));
+}
+
+#[test]
+fn ordering_methods_raise_when_no_method_handles_them() {
+    differential::compare_error(include_str!("../fixtures/ordering_errors.py"));
+}
+
+#[test]
+fn ordering_methods_raise_their_exceptions() {
+    differential::compare_error(include_str!("../fixtures/ordering_raises.py"));
+}
+
+#[test]
+fn ordering_methods_order_containers_of_objects() {
+    differential::compare(include_str!("../fixtures/ordering_containers.py"));
+}
+
+#[test]
+fn ordering_methods_compare_containers_of_objects_as_python_does() {
+    differential::compare(include_str!("../fixtures/ordering_container_calls.py"));
+}
+
+#[test]
+fn ordering_methods_order_objects_whose_class_the_type_does_not_name() {
+    differential::compare(include_str!("../fixtures/ordering_erased.py"));
+}
+
+#[test]
+fn methods_that_do_not_defer_give_none_and_union_results() {
+    differential::compare(include_str!("../fixtures/arithmetic_deferral.py"));
+}
+
+#[test]
+fn operators_accept_self_from_any_caller() {
+    differential::compare(include_str!("../fixtures/arithmetic_self.py"));
+}
+
+#[test]
+fn abs_as_a_function_value_that_can_receive_any_object() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable
+
+
+        class A:
+            def __abs__(self) -> int:
+                return 1
+
+
+        def call(function: Callable[[int | A], int], value: int | A) -> int:
+            return function(value)
+
+
+        print(call(abs, A()))
+        stored: Callable[[A], int] = abs
+        print(stored(A()), sorted([A()], key=abs))
+    "}), @"
+    input.py:13:12: error[unsupported-operation] `abs` as a function value that can receive an object with a `__abs__` is not supported
+    input.py:14:30: error[unsupported-operation] `abs` as a function value that can receive an object with a `__abs__` is not supported
+    input.py:15:20: error[unsupported-operation] ordering by the keys that `abs` returns with `sorted` is not supported
+    ");
+}

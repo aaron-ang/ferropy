@@ -127,7 +127,6 @@ fn class_bodies() {
             return value.v
     "#});
     insta::assert_snapshot!(errors, @"
-    input.py:2:9: error[unsupported-syntax] method `__lt__` is not supported yet
     input.py:5:9: error[unsupported-syntax] method `__len__` is not supported yet
     input.py:8:5: error[unsupported-syntax] binding `__hash__` in a class body is not supported yet
     input.py:13:5: error[unsupported-syntax] binding `a` twice in a class body is not supported
@@ -1356,7 +1355,6 @@ fn equality_methods() {
     input.py:40:9: error[unsupported-syntax] `__hash__` with parameters other than the 1 that Python passes by position is not supported
     input.py:41:16: error[unsupported-syntax] calling the value of attribute `__hash__` is not supported yet
     input.py:41:16: error[not-callable] Object of type `None` is not callable
-    input.py:43:9: error[unsupported-syntax] method `__ne__` is not supported yet
     input.py:47:7: error[unsupported-syntax] attribute `__eq__` is not supported yet
     input.py:47:22: error[unsupported-syntax] attribute `__eq__` is not supported yet
     input.py:47:45: error[unsupported-syntax] attribute `__hash__` is not supported yet
@@ -1365,4 +1363,282 @@ fn equality_methods() {
     input.py:52:29: error[unsupported-syntax] `__eq__` with a parameter of a type other than `object` is not supported
     input.py:57:29: error[unsupported-syntax] `__eq__` with a parameter of a type other than `object` is not supported
     ");
+}
+
+#[test]
+fn ordering_methods() {
+    let errors = report(indoc! {r#"
+        class Result:
+            def __lt__(self, other: "Result") -> int:
+                return 1
+
+
+        class Named:
+            def __ne__(self, other: "Named") -> bool:
+                return True
+
+
+        class Calls:
+            def __lt__(self, other: "Calls") -> bool:
+                return True
+
+
+        print(Calls().__lt__(Calls()), Calls.__lt__(Calls(), Calls()))
+        f = Calls().__lt__
+
+
+        class Narrow:
+            def __lt__(self, other: int) -> bool:
+                return True
+
+
+        class Pair:
+            def __gt__(self, other: "Pair") -> None:
+                return NotImplemented
+
+
+        print(Narrow() < Narrow(), Pair() > Pair())
+        print(Narrow() < 1, 1 < Narrow())
+
+
+        class Count:
+            def __lt__(self) -> bool:
+                return True
+
+
+        class Static:
+            @staticmethod
+            def __le__(a: object, b: object) -> bool:
+                return True
+
+
+        class Super(Calls):
+            def __lt__(self, other: "Calls") -> bool:
+                return super().__lt__(other)
+
+
+        print(Count() < Count(), Static() <= Static(), Super() < Super())
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:2:42: error[unsupported-syntax] `__lt__` that returns a type other than `bool` is not supported
+    input.py:7:9: error[incompatible-method-override] Invalid override of method `__ne__`: Definition is incompatible with `object.__ne__`
+    input.py:7:29: error[unsupported-syntax] `__ne__` with a parameter of a type other than `object` is not supported
+    input.py:16:7: error[unsupported-syntax] attribute `__lt__` is not supported yet
+    input.py:16:32: error[unsupported-syntax] attribute `__lt__` is not supported yet
+    input.py:17:5: error[unsupported-syntax] attribute `__lt__` is not supported yet
+    input.py:26:40: error[unsupported-syntax] `__gt__` that returns a type other than `bool` is not supported
+    input.py:30:7: error[unsupported-operator] Operator `<` is not supported between two objects of type `Narrow`
+    input.py:30:7: error[unsupported-syntax] a `<` that can call `Narrow.__lt__` with a type that it does not accept is not supported
+    input.py:30:28: error[unsupported-syntax] a `>` that can call `Pair.__gt__` and get a type that the expression does not have is not supported
+    input.py:31:21: error[unsupported-operator] Operator `<` is not supported between objects of type `Literal[1]` and `Narrow`
+    input.py:35:9: error[unsupported-syntax] `__lt__` with parameters other than the 2 that Python passes by position is not supported
+    input.py:41:9: error[unsupported-syntax] decorator on `__le__` is not supported
+    input.py:50:7: error[unsupported-operator] Operator `<` is not supported between two objects of type `Count`
+    input.py:50:26: error[unsupported-operator] Operator `<=` is not supported between two objects of type `Static`
+    ");
+}
+
+#[test]
+fn ordering_containers() {
+    let errors = report(indoc! {r#"
+        class Narrow:
+            def __lt__(self, other: int) -> bool:
+                return True
+
+
+        class Left:
+            def __lt__(self, other: "Left") -> bool:
+                return True
+
+
+        class Right:
+            def __lt__(self, other: "Right") -> bool:
+                return True
+
+
+        def sort_union(items: list[Left | Right]) -> None:
+            print(len(sorted(items)))
+
+
+        print(len(sorted([Narrow(), Narrow()])), [Narrow()] < [Narrow()])
+
+
+        class Uneven:
+            def __lt__(self, other: "Uneven") -> bool:
+                return True
+
+            def __gt__(self, other: int) -> bool:
+                return True
+
+            def __le__(self, other: str) -> bool:
+                return True
+
+
+        print(max([Uneven(), Uneven()]), [Uneven()] <= [Uneven()], [Uneven()] > [Uneven()])
+
+
+        def mixed(
+            a: list[Left | int], b: list[tuple[Left, int]], c: list[list[Left] | list[int]]
+        ) -> None:
+            print(len(sorted(a)), len(sorted(b)), len(sorted(c)))
+
+
+        def erased(a: list[Exception], b: list[object]) -> None:
+            print(a < a, b < b)
+
+
+        class Low(Exception):
+            def __lt__(self, other: Exception) -> bool:
+                return True
+
+
+        def beside(a: list[Exception | int], b: list[tuple[Exception, int]]) -> None:
+            print(a < a, b < b)
+
+
+        class Listed:
+            def __gt__(self, other: list[int]) -> bool:
+                return True
+
+
+        print(([],) < (Listed(),))
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:17:15: error[unsupported-operation] ordering `Left | Right` values with `sorted` is not supported
+    input.py:20:11: error[unsupported-operation] ordering `Narrow` values with `sorted` is not supported
+    input.py:20:42: error[unsupported-operation] ordering `list[Narrow]` values with `<` is not supported
+    input.py:34:7: error[unsupported-operation] ordering `Uneven` values with `max` is not supported
+    input.py:34:34: error[unsupported-operation] ordering `list[Uneven]` values with `<=` is not supported
+    input.py:34:60: error[unsupported-operation] ordering `list[Uneven]` values with `>` is not supported
+    input.py:40:15: error[unsupported-operation] ordering `Left | int` values with `sorted` is not supported
+    input.py:40:31: error[unsupported-operation] ordering `tuple[Left, int]` values with `sorted` is not supported
+    input.py:40:47: error[unsupported-operation] ordering `list[Left] | list[int]` values with `sorted` is not supported
+    input.py:44:11: error[unsupported-operation] ordering `list[Exception]` values with `<` is not supported
+    input.py:44:18: error[unsupported-operation] ordering `list[object]` values with `<` is not supported
+    input.py:53:11: error[unsupported-operation] ordering `list[Exception | int]` values with `<` is not supported
+    input.py:53:18: error[unsupported-operation] ordering `list[tuple[Exception, int]]` values with `<` is not supported
+    input.py:61:8: error[unsupported-operation] ordering `list[Unknown] | Listed` values with `<` is not supported
+    ");
+}
+
+#[test]
+fn binary_methods() {
+    let errors = report(indoc! {"
+        class Left:
+            def __add__(self, other: object) -> int:
+                return 1
+
+
+        class Right(Left):
+            def __radd__(self, other: str) -> int:
+                return 2
+
+
+        class Plain:
+            def __add__(self, other: 'Plain') -> 'Plain':
+                return self
+
+
+        class Sub(Plain):
+            def __radd__(self, other: 'Plain') -> object:
+                return other
+
+
+        class Nothing:
+            def __add__(self, other: 'Nothing') -> None:
+                return NotImplemented
+
+
+        class Named:
+            def __add__(self, other: 'Named') -> int:
+                return 1
+
+            def __sub__(self, other: int) -> int | str:
+                if other == 1:
+                    return 'one'
+                return NotImplemented
+
+
+        def h(a: Left, b: Left) -> int:
+            return a + b
+
+
+        def g(p: Plain) -> Plain:
+            return p + p
+
+
+        print(Named().__add__(Named()), Named.__add__(Named(), Named()))
+        print(Named().__add__, Nothing() + Nothing())
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:22:44: error[unsupported-syntax] `__add__` that can return `NotImplemented` and whose other results can be `None` or have no single type is not supported
+    input.py:30:38: error[unsupported-syntax] `__sub__` that can return `NotImplemented` and whose other results can be `None` or have no single type is not supported
+    input.py:37:12: error[unsupported-syntax] a `+` that can call `Right.__radd__` with a type that it does not accept is not supported
+    input.py:41:12: error[unsupported-syntax] a `+` that can call `Sub.__radd__` and get a type that the expression does not have is not supported
+    input.py:44:7: error[unsupported-syntax] attribute `__add__` is not supported yet
+    input.py:44:33: error[unsupported-syntax] attribute `__add__` is not supported yet
+    input.py:45:7: error[unsupported-syntax] attribute `__add__` is not supported yet
+    ");
+}
+
+#[test]
+fn text_formatting_of_objects() {
+    let errors = report(indoc! {"
+        class Plain:
+            def __str__(self) -> str:
+                return 'plain'
+
+
+        class Formats(Plain):
+            def __rmod__(self, other: str) -> str:
+                return 'rmod'
+
+
+        print('%s' % Plain())
+        print('%s' % Formats())
+        text = '%s'
+        text %= Formats()
+    "});
+    insta::assert_snapshot!(errors, @r#"
+    input.py:11:7: error[unsupported-operation] `%` between `Literal["%s"]` and `Plain` is not supported
+    input.py:12:7: error[unsupported-operation] `%` between `Literal["%s"]` and `Formats` is not supported
+    input.py:14:1: error[unsupported-operation] `%` between `Literal["%s"]` and `Formats` is not supported
+    "#);
+}
+
+#[test]
+fn unary_methods() {
+    let errors = report(indoc! {"
+        class Base:
+            def __neg__(self) -> 'Base':
+                return self
+
+            def __abs__(self) -> int:
+                return 1
+
+
+        class Child(Base):
+            def __neg__(self) -> int:
+                return 1
+
+            def __abs__(self) -> str:
+                return 'child'
+
+
+        def negate(b: Base) -> Base:
+            return -b
+
+
+        def size(b: Base) -> int:
+            return abs(b)
+
+
+        print(negate(Child()), size(Child()))
+    "});
+    insta::assert_snapshot!(errors, @r#"
+    input.py:10:9: error[incompatible-method-override] Invalid override of method `__neg__`: Definition is incompatible with `Base.__neg__`
+    input.py:13:9: error[incompatible-method-override] Invalid override of method `__abs__`: Definition is incompatible with `Base.__abs__`
+    input.py:18:12: error[unsupported-syntax] a `-` that can call `Child.__neg__` and get a type that the expression does not have is not supported
+    input.py:22:12: error[unsupported-syntax] the `abs()` call that can call `Child.__abs__` and get a type that the expression does not have is not supported
+    "#);
 }

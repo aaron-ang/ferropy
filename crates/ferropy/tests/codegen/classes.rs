@@ -1238,6 +1238,11 @@ fn patterns_functions_and_generators_compare_with_methods() {
 }
 
 #[test]
+fn comparisons_check_the_lengths_again_after_a_method() {
+    differential::compare(include_str!("../fixtures/equality_shrinking.py"));
+}
+
+#[test]
 fn comparisons_can_change_the_container() {
     differential::compare(include_str!("../fixtures/equality_mutation.py"));
 }

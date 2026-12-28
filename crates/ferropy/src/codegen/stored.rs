@@ -303,9 +303,9 @@ impl Emitter<'_, '_> {
             ));
         };
         let argument = Operand::Value((quote!(arg0), RustType::Value), function.start());
-        let result = expr::boxed(self.builtin(function, name, &[argument])?);
+        let result = expr::boxed(self.builtin(function, name, &[argument], RustType::Value)?);
         let empty = if name == "str" {
-            let empty = expr::boxed(self.builtin(function, name, &[])?);
+            let empty = expr::boxed(self.builtin(function, name, &[], RustType::Value)?);
             quote!(if arguments.is_empty() { return Ok(#empty); })
         } else {
             TokenStream::new()

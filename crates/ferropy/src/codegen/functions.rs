@@ -1,6 +1,6 @@
 //! Collect signatures before bodies so recursive calls resolve.
 
-use std::{mem, ptr, slice};
+use std::{mem, ptr, slice, str::FromStr};
 
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, Literal, TokenStream};
@@ -11,6 +11,7 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
+use strum::IntoEnumIterator;
 use ty_python_semantic::{
     SemanticModel,
     types::{KnownClass, Type},
@@ -27,8 +28,10 @@ use super::{
 use crate::analysis::{
     self,
     aliases::{self, InferredType},
-    classes::{HOOKS, Role},
-    closure, decorators, flow, rebinding,
+    classes::Role,
+    closure, decorators,
+    dunder::Dunder,
+    flow, rebinding,
 };
 use crate::exports;
 use crate::rust_type::{Class, RustType};
@@ -261,12 +264,13 @@ impl Emitter<'_, '_> {
             })?;
         }
         // The runtime calls these copies, which no code names.
-        for name in HOOKS {
+        for name in Dunder::iter().filter(|name| name.called_by_runtime()) {
             if let Some((owner, _)) = self.classes.defined(index, name)
                 && owner != index
             {
                 let owner_class = &self.classes.entries[owner];
-                let key = classes::method_key(&owner_class.statement.name, name, Role::Method);
+                let key =
+                    classes::method_key(&owner_class.statement.name, name.into(), Role::Method);
                 let key = classes::copy_key(key, owner, index);
                 self.shared.inherited.insert((owner_class.module, key));
             }
@@ -602,7 +606,7 @@ impl Emitter<'_, '_> {
         self.ty(annotation)
     }
 
-    // An `__eq__` that can return `NotImplemented` returns `None` for it.
+    // A method that can return `NotImplemented` returns `None` for it.
     fn declared_result(
         &self,
         def: &StmtFunctionDef,
@@ -610,12 +614,16 @@ impl Emitter<'_, '_> {
         role: Option<Role>,
     ) -> Result<RustType> {
         let returns = self.return_type(annotation)?;
-        let equality = role == Some(Role::Method) && &def.name == "__eq__";
-        Ok(if equality && analysis::classes::defers(&self.model, def) {
-            returns.optional()
-        } else {
-            returns
-        })
+        let deferrable =
+            role == Some(Role::Method) && Dunder::from_str(&def.name).is_ok_and(Dunder::can_defer);
+        let defers = deferrable
+            && self
+                .class
+                .zip(self.defining)
+                .is_some_and(|(concrete, owner)| {
+                    analysis::classes::defers(self.program, self.classes, concrete, owner, def)
+                });
+        Ok(if defers { returns.optional() } else { returns })
     }
 
     fn implicit_parameter(&self, def: &StmtFunctionDef) -> Implicit {

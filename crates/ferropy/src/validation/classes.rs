@@ -18,7 +18,8 @@ use crate::{
     analysis::{
         self,
         aliases::InferredType,
-        classes::{Action, Base, Classes, HOOKS, Lookup, MemberKind, Role, Scope, TEXT},
+        classes::{Action, Base, Classes, Lookup, MemberKind, Role, Scope},
+        dunder::Dunder,
         exceptions::{self, Attribute},
     },
     rust_type::{self, RustType},
@@ -536,32 +537,59 @@ impl<'a, 'db> Validator<'a, 'db> {
             .find_map(|(role, label)| (has(base, role) && !has(class, role)).then_some(label))
     }
 
-    // Report whether the code being checked is directly in an `__eq__` method.
-    pub(super) fn compares(&self) -> bool {
+    // Report whether the code being checked is directly in a method that can
+    // return `NotImplemented`.
+    pub(super) fn defers(&self) -> bool {
         self.class.is_some_and(|class| {
             matches!(self.enclosing.as_slice(), [(def, _)]
-                if &def.name == "__eq__"
+                if def.name.as_str().parse::<Dunder>().is_ok_and(Dunder::can_defer)
                     && self.classes.role_of(class, def).1 == Role::Method)
         })
     }
 
-    // Any value can be compared with an object, and the result is a `bool`.
-    fn check_equality(&mut self, def: &StmtFunctionDef) {
+    // Report whether `def`, a method in the body of `class`, can return
+    // `NotImplemented` and has a result of the type `returns` that does not
+    // leave a `None` to stand for it.
+    fn confuses_deferral(
+        &self,
+        class: usize,
+        def: &StmtFunctionDef,
+        dunder: Option<Dunder>,
+        returns: &Expr,
+    ) -> bool {
+        if !dunder.is_some_and(Dunder::can_defer) {
+            return false;
+        }
+        let distinct = returns
+            .inferred_type(self.model)
+            .and_then(|ty| self.rust_type(ty).ok())
+            .is_none_or(|ty| matches!(ty.optional(), RustType::Optional(inner) if *inner == ty));
+        !distinct
+            && self.program.classes.family(class).any(|concrete| {
+                analysis::classes::defers(self.program, self.classes, concrete, class, def)
+            })
+    }
+
+    // The parameter of `__eq__` and `__ne__` is any value, since any value can
+    // be compared with an object. The result of a comparison is a `bool`.
+    fn check_comparison_method(&mut self, def: &StmtFunctionDef, dunder: Dunder) {
+        let name: &str = dunder.into();
         let mut parameters = def.parameters.iter_non_variadic_params().skip(1);
         let mut found = Vec::new();
-        if let Some(other) = parameters.next().and_then(|other| other.annotation())
+        if matches!(dunder, Dunder::Eq | Dunder::Ne)
+            && let Some(other) = parameters.next().and_then(|other| other.annotation())
             && let Some(ty) = other.inferred_type(self.model)
             && self.rust_type(ty).is_ok()
             && !rust_type::anything(self.model.db(), &self.environment, ty)
         {
-            let construct = "`__eq__` with a parameter of a type other than `object`";
+            let construct = format!("`{name}` with a parameter of a type other than `object`");
             found.push((other.range(), construct));
         }
         if let Some(returns) = def.returns.as_deref()
             && let Some(ty) = returns.inferred_type(self.model)
             && self.rust_type(ty).is_ok_and(|ty| ty != RustType::Bool)
         {
-            let construct = "`__eq__` that returns a type other than `bool`";
+            let construct = format!("`{name}` that returns a type other than `bool`");
             found.push((returns.range(), construct));
         }
         for (range, construct) in found {
@@ -596,10 +624,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             let special = special(&member.name);
             match member.kind {
                 MemberKind::Function(def, role) => {
-                    if special
-                        && member.name != "__init__"
-                        && !HOOKS.contains(&member.name.as_str())
-                    {
+                    if special && member.dunder.is_none() {
                         let construct = format!("method `{}`", member.name);
                         self.unsupported(member.range, &Unsupported::new(construct, true));
                     } else if special && role != Role::Method {
@@ -624,9 +649,10 @@ impl<'a, 'db> Validator<'a, 'db> {
                     let accessed = match role {
                         Role::Getter | Role::Deleter => 1,
                         Role::Setter => 2,
-                        _ if member.name == "__eq__" => 2,
-                        _ if HOOKS.contains(&member.name.as_str()) => 1,
-                        _ => continue,
+                        _ => match member.dunder.and_then(Dunder::positional_parameters) {
+                            Some(count) => count,
+                            None => continue,
+                        },
                     };
                     let parameters = &def.parameters;
                     let positional = parameters.posonlyargs.len() + parameters.args.len();
@@ -637,10 +663,27 @@ impl<'a, 'db> Validator<'a, 'db> {
                         );
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     }
-                    if member.name == "__eq__" {
-                        self.check_equality(def);
+                    if let Some(
+                        dunder @ (Dunder::Eq
+                        | Dunder::Ne
+                        | Dunder::Lt
+                        | Dunder::Le
+                        | Dunder::Gt
+                        | Dunder::Ge),
+                    ) = member.dunder
+                    {
+                        self.check_comparison_method(def, dunder);
                     } else if role == Role::Method
-                        && member.name != "__del__"
+                        && let Some(returns) = def.returns.as_deref()
+                        && self.confuses_deferral(index, def, member.dunder, returns)
+                    {
+                        let construct = format!(
+                            "`{}` that can return `NotImplemented` and whose other results can be `None` or have no single type",
+                            member.name
+                        );
+                        self.unsupported(returns.range(), &Unsupported::new(construct, false));
+                    } else if role == Role::Method
+                        && member.dunder != Some(Dunder::Del)
                         && let Some(returns) = def.returns.as_deref()
                         && self.handle(returns).is_some()
                     {
@@ -880,15 +923,17 @@ impl<'a, 'db> Validator<'a, 'db> {
         called: bool,
     ) -> Option<Unsupported> {
         let lookup = self.classes.lookup(class, name);
+        let dunder = name.parse::<Dunder>().ok();
+        let text = dunder.is_some_and(Dunder::converts_to_text);
         if let Lookup::Exception(_) = lookup {
-            let runs = called && (on_class && name == "__init__" || TEXT.contains(&name));
+            let runs = called && (on_class && dunder == Some(Dunder::Init) || text);
             let available = !called && !on_class && !attr.ctx.is_del();
             let known = runs || available && Attribute::named(name).is_some();
             return (!known).then(|| builtin_attribute(name));
         }
         // A base class's own version of a method that Python calls.
-        let base = called && on_class && matches!(name, "__init__" | "__del__")
-            || called && TEXT.contains(&name);
+        let base = called && on_class && matches!(dunder, Some(Dunder::Init | Dunder::Del))
+            || called && text;
         if special(name) && !base {
             return Some(Unsupported::new(format!("attribute `{name}`"), true));
         }
@@ -1003,34 +1048,35 @@ impl Validator<'_, '_> {
         let name = self.classes.mangled(self.class, &attr.attr);
         let on_class = self.classes.role_of(class, method).1 == Role::Class;
         let found = self.classes.lookup_after(class, class, &name);
-        let text = TEXT.contains(&name.as_str());
+        let dunder = name.parse::<Dunder>().ok();
+        let default = dunder == Some(Dunder::Init) || dunder.is_some_and(Dunder::converts_to_text);
         if let Lookup::Exception(_) = found {
-            let known = called && !on_class && (name == "__init__" || text);
+            let known = called && !on_class && default;
             return (!known).then(|| builtin_attribute(&name));
         }
-        if special(&name) && !(called && (name == "__init__" || HOOKS.contains(&name.as_str()))) {
+        if special(&name) && !(called && dunder.is_some()) {
             return unsupported(format!("attribute `{name}`"), true);
         }
         // The method that `super()` finds depends on the class of the object.
-        if name == "__eq__"
+        if dunder.is_some_and(Dunder::can_defer)
             && !self.deferred.contains(&attr.range())
             && self.program.classes.family(class).any(|concrete| {
                 match self.classes.lookup_after(concrete, class, &name) {
                     Lookup::Function { owner, def, .. } => {
-                        let module = self.classes.entries[owner].module;
-                        analysis::classes::defers(&self.program.modules[module].model, def)
+                        analysis::classes::defers(self.program, self.classes, concrete, owner, def)
                     }
                     _ => false,
                 }
             })
         {
-            let construct = "using the result of an `__eq__` that can return `NotImplemented`";
-            return unsupported(construct.to_owned(), false);
+            let construct =
+                format!("using the result of an `{name}` that can return `NotImplemented`");
+            return unsupported(construct, false);
         }
         match found {
             Lookup::Function { role, .. } if called && !(on_class && role == Role::Method) => None,
             Lookup::Function { .. } => unsupported(format!("method `{name}` as a value"), true),
-            Lookup::Instance if called && !on_class && (name == "__init__" || text) => None,
+            Lookup::Instance if called && !on_class && default => None,
             _ if called => unsupported(format!("calling the value of attribute `{name}`"), true),
             Lookup::Property { .. } if on_class => {
                 unsupported(format!("property `{name}` as a value"), true)

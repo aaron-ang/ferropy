@@ -146,9 +146,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::Attribute(attr) if !matches!(attr.attr.as_str(), "real" | "imag") => {
             unsupported("attribute access", PLANNED)
         }
-        Expr::BinOp(binary) if !translated(binary.op) => {
-            unsupported(&format!("`{}` operator", binary.op.as_str()), UNPLANNED)
-        }
         Expr::Compare(compare)
             if compare
                 .ops

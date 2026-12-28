@@ -51,9 +51,15 @@ fn call(receiver: &TokenStream, method: &str, single: bool, other: &TokenStream)
     let other = if single {
         quote!(Source::from(#other))
     } else {
-        quote!(vec![Source::from(#other)])
+        quote!(&mut [Source::from(#other)])
     };
     quote!(#receiver.#method(#other)?)
+}
+
+// Release the operands of `call` before the rest of the expression runs, since
+// an object among them can have a `__del__`.
+fn consumed(call: &TokenStream) -> TokenStream {
+    quote!({ let result = #call; result })
 }
 
 impl Emitter<'_, '_> {
@@ -83,7 +89,7 @@ impl Emitter<'_, '_> {
         for arg in args {
             sources.push(self.source(arg)?);
         }
-        Ok(quote!(vec![#(#sources),*]))
+        Ok(quote!(&mut [#(#sources),*]))
     }
 
     pub(super) fn set_method(
@@ -108,7 +114,7 @@ impl Emitter<'_, '_> {
         Ok(match (name, args) {
             ("union" | "difference" | "intersection", _) => {
                 let sources = self.sources(args)?;
-                (quote!(#value.#method(#sources)?), receiver)
+                (consumed(&quote!(#value.#method(#sources)?)), receiver)
             }
             ("symmetric_difference", [other]) => {
                 let other = self.source(other)?;
@@ -125,7 +131,7 @@ impl Emitter<'_, '_> {
             }
             ("update" | "difference_update" | "intersection_update", _) if !frozen => {
                 let sources = self.sources(args)?;
-                (quote!(#value.#method(#sources)?), RustType::None)
+                (consumed(&quote!(#value.#method(#sources)?)), RustType::None)
             }
             ("symmetric_difference_update", [other]) if !frozen => {
                 let other = self.source(other)?;

@@ -3,6 +3,7 @@
 mod aliases;
 mod classes;
 mod named;
+mod operators;
 mod patterns;
 mod stale;
 mod type_checking;
@@ -15,7 +16,7 @@ use ruff_python_ast::{
     ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple,
     InterpolatedStringElement, Keyword, MatchCase, Operator, Parameter, Parameters, Pattern, Stmt,
     StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry,
-    UnaryOp,
+    StmtWith, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -287,7 +288,8 @@ struct Validator<'a, 'db> {
     enclosing: Vec<(&'a StmtFunctionDef, HashSet<&'a str>)>,
     // The calls of `super` that stand directly in the body of a method.
     supers: HashSet<TextRange>,
-    // The calls of an overridden `__eq__` whose result an `__eq__` returns.
+    // The calls of an overridden method that can defer whose result a method
+    // returns.
     deferred: HashSet<TextRange>,
     // Whether the outermost enclosing function is a method, whose nested
     // functions the emitter does not lift.
@@ -318,6 +320,13 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn rust_type(&self, ty: Type<'db>) -> Result<RustType, UnsupportedType> {
         let db = self.model.db();
         rust_type::to_rust_type(db, &self.environment, self.class_scope(), ty)
+    }
+
+    // The type that an annotation of a method has for an object of `class`,
+    // which `Self` stands for.
+    fn type_for(&self, class: usize, ty: Type<'db>) -> Result<RustType, UnsupportedType> {
+        let scope = self.program.classes.scope(Some(class));
+        rust_type::to_rust_type(self.model.db(), &self.environment, scope, ty)
     }
 
     // Check the classes that an `except` clause matches, or that `method` of
@@ -398,6 +407,16 @@ impl<'a, 'db> Validator<'a, 'db> {
                 );
             }
         }
+    }
+
+    fn visit_with(&mut self, statement: &'a StmtWith) {
+        for item in &statement.items {
+            self.untyped(|validator| validator.visit_with_item(item));
+            if let Some(target) = &item.optional_vars {
+                self.taint(target);
+            }
+        }
+        self.visit_body(&statement.body);
     }
 
     // Check a `try` statement. CPython's `finally` clause raises the pending
@@ -763,7 +782,8 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Report the construct an expression uses, if the emitter never
     // translates it.
     fn check_syntax(&mut self, expr: &Expr) -> bool {
-        let Some(unsupported) = syntax::expression(expr) else {
+        let Some(unsupported) = syntax::expression(expr).or_else(|| self.unsupported_matmul(expr))
+        else {
             return false;
         };
         if self.compares_object(expr) {
@@ -1354,9 +1374,11 @@ impl<'a, 'db> Validator<'a, 'db> {
             Expr::BinOp(binary) => {
                 self.check_union(&binary.left);
                 self.check_union(&binary.right);
+                self.check_operator(binary);
             }
             Expr::UnaryOp(unary) if unary.op != UnaryOp::Not => {
                 self.check_union(&unary.operand);
+                self.check_unary(expr, unary);
             }
             Expr::Compare(compare) => {
                 for (index, operand) in compare.operands.iter().enumerate() {
@@ -1370,6 +1392,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                         self.check_union(operand);
                     }
                 }
+                self.check_comparison(compare);
             }
             Expr::Subscript(subscript) => self.check_union(&subscript.value),
             Expr::Attribute(attribute) => self.check_union(&attribute.value),
@@ -1380,6 +1403,9 @@ impl<'a, 'db> Validator<'a, 'db> {
             {
                 for arg in &call.arguments.args {
                     self.check_union(arg);
+                }
+                if analysis::builtin(self.model, &call.func, "abs") {
+                    self.check_abs(expr, call);
                 }
             }
             _ => {}
@@ -1741,7 +1767,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             .and_then(|(def, _)| def.returns.as_deref());
         let iterable =
             returns.is_some_and(|returns| self.handle(returns) == Some(RustType::Iterable));
-        if self.compares() {
+        if self.defers() {
             if analysis::builtin(self.model, value, "NotImplemented") {
                 return;
             }
@@ -2400,15 +2426,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 }
             }
             Stmt::Try(clauses) => self.visit_try(clauses),
-            Stmt::With(s) => {
-                for item in &s.items {
-                    self.untyped(|validator| validator.visit_with_item(item));
-                    if let Some(target) = &item.optional_vars {
-                        self.taint(target);
-                    }
-                }
-                self.visit_body(&s.body);
-            }
+            Stmt::With(statement) => self.visit_with(statement),
             Stmt::Delete(delete) => {
                 for target in &delete.targets {
                     self.visit_deletion(target);
@@ -2418,6 +2436,10 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 value: Some(value), ..
             }) => self.visit_returned(value),
             Stmt::Expr(s) => self.visit_expression_statement(&s.value),
+            Stmt::AugAssign(assign) => {
+                self.check_augmented(assign);
+                visitor::walk_stmt(self, stmt);
+            }
             _ => visitor::walk_stmt(self, stmt),
         }
     }

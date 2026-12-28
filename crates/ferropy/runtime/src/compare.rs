@@ -13,7 +13,7 @@
 use std::{cmp::Ordering, ptr};
 
 use crate::{
-    Exception, ExceptionKind, PyDict, PyList, PyTuple, Result, Value, identity,
+    AnyObject, Exception, ExceptionKind, PyDict, PyList, PyTuple, Result, Value, identity,
     key::Key,
     raise,
     set::{self, Found, Search},
@@ -55,6 +55,18 @@ pub(crate) fn custom(a: &Value, b: &Value) -> bool {
 // Compare with the `__eq__` of the operands, where the right one goes first if
 // its class inherits from that of the left one.
 fn call(a: &Value, b: &Value) -> Result<bool> {
+    call_with(a, b, AnyObject::equals, same)
+}
+
+// Compare with the method `hook` of the operands, with `fallback` when neither
+// answers. The right operand goes first if its class inherits from that of the
+// left one.
+fn call_with(
+    a: &Value,
+    b: &Value,
+    hook: fn(&AnyObject, &Value) -> Result<Option<bool>>,
+    fallback: fn(&Value, &Value) -> bool,
+) -> Result<bool> {
     let inherits = match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
             !ptr::eq(x.class(), y.class()) && y.class().inherits(x.class())
@@ -64,12 +76,12 @@ fn call(a: &Value, b: &Value) -> Result<bool> {
     let (first, second) = if inherits { (b, a) } else { (a, b) };
     for (value, other) in [(first, second), (second, first)] {
         if let Value::Object(object) = value
-            && let Some(equal) = object.equals(other)?
+            && let Some(answer) = hook(object, other)?
         {
-            return Ok(equal);
+            return Ok(answer);
         }
     }
-    Ok(same(a, b))
+    Ok(fallback(a, b))
 }
 
 pub(crate) fn scalar_equal(a: &Value, b: &Value) -> bool {
@@ -263,6 +275,20 @@ pub(crate) fn equal(a: &Value, b: &Value) -> Result<bool> {
     run(outer(a, b))
 }
 
+/// Compare two values as `!=` does. An object on either side asks its
+/// `__ne__`, and otherwise the values are unequal when `==` says so.
+///
+/// # Errors
+/// Raises what a `__ne__` or `__eq__` raises, and `RecursionError` as [`equal`]
+/// does.
+pub(crate) fn not_equal(a: &Value, b: &Value) -> Result<bool> {
+    if matches!(a, Value::Object(_)) || matches!(b, Value::Object(_)) {
+        call_with(a, b, AnyObject::not_equals, |a, b| !same(a, b))
+    } else {
+        Ok(!equal(a, b)?)
+    }
+}
+
 /// Compare an element with a value, matching the same object before trying
 /// `==`, as `in` and `CPython`'s `PyObject_RichCompareBool` do.
 ///
@@ -324,8 +350,14 @@ fn walk(first: Step, called: &mut bool) -> Result<Option<Vec<Frame>>> {
         };
         next = loop {
             if !equal {
-                let search = |frame: &Frame| matches!(frame, Frame::Set(_));
-                let Some(position) = stack.iter().rposition(search) else {
+                // An `__eq__` can also have shortened the lists around the
+                // pair, which are equal if they now end together before it.
+                let resumes = |frame: &Frame| match frame {
+                    Frame::Set(_) => true,
+                    Frame::List(x, y, index) => *called && x.len() == y.len() && *index > x.len(),
+                    Frame::Tuple(..) | Frame::Dict(..) => false,
+                };
+                let Some(position) = stack.iter().rposition(resumes) else {
                     return Ok(Some(stack));
                 };
                 stack.truncate(position + 1);
@@ -374,6 +406,17 @@ impl Order {
         }
     }
 
+    // The operator that the right operand's method for `self` is, as `b > a`
+    // for `a < b`.
+    fn reflected(self) -> Self {
+        match self {
+            Self::Lt => Self::Gt,
+            Self::Le => Self::Ge,
+            Self::Gt => Self::Lt,
+            Self::Ge => Self::Le,
+        }
+    }
+
     pub(crate) fn holds(self, ordering: Ordering) -> bool {
         match self {
             Self::Lt => ordering.is_lt(),
@@ -390,8 +433,8 @@ impl Order {
 /// do.
 ///
 /// Ordering descends along the path that `==` took to the first unequal
-/// pair, so one walk finds both, and the time is linear in the size of the
-/// values rather than in the square of their depth.
+/// pair, so unless an `__eq__` runs, one walk finds both, and the time is
+/// linear in the size of the values rather than in the square of their depth.
 ///
 /// # Errors
 /// Raises a type error for values that do not support the operator, and
@@ -430,24 +473,49 @@ pub(crate) fn order(a: &Value, b: &Value, op: Order) -> Result<bool> {
         };
         // `<` on the containers above a dict descends to it, and dicts do
         // not order.
-        if let Some(Frame::Dict(x, y, _)) =
-            stack.iter().find(|frame| matches!(frame, Frame::Dict(..)))
+        if !called
+            && let Some(Frame::Dict(x, y, _)) =
+                stack.iter().find(|frame| matches!(frame, Frame::Dict(..)))
         {
             return order_items(&x.clone().into(), &y.clone().into(), op);
         }
-        let top = stack
-            .last()
-            .expect("a walk from a container keeps its frame");
-        match top.last() {
-            Some((x @ Value::List(_), y @ Value::List(_))) => (a, b) = (x, y),
-            Some((x, y)) => return order_items(&x, &y, op),
-            None => {
-                let (left, right) = top.lengths();
-                return Ok(op.holds(left.cmp(&right)));
-            }
-        }
+        // An `__eq__` can have changed the containers on that path, so after
+        // one, ordering descends a single level and compares again.
+        let frame = if called { stack.first() } else { stack.last() };
+        let frame = frame.expect("a walk from a container keeps its frame");
+        let Some(pair) = frame.last() else {
+            let (left, right) = frame.lengths();
+            return Ok(op.holds(left.cmp(&right)));
+        };
+        (a, b) = pair;
     }
     unreachable!("the pairs repeat before the restart count overflows")
+}
+
+// Order a pair with an object on either side, asking the methods as `<` does:
+// the right operand's first when its class inherits from that of the left
+// one, then the left operand's, then the right operand's reflected one. `None`
+// when no method answers.
+fn order_objects(a: &Value, b: &Value, op: Order) -> Result<Option<bool>> {
+    let inherits = match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            !ptr::eq(x.class(), y.class()) && y.class().inherits(x.class())
+        }
+        _ => false,
+    };
+    let attempts = if inherits {
+        [(b, a, op.reflected()), (a, b, op)]
+    } else {
+        [(a, b, op), (b, a, op.reflected())]
+    };
+    for (value, other, op) in attempts {
+        if let Value::Object(object) = value
+            && let Some(answer) = object.order(other, op)?
+        {
+            return Ok(Some(answer));
+        }
+    }
+    Ok(None)
 }
 
 fn order_items(a: &Value, b: &Value, op: Order) -> Result<bool> {
@@ -460,6 +528,9 @@ fn order_items(a: &Value, b: &Value, op: Order) -> Result<bool> {
             b.type_name()
         )
     };
+    if matches!(a, Value::Object(_)) || matches!(b, Value::Object(_)) {
+        return order_objects(a, b, op)?.ok_or_else(unsupported);
+    }
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => Ok(op.holds(x.cmp(y))),
         (Value::Bytes(x), Value::Bytes(y)) => Ok(x.compare(y, op)),

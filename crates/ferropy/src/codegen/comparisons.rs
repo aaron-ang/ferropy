@@ -7,6 +7,7 @@ use ruff_text_size::Ranged;
 
 use super::expr::{comparator, number};
 use super::{Emitter, Unsupported, operands::Operand, stmt};
+use crate::analysis::dunder::Dunder;
 use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
@@ -103,14 +104,22 @@ impl Emitter<'_, '_> {
             )
         };
         let (l, r) = (self.operand_type(left)?, self.operand_type(right)?);
+        if ordering && (matches!(l, RustType::Object(_)) || matches!(r, RustType::Object(_))) {
+            return self.ordered_objects(cmp, index, left, right);
+        }
         if !ordering
             && (union(l) || union(r))
             && (self.compares(l) || !same_object(l, left, r, right))
         {
             let a = self.tagged_operand(left)?;
             let b = self.tagged_operand(right)?;
-            let test = quote!(#a.equals(&#b)?);
-            return Ok(negate_if(*op != CmpOp::Eq, test));
+            // `!=` asks the object's `__ne__`, which defaults to inverting `==`.
+            let test = if *op == CmpOp::NotEq {
+                quote!(#a.not_equals(&#b)?)
+            } else {
+                quote!(#a.equals(&#b)?)
+            };
+            return Ok(test);
         }
         let (a, l) = self.borrowed_operand(left)?;
         let (b, r) = self.borrowed_operand(right)?;
@@ -119,6 +128,7 @@ impl Emitter<'_, '_> {
             return Ok(negate_if(*op != CmpOp::Eq, test));
         }
         if l == r && ordering && matches!(l, List | Tuple) {
+            self.check_ordered_pair(*op, &cmp.operands[index], &cmp.operands[index + 1])?;
             let order = match op {
                 CmpOp::Lt => quote!(Lt),
                 CmpOp::LtE => quote!(Le),
@@ -160,9 +170,34 @@ impl Emitter<'_, '_> {
         Ok(quote!((#a #op #b)))
     }
 
-    // Report whether `ty` is a class with an `__eq__`.
+    // Emit the ordering comparison at `index` of `cmp`, where an operand is an
+    // object: the methods of its class, which the operands evaluate first.
+    fn ordered_objects(
+        &mut self,
+        cmp: &ExprCompare,
+        index: usize,
+        left: &Operand,
+        right: &Operand,
+    ) -> Result<TokenStream> {
+        let range = cmp.operands[index]
+            .range()
+            .cover(cmp.operands[index + 1].range());
+        let a = self.value_operand(left)?;
+        let b = self.value_operand(right)?;
+        let left = self.operator_operand(&cmp.operands[index], a);
+        let right = self.operator_operand(&cmp.operands[index + 1], b);
+        let (code, _) = self.object_ordering(range, cmp.ops[index], left, right)?;
+        // The parentheses keep a block that a chain joins with `&&` an
+        // expression.
+        Ok(quote!((#code)))
+    }
+
+    // Report whether `ty` is a class with an `__eq__` or an `__ne__`.
     fn compares(&self, ty: RustType) -> bool {
-        matches!(ty, RustType::Object(class) if self.classes.defined(class.index, "__eq__").is_some())
+        matches!(ty, RustType::Object(class)
+            if [Dunder::Eq, Dunder::Ne]
+                .into_iter()
+                .any(|name| self.classes.defined(class.index, name).is_some()))
     }
 
     pub(super) fn is_none(

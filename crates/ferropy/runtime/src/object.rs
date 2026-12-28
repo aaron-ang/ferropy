@@ -20,7 +20,7 @@ use std::{
 };
 
 use crate::{
-    Exception, Global, PyInt, Raisable, Result, Value, eprintln, error, function, hash,
+    Exception, Global, Order, PyInt, Raisable, Result, Value, eprintln, error, function, hash,
     key::Refusal, raise, repr, value,
 };
 
@@ -120,6 +120,28 @@ pub trait Instance: Sized + 'static {
     /// Raises what `__eq__` raises.
     fn equals(object: &Object<Self>, other: &Value) -> Result<Option<bool>> {
         let _ = (object, other);
+        Ok(None)
+    }
+
+    /// Call the class's `__ne__`. A class without one inverts `equals`, as
+    /// `object.__ne__` does, and `None` answers for `NotImplemented`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__ne__` or `__eq__` raises.
+    fn not_equals(object: &Object<Self>, other: &Value) -> Result<Option<bool>> {
+        Ok(Self::equals(object, other)?.map(|equal| !equal))
+    }
+
+    /// Call the class's method for the ordering operator `op` on `object`, with
+    /// `other` on the right. `None` answers for `NotImplemented`, and for a
+    /// class without the method.
+    ///
+    /// # Errors
+    ///
+    /// Raises what the method raises.
+    fn order(object: &Object<Self>, other: &Value, op: Order) -> Result<Option<bool>> {
+        let _ = (object, other, op);
         Ok(None)
     }
 
@@ -277,6 +299,8 @@ trait Erased: Any {
     fn to_str(self: Rc<Self>) -> Result<Option<String>>;
     fn compares(&self) -> bool;
     fn equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
+    fn not_equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
+    fn order(self: Rc<Self>, other: &Value, op: Order) -> Result<Option<bool>>;
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>>;
 }
 
@@ -317,6 +341,14 @@ impl<T: Instance> Erased for Body<T> {
         T::equals(&Object(self), other)
     }
 
+    fn not_equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>> {
+        T::not_equals(&Object(self), other)
+    }
+
+    fn order(self: Rc<Self>, other: &Value, op: Order) -> Result<Option<bool>> {
+        T::order(&Object(self), other, op)
+    }
+
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>> {
         T::hash(&Object(self))
     }
@@ -354,6 +386,14 @@ impl AnyObject {
 
     pub(crate) fn equals(&self, other: &Value) -> Result<Option<bool>> {
         Rc::clone(&self.0).equals(other)
+    }
+
+    pub(crate) fn not_equals(&self, other: &Value) -> Result<Option<bool>> {
+        Rc::clone(&self.0).not_equals(other)
+    }
+
+    pub(crate) fn order(&self, other: &Value, op: Order) -> Result<Option<bool>> {
+        Rc::clone(&self.0).order(other, op)
     }
 
     pub(crate) fn hash(&self) -> result::Result<i64, Refusal> {
@@ -449,6 +489,44 @@ pub fn hashed(value: &Value) -> Result<PyInt> {
 #[must_use]
 pub fn unhashable(class: &Description) -> Exception {
     Refusal::Unhashable(class.name).into()
+}
+
+/// The `TypeError` for an operator that no method of its operands handles.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`, for the caller to propagate.
+pub fn unsupported_operands<T>(operator: &str, left: &str, right: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "unsupported operand type(s) for {operator}: '{left}' and '{right}'"
+    ))
+}
+
+/// The `TypeError` for an ordering comparison that no method of its operands
+/// handles.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`, for the caller to propagate.
+pub fn unordered<T>(operator: &str, left: &str, right: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "'{operator}' not supported between instances of '{left}' and '{right}'"
+    ))
+}
+
+/// The `TypeError` for a unary operator or `abs` that the operand's class does
+/// not define.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`, for the caller to propagate.
+pub fn bad_operand<T>(operator: &str, operand: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "bad operand type for {operator}: '{operand}'"
+    ))
 }
 
 /// An attribute of an object, unset until code assigns it.

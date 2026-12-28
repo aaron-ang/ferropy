@@ -56,15 +56,15 @@ fn operators_combine_elements() {
     let a = set((0..40).step_by(3));
     let b = set((0..40).step_by(4));
     let both = |f: &dyn Fn(&PySet, &PySet) -> PySet| (sorted(f(&a, &b)), sorted(f(&b, &a)));
-    let union = both(&|x, y| x.union(vec![y.clone().into()]).unwrap());
+    let union = both(&|x, y| x.union(&mut [y.clone().into()]).unwrap());
     assert_eq!(union.0, union.1);
     assert_eq!(union.0.len(), 20);
-    let common = both(&|x, y| x.intersection(vec![y.clone().into()]).unwrap());
+    let common = both(&|x, y| x.intersection(&mut [y.clone().into()]).unwrap());
     assert_eq!(
         common,
         (sorted(set([0, 12, 24, 36])), sorted(set([0, 12, 24, 36])))
     );
-    let only = both(&|x, y| x.difference(vec![y.clone().into()]).unwrap());
+    let only = both(&|x, y| x.difference(&mut [y.clone().into()]).unwrap());
     assert_eq!(only.0, sorted(set([3, 6, 9, 15, 18, 21, 27, 30, 33, 39])));
     assert_eq!(only.1, sorted(set([4, 8, 16, 20, 28, 32])));
     let either = both(&|x, y| x.symmetric_difference(y.clone().into()).unwrap());
@@ -76,22 +76,22 @@ fn operators_combine_elements() {
 fn methods_accept_any_iterable() {
     let a = set((0..40).step_by(3));
     assert_eq!(
-        sorted(a.intersection(vec![range([36, 12, 0, 99, 24])]).unwrap()),
+        sorted(a.intersection(&mut [range([36, 12, 0, 99, 24])]).unwrap()),
         sorted(set([0, 12, 24, 36]))
     );
     let big = set(0..200);
     assert_eq!(
         sorted(
             set([1, 500, 3])
-                .difference(vec![big.clone().into()])
+                .difference(&mut [big.clone().into()])
                 .unwrap()
         ),
         ["500"]
     );
-    let odd = big.difference(vec![range((0..200).step_by(2))]).unwrap();
+    let odd = big.difference(&mut [range((0..200).step_by(2))]).unwrap();
     assert_eq!(sorted(odd), sorted(set((1..200).step_by(2))));
     let union = a
-        .union(vec![range([100, 1]), range([7, 3]), set([64]).into()])
+        .union(&mut [range([100, 1]), range([7, 3]), set([64]).into()])
         .unwrap();
     assert_eq!(union.len(), 18);
     assert_eq!(
@@ -109,14 +109,15 @@ fn in_place_methods_update_the_receiver() {
     for (key, value) in [(10, 1), (9, 2), (-3, 3)] {
         dict.set(int(key), int(value)).unwrap();
     }
-    u.update(vec![dict.into()]).unwrap();
+    u.update(&mut [dict.into()]).unwrap();
     assert_eq!(sorted(u), sorted(set([0, 1, 2, 3, 4, 9, 10, -3])));
 
     let d = set(0..10);
-    d.difference_update(vec![range((0..10).step_by(3))])
+    d.difference_update(&mut [range((0..10).step_by(3))])
         .unwrap();
     assert_eq!(sorted(d.clone()), sorted(set([1, 2, 4, 5, 7, 8])));
-    d.intersection_update(vec![range([1, 2, 4, 5, 7])]).unwrap();
+    d.intersection_update(&mut [range([1, 2, 4, 5, 7])])
+        .unwrap();
     assert_eq!(sorted(d.clone()), sorted(set([1, 2, 4, 5, 7])));
     d.symmetric_difference_update(set([1, 100]).into()).unwrap();
     assert_eq!(sorted(d), sorted(set([2, 4, 5, 7, 100])));
@@ -206,7 +207,7 @@ fn errors_match_cpython() {
     );
     assert_eq!(
         set([1])
-            .intersection(vec![Source::values([list.clone()])])
+            .intersection(&mut [Source::values([list.clone()])])
             .unwrap_err(),
         raise!(TypeError, "unhashable type: 'list'")
     );
@@ -240,7 +241,7 @@ fn iteration_stops_after_any_change_to_the_elements() {
         |s| s.symmetric_difference_update(range([1, 5])).unwrap(),
         |s| {
             s.clear();
-            s.update(vec![range([7, 8])]).unwrap();
+            s.update(&mut [range([7, 8])]).unwrap();
         },
     ];
     for change in changes {
@@ -262,9 +263,9 @@ fn iteration_continues_past_operations_that_change_nothing() {
     iter.next().unwrap().unwrap();
     s.add(int(1)).unwrap();
     s.discard(&int(9)).unwrap();
-    s.update(vec![range([2])]).unwrap();
-    s.intersection_update(vec![range([1, 2, 3])]).unwrap();
-    s.difference_update(vec![range([9])]).unwrap();
+    s.update(&mut [range([2])]).unwrap();
+    s.intersection_update(&mut [range([1, 2, 3])]).unwrap();
+    s.difference_update(&mut [range([9])]).unwrap();
     s.symmetric_difference_update(range([])).unwrap();
     iter.next().unwrap().unwrap();
     assert!(iter.next().is_none());
@@ -275,7 +276,7 @@ fn iteration_continues_past_operations_that_change_nothing() {
     let mut iter = empty.clone().into_iter();
     empty.clear();
     empty
-        .difference_update(vec![Source::fallible(empty.clone())])
+        .difference_update(&mut [Source::fallible(empty.clone())])
         .unwrap();
     empty
         .symmetric_difference_update(Source::fallible(empty.clone()))
@@ -295,10 +296,10 @@ fn adding_a_present_element_keeps_the_table() {
 #[test]
 fn in_place_methods_iterate_their_own_receiver() {
     let s = set([1, 2]);
-    s.update(vec![Source::fallible(s.clone())]).unwrap();
+    s.update(&mut [Source::fallible(s.clone())]).unwrap();
     assert_eq!(sorted(s.clone()), ["1", "2"]);
     assert_eq!(
-        s.difference_update(vec![Source::fallible(s.clone())])
+        s.difference_update(&mut [Source::fallible(s.clone())])
             .unwrap_err(),
         CHANGED
     );
@@ -349,12 +350,15 @@ fn operands_can_change_the_receiver_while_they_iterate() {
         }))
     }
     let s = set([1, 2, 3]);
-    assert_eq!(sorted(s.union(vec![growing(&s)]).unwrap()), ["1", "2", "3"]);
+    assert_eq!(
+        sorted(s.union(&mut [growing(&s)]).unwrap()),
+        ["1", "2", "3"]
+    );
     let s = set([1, 2, 3]);
-    let found = s.intersection(vec![growing(&s)]).unwrap();
+    let found = s.intersection(&mut [growing(&s)]).unwrap();
     assert_eq!(sorted(found), ["1", "2", "3"]);
     let s = set([1, 2, 3]);
-    let left = s.difference(vec![growing(&s)]).unwrap();
+    let left = s.difference(&mut [growing(&s)]).unwrap();
     assert_eq!(sorted(left), [""; 0]);
     let s = set([1]);
     let toggled = s.symmetric_difference(growing(&s)).unwrap();
@@ -366,7 +370,7 @@ fn operands_can_change_the_receiver_while_they_iterate() {
     let s = set([1, 2]);
     assert!(!s.is_subset(growing(&s)).unwrap());
     let s = set([1, 2, 3]);
-    s.intersection_update(vec![growing(&s)]).unwrap();
+    s.intersection_update(&mut [growing(&s)]).unwrap();
     assert_eq!(sorted(s), ["1", "2", "3"]);
     let s = set([1, 2]);
     let replaced = s.clone();
@@ -377,6 +381,6 @@ fn operands_can_change_the_receiver_while_they_iterate() {
         }
         Ok(int(n))
     }));
-    s.intersection_update(vec![operand]).unwrap();
+    s.intersection_update(&mut [operand]).unwrap();
     assert_eq!(sorted(s), ["1", "2"]);
 }
