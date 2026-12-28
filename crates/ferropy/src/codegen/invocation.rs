@@ -256,7 +256,11 @@ impl Emitter<'_, '_> {
             }
             RustType::Iterable => (TokenStream::new(), self.iterable(arg)?),
             RustType::Function if self.builtin_function(arg) => {
-                (TokenStream::new(), self.expr(arg)?)
+                let function = match self.builtin_class_function(arg)? {
+                    Some(function) => function,
+                    None => self.expr(arg)?,
+                };
+                (TokenStream::new(), function)
             }
             // Classes, `range` objects and dict views have no representation,
             // and ty passes one only to a type variable.

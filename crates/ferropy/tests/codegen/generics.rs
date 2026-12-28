@@ -158,7 +158,6 @@ fn variadic_parameters_of_type_variables() {
     input.py:29:7: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
     input.py:30:13: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
     input.py:31:9: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:32:15: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
     input.py:33:15: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
     input.py:35:13: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
     input.py:36:7: error[unsupported-type] `*range(3)` has type range
@@ -301,7 +300,6 @@ fn rejects_type_variables_without_one_representation() {
     input.py:18:16: error[unsupported-union] `b` has type variable type C@add where it needs one type
     input.py:22:13: error[unhashable-type] `x` has type T@distinct, which is not provably hashable
     input.py:25:16: error[invalid-argument-type] Argument to function `identity` is incorrect: Expected `def identity(x: Never) -> Never`, found `def identity(x: def identity(x: Never) -> Never) -> def identity(x: Never) -> Never`
-    input.py:25:27: error[unsupported-type] `identity(int)` has type <class 'int'>
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import TypeVar
@@ -450,7 +448,6 @@ fn rejects_type_variables_that_stand_for_values_without_a_representation() {
         print(two(lambda xs: total(xs), (n for n in [1])))
     "}), @r#"
     input.py:25:18: error[unsupported-type] `I` has type I@iterable
-    input.py:49:10: error[unsupported-operation] type variable or `object` that stands for a class, a generator, a `range` or a dict view is not supported
     input.py:50:12: error[unsupported-operation] type variable or `object` that stands for a class, a generator, a `range` or a dict view is not supported
     input.py:51:10: error[unsupported-operation] type variable or `object` that stands for a class, a generator, a `range` or a dict view is not supported
     input.py:54:10: error[unsupported-type] `identity(range(3))` has type range
@@ -486,7 +483,6 @@ fn rejects_tests_that_type_checking_wrongly_proves_false() {
     "}), @"
     input.py:9:19: error[unsupported-syntax] `isinstance` test of a type variable after a test that excludes `bool` or a literal is not supported
     input.py:17:28: error[unsupported-syntax] `isinstance` test of a type variable after a test that excludes `bool` or a literal is not supported
-    input.py:17:32: error[unsupported-operation] this builtin as a value that a variable or a container holds is not supported yet
     ");
 }
 
@@ -979,7 +975,7 @@ fn rejects_generic_classes_used_as_values() {
     "#}), @"
     input.py:21:15: error[invalid-type-form] Function calls are not allowed in type expressions
     input.py:21:15: error[unsupported-syntax] a type argument that runs code is not supported
-    input.py:26:7: error[unsupported-type] `Box[int]` has type <class 'Box[int]'>
+    input.py:26:7: error[unsupported-type] `Box[int]` is an alias object of a class, which is not a value yet
     input.py:26:17: error[unsupported-syntax] a type alias used as a value is not supported
     input.py:27:21: error[unsupported-class] `Box[int]` is not a class that isinstance supports
     input.py:28:7: error[unsupported-syntax] attribute `n` of a class with type arguments is not supported

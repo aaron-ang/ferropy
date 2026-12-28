@@ -179,6 +179,35 @@ impl<'db> Program<'db> {
         reads && !self.reads_class(module, expr, &mut HashSet::new())
     }
 
+    /// Report whether `expr`, in the module at `module`, names a class of the
+    /// program statically: a class statement, an import of one, or an attribute
+    /// of a module that names one. A variable does not count, even one that
+    /// holds a class, because code reads its value at run time.
+    pub(crate) fn names_class_statically(&self, module: usize, expr: &Expr) -> bool {
+        let model = &self.modules[module].model;
+        let statements = match expr {
+            Expr::Name(name) => model.reaching_definitions(name).is_some_and(|reaching| {
+                let db = model.db();
+                reaching.definitions().iter().all(|definition| {
+                    matches!(
+                        definition.kind(db),
+                        DefinitionKind::Class(_) | DefinitionKind::ImportFrom(_)
+                    )
+                })
+            }),
+            Expr::Attribute(_) => true,
+            _ => false,
+        };
+        statements && self.reads_class(module, expr, &mut HashSet::new())
+    }
+
+    // Report whether `name` is an alias of a class of the program, which
+    // `names_class_statically` leaves out.
+    pub(crate) fn reads_alias_name_class(&self, module: usize, name: &ExprName) -> bool {
+        self.reads_alias_name(module, name)
+            && self.reads_class(module, &Expr::Name(name.clone()), &mut HashSet::new())
+    }
+
     // Report whether `expr`, in the module at `module`, reads a class of the
     // program, by its own name or by aliases and imports that lead to it. Each
     // of those must be the only definition of its name and stand at module

@@ -31,6 +31,11 @@ impl<'db> Validator<'_, 'db> {
                     "dynamic-type",
                     format!("has type {}", ty.display(db, &self.environment)),
                 ),
+                // A subscripted class is an alias object, not a class.
+                Err(UnsupportedType::NotMapped(_)) if matches!(ty, Type::GenericAlias(_)) => (
+                    "unsupported-type",
+                    "is an alias object of a class, which is not a value yet".to_owned(),
+                ),
                 Err(UnsupportedType::NotMapped(name)) => {
                     ("unsupported-type", format!("has type {name}"))
                 }

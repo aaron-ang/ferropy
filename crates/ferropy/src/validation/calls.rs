@@ -12,7 +12,7 @@ use crate::{
     codegen::{arguments, bytes, containers, strings},
     library,
     program::FunctionRead,
-    rust_type::RustType,
+    rust_type::{self, RustType},
     syntax::{self, Unsupported},
 };
 
@@ -64,6 +64,16 @@ impl<'a> Validator<'a, '_> {
     // module, such as `__import__("m")`.
     pub(super) fn visit_callee(&mut self, callee: &'a Expr) {
         match callee {
+            _ if self.held_class(callee) => {
+                let construct = match callee {
+                    Expr::Name(name) => {
+                        format!("calling `{}`, a class held in a variable", name.id)
+                    }
+                    _ => "calling a class held in a container, an attribute or a call result"
+                        .to_owned(),
+                };
+                self.unsupported(callee.range(), &Unsupported::new(construct, true));
+            }
             Expr::Name(_) => {}
             Expr::Subscript(_) if self.generic_class(callee).is_some() => {}
             Expr::Attribute(attr) if library::module_of(self.model, &attr.value).is_some() => {
@@ -248,6 +258,24 @@ impl<'a> Validator<'a, '_> {
             }
             _ => self.visit_expr(value),
         }
+    }
+
+    // Report whether `callee` is a class that the emitter cannot name statically,
+    // because a variable, an item, an attribute or a call result holds it.
+    fn held_class(&self, callee: &Expr) -> bool {
+        let Some(ty) = callee.inferred_type(self.model) else {
+            return false;
+        };
+        let named = match callee {
+            Expr::Name(name) => self.program.reads_alias_name_class(self.module, name),
+            _ => false,
+        };
+        self.rust_type(ty).is_ok_and(|ty| ty == RustType::Class)
+            && !self.reads_alias(callee)
+            && !rust_type::self_class(self.model.db(), &self.environment, ty)
+            && !self.program.names_class_statically(self.module, callee)
+            && !named
+            && !self.builtin_callee(callee)
     }
 
     // Report whether `callee` names a builtin function, class or method, which

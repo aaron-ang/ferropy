@@ -301,10 +301,7 @@ fn rejects_alias_read_through_module_or_import() {
     insta::assert_snapshot!(differential::rejected([
         ("input.py", "import mod_a\nfrom mod_a import Y\nprint(mod_a.X, Y)\n"),
         ("mod_a.py", "from typing import TypeAlias\nclass C: pass\nX = C\nY: TypeAlias = 'C'\n"),
-    ]), @"
-    input.py:3:7: error[unsupported-type] `mod_a.X` has type <class 'C'>
-    input.py:3:16: error[unsupported-syntax] a type alias used as a value is not supported
-    ");
+    ]), @"input.py:3:16: error[unsupported-syntax] a type alias used as a value is not supported");
 }
 
 #[test]
@@ -1453,15 +1450,7 @@ fn rejects_aliases_of_classes_as_values() {
             "lib.py",
             "class AppError(Exception): pass\nErr = AppError\n",
         ),
-    ]), @"
-    input.py:8:15: error[unsupported-type] `type[Point]` has type type[Point]
-    input.py:13:7: error[unsupported-type] `P` has type <class 'Point'>
-    input.py:13:11: error[unsupported-type] `P` has type <class 'Point'>
-    input.py:13:15: error[unsupported-type] `P` has type <class 'Point'>
-    input.py:13:20: error[unsupported-type] `Point` has type <class 'Point'>
-    input.py:14:6: error[unsupported-type] `P` has type <class 'Point'>
-    input.py:15:7: error[unsupported-type] `lib.Err` has type <class 'AppError'>
-    ");
+    ]), @"input.py:9:12: error[unsupported-syntax] calling `cls`, a class held in a variable is not supported yet");
 }
 
 // A name that a function binds with `global` can hold another value.

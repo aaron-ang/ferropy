@@ -132,6 +132,15 @@ impl Emitter<'_, '_> {
         };
         if self.builtin_function(expr) {
             return match name {
+                // A built-in class is a class value, read by `class_reference`.
+                Some(Type::ClassLiteral(_))
+                    if analysis::builtin_class(&self.model, expr).is_some()
+                        || analysis::exceptions::builtin_line(&self.model, expr).is_some()
+                        || analysis::builtin(&self.model, expr, "object")
+                        || analysis::builtin(&self.model, expr, "type") =>
+                {
+                    Ok(None)
+                }
                 Some(Type::FunctionLiteral(_) | Type::ClassLiteral(_)) => {
                     self.stored_builtin(expr).map(Some)
                 }
@@ -502,9 +511,19 @@ impl Emitter<'_, '_> {
         Ok((bindings, values))
     }
 
+    // The function that calls a built-in class named by `expr`.
+    pub(super) fn builtin_class_function(&mut self, expr: &Expr) -> Result<Option<Typed>> {
+        let class = matches!(expr, Expr::Name(_) | Expr::Attribute(_))
+            && matches!(expr.inferred_type(&self.model), Some(Type::ClassLiteral(_)));
+        if class && self.builtin_function(expr) {
+            return self.stored_builtin(expr).map(Some);
+        }
+        Ok(None)
+    }
+
     // Make a builtin function or class a value. Every read of one gives the
     // same function.
-    fn stored_builtin(&mut self, function: &Expr) -> Result<Typed> {
+    pub(super) fn stored_builtin(&mut self, function: &Expr) -> Result<Typed> {
         if let Some(runtime) = self.program.library_function(self.module, function) {
             return self.stored_library(function, runtime);
         }

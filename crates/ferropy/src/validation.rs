@@ -669,6 +669,14 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         if analysis::unreachable(self.model, expr.range()) || self.reads_alias(expr) {
             return;
         }
+        // A built-in exception class that the runtime lacks is not a value.
+        if let Some([name, ..]) = analysis::exceptions::builtin_line(self.model, expr).as_deref()
+            && let Some(planned) = analysis::exceptions::missing(name)
+        {
+            let construct = format!("matching an exception with `{name}`");
+            self.unsupported(expr.range(), &Unsupported::new(construct, planned));
+            return;
+        }
         // An unpacking target has no type of its own. Check each element instead.
         if let Expr::Tuple(ExprTuple { ctx, .. })
         | Expr::List(ExprList { ctx, .. })

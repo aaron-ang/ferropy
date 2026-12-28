@@ -249,6 +249,9 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) defining: Option<usize>,
     // The class whose own statements are being emitted.
     pub(super) class_body: Option<usize>,
+    // The name of the class method's `cls` in the function being emitted. It
+    // has no Rust parameter: it reads as the class being emitted.
+    pub(super) class_parameter: Option<String>,
     pub(super) functions: HashMap<String, Signature>,
     // The keys of the functions defined in the function being emitted and
     // in the functions around it, by name, including those that did not
@@ -330,6 +333,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             class: None,
             defining: None,
             class_body: None,
+            class_parameter: None,
             functions,
             nested: HashMap::new(),
             defined: HashSet::new(),

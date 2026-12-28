@@ -1,8 +1,8 @@
 use num_traits::Zero;
 
 use crate::{
-    AnyObject, Complex64, Exception, Function, Instance, Object, PyBytes, PyDict, PyFrozenSet,
-    PyInt, PyList, PyNumber, PySet, PyTuple, Result, Source, Value,
+    AnyObject, Class, Complex64, Exception, Function, Instance, Object, PyBytes, PyDict,
+    PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Result, Source, Value,
 };
 
 /// Python truth testing without consuming a value.
@@ -108,6 +108,13 @@ impl<T: Instance> Truth for Object<T> {
 }
 
 impl Truth for Function {
+    fn truth(&self) -> bool {
+        true
+    }
+}
+
+// A class has no `__bool__` of its own, so it is true.
+impl Truth for Class {
     fn truth(&self) -> bool {
         true
     }

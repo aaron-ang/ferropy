@@ -51,6 +51,9 @@ pub enum RustType {
     Optional(&'static RustType),
     /// Any other union, stored as a tagged value.
     Value,
+    /// A class, as a value: one of the program's, a built-in class, or an
+    /// exception's. It is `rt::Class`, which is `Copy`.
+    Class,
     /// A function that a parameter receives, borrowed for the call.
     Callable(&'static Callable),
     /// A function that a variable, a container or a tagged value holds, which
@@ -298,6 +301,21 @@ pub struct ClassScope<'a> {
 }
 
 impl ClassScope<'_> {
+    // The program's class that a type names by its definition, whether the
+    // type is an instance, a class or a `type[...]` of one.
+    fn defined<'db>(
+        self,
+        db: &'db dyn Db,
+        environment: &ProgramEnvironment<'db>,
+        ty: Type<'db>,
+    ) -> Option<&'static Class> {
+        let name = ty.definition(db, environment)?.focus_range(db)?;
+        self.table
+            .index
+            .get(&(name.file(), name.range().start()))
+            .copied()
+    }
+
     // The class whose instances have type `ty`.
     fn instance<'db>(
         self,
@@ -337,13 +355,7 @@ impl ClassScope<'_> {
             {
                 self.enclosing
             }
-            Type::NominalInstance(_) => {
-                let name = ty.definition(db, environment)?.focus_range(db)?;
-                self.table
-                    .index
-                    .get(&(name.file(), name.range().start()))
-                    .copied()
-            }
+            Type::NominalInstance(_) => self.defined(db, environment, ty),
             _ => None,
         }
     }
@@ -457,6 +469,7 @@ impl RustType {
             | RustType::F64
             | RustType::Complex
             | RustType::None
+            | RustType::Class
             | RustType::Callable(_) => true,
             RustType::Optional(inner) => inner.is_copy(),
             _ => false,
@@ -483,6 +496,7 @@ impl RustType {
             RustType::Exception => &RustType::Exception,
             RustType::Object(_) => intern(&OBJECTS, self),
             RustType::Function => &RustType::Function,
+            RustType::Class => &RustType::Class,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
             RustType::Union(_) => return RustType::Value,
@@ -574,6 +588,7 @@ impl fmt::Display for RustType {
                 )
             }
             RustType::Function => f.write_str("Function"),
+            RustType::Class => f.write_str("Class"),
             RustType::Generator => f.write_str("Generator"),
             RustType::Coroutine => f.write_str("Coroutine"),
             RustType::Iterable => f.write_str("Iterable"),
@@ -608,6 +623,7 @@ impl ToTokens for RustType {
                 quote!(&(impl #bound + ?Sized))
             }
             RustType::Function => quote!(rt::Function),
+            RustType::Class => quote!(rt::Class),
             RustType::Generator => quote!(rt::Generator),
             RustType::Coroutine => quote!(rt::Coroutine),
             RustType::Iterable => quote!(rt::Iterable),
@@ -687,6 +703,20 @@ pub(crate) fn holds_only_objects<'db>(
     })
 }
 
+// The representation of an object or a class value, which ty can give a
+// class's instance or the class itself.
+fn object_or_class<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
+    ty: Type<'db>,
+) -> Option<RustType> {
+    if is_class(db, environment, classes, ty) {
+        return Some(RustType::Class);
+    }
+    classes.instance(db, environment, ty).map(RustType::Object)
+}
+
 /// Map an inferred Python type to a supported Rust type.
 ///
 /// # Errors
@@ -718,8 +748,8 @@ pub fn to_rust_type<'db>(
             .ok_or_else(|| UnsupportedType::NotMapped(ty.display(db, environment).to_string()));
     }
 
-    if let Some(class) = classes.instance(db, environment, ty) {
-        return Ok(RustType::Object(class));
+    if let Some(value) = object_or_class(db, environment, classes, ty) {
+        return Ok(value);
     }
     if is_function(db, ty) {
         return Ok(RustType::Function);
@@ -920,6 +950,94 @@ pub(crate) fn of_classes(mut classes: Vec<&'static Class>) -> RustType {
         &[class] => RustType::Object(class),
         _ => RustType::Union(Union::intern(top)),
     }
+}
+
+/// Report whether `ty` is a class that a runtime class value can hold: a class
+/// or a `type[...]` of the program's, of a built-in class, or of an exception,
+/// or the `type` instance that holds any class. A generic alias such as
+/// `list[int]` is an object, not a class, so it is not one.
+pub(crate) fn is_class<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
+    ty: Type<'db>,
+) -> bool {
+    let ty = aliases::expand(db, ty);
+    // A narrowed class keeps its class part, such as `type[A] & ~AlwaysFalsy`.
+    if let Type::Intersection(intersection) = ty {
+        return intersection
+            .iter_positive(db)
+            .any(|item| is_class(db, environment, classes, item));
+    }
+    match ty {
+        Type::ClassLiteral(_) | Type::SubclassOf(_) => {}
+        _ => return ty == KnownClass::Type.to_instance(db, environment),
+    }
+    classes.defined(db, environment, ty).is_some()
+        || (classes.enclosing.is_some() && self_class(db, environment, ty))
+        || builtin_class(db, environment, ty, BUILTIN_CLASSES)
+        || ty.is_assignable_to(
+            db,
+            environment,
+            KnownClass::BaseException.to_subclass_of(db, environment),
+        )
+}
+
+// Report whether `ty` is `type[Self]`, which ty gives an unannotated `cls`. The
+// class that `Self` means is the one whose body holds the code.
+pub(crate) fn self_class<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> bool {
+    matches!(ty, Type::SubclassOf(_))
+        && ty
+            .display(db, environment)
+            .to_string()
+            .starts_with("type[Self@")
+}
+
+// The built-in classes that a runtime class value holds, by name and module.
+const BUILTIN_CLASSES: &[(&str, &str)] = &[
+    ("bool", "builtins"),
+    ("int", "builtins"),
+    ("float", "builtins"),
+    ("complex", "builtins"),
+    ("str", "builtins"),
+    ("bytes", "builtins"),
+    ("list", "builtins"),
+    ("dict", "builtins"),
+    ("tuple", "builtins"),
+    ("set", "builtins"),
+    ("frozenset", "builtins"),
+    ("object", "builtins"),
+    ("type", "builtins"),
+    ("NoneType", "types"),
+];
+
+// Report whether `ty` is a class that the typeshed module `module` defines under
+// one of the names in `names`.
+fn builtin_class<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+    names: &[(&str, &str)],
+) -> bool {
+    let Some(definition) = ty
+        .definition(db, environment)
+        .and_then(|found| found.definition())
+    else {
+        return false;
+    };
+    let module =
+        ty_module_resolver::file_to_module(db, definition.program_file(db).resolver_file(db));
+    let Some(module) = module else {
+        return false;
+    };
+    let module = module.name(db).as_str();
+    definition
+        .name(db)
+        .is_some_and(|name| names.contains(&(name.as_str(), module)))
 }
 
 /// Report whether `ty` is that of a function or a `Callable`, which can be

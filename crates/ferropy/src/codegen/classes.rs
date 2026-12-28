@@ -2246,6 +2246,66 @@ impl Emitter<'_, '_> {
             .map(Some)
     }
 
+    // The class value that a name reads where it names a class of the program,
+    // a built-in class or a built-in exception, rather than a variable.
+    pub(super) fn class_reference(&mut self, name: &ExprName) -> Result<Option<Typed>> {
+        if self.class_parameter.as_deref() == Some(name.id.as_str())
+            && !self.locals.contains_key(name.id.as_str())
+        {
+            let class = self.class.expect("a class method runs for a class");
+            let description = description(class);
+            return Ok(Some((
+                quote!(rt::Class::Program(&#description)),
+                RustType::Class,
+            )));
+        }
+        self.class_expr_value(&Expr::Name(name.clone()))
+    }
+
+    // The class value that `expr` names where it names a class of the program,
+    // a built-in class or a built-in exception, rather than a variable.
+    pub(super) fn class_expr_value(&mut self, expr: &Expr) -> Result<Option<Typed>> {
+        if let Some(class) = analysis::builtin_class(&self.model, expr) {
+            let class = format_ident!("{class}");
+            return Ok(Some((quote!(rt::Class::#class), RustType::Class)));
+        }
+        for (python, class) in [("object", "Object"), ("type", "Type")] {
+            if analysis::builtin(&self.model, expr, python) {
+                let class = format_ident!("{class}");
+                return Ok(Some((quote!(rt::Class::#class), RustType::Class)));
+            }
+        }
+        if let Some(line) = analysis::exceptions::builtin_line(&self.model, expr) {
+            let kind = format_ident!("{}", line[0]);
+            return Ok(Some((
+                quote!(rt::Class::Program(rt::ExceptionKind::#kind.class())),
+                RustType::Class,
+            )));
+        }
+        let poisoned = matches!(expr, Expr::Name(name) if self.poisoned.contains(name.id.as_str()));
+        let alias = match expr {
+            Expr::Name(name) => self.program.reads_alias_name_class(self.module, name),
+            _ => true,
+        };
+        if poisoned || !(self.program.names_class_statically(self.module, expr) || alias) {
+            return Ok(None);
+        }
+        let Some((class, true)) = self.class_of(expr)? else {
+            return Ok(None);
+        };
+        let guard = match self.class_guard(expr, "reading")? {
+            ClassGuard::Declared(guard) => guard,
+            ClassGuard::Undeclared => {
+                return self.undeclared_class(expr, RustType::Class).map(Some);
+            }
+        };
+        let description = description(class);
+        Ok(Some((
+            quote!({ #guard rt::Class::Program(&#description) }),
+            RustType::Class,
+        )))
+    }
+
     // Run a class statement: bind what its body binds, in order, then its
     // name.
     pub(super) fn class_definition(&mut self, class: &StmtClassDef) -> Result<()> {

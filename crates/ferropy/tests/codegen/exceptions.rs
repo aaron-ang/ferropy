@@ -868,7 +868,6 @@ fn rejects_uses_of_exceptions_it_cannot_translate() {
     input.py:27:23: error[unsupported-syntax] creating `Disk` with several arguments is not supported yet
     input.py:29:20: error[unsupported-syntax] creating `Disk` with several arguments is not supported yet
     input.py:31:15: error[unsupported-syntax] raising `Needs` without the arguments that it needs is not supported
-    input.py:33:26: error[unsupported-operation] this builtin as a value that a variable or a container holds is not supported yet
     ");
 }
 

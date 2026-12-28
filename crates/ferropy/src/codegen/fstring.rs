@@ -114,6 +114,7 @@ impl Emitter<'_, '_> {
             | RustType::FrozenSet
             | RustType::Object(_)
             | RustType::Function
+            | RustType::Class
             | RustType::Exception
                 if boxed =>
             {
@@ -203,6 +204,7 @@ impl Emitter<'_, '_> {
             | RustType::FrozenSet
             | RustType::Object(_)
             | RustType::Function
+            | RustType::Class
             | RustType::Exception
             | RustType::None
             | RustType::Optional(_) => {

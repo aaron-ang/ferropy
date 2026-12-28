@@ -82,6 +82,7 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         }
         RustType::Bytes => quote!(#value.to_str()),
         RustType::Function => quote!(#value.repr()),
+        RustType::Class => quote!(Value::from(#value).to_str()?),
         RustType::String => value,
         RustType::Callable(_) => bail!("a borrowed function has no text"),
         RustType::Generator => bail!("a generator has no text"),
@@ -116,6 +117,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::Set => ("set", ty),
             RustType::FrozenSet => ("frozenset", ty),
             RustType::Function => ("function", ty),
+            RustType::Class => ("class", ty),
             RustType::None => ("unit", ty),
             RustType::Optional(_) | RustType::Value | RustType::Union(_) => {
                 unreachable!("unions have no accessor")
@@ -576,13 +578,18 @@ impl Emitter<'_, '_> {
                 "type variable or `object` that stands for a generator or an `Iterable`",
             ));
         }
-        if matches!(target, RustType::Callable(_) | RustType::Function)
-            && matches!(found, RustType::Object(_))
-        {
-            return Err(Unsupported::operation(
-                &TextRange::empty(at),
-                "an object where a `Callable` is expected",
-            ));
+        if matches!(target, RustType::Callable(_) | RustType::Function) {
+            let what = match found {
+                RustType::Object(_) => "an object",
+                RustType::Class => "a class",
+                _ => "",
+            };
+            if !what.is_empty() {
+                return Err(Unsupported::operation(
+                    &TextRange::empty(at),
+                    format!("{what} where a `Callable` is expected"),
+                ));
+            }
         }
         convert(value, target).ok_or_else(|| {
             if target == Bool || target == Bool.optional() {
@@ -1017,6 +1024,11 @@ impl Emitter<'_, '_> {
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
+        if inferred == RustType::Class
+            && let Some(value) = self.class_expr_value(&Expr::Attribute(attr.clone()))?
+        {
+            return Ok(value);
+        }
         if let Some(module) = self.program.module_of(self.module, &attr.value) {
             let guard = self.guard_module(&attr.value)?;
             let name = attr.attr.as_str();

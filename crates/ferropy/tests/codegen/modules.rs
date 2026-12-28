@@ -621,11 +621,14 @@ fn getattr_names_that_are_not_module_attributes_stay_accepted() {
 }
 
 #[test]
-fn rejects_a_class_of_another_module_as_a_value() {
-    insta::assert_snapshot!(differential::rejected([
-        ("input.py", "import lib\nprint(lib.AppError)\n"),
-        ("lib.py", "class AppError(Exception): pass\n"),
-    ]), @"input.py:2:7: error[unsupported-type] `lib.AppError` has type <class 'AppError'>");
+fn classes_of_another_module_read_as_values() {
+    differential::compare([
+        (
+            "input.py",
+            "import mod_a\nprint(mod_a.AppError == mod_a.AppError)\nprint(mod_a.AppError)\n",
+        ),
+        ("mod_a.py", "class AppError(Exception): pass\n"),
+    ]);
 }
 
 #[test]
@@ -655,6 +658,7 @@ fn rejects_a_name_that_only_a_type_checking_block_binds() {
         ("other.py", "class Imported: pass\n"),
     ]), @"
     input.py:4:13: error[unsupported-operation] calling `Imported`, which is not a function is not supported
+    input.py:4:13: error[unsupported-operation] reading `Imported`, which is not a function is not supported
     ");
 }
 

@@ -1218,7 +1218,21 @@ impl<'a, 'db> Validator<'a, 'db> {
             return true;
         };
         if on_class && named.is_none() {
-            // Visiting the value reported it.
+            // Visiting the value reported it. A class that a variable holds has
+            // attributes that Python looks up at run time, which the emitter
+            // does not read yet.
+            if !self
+                .program
+                .names_class_statically(self.module, &attr.value)
+            {
+                self.unsupported(
+                    attr.range(),
+                    &Unsupported::new(
+                        format!("attribute `{}` of a class held in a variable", attr.attr),
+                        true,
+                    ),
+                );
+            }
             return true;
         }
         let name = self.classes.mangled(self.class, &attr.attr);

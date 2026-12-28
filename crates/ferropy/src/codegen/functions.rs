@@ -56,13 +56,18 @@ impl Emitter<'_, '_> {
             self.poison(&free.name.id);
         }
         let implicit = self.implicit_parameter(def);
+        self.class_parameter = None;
         for (index, param) in def.parameters.iter().enumerate() {
             match implicit {
                 Implicit::Object(object) if index == 0 => {
                     self.bind_parameter(param.name(), object);
                     continue;
                 }
-                Implicit::Class if index == 0 => continue,
+                Implicit::Class if index == 0 => {
+                    self.class_parameter = Some(param.name().to_string());
+                    self.bound.insert(param.name().to_string());
+                    continue;
+                }
                 _ => {}
             }
             let annotation = param.annotation().filter(|_| !param.is_variadic());
@@ -201,6 +206,13 @@ impl Emitter<'_, '_> {
         params: &[RustType],
         returns: RustType,
     ) -> Result<TokenStream> {
+        self.class_parameter = match (self.implicit_parameter(def), def.parameters.iter().next()) {
+            (Implicit::Class, Some(param)) => {
+                self.bound.insert(param.name().to_string());
+                Some(param.name().to_string())
+            }
+            _ => None,
+        };
         let names = self.parameter_names(def, sig);
         let shared = self.shared_locals(&sig.name);
         self.cells.extend(shared);
