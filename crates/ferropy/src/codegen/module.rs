@@ -186,7 +186,7 @@ pub(super) fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
         .iter()
         .map(|(slot, _, _)| format_ident!("G{slot}"))
         .collect();
-    let nested = index != 0 || shared.kind == Crate::Library;
+    let nested = index != 0 || shared.kind.is_library();
     let visibility = nested.then(|| quote!(pub(crate)));
     let statics = globals.iter().zip(&ids).map(|((_, name, ty), id)| {
         let name = format!(" {name}");

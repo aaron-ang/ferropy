@@ -13,7 +13,7 @@ use super::call_free::{Reads, call_free};
 use super::defaults::default_key;
 use super::functions::{held, kind};
 use super::{
-    Crate, Emitter, Signature, classes,
+    Emitter, Signature, classes,
     state::{Capture, Kind},
 };
 use crate::analysis::{self, classes::Role, decorators, dunder::Dunder};
@@ -274,7 +274,7 @@ impl Emitter<'_, '_> {
             class_parameter,
             defaults,
             returns: self.declared_result(def, annotation, role)?,
-            needs_wide: self.shared.kind == Crate::Library
+            needs_wide: self.shared.kind.is_library()
                 && self.module == 0
                 && !nested
                 && !block

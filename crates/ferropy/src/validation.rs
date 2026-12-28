@@ -86,7 +86,7 @@ pub(crate) fn validate(program: &Program, classes: &Classes, kind: Crate) -> Res
     };
     stale::check(program, classes, &mut report);
     program.check_cycles(&mut report);
-    if kind == Crate::Library {
+    if kind.is_library() {
         check_library(program, &mut report);
     }
     report.check()

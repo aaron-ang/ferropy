@@ -18,7 +18,7 @@ pub(super) fn write(dir: &Path, name: &str, code: &str, runtime: &Path, kind: Cr
     let src = prepare(dir)?;
     let (manifest, root) = match kind {
         Crate::Binary => (binary_manifest(dir, name, runtime)?, "main.rs"),
-        Crate::Library => (library_manifest(name, runtime)?, "lib.rs"),
+        Crate::Library | Crate::CLibrary => (library_manifest(name, runtime)?, "lib.rs"),
     };
     write_if_changed(&dir.join("Cargo.toml"), &manifest)?;
     write_if_changed(&src.join(root), code)

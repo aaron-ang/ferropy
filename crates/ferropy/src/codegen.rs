@@ -86,6 +86,16 @@ pub enum Crate {
     /// `RuntimeError`, even after that thread exits. Import cycles are
     /// rejected, because a library resets a module whose code raised.
     Library,
+    /// A library whose module also has C ABI functions that read the exports'
+    /// defaults. It is a [`Crate::Library`] in every other respect.
+    CLibrary,
+}
+
+impl Crate {
+    /// Report whether this is a library, which Rust or C code calls.
+    pub(crate) fn is_library(self) -> bool {
+        matches!(self, Self::Library | Self::CLibrary)
+    }
 }
 
 /// Generate a Rust crate linked with ferropy-runtime for a typed Python
@@ -120,7 +130,7 @@ pub fn emit_rust(
     )?;
     let name = match kind {
         Crate::Binary => "__main__",
-        Crate::Library => {
+        Crate::Library | Crate::CLibrary => {
             // Code imports a module by its name. `__main__` and `__init__`
             // name a script and a package, not an importable module.
             let name = path.file_stem().unwrap_or_default();
@@ -138,7 +148,7 @@ pub fn emit_rust(
                 .parent()
                 .context("the entry file has no directory")?,
         ),
-        Crate::Library => None,
+        Crate::Library | Crate::CLibrary => None,
     };
     let program = Program::load(&db, file, path, name, runtime_root);
     emit_program(&program, &db, path, format, kind, python)
@@ -175,7 +185,9 @@ pub(crate) fn emit_program(
                             cpython::report(program, &mut report, &HashSet::new(), target)?;
                         }
                     }
-                    Crate::Library => units::report_strict(program, &mut report, &silenced),
+                    Crate::Library | Crate::CLibrary => {
+                        units::report_strict(program, &mut report, &silenced);
+                    }
                 }
             }
             Err(report.render(db, file, path, format).into())
@@ -875,7 +887,7 @@ fn emit<'db>(
         let release = format_ident!("V{major}_{minor}");
         quote!(const PYTHON: rt::Python = rt::Python::#release;)
     });
-    let library = kind == Crate::Library;
+    let library = kind.is_library();
     let mut code = classes::define(program, classes, &shared)?;
     if library {
         code.extend(library::root(program, db, &shared.signatures[0]));
