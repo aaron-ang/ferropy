@@ -22,10 +22,12 @@ use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::types::Type;
 
 use super::{
-    Emitter, Mismatch, Shared, Signature, Unsupported, calls, comparisons, exceptions,
+    Emitter, Mismatch, Shared, Signature, Unsupported, calls, comparisons,
+    dispatch::{self, Passed},
+    exceptions,
     expr::{self, Typed},
-    functions::{self, Passed, Receiver},
     imports,
+    invocation::Receiver,
     module::{self, identifiers, runtime_imports},
     operands::Operand,
     projection::Consumption,
@@ -1571,8 +1573,7 @@ impl Emitter<'_, '_> {
                         _ => None,
                     };
                     let general = general.map_or(RustType::None, |sig| sig.params[1]);
-                    let value =
-                        functions::override_argument(&sig, 1, value.clone(), general, node)?;
+                    let value = dispatch::override_argument(&sig, 1, value.clone(), general, node)?;
                     scope.accessor(node.start(), sig, &object, concrete, vec![value])
                 })?;
             let code = stmt::ungroup(code);

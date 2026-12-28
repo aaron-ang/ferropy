@@ -2,7 +2,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprName, Number, Stmt};
 
-use super::{Emitter, Shared, expr::Typed, functions};
+use super::{Emitter, Shared, call_free, expr::Typed};
 use crate::rust_type::RustType;
 use crate::{
     analysis::{self, aliases, decorators},
@@ -56,7 +56,7 @@ pub(super) fn inert(program: &Program, module: usize, stmt: &Stmt) -> bool {
     match stmt {
         _ if aliases::type_name(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => {
-            functions::literal_defaults(def) && !decorators::decorated(program, module, def)
+            call_free::literal_defaults(def) && !decorators::decorated(program, module, def)
         }
         Stmt::ClassDef(class) => {
             class.arguments.is_none() && class.body.iter().all(|stmt| inert(program, module, stmt))

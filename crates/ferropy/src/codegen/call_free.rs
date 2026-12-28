@@ -1,0 +1,127 @@
+//! Find the top-level statements that cannot call a function.
+
+use ruff_python_ast::{
+    AnyParameterRef, Expr, Operator, Stmt, StmtFunctionDef,
+    visitor::{self, Visitor},
+};
+
+use ty_python_semantic::SemanticModel;
+
+use crate::analysis::{self, aliases, classes::Role, decorators};
+
+use crate::syntax;
+
+// Report whether running a top-level statement cannot call any function.
+// An imported module cannot reach this one, for the reasons `finals::inert`
+// gives. A def runs its decorators and defaults, and before Python 3.14 its
+// annotations and those of annotated assignments, while a subscript target
+// can call a function even with a literal value.
+pub(super) fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool, reads: Reads) -> bool {
+    let plain_value = |expr: &Expr| CallFree::check(expr, reads);
+    match stmt {
+        _ if aliases::type_name(model, stmt).is_some() => true,
+        Stmt::FunctionDef(def) => {
+            (marker
+                || decorators::overload(model, def)
+                || decorators::running(model, def).is_empty())
+                && def
+                    .parameters
+                    .iter_non_variadic_params()
+                    .filter_map(|param| param.default.as_deref())
+                    .all(&plain_value)
+                && def
+                    .parameters
+                    .iter()
+                    .filter_map(AnyParameterRef::annotation)
+                    .chain(def.returns.as_deref())
+                    .all(plain_annotation)
+        }
+        // The gate accepts only bases without hooks.
+        Stmt::ClassDef(class) => {
+            class.bases().iter().all(plain_annotation)
+                && class.keywords().is_empty()
+                && class.body.iter().all(|stmt| {
+                    let decorated = matches!(stmt, Stmt::FunctionDef(def)
+                            if !decorators::overload(model, def)
+                                && analysis::classes::role(model, def) == Role::Decorated);
+                    !decorated && call_free(model, stmt, true, reads)
+                })
+        }
+        Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
+        Stmt::Expr(s) => plain_value(&s.value),
+        Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && plain_value(&s.value),
+        Stmt::AnnAssign(s) => {
+            s.target.is_name_expr()
+                && plain_annotation(&s.annotation)
+                && s.value.as_deref().is_none_or(plain_value)
+        }
+        _ => false,
+    }
+}
+
+// Report whether a def's defaults hold only literals and displays of them,
+// which neither call a function nor read a name.
+pub(super) fn literal_defaults(def: &StmtFunctionDef) -> bool {
+    def.parameters
+        .iter_non_variadic_params()
+        .filter_map(|param| param.default.as_deref())
+        .all(literal_display)
+}
+
+// Report whether an expression holds only literals and displays of them,
+// which build builtin objects without calling any function. Hashing a
+// literal set element or dict key runs no user code either.
+fn literal_display(expr: &Expr) -> bool {
+    CallFree::check(expr, Reads::None)
+}
+
+// Report whether an annotation names types with only names, attributes,
+// subscripts, `|` unions and literals. Their hooks, such as
+// `__class_getitem__` or a metaclass operator, cannot call this module's
+// functions: the gate rejects them in the program's classes, so only imported
+// classes define them, and an imported module cannot reach this one.
+fn plain_annotation(expr: &Expr) -> bool {
+    CallFree::check(expr, Reads::Annotation)
+}
+
+// What an expression may read besides literals and displays.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reads {
+    None,
+    // Reading a name raises at worst and calls no function.
+    Names,
+    Annotation,
+}
+
+struct CallFree {
+    reads: Reads,
+    free: bool,
+}
+
+impl CallFree {
+    fn check(expr: &Expr, reads: Reads) -> bool {
+        let mut visitor = Self { reads, free: true };
+        visitor.visit_expr(expr);
+        visitor.free
+    }
+}
+
+impl Visitor<'_> for CallFree {
+    fn visit_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::List(_) | Expr::Tuple(_) | Expr::Set(_) | Expr::Dict(_) => {
+                visitor::walk_expr(self, expr);
+            }
+            Expr::Name(_) if self.reads != Reads::None => {}
+            Expr::Attribute(_) | Expr::Subscript(_) if self.reads == Reads::Annotation => {
+                visitor::walk_expr(self, expr);
+            }
+            Expr::BinOp(op) if self.reads == Reads::Annotation && op.op == Operator::BitOr => {
+                visitor::walk_expr(self, expr);
+            }
+            _ if syntax::constant(expr) => {}
+            Expr::EllipsisLiteral(_) => {}
+            _ => self.free = false,
+        }
+    }
+}
