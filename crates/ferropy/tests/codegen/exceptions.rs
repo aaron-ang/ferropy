@@ -932,6 +932,11 @@ fn creating_groups_checks_the_arguments() {
 }
 
 #[test]
+fn augmented_args_evaluate_the_exception_once_before_the_right_side() {
+    differential::compare(include_str!("../fixtures/exception_augmented_args.py"));
+}
+
+#[test]
 fn groups_hold_exceptions_with_their_own_text_and_equality() {
     differential::compare(include_str!("../fixtures/exception_groups.py"));
 }

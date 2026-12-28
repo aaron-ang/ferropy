@@ -1282,20 +1282,14 @@ impl Emitter<'_, '_> {
                         scope.read_class(attr, class, &name, narrowed, Consumption::Typed)?;
                     (Target::Class(class), left)
                 }
-                Target::Exception(exception, attribute) => {
+                Target::Exception((object, ty), attribute) => {
+                    let exception = (scope.bind_target(&attr.value, object), ty);
                     let read = exceptions::read(&exception, attribute);
                     let left = narrow(read, narrowed, Consumption::Typed)?;
                     (Target::Exception(exception, attribute), left)
                 }
                 Target::Object(object, class) => {
-                    let object = if scope.stable(&attr.value) {
-                        quote!(#object.clone())
-                    } else {
-                        object
-                    };
-                    let object = Operations::owned(object);
-                    scope.push(quote!(let target = #object;));
-                    let place = quote!(target);
+                    let place = scope.bind_target(&attr.value, object);
                     let receiver = (&place, class);
                     let left =
                         scope.read_member(attr, receiver, &name, narrowed, Consumption::Typed)?;
@@ -1311,6 +1305,19 @@ impl Emitter<'_, '_> {
         })?;
         self.push(quote!({ #block }));
         Ok(())
+    }
+
+    // Bind the object that `expr` gives, which `code` reads, so that the right
+    // side cannot change what the target is.
+    fn bind_target(&mut self, expr: &Expr, code: TokenStream) -> TokenStream {
+        let object = if self.stable(expr) {
+            quote!(#code.clone())
+        } else {
+            code
+        };
+        let object = Operations::owned(object);
+        self.push(quote!(let target = #object;));
+        quote!(target)
     }
 
     pub(super) fn delete_attribute(&mut self, attr: &ExprAttribute) -> Result<()> {
