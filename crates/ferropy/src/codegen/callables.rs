@@ -8,9 +8,11 @@ use ruff_python_ast::{Expr, ExprCall, ExprLambda};
 use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
-use super::functions::{self, boundary, unpacks};
+use super::functions::boundary;
+use super::invocation;
 use super::operands::Operand;
 use super::state::Kind;
+use super::unpacking::unpacks;
 use super::{Emitter, Mismatch, Signature, Unsupported, bytes, projection::Consumption};
 use crate::analysis;
 use crate::rust_type::{Callable, RustType};
@@ -436,7 +438,7 @@ fn received((code, ty): Typed, target: RustType, at: &impl Ranged) -> Result<Typ
     match target {
         _ if ty != RustType::Value => expr::cast((code, ty), target),
         RustType::Callable(_) => expr::unbox(code, RustType::Function),
-        RustType::Generator => Err(functions::unrepresented(at)),
+        RustType::Generator => Err(invocation::unrepresented(at)),
         _ => expr::unbox(code, target),
     }
 }

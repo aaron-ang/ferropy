@@ -14,9 +14,10 @@ use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::types::Type;
 
 use super::expr::{self, Typed};
-use super::functions::{self, boundary, unpacks};
+use super::functions::{self, boundary};
 use super::operands::Operand;
 use super::state::{Capture, Fallback, Kind};
+use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, imports};
 use crate::analysis::{self, aliases::InferredType, closure, decorators};
 use crate::program::FunctionRead;
@@ -481,7 +482,7 @@ impl Emitter<'_, '_> {
             values.push((value, ty));
         }
         let declared = parameters.iter().map(|parameter| {
-            functions::bound_parameter(&parameter.name, parameter.kind, parameter.default.is_some())
+            unpacking::bound_parameter(&parameter.name, parameter.kind, parameter.default.is_some())
         });
         let passed = parameters.iter().map(|_| false);
         let bindings = quote! {
@@ -702,7 +703,7 @@ impl Emitter<'_, '_> {
         // the keywords and `**` mappings, each group in source order. It
         // evaluates a run of named keywords before it merges their names, and
         // reads the items of a `delayed` argument last.
-        let delayed = functions::delayed(call);
+        let delayed = unpacking::delayed(call);
         let mut statements = Vec::new();
         for arg in &call.arguments.args {
             statements.push(if let Expr::Starred(starred) = arg {

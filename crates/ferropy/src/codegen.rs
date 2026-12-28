@@ -2,19 +2,26 @@
 
 pub(crate) mod bytes;
 pub(crate) mod c_abi;
+mod call_free;
 mod callables;
 mod calls;
+mod captures;
 mod classes;
 mod collections;
 mod comparisons;
 mod comprehensions;
 mod conversions;
+mod declarations;
+mod decorators;
+mod defaults;
+mod dispatch;
 mod exceptions;
 mod expr;
 mod finals;
 mod fstring;
 mod functions;
 mod imports;
+mod invocation;
 mod library;
 mod loops;
 mod module;
@@ -30,6 +37,7 @@ mod sets;
 mod state;
 mod stmt;
 mod stored;
+mod unpacking;
 mod unwind;
 
 use std::{

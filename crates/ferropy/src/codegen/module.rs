@@ -9,7 +9,7 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
 
-use super::{Crate, Emitter, Shared, Unsupported, functions};
+use super::{Crate, Emitter, Shared, Unsupported, declarations};
 use crate::analysis::{self, classes::Classes};
 use crate::program::Program;
 
@@ -128,9 +128,9 @@ pub(super) fn emit_functions(
     key: &str,
     visible: &HashMap<String, String>,
 ) -> Result<TokenStream> {
-    let nested = functions::nested_functions(&emitter.model, def)
+    let nested = declarations::nested_functions(&emitter.model, def)
         .into_iter()
-        .map(|nested| (nested, functions::nested_key(key, &nested.name)))
+        .map(|nested| (nested, declarations::nested_key(key, &nested.name)))
         .collect::<Vec<_>>();
     let mut inner = visible.clone();
     inner.extend(
