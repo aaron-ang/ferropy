@@ -313,7 +313,7 @@ impl<'a> Validator<'a, '_> {
     // Report whether a callee is a method of an object or a class of the
     // program.
     pub(super) fn own_method(&self, callee: &Expr) -> bool {
-        if self.is_object_instance(callee) {
+        if self.is_object_instance(callee) || self.union_object(callee) {
             return true;
         }
         let Expr::Attribute(attr) = callee else {
@@ -323,10 +323,18 @@ impl<'a> Validator<'a, '_> {
             return false;
         }
         analysis::is_super(self.model, &attr.value)
+            || self.union_object(&attr.value)
             || attr
                 .value
                 .inferred_type(self.model)
                 .is_some_and(|ty| self.classes.exact(self.model, ty, self.class).is_some())
+    }
+
+    // Report whether `expr` is a union of classes, whose methods the emitter
+    // calls with keywords.
+    fn union_object(&self, expr: &Expr) -> bool {
+        expr.inferred_type(self.model)
+            .is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Union(_))))
     }
 
     // Report whether a callee names, directly or through its module, a

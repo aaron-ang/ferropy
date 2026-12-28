@@ -155,7 +155,8 @@ impl Union {
     }
 }
 
-/// The classes whose objects a value of a type can be.
+/// The classes whose objects a value of a type can be, as [`RustType::receivers`]
+/// gives them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Receivers {
     /// One class, whose objects are those of the class and its subclasses.
@@ -250,6 +251,21 @@ impl ClassTable {
     /// The type of the objects whose own class is at position `index`.
     pub(crate) fn exact(&self, index: usize) -> RustType {
         RustType::Object(self.exact[index])
+    }
+
+    /// The positions of the classes whose objects `receivers` hold, each once.
+    pub(crate) fn concrete(&self, receivers: Receivers) -> Vec<usize> {
+        let mut concrete: Vec<usize> = match receivers {
+            Receivers::Class(class) => self.family(class.index).collect(),
+            Receivers::Union(union) => union
+                .members
+                .iter()
+                .flat_map(|member| self.family(member.index))
+                .collect(),
+        };
+        concrete.sort_unstable();
+        concrete.dedup();
+        concrete
     }
 
     /// The positions of the class at position `index` and its subclasses.
@@ -401,6 +417,34 @@ impl RustType {
     #[must_use]
     pub fn is_tagged(self) -> bool {
         matches!(self, RustType::Value | RustType::Union(_))
+    }
+
+    /// Report whether a value of this type can only be an object of the
+    /// program's classes, an exception, or `None`, so that an identity test
+    /// against it needs no other type.
+    #[must_use]
+    pub fn is_object_or_none(self) -> bool {
+        match self {
+            RustType::Object(_) | RustType::Exception | RustType::Union(_) => true,
+            RustType::Optional(inner) => {
+                matches!(
+                    *inner,
+                    RustType::Object(_) | RustType::Exception | RustType::Union(_)
+                )
+            }
+            _ => false,
+        }
+    }
+
+    /// Return the classes whose objects a value of this type can be, or `None`
+    /// for a type that holds no object of the program's classes.
+    #[must_use]
+    pub(crate) fn receivers(self) -> Option<Receivers> {
+        match self {
+            RustType::Object(class) => Some(Receivers::Class(class)),
+            RustType::Union(union) => Some(Receivers::Union(union)),
+            _ => None,
+        }
     }
 
     /// Report whether generated code can copy the value instead of cloning it.
@@ -610,6 +654,32 @@ pub(crate) fn contains_dynamic<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
     }
 }
 
+/// Report whether `ty` can only be an object of the program's classes, an
+/// exception, or `None`, where a union must hold only such members. An identity
+/// test against such a type needs no other type, so it compares objects.
+pub(crate) fn holds_only_objects<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
+    ty: Type<'db>,
+) -> bool {
+    let ty = aliases::expand(db, ty);
+    let union = matches!(ty, Type::Union(_));
+    let elements = match ty {
+        Type::Union(union) => union.elements(db).to_vec(),
+        _ => vec![ty],
+    };
+    elements.into_iter().all(|element| {
+        if element.is_none(db) {
+            return union;
+        }
+        matches!(
+            to_rust_type(db, environment, classes, element),
+            Ok(RustType::Object(_) | RustType::Exception)
+        )
+    })
+}
+
 /// Map an inferred Python type to a supported Rust type.
 ///
 /// # Errors
@@ -753,7 +823,10 @@ fn join_union<'db>(
     if let Some(members) = union_of_classes(db, environment, classes, union) {
         return Some(members);
     }
-    let elements = union.elements(db).iter();
+    let elements = union
+        .elements(db)
+        .iter()
+        .filter(|&&element| !impossible(db, environment, classes, element));
     let types = elements.map(|&element| {
         // No tagged value holds a generator or an iterable.
         to_rust_type(db, environment, classes, element)
@@ -764,6 +837,43 @@ fn join_union<'db>(
         .collect::<Option<Vec<_>>>()?
         .into_iter()
         .reduce(RustType::join)
+}
+
+// Report whether an intersection of an instance of a program class with a
+// builtin container, number or string holds no object. No class of the program
+// inherits from a builtin type, so narrowing by `isinstance` leaves such an
+// element empty.
+fn impossible<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
+    element: Type<'db>,
+) -> bool {
+    let Type::Intersection(intersection) = element else {
+        return false;
+    };
+    let parts: Vec<_> = intersection.iter_positive(db).collect();
+    let program = parts
+        .iter()
+        .any(|&part| classes.instance(db, environment, part).is_some());
+    let builtin = parts.iter().any(|&part| {
+        matches!(
+            to_rust_type(db, environment, classes, part),
+            Ok(RustType::Bool
+                | RustType::Int
+                | RustType::F64
+                | RustType::Complex
+                | RustType::Number
+                | RustType::String
+                | RustType::Bytes
+                | RustType::List
+                | RustType::Dict
+                | RustType::Tuple
+                | RustType::Set
+                | RustType::FrozenSet)
+        )
+    });
+    program && builtin
 }
 
 // The representation of a union whose elements are all instances of the

@@ -720,8 +720,14 @@ impl<'a, 'db> Classes<'a, 'db> {
         ty: Type<'db>,
         enclosing: Option<usize>,
     ) -> Option<(usize, bool)> {
-        if matches!(ty, Type::Union(_)) {
-            return None;
+        // A union whose elements are all instances of one class is that class.
+        if let Type::Union(union) = ty {
+            let mut found = union
+                .elements(model.db())
+                .iter()
+                .map(|&item| self.exact(model, item, enclosing));
+            let first = found.next()??;
+            return found.all(|other| other == Some(first)).then_some(first);
         }
         let most = |found: &[(usize, bool)]| {
             found.iter().copied().find(|&(class, _)| {

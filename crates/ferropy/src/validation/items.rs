@@ -67,16 +67,19 @@ impl Validator<'_, '_> {
         access: Access,
         value: Option<RustType>,
     ) -> bool {
-        let Some(RustType::Object(class)) = self.operand_type(&sub.value) else {
+        let classes = Self::object_classes(self.operand_type(&sub.value));
+        if classes.is_empty() {
             return false;
-        };
+        }
         if sub.slice.is_slice_expr() {
             self.unsupported(sub.range(), &Unsupported::new(access.slice(), false));
             return true;
         }
         let key = self.operand_type(&sub.slice);
         let result = self.operand_type(expr);
-        let error = self.item_error(class.index, access, key, value, result);
+        let error = classes
+            .into_iter()
+            .find_map(|class| self.item_error(class, access, key, value, result));
         match error {
             Some(construct) => {
                 self.unsupported(expr.range(), &Unsupported::new(construct, false));

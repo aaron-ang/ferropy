@@ -430,7 +430,8 @@ impl Emitter<'_, '_> {
     // Report whether an operand is an object, which a conversion builtin calls
     // a method of.
     fn object_operand(&self, arg: &Operand) -> bool {
-        matches!(self.operand_type(arg), Ok(RustType::Object(_)))
+        self.operand_type(arg)
+            .is_ok_and(|ty| ty.receivers().is_some())
     }
 
     // Emit `format(object, spec)`, which evaluates the object, then the spec.

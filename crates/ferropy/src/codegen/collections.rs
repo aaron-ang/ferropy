@@ -16,7 +16,7 @@ impl Emitter<'_, '_> {
                 return Ok(quote!(&#value));
             }
         }
-        if let RustType::Object(_) = self.ty(expr)? {
+        if self.ty(expr)?.receivers().is_some() {
             let object = self.expr(expr)?;
             let index = self.object_index(expr.range(), object)?;
             return Ok(quote!(&{ #index }));
@@ -45,7 +45,7 @@ impl Emitter<'_, '_> {
         }
         let objects = types
             .iter()
-            .any(|ty| matches!(ty, Some(RustType::Object(_))));
+            .any(|ty| matches!(ty, Some(ty) if ty.receivers().is_some()));
         let target = if optional {
             RustType::Int.optional()
         } else {
@@ -69,7 +69,7 @@ impl Emitter<'_, '_> {
         for (index, operand) in operands.iter().copied().enumerate() {
             let value = match (operand, types[index]) {
                 (None, _) => quote!(None),
-                (Some(operand), Some(RustType::Object(_))) => {
+                (Some(operand), Some(RustType::Object(_) | RustType::Union(_))) => {
                     // The code can have a narrower class than ty gives.
                     let (object, ty) = self.expr(operand)?;
                     types[index] = Some(ty);
@@ -81,7 +81,7 @@ impl Emitter<'_, '_> {
             bindings.push(quote!(let #name = #value;));
         }
         for &index in conversions {
-            let Some(ty @ RustType::Object(_)) = &types[index] else {
+            let Some(ty @ (RustType::Object(_) | RustType::Union(_))) = &types[index] else {
                 continue;
             };
             let name = &names[index];
@@ -131,7 +131,7 @@ impl Emitter<'_, '_> {
         }
         // A step of zero raises before the bounds convert.
         if let Some(step) = bounds[2] {
-            let converted = usize::from(matches!(self.ty(step)?, RustType::Object(_)));
+            let converted = usize::from(self.ty(step)?.receivers().is_some());
             let step = &values[2];
             bindings.insert(
                 bounds.len() + converted,

@@ -12,15 +12,12 @@ use crate::{
 };
 
 impl<'a> Validator<'a, '_> {
-    // Report whether `iter` is an object whose class, or a subclass, lacks an
-    // `__iter__`, which the emitter cannot iterate.
+    // Report whether `iter` is an object, or a union of objects, whose class
+    // or a subclass lacks an `__iter__`, which the emitter cannot iterate.
     pub(super) fn uniterable_object(&self, iter: &Expr) -> bool {
-        let Some(RustType::Object(class)) = self.operand_type(iter) else {
-            return false;
-        };
-        self.program
-            .classes
-            .family(class.index)
+        Self::object_classes(self.operand_type(iter))
+            .into_iter()
+            .flat_map(|class| self.program.classes.family(class))
             .any(|concrete| self.classes.defined(concrete, Dunder::Iter).is_none())
     }
 

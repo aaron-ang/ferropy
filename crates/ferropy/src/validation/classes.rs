@@ -811,10 +811,14 @@ impl<'a, 'db> Validator<'a, 'db> {
         };
         let iterator = match self.rust_type(ty) {
             Ok(RustType::Generator) => true,
-            Ok(RustType::Object(class)) => {
-                self.classes.defined(class.index, Dunder::Next).is_some()
+            Ok(ty) => {
+                let classes = Self::object_classes(Some(ty));
+                let mut next = classes
+                    .iter()
+                    .map(|&class| self.classes.defined(class, Dunder::Next));
+                !classes.is_empty() && next.all(|next| next.is_some())
             }
-            _ => false,
+            Err(_) => false,
         };
         if !iterator {
             let construct = format!("`{name}` that returns a type other than an iterator");
@@ -1322,7 +1326,17 @@ impl<'a, 'db> Validator<'a, 'db> {
                     && attribute.is_some_and(|attribute| attribute != Attribute::Code)
                     && self.classes.exact(self.model, ty, self.class).is_none()
             }
-            Ok(RustType::Union(union)) => union.members.iter().all(|class| class.exception),
+            // Only a name that every member gets from the built-in class.
+            Ok(RustType::Union(union)) => {
+                let name = self.classes.mangled(self.class, &attr.attr);
+                union.members.iter().all(|class| {
+                    class.exception
+                        && matches!(
+                            self.classes.lookup(class.index, &name),
+                            Lookup::Exception(_)
+                        )
+                })
+            }
             _ => false,
         };
         if !named && !several {
@@ -1362,26 +1376,31 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Check the type of the value an attribute holds. Native code that works
     // on the interpreter's objects checks it as it runs, so an unknown type
     // stops only the emitter.
-    // Check an attribute of a union of classes with the check for each member.
-    fn union_attribute(&mut self, attr: &ExprAttribute, union: &Union, called: bool) {
-        let name = self.classes.mangled(self.class, &attr.attr);
-        let error = union
-            .members
-            .iter()
-            .find_map(|class| self.attribute_error(attr, class.index, false, &name, called));
-        if let Some(construct) = error {
-            self.unsupported(attr.range(), &construct);
-        } else if attr.ctx.is_load() && !called {
-            self.check_attribute(attr);
-        }
-    }
-
     fn check_attribute(&mut self, attr: &ExprAttribute) {
         if self.typed
             && let Some((_, reason)) = self.type_error_of(attr.inferred_type(self.model))
             && !self.ty_errors.contains(&attr.range())
         {
             self.add(attr, "unsupported-type", &reason);
+        }
+    }
+
+    // Check an attribute of a union of classes with the check for each member.
+    fn union_attribute(&mut self, attr: &ExprAttribute, union: &Union, called: bool) {
+        let name = self.classes.mangled(self.class, &attr.attr);
+        // A function held in an attribute is called as a value, which the
+        // emitter does for each member that holds one.
+        let error = union.members.iter().find_map(|class| {
+            let held = matches!(
+                self.classes.lookup(class.index, &name),
+                Lookup::Instance | Lookup::Value { .. }
+            );
+            self.attribute_error(attr, class.index, false, &name, called && !held)
+        });
+        if let Some(construct) = error {
+            self.unsupported(attr.range(), &construct);
+        } else if attr.ctx.is_load() && !called {
+            self.check_attribute(attr);
         }
     }
 

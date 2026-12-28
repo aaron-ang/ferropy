@@ -326,7 +326,7 @@ impl<'db> Scope<'_, 'db> {
     fn object(&self, expr: &Expr) -> bool {
         expr.inferred_type(self.model)
             .and_then(|ty| represented(self.model, self.classes, ty))
-            .is_some_and(|ty| matches!(ty, RustType::Object(_)))
+            .is_some_and(|ty| ty.receivers().is_some())
     }
 
     // Report whether evaluating `expr` can run a method of an object of the

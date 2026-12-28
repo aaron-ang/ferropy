@@ -242,10 +242,10 @@ impl<'db> Validator<'_, 'db> {
         let mut items = Vec::new();
         for concrete in self.program.classes.family(class) {
             match returned(concrete, Dunder::Iter) {
-                Some((_, Some(RustType::Object(iterator)))) => items.extend(
-                    self.program
-                        .classes
-                        .family(iterator.index)
+                Some((_, Some(ty @ (RustType::Object(_) | RustType::Union(_))))) => items.extend(
+                    self.concrete(ty)
+                        .into_iter()
+                        .flatten()
                         .filter_map(|iterator| Some(returned(iterator, Dunder::Next)?.0)),
                 ),
                 Some((iterator, _)) => items.extend(self.elements_of(iterator)?),

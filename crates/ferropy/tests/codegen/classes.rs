@@ -1703,3 +1703,268 @@ fn union_attributes_read_write_and_delete() {
         main()
     "#});
 }
+
+#[test]
+fn union_protocols_and_operators_dispatch_by_class() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class A:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+            def __len__(self) -> int:
+                return self.x
+
+            def __getitem__(self, i: int) -> int:
+                return i + self.x
+
+            def __iter__(self) -> Iterator[int]:
+                yield self.x
+
+            def __contains__(self, item: int) -> bool:
+                return item == self.x
+
+            def __add__(self, other: int) -> int:
+                return self.x + other
+
+            def __lt__(self, other: int) -> bool:
+                return self.x < other
+
+            def __neg__(self) -> int:
+                return -self.x
+
+            def __abs__(self) -> int:
+                return abs(self.x)
+
+            def __int__(self) -> int:
+                return self.x
+
+            def __float__(self) -> float:
+                return self.x / 2
+
+
+        class B:
+            def __init__(self, x: int) -> None:
+                self.x = x * 2
+
+            def __len__(self) -> int:
+                return self.x
+
+            def __getitem__(self, i: int) -> int:
+                return i * self.x
+
+            def __iter__(self) -> Iterator[int]:
+                yield self.x + 1
+
+            def __contains__(self, item: int) -> bool:
+                return item == self.x + 1
+
+            def __add__(self, other: int) -> int:
+                return self.x - other
+
+            def __lt__(self, other: int) -> bool:
+                return self.x > other
+
+            def __neg__(self) -> int:
+                return self.x
+
+            def __abs__(self) -> int:
+                return -abs(self.x)
+
+            def __int__(self) -> int:
+                return -self.x
+
+            def __float__(self) -> float:
+                return -self.x / 4
+
+
+        def show(value: A | B) -> None:
+            print(len(value), value[2], [v for v in value], 3 in value)
+            print(value + 1, value < 5, -value, abs(value), int(value), float(value))
+            print(4 > value, value < 4)
+
+
+        def main() -> None:
+            show(A(3))
+            show(B(4))
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn union_calls_and_dunders_dispatch_by_class() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+        class A:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+            def __len__(self) -> int:
+                return self.x
+
+            def __getitem__(self, i: int) -> int:
+                return i + self.x
+
+            def __iter__(self) -> Iterator[int]:
+                yield self.x
+
+            def __contains__(self, item: int) -> bool:
+                return item == self.x
+
+            def __add__(self, other: int) -> int:
+                return self.x + other
+
+            def __lt__(self, other: int) -> bool:
+                return self.x < other
+
+            def __neg__(self) -> int:
+                return -self.x
+
+            def __abs__(self) -> int:
+                return abs(self.x)
+
+            def __int__(self) -> int:
+                return self.x
+
+            def __call__(self, k: int) -> int:
+                return k * self.x
+
+            def get(self, k: int = 1) -> int:
+                return k + self.x
+
+
+        class B:
+            def __init__(self, x: int) -> None:
+                self.x = x * 2
+
+            def __len__(self) -> int:
+                return self.x
+
+            def __getitem__(self, i: int) -> int:
+                return i * self.x
+
+            def __iter__(self) -> Iterator[int]:
+                yield self.x + 1
+
+            def __contains__(self, item: int) -> bool:
+                return item == self.x + 1
+
+            def __add__(self, other: int) -> int:
+                return self.x - other
+
+            def __lt__(self, other: int) -> bool:
+                return self.x > other
+
+            def __neg__(self) -> int:
+                return self.x
+
+            def __abs__(self) -> int:
+                return -abs(self.x)
+
+            def __int__(self) -> int:
+                return -self.x
+
+            def __call__(self, k: int) -> int:
+                return k + self.x
+
+            def get(self, k: int = 2) -> int:
+                return k * self.x
+
+
+        def show(value: A | B) -> None:
+            print(len(value), value[2], [v for v in value], 3 in value)
+            print(value + 1, value < 5, -value, abs(value), int(value), value(4))
+            print(value.get(), value.get(k=5))
+
+
+        def main() -> None:
+            show(A(3))
+            show(B(4))
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn union_method_calls_bind_defaults_and_arguments() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class A:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+            def get(self, k: int = 1, *rest: int) -> int:
+                return self.x * k + len(rest)
+
+            def pair(self, first: int, second: int = 3) -> int:
+                return first - second + self.x
+
+
+        class B:
+            def __init__(self, x: int) -> None:
+                self.x = x * 10
+
+            def get(self, k: int = 2, *rest: int) -> int:
+                return self.x + k * 2
+
+            def pair(self, left: int, second: int = 5) -> int:
+                return left * second + self.x
+
+
+        class Child(A):
+            def get(self, k: int = 4, *rest: int) -> int:
+                return -k + self.x
+
+
+        class Counter:
+            def __init__(self) -> None:
+                self.seen = 0
+
+            def __call__(self, k: int) -> int:
+                self.seen += k
+                return self.seen
+
+            def __next__(self) -> int:
+                self.seen += 1
+                return self.seen
+
+
+        def show(value: A | B) -> None:
+            print(value.get(), value.get(3), value.get(k=6), value.get(2, 7, 8))
+            print(value.pair(1), value.pair(1, second=9))
+            args = [4, 5]
+            print(value.get(*args))
+            print(value.pair(*args))
+
+
+        def show_child(value: A | Child) -> None:
+            print(value.get(k=2), value.get())
+
+
+        def order(value: A | B, log: list[int]) -> int:
+            return value.get(len(log))
+
+
+        def main() -> None:
+            show(A(2))
+            show(B(3))
+            show_child(Child(5))
+            show_child(A(1))
+            values: list[A | B] = [A(1), B(2)]
+            for item in values:
+                print(item.get(item.x))
+            log = [1, 2]
+            print(order(A(7), log), order(B(1), [1, 2, 3]))
+
+
+        main()
+    "#});
+}

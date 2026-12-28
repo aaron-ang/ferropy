@@ -14,10 +14,9 @@ use super::{
     expr::{self, Typed},
     functions,
 };
-use crate::rust_type::Receivers;
 use crate::{
     analysis::{classes::Role, dunder::Dunder, operators},
-    rust_type::RustType,
+    rust_type::{Receivers, RustType},
 };
 
 // An operand of a binary operator and the name of its type in messages.
@@ -105,13 +104,13 @@ impl Emitter<'_, '_> {
         result: RustType,
     ) -> Result<Typed> {
         let result = functions::boundary(result);
-        let RustType::Object(class) = ty else {
+        let Some(receivers) = ty.receivers() else {
             unreachable!("only an object has a method to call")
         };
         self.dispatch(
             range.start(),
             &code,
-            Receivers::Class(class),
+            receivers,
             |scope, concrete, handle| {
                 let Some(attempt) =
                     operators::unary_attempt(scope.program, scope.classes, dunder, concrete)
@@ -142,14 +141,19 @@ impl Emitter<'_, '_> {
         right: &Operand,
         result: RustType,
     ) -> Result<TokenStream> {
-        let RustType::Object(class) = left.ty else {
+        let Some(receivers) = left.ty.receivers() else {
             return self.right_operand(operation, left, right, result);
         };
-        let extended = class.extended;
+        // A union's arms all bind `operand_left`, which the right operand's arms
+        // would otherwise shadow.
+        let extended = match receivers {
+            Receivers::Class(class) => class.extended,
+            Receivers::Union(_) => true,
+        };
         let (value, _) = self.dispatch(
             operation.range.start(),
             &left.code,
-            Receivers::Class(class),
+            receivers,
             |scope, concrete, handle| {
                 // The right operand's arms bind `object` again, so keep this one.
                 let (code, bind) = if extended {
@@ -177,13 +181,13 @@ impl Emitter<'_, '_> {
         right: &Operand,
         result: RustType,
     ) -> Result<TokenStream> {
-        let RustType::Object(class) = right.ty else {
+        let Some(receivers) = right.ty.receivers() else {
             return self.attempts_on(operation, left, right, result);
         };
         let (value, _) = self.dispatch(
             operation.range.start(),
             &right.code,
-            Receivers::Class(class),
+            receivers,
             |scope, concrete, handle| {
                 let right = Operand {
                     code: handle,

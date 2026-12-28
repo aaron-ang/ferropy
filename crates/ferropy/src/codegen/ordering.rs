@@ -138,13 +138,11 @@ impl<'db> Emitter<'_, 'db> {
             .any(|class| ty.is_assignable_to(db, &environment, class.to_instance(db, &environment)))
         };
         let members = rust_type::elements(self.model.db(), ty);
-        let mut object = None;
+        let mut objects = Vec::new();
         let mut items = Vec::new();
         for &member in &members {
             if let Ok(RustType::Object(class)) = self.rust_type(member) {
-                if object.replace(class.index).is_some() {
-                    return false;
-                }
+                objects.extend(self.program.classes.family(class.index));
             } else if !scalar(member) {
                 let Some(types) = self.sequence_items(member) else {
                     return false;
@@ -152,9 +150,7 @@ impl<'db> Emitter<'_, 'db> {
                 items.extend(types);
             }
         }
-        if object
-            .is_some_and(|class| !self.accept(op, self.program.classes.family(class), &members))
-        {
+        if !self.accept(op, objects.into_iter(), &members) {
             return false;
         }
         // Two sequences of a union can meet, and then so do their elements.
@@ -498,7 +494,7 @@ impl<'db> Emitter<'_, 'db> {
             return Ok((quote!(&#code), Source::View(view), items));
         }
         let (values, ty) = self.expr(iterable)?;
-        let (mut values, ty) = if let RustType::Object(_) = ty {
+        let (mut values, ty) = if ty.receivers().is_some() {
             (self.object_items(iterable.range(), (values, ty))?, ty)
         } else {
             expr::started((values, ty), self.shared.next_method)
@@ -527,7 +523,7 @@ impl<'db> Emitter<'_, 'db> {
         let types = match ty {
             RustType::String => Some(vec![KnownClass::Str.to_instance(db, &environment)]),
             RustType::Bytes => Some(vec![KnownClass::Int.to_instance(db, &environment)]),
-            RustType::Object(_) => from_call(),
+            RustType::Object(_) | RustType::Union(_) => from_call(),
             RustType::Generator => self.item_types(iterable).or_else(from_call),
             _ => iterable
                 .inferred_type(&self.model)
@@ -540,12 +536,12 @@ impl<'db> Emitter<'_, 'db> {
             RustType::String => Source::Characters,
             RustType::Bytes => Source::Bytes,
             RustType::Set | RustType::FrozenSet => Source::Set,
-            RustType::Generator | RustType::Object(_) => Source::Generator,
+            RustType::Generator | RustType::Object(_) | RustType::Union(_) => Source::Generator,
             RustType::Iterable => {
                 values = quote!(#values.iter());
                 Source::Generator
             }
-            RustType::Value | RustType::Union(_) if types.is_some() => Source::Boxed,
+            RustType::Value if types.is_some() => Source::Boxed,
             _ => {
                 return Err(Unsupported::error(
                     iterable,

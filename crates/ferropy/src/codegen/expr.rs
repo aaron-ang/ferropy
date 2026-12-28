@@ -744,7 +744,7 @@ impl Emitter<'_, '_> {
             return Ok((quote!(PyInt::from(#value)), RustType::Int));
         }
         let (value, ty) = self.expr(&unary.operand)?;
-        if let RustType::Object(_) = ty
+        if ty.receivers().is_some()
             && let Some(dunder) = analysis::operators::unary_method(unary.op)
         {
             let label = format!("unary {}", unary.op);
@@ -847,7 +847,7 @@ impl Emitter<'_, '_> {
                 let count = convert((b, r), RustType::Int).expect("a count converts to int");
                 quote!(list.repeat_in_place(&#count)?;)
             }
-            _ if (matches!(l, RustType::Object(_)) || matches!(r, RustType::Object(_)))
+            _ if (l.receivers().is_some() || r.receivers().is_some())
                 && !analysis::operators::formats_text(op, l) =>
             {
                 let operation = Operation {
@@ -885,8 +885,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let left = self.expr(&binary.left)?;
         let right = self.expr(&binary.right)?;
-        let object =
-            matches!(left.1, RustType::Object(_)) || matches!(right.1, RustType::Object(_));
+        let object = left.1.receivers().is_some() || right.1.receivers().is_some();
         if object && !analysis::operators::formats_text(binary.op, left.1) {
             let operation = Operation {
                 range: expr.range(),

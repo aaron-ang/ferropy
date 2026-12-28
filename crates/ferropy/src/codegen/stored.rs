@@ -391,13 +391,13 @@ impl Emitter<'_, '_> {
         Ok((result, RustType::Value))
     }
 
-    // Call the method in `sig`, which `object` binds, with the tagged
-    // `arguments`, whose number and types only a run of the call checks.
+    // Call the function in `sig` with the tagged arguments, whose number and
+    // types only a run of the call checks. `object` is the object and its
+    // class when the function is a method that binds it.
     pub(super) fn call_tagged(
         &mut self,
         mut sig: Signature,
-        object: TokenStream,
-        class: usize,
+        object: Option<(TokenStream, usize)>,
         passing: &Passing,
         at: TextSize,
     ) -> Result<Typed> {
@@ -405,9 +405,18 @@ impl Emitter<'_, '_> {
         let name = classes::original(&sig.name).to_owned();
         let mut setup = TokenStream::new();
         let mut parameters = self.parameters(&sig, &mut setup, at)?;
-        parameters.remove(0);
+        if object.is_some() {
+            parameters.remove(0);
+        }
         let (bindings, values) = self.received(&name, &parameters, at)?;
-        let (result, ty) = self.call_method(sig, object, class, values, at)?;
+        let (result, ty) = if let Some((object, class)) = object {
+            self.call_method(sig, object, class, values, at)?
+        } else {
+            let arguments: Vec<_> = values.into_iter().map(|value| Some((at, value))).collect();
+            let reachable = vec![true; arguments.len()];
+            let result = expr::boxed(self.call_copy(sig, arguments, &reachable, &[])?);
+            (result, RustType::Value)
+        };
         let code = match passing {
             Passing::Values { values, names } if names.is_empty() => quote!(({
                 #setup

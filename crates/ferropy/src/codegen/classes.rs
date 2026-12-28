@@ -23,7 +23,7 @@ use ty_python_semantic::types::Type;
 
 use super::{
     Emitter, Mismatch, Shared, Signature, Unsupported, calls, comparisons,
-    dispatch::{self, Passed},
+    dispatch::{self, Callee, Passed},
     exceptions,
     expr::{self, Typed},
     imports,
@@ -783,7 +783,7 @@ impl Emitter<'_, '_> {
         class: &'static Class,
         name: &str,
         lookup: impl Fn(usize) -> usize,
-    ) -> Option<Vec<(usize, Signature)>> {
+    ) -> Option<Vec<Callee>> {
         let classes: Vec<_> = if class.extended {
             self.program.classes.family(class.index).collect()
         } else {
@@ -798,7 +798,16 @@ impl Emitter<'_, '_> {
                     return None;
                 };
                 let sig = self.method_signature(owner, concrete, name, role)?;
-                Some((concrete, sig))
+                let passed = if role == Role::Method {
+                    Passed::Bound
+                } else {
+                    Passed::Unused
+                };
+                Some(Callee {
+                    class: concrete,
+                    sig,
+                    passed,
+                })
             })
             .collect()
     }
@@ -827,15 +836,8 @@ impl Emitter<'_, '_> {
         union: &'static Union,
         mut emit: impl FnMut(&mut Self, usize, TokenStream) -> Result<Typed>,
     ) -> Result<Typed> {
-        let mut concrete: Vec<usize> = union
-            .members
-            .iter()
-            .flat_map(|member| self.program.classes.family(member.index))
-            .collect();
-        concrete.sort_unstable();
-        concrete.dedup();
         let mut arms = Vec::new();
-        for index in concrete {
+        for index in self.program.classes.concrete(Receivers::Union(union)) {
             arms.push((index, emit(self, index, quote!(object))?));
         }
         let ty = arms
@@ -926,6 +928,9 @@ impl Emitter<'_, '_> {
         if let Some(called) = self.initialize_exception(call)? {
             return Ok(Some(called));
         }
+        if self.union_of(&call.func).is_some() {
+            return self.called_object(call, inferred).map(Some);
+        }
         if let Some((_, false)) = self.class_of(&call.func)? {
             return self.called_object(call, inferred).map(Some);
         }
@@ -939,6 +944,34 @@ impl Emitter<'_, '_> {
         let Expr::Attribute(attr) = call.func.as_ref() else {
             return Ok(None);
         };
+        if let Some(union) = self.union_of(&attr.value) {
+            let name = self.classes.mangled(self.defining, &attr.attr);
+            let concrete = self.program.classes.concrete(Receivers::Union(union));
+            // A decorated method or a function held in an attribute is called
+            // as a value, which the class of each member decides.
+            let tagged = concrete.iter().any(|&class| {
+                matches!(
+                    self.classes.lookup(class, &name),
+                    Lookup::Function {
+                        role: Role::Decorated,
+                        ..
+                    } | Lookup::Instance
+                        | Lookup::Value { .. }
+                )
+            });
+            if tagged {
+                let (value, receivers) = self.object_receivers(&attr.value)?;
+                let object = (attr.value.as_ref(), (value, receivers));
+                return self.call_decorated(call, &name, object, inferred).map(Some);
+            }
+            let methods = concrete
+                .into_iter()
+                .all(|class| matches!(self.classes.lookup(class, &name), Lookup::Function { .. }));
+            if !methods {
+                return Ok(None);
+            }
+            return self.union_call(call, attr, union, inferred).map(Some);
+        }
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
             return Ok(None);
         };
@@ -967,25 +1000,20 @@ impl Emitter<'_, '_> {
         };
         let (value, class) = self.object(&attr.value)?;
         if self.decorated(class, &name) {
-            let object = (attr.value.as_ref(), (value, class));
+            let object = (attr.value.as_ref(), (value, Receivers::Class(class)));
             return self.call_decorated(call, &name, object, inferred).map(Some);
         }
         let Some(mut targets) = self.targets(class, &name, |concrete| concrete) else {
             return self.undeclared_class(call, inferred).map(Some);
         };
-        let label = original(&targets[0].1.name).to_owned();
+        let label = original(&targets[0].sig.name).to_owned();
         if class.extended {
-            let object = (attr.value.as_ref(), (value, class));
-            let passed = if role == Role::Method {
-                Passed::Bound
-            } else {
-                Passed::Unused
-            };
+            let object = (attr.value.as_ref(), (value, Receivers::Class(class)));
             return self
-                .invoke_dispatched(call, &label, object, &targets, passed)
+                .invoke_dispatched(call, &label, object, &targets)
                 .map(Some);
         }
-        let (_, sig) = targets.remove(0);
+        let sig = targets.remove(0).sig;
         if role == Role::Method {
             let receiver = Receiver::Object(&attr.value, (value, RustType::Object(class)));
             return self.invoke_on(call, sig, &label, &receiver).map(Some);
@@ -995,19 +1023,60 @@ impl Emitter<'_, '_> {
         Ok(Some(imports::guarded(effects, called)))
     }
 
+    // Call the method `attr` of an object of one of a union's classes. Each
+    // class's method is found by the same rules as for one class, and the call
+    // runs the method of the class that the object has.
+    fn union_call(
+        &mut self,
+        call: &ExprCall,
+        attr: &ExprAttribute,
+        union: &'static Union,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let name = self.classes.mangled(self.defining, &attr.attr);
+        let Some(targets) = self.union_targets(union, &name) else {
+            return self.undeclared_class(call, inferred);
+        };
+        let label = original(&targets[0].sig.name).to_owned();
+        let (value, receivers) = self.object_receivers(&attr.value)?;
+        let object = (attr.value.as_ref(), (value, receivers));
+        self.invoke_dispatched(call, &label, object, &targets)
+    }
+
+    // The method `name` of each class of `union`, once per class and in index
+    // order, or `None` when a class does not have it.
+    fn union_targets(&mut self, union: &'static Union, name: &str) -> Option<Vec<Callee>> {
+        let mut targets = Vec::new();
+        for member in &union.members {
+            targets.extend(self.targets(member, name, |concrete| concrete)?);
+        }
+        targets.sort_by_key(|target| target.class);
+        targets.dedup_by_key(|target| target.class);
+        Some(targets)
+    }
+
     // Call the `__call__` of the object that `call` calls, which takes the
     // arguments of the call as a method takes them.
     fn called_object(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
+        if let Some(union) = self.union_of(&call.func) {
+            let Some(targets) = self.union_targets(union, "__call__") else {
+                return self.undeclared_class(call, inferred);
+            };
+            let label = original(&targets[0].sig.name).to_owned();
+            let (value, receivers) = self.object_receivers(&call.func)?;
+            let object = (call.func.as_ref(), (value, receivers));
+            return self.invoke_dispatched(call, &label, object, &targets);
+        }
         let (value, class) = self.object(&call.func)?;
         let Some(mut targets) = self.targets(class, "__call__", |concrete| concrete) else {
             return self.undeclared_class(call, inferred);
         };
-        let label = original(&targets[0].1.name).to_owned();
+        let label = original(&targets[0].sig.name).to_owned();
         if class.extended {
-            let object = (call.func.as_ref(), (value, class));
-            return self.invoke_dispatched(call, &label, object, &targets, Passed::Bound);
+            let object = (call.func.as_ref(), (value, Receivers::Class(class)));
+            return self.invoke_dispatched(call, &label, object, &targets);
         }
-        let (_, sig) = targets.remove(0);
+        let sig = targets.remove(0).sig;
         let receiver = Receiver::Object(&call.func, (value, RustType::Object(class)));
         self.invoke_on(call, sig, &label, &receiver)
     }
@@ -1025,12 +1094,54 @@ impl Emitter<'_, '_> {
         })
     }
 
-    // Call the method `name` of an object, which some of its classes decorate.
+    // Read the function that an object holds in its attribute `name`, as an
+    // `Option` that is empty for a class that defines a method instead. Return
+    // `None` when every class defines a method.
+    fn read_held(
+        &mut self,
+        node: &impl Ranged,
+        object: &TokenStream,
+        receivers: Receivers,
+        name: &str,
+    ) -> Result<Option<TokenStream>> {
+        let holds = |lookup| matches!(lookup, Lookup::Instance | Lookup::Value { .. });
+        let concrete = self.program.classes.concrete(receivers);
+        if !concrete
+            .into_iter()
+            .any(|class| holds(self.classes.lookup(class, name)))
+        {
+            return Ok(None);
+        }
+        let ty = RustType::Function.optional();
+        let (held, _) = self.dispatch(
+            node.start(),
+            object,
+            receivers,
+            |scope, concrete, object| {
+                if !holds(scope.classes.lookup(concrete, name)) {
+                    return Ok((quote!(None), ty));
+                }
+                let RustType::Object(class) = scope.program.classes.exact(concrete) else {
+                    unreachable!("a class has objects");
+                };
+                let receiver = (&object, class);
+                let function = RustType::Function;
+                let (read, _) =
+                    scope.read_member(node, receiver, name, function, Consumption::Typed)?;
+                Ok((quote!(Some(#read)), ty))
+            },
+        )?;
+        Ok(Some(held))
+    }
+
+    // Call the method `name` of an object, which some of its classes decorate
+    // or hold as a function. Each class calls its own, and a method of a
+    // class that takes no object is called with the arguments alone.
     fn call_decorated(
         &mut self,
         call: &ExprCall,
         name: &str,
-        (object, (value, class)): (&Expr, (TokenStream, &'static Class)),
+        (object, (value, receivers)): (&Expr, (TokenStream, Receivers)),
         inferred: RustType,
     ) -> Result<Typed> {
         let mut statements = Vec::new();
@@ -1041,6 +1152,10 @@ impl Emitter<'_, '_> {
             statements.push(quote!(let object = #value;));
             quote!(object)
         };
+        // Python reads the attribute before it evaluates the arguments, which can
+        // store another function in it.
+        let held = self.read_held(call, &object, receivers, name)?;
+        statements.extend(held.map(|held| quote!(let held = #held;)));
         let passing = match self.passing(call, inferred)? {
             stored::Passing::Values { values, names } => {
                 let mut temporaries = Vec::new();
@@ -1065,7 +1180,7 @@ impl Emitter<'_, '_> {
         let called = self.dispatch(
             at,
             &object,
-            Receivers::Class(class),
+            receivers,
             |scope, concrete, object| match scope.classes.lookup(concrete, name) {
                 Lookup::Function {
                     owner,
@@ -1078,16 +1193,16 @@ impl Emitter<'_, '_> {
                     let callee = quote!(rt::Global::get(&#function));
                     Ok((passing.call(&callee, Some(object)), RustType::Value))
                 }
-                Lookup::Function {
-                    owner,
-                    role: Role::Method,
-                    ..
-                } => {
-                    let sig = scope.method_signature(owner, concrete, name, Role::Method);
-                    let Some(sig) = sig else {
+                Lookup::Function { owner, role, .. } => {
+                    let Some(sig) = scope.method_signature(owner, concrete, name, role) else {
                         return scope.undeclared_class(call, inferred);
                     };
-                    scope.call_tagged(sig, object, concrete, &passing, at)
+                    let object = (role == Role::Method).then_some((object, concrete));
+                    scope.call_tagged(sig, object, &passing, at)
+                }
+                Lookup::Instance | Lookup::Value { .. } => {
+                    let callee = quote!(rt::object::present(held.as_ref())?);
+                    Ok((passing.call(&callee, None), RustType::Value))
                 }
                 _ => scope.undeclared_class(call, inferred),
             },
@@ -1138,17 +1253,22 @@ impl Emitter<'_, '_> {
                 let Some(targets) = self.targets(own, name, |_| class) else {
                     return self.undeclared_class(call, inferred);
                 };
-                let label = original(&targets[0].1.name).to_owned();
-                if let [(_, sig)] = targets.as_slice()
+                let label = original(&targets[0].sig.name).to_owned();
+                if let [target] = targets.as_slice()
                     && !narrows
                 {
                     return Ok(imports::guarded(
                         guard,
-                        self.invoke(call, sig.clone(), &label)?,
+                        self.invoke(call, target.sig.clone(), &label)?,
                     ));
                 }
-                let object = (object, (value, own));
-                self.invoke_dispatched(call, &label, object, &targets, Passed::Explicit)?
+                // The object is the first argument of the call, not a receiver.
+                let mut targets = targets;
+                for target in &mut targets {
+                    target.passed = Passed::Explicit;
+                }
+                let object = (object, (value, Receivers::Class(own)));
+                self.invoke_dispatched(call, &label, object, &targets)?
             }
             Lookup::Function {
                 owner,
@@ -1410,6 +1530,28 @@ impl Emitter<'_, '_> {
         self.invoke_on(call, sig, &label, &Receiver::New(class))
     }
 
+    // The object or union of objects that `expr` evaluates to, borrowed. An
+    // expression of a union type holds a tagged value, which a value stored as
+    // one of its classes is tagged into, cloning the handle of a stored place.
+    pub(super) fn object_receivers(&mut self, expr: &Expr) -> Result<(TokenStream, Receivers)> {
+        let union = self.union_of(expr);
+        match (self.borrowed(expr)?, union) {
+            ((code, ty), Some(union)) => {
+                let tagged = match ty {
+                    ty if ty.is_tagged() => code,
+                    RustType::Optional(inner) => {
+                        expr::boxed((quote!(#code.clone().unwrap()), *inner))
+                    }
+                    _ => expr::boxed((quote!(#code.clone()), ty)),
+                };
+                Ok((tagged, Receivers::Union(union)))
+            }
+            ((value, RustType::Object(class)), None) => Ok((value, Receivers::Class(class))),
+            ((value, RustType::Union(union)), None) => Ok((value, Receivers::Union(union))),
+            _ => bail!("{}: expected an object", self.location(expr.start())),
+        }
+    }
+
     // An object whose attributes or methods the code uses. A local that
     // holds `None` too gives a reference, which spares a copy of the handle.
     pub(super) fn object(&mut self, expr: &Expr) -> Result<(TokenStream, &'static Class)> {
@@ -1572,17 +1714,6 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // The tagged value of an object whose type is a union, which a local can
-    // store as one of its classes, cloning the handle of a stored place.
-    fn union_receiver(&mut self, expr: &Expr) -> Result<TokenStream> {
-        let (code, ty) = self.borrowed(expr)?;
-        Ok(match ty {
-            ty if ty.is_tagged() => code,
-            RustType::Optional(inner) => expr::boxed((quote!(#code.clone().unwrap()), *inner)),
-            _ => expr::boxed((quote!(#code.clone()), ty)),
-        })
-    }
-
     // Read the attribute `name` of an object that one of several classes
     // defines, each with its own attribute.
     fn read_union(
@@ -1691,7 +1822,7 @@ impl Emitter<'_, '_> {
         }
         if let Some(union) = self.union_of(&attr.value) {
             let name = self.classes.mangled(self.defining, &attr.attr);
-            let receiver = self.union_receiver(&attr.value)?;
+            let (receiver, _) = self.object_receivers(&attr.value)?;
             return self
                 .read_union(attr, union, &receiver, &name, narrowed, consumption)
                 .map(Some);
@@ -1817,6 +1948,13 @@ impl Emitter<'_, '_> {
                 };
                 let block = scope.capture(|scope| {
                     let written = (quote!(written.clone()), ty);
+                    // Another member of the union defines the attribute itself.
+                    if let Lookup::Exception(_) = scope.classes.lookup(concrete, name)
+                        && let Some(attribute) = Attribute::named(name)
+                    {
+                        let exception = (object, RustType::Object(class));
+                        return scope.write_exception(node, &exception, attribute, written);
+                    }
                     scope.write_member(node, (&object, class), name, written)
                 })?;
                 Ok((quote!({ #block }), RustType::None))
@@ -1853,7 +1991,7 @@ impl Emitter<'_, '_> {
             return Ok(Some(Target::Exception(exception, attribute)));
         }
         if let Some(union) = self.union_of(&attr.value) {
-            let receiver = self.union_receiver(&attr.value)?;
+            let (receiver, _) = self.object_receivers(&attr.value)?;
             return Ok(Some(Target::Union(receiver, union)));
         }
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
@@ -2052,6 +2190,25 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    // Report whether an operand can only be an object of the program's
+    // classes, an exception, or `None`.
+    fn only_objects(&self, operand: &Operand) -> Result<bool> {
+        let Operand::Expr(expr) = operand else {
+            return Ok(self.operand_type(operand)?.is_object_or_none());
+        };
+        let Some(ty) = expr.inferred_type(&self.model) else {
+            return Ok(false);
+        };
+        let classes = self.program.classes.scope(self.defining.or(self.class));
+        let environment = self.model.program_environment();
+        Ok(rust_type::holds_only_objects(
+            self.model.db(),
+            &environment,
+            classes,
+            ty,
+        ))
+    }
+
     // Emit an identity test where an operand is an object, or return `None`
     // when neither can be one.
     pub(super) fn identity(
@@ -2059,16 +2216,10 @@ impl Emitter<'_, '_> {
         left: &Operand,
         right: &Operand,
     ) -> Result<Option<TokenStream>> {
-        let object = |ty| match ty {
-            RustType::Object(_) | RustType::Exception => true,
-            RustType::Optional(inner) => {
-                matches!(inner, RustType::Object(_) | RustType::Exception)
-            }
-            _ => false,
-        };
         let none = |operand: &Operand| matches!(operand, Operand::Expr(Expr::NoneLiteral(_)));
         let (l, r) = (self.operand_type(left)?, self.operand_type(right)?);
-        if none(left) || none(right) || !(object(l) || object(r)) {
+        let objects = self.only_objects(left)? || self.only_objects(right)?;
+        if none(left) || none(right) || !objects {
             return Ok(None);
         }
         if comparisons::same_object(l, left, r, right) {

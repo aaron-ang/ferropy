@@ -110,7 +110,7 @@ fn holds(storage: RustType, narrowed: RustType) -> bool {
     match (storage, narrowed) {
         _ if storage.join(narrowed) == storage => true,
         _ if storage.is_numeric() && narrowed.is_numeric() => true,
-        (RustType::Object(_), RustType::Object(_)) => true,
+        (RustType::Object(_), RustType::Object(_) | RustType::Union(_)) => true,
         (RustType::Optional(inner), RustType::Optional(narrowed)) => holds(*inner, *narrowed),
         (RustType::Optional(inner), narrowed) => holds(*inner, narrowed),
         _ => false,

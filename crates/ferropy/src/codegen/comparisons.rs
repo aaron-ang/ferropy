@@ -104,7 +104,7 @@ impl Emitter<'_, '_> {
             ) || ty.is_tagged()
         };
         let (l, r) = (self.operand_type(left)?, self.operand_type(right)?);
-        if ordering && (matches!(l, RustType::Object(_)) || matches!(r, RustType::Object(_))) {
+        if ordering && (l.receivers().is_some() || r.receivers().is_some()) {
             return self.ordered_objects(cmp, index, left, right);
         }
         if !ordering
@@ -250,7 +250,7 @@ impl Emitter<'_, '_> {
         right: &Operand,
     ) -> Result<TokenStream> {
         let haystack = self.operand_type(right)?;
-        if let RustType::Object(_) = haystack {
+        if haystack.receivers().is_some() {
             let needle = self.value_operand(left)?;
             let haystack = self.value_operand(right)?;
             let test = self.object_contains(cmp.range(), needle, haystack)?;

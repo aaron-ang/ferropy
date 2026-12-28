@@ -284,7 +284,7 @@ impl Emitter<'_, '_> {
         if let Expr::Lambda(lambda) = function {
             return self.lambda_body(lambda, args);
         }
-        if matches!(self.ty(function), Ok(RustType::Object(_))) {
+        if self.ty(function).is_ok_and(|ty| ty.receivers().is_some()) {
             return Err(Unsupported::error(
                 function,
                 "unsupported-operation",
