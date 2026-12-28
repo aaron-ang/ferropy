@@ -704,6 +704,27 @@ fn rejects_overload_signatures_that_run_code() {
 }
 
 #[test]
+fn rejects_overload_named_by_an_expression_that_runs_code() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import overload
+
+
+        @(print("marker") or overload)
+        def show(x: int) -> int: ...
+        @overload
+        def show(x: str) -> str: ...
+        def show(x: int | str) -> int | str:
+            return x
+
+
+        print(show(1))
+    "#}), @"
+    input.py:4:22: error[unsupported-syntax] a function the program does not define as a value is not supported yet
+    input.py:8:5: error[unsupported-syntax] redefinition of function `show` is not supported
+    ");
+}
+
+#[test]
 fn rejects_overload_default_that_can_be_unbound() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import overload

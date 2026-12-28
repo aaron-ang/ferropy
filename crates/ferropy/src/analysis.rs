@@ -20,6 +20,7 @@ pub(crate) mod unwinding;
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
+use ruff_python_ast::name::UnqualifiedName;
 use ruff_python_ast::{
     Alias, Expr, ExprAttribute, ExprName, ExprRef, Identifier, Pattern, PythonVersion, Stmt,
     StmtAssert, StmtFunctionDef, helpers,
@@ -76,8 +77,12 @@ pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> boo
 
 /// Report whether `expr` names one of the functions that the standard `typing`
 /// or `typing_extensions` module defines under one of `names`. ty resolves the
-/// name, so an import under another name counts too.
+/// name, so an import under another name counts too. Any other expression can
+/// run code before it returns the function, so it does not count.
 pub(crate) fn typing_function(model: &SemanticModel, expr: &Expr, names: &[&str]) -> bool {
+    if UnqualifiedName::from_expr(expr).is_none() {
+        return false;
+    }
     let db = model.db();
     let Some(ty @ Type::FunctionLiteral(_)) = expr.inferred_type(model) else {
         return false;
