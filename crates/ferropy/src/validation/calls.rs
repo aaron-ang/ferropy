@@ -102,9 +102,10 @@ impl<'a> Validator<'a, '_> {
         let decorated =
             matches!(call.func.as_ref(), Expr::Attribute(attr) if self.reads_decorated(attr));
         let forwards = own || passed || decorated;
-        // The emitter spreads starred arguments only into `print`, exceptions
-        // and the functions that forward them.
-        if !forwards && !raisable && !analysis::builtin(self.model, &call.func, "print") {
+        // The emitter spreads starred arguments only into `print`, `zip`,
+        // exceptions and the functions that forward them.
+        let zip = analysis::builtin(self.model, &call.func, "zip");
+        if !forwards && !raisable && !zip && !analysis::builtin(self.model, &call.func, "print") {
             for arg in call
                 .arguments
                 .args
@@ -115,8 +116,9 @@ impl<'a> Validator<'a, '_> {
             }
         }
         // `iter` and `next` take a generator that a name holds, without
-        // consuming its items in the call.
-        let takes = ["iter", "next"]
+        // consuming its items in the call, and so do the lazy builtins, which
+        // keep it.
+        let takes = ["iter", "next", "enumerate", "zip"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
         let ordering = ["min", "max", "sorted"]
@@ -172,8 +174,10 @@ impl<'a> Validator<'a, '_> {
             &["default", "key"]
         } else if builtin("sorted") || self.list_sort(callee) {
             &["reverse", "key"]
-        } else if builtin("sum") {
+        } else if builtin("sum") || builtin("enumerate") {
             &["start"]
+        } else if builtin("zip") {
+            &["strict"]
         } else if builtin("bytes") {
             bytes::parameters(None, "bytes").unwrap_or_default()
         } else if let Expr::Attribute(attr) = callee {

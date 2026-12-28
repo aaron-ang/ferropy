@@ -24,6 +24,7 @@ mod identity;
 mod int;
 mod iterable;
 mod key;
+pub mod lazy;
 mod list;
 mod module;
 mod number;

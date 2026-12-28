@@ -23,6 +23,7 @@ mod functions;
 mod imports;
 mod invocation;
 mod iterables;
+mod lazy;
 mod library;
 mod loops;
 mod module;

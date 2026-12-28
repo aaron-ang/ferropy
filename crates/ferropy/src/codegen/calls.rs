@@ -86,6 +86,9 @@ impl Emitter<'_, '_> {
             if name.id.as_str() == "sum" {
                 return self.sum(call);
             }
+            if matches!(name.id.as_str(), "enumerate" | "zip") {
+                return self.lazy_builtin(call, name.id.as_str());
+            }
             self.check_no_keywords(call)?;
             let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
             return self.builtin(call, name.id.as_str(), &args, inferred);

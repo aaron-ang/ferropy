@@ -143,7 +143,7 @@ impl Emitter<'_, '_> {
             _ => return Err(unsupported()),
         };
         let (start_code, start_ty) = self.sum_start(start)?;
-        let (value, source) = self.sum_iterable(iterable, &format_ident!("iterable"))?;
+        let (value, source) = self.iterable_source(iterable, &format_ident!("iterable"), false)?;
         let start_value = expr::boxed((quote!(start), start_ty));
         let (result, ty) = sum_result(quote!(total), target)?;
         Ok((
@@ -171,7 +171,7 @@ impl Emitter<'_, '_> {
         let name = self.classes.entries[class.index].statement.name.to_string();
         let (start_code, start_ty) = self.sum_start(start)?;
         let start_name = start.map_or_else(|| "int".to_owned(), |start| self.python_type(start));
-        let (value, source) = self.sum_iterable(iterable, &format_ident!("iterable"))?;
+        let (value, source) = self.iterable_source(iterable, &format_ident!("iterable"), false)?;
         let operation = Operation {
             range: call.range(),
             kind: analysis::operators::Operation::Binary(Operator::Add),
@@ -239,14 +239,18 @@ impl Emitter<'_, '_> {
 
     // The value of an iterable, and the source that starts its pass from the
     // variable `name`, which the caller binds to the value. Python evaluates
-    // the start before it calls `iter` on the iterable, so the caller makes
-    // the source after it.
-    fn sum_iterable(
+    // every argument before it calls `iter` on any of them, so the caller
+    // makes the source after that. A generator expression is a chain of its
+    // items, unless `stored` says that it outlives the call.
+    pub(super) fn iterable_source(
         &mut self,
         iterable: &Expr,
         name: &Ident,
+        stored: bool,
     ) -> Result<(TokenStream, TokenStream)> {
-        if let Expr::Generator(generator) = iterable {
+        if let Expr::Generator(generator) = iterable
+            && !stored
+        {
             let items = self.generator_items(generator)?;
             return Ok((items, quote!(Source::fallible(#name))));
         }
