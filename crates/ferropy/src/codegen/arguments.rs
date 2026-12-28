@@ -10,6 +10,31 @@ use ruff_text_size::Ranged;
 use super::{Emitter, Unsupported, operands::Operand, sequence::Sequence};
 use crate::rust_type::RustType;
 
+/// The parameters that a call can name of `bytes`, for `None`, or of a method
+/// of `receiver`. ty reports the names that only take a positional argument.
+pub(crate) fn parameters(
+    receiver: Option<RustType>,
+    method: &str,
+) -> Option<&'static [&'static str]> {
+    Some(match (receiver, method) {
+        (None, "bytes") => &["source", "encoding", "errors"],
+        (Some(RustType::Bytes), "decode") | (Some(RustType::String), "encode") => {
+            &["encoding", "errors"]
+        }
+        (Some(RustType::Bytes), "split" | "rsplit") => &["sep", "maxsplit"],
+        (Some(RustType::Bytes), "splitlines") => &["keepends"],
+        (Some(RustType::Bytes), "expandtabs") => &["tabsize"],
+        (Some(RustType::Bytes), "hex") => &["sep", "bytes_per_sep"],
+        (Some(RustType::Bytes), "translate") => &["table", "delete"],
+        (Some(RustType::Bytes), "replace") => &["old", "new", "count"],
+        (
+            Some(RustType::String),
+            "find" | "rfind" | "index" | "rindex" | "count" | "startswith" | "endswith",
+        ) => &[],
+        _ => return None,
+    })
+}
+
 // The arguments of a call, by the position of the parameter each fills.
 pub(super) struct Arguments<'e> {
     slots: Vec<Option<Operand<'e>>>,

@@ -90,6 +90,8 @@ mod sets;
 mod shutdown;
 #[path = "codegen/slicing.rs"]
 mod slicing;
+#[path = "codegen/str_methods.rs"]
+mod str_methods;
 #[path = "codegen/strings.rs"]
 mod strings;
 mod support;

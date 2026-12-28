@@ -9,7 +9,7 @@ use super::Validator;
 use super::function_values::simple_parameters;
 use crate::{
     analysis::{self, aliases::InferredType, exceptions, narrowing},
-    codegen::{bytes, containers},
+    codegen::{arguments, bytes, containers},
     program::FunctionRead,
     rust_type::RustType,
     syntax::{self, Unsupported},
@@ -255,9 +255,9 @@ impl<'a> Validator<'a, '_> {
         } else if builtin("zip") || builtin("map") {
             &["strict"]
         } else if builtin("bytes") {
-            bytes::parameters(None, "bytes").unwrap_or_default()
+            arguments::parameters(None, "bytes").unwrap_or_default()
         } else if let Expr::Attribute(attr) = callee {
-            bytes::parameters(self.receiver(attr), &attr.attr).unwrap_or_default()
+            arguments::parameters(self.receiver(attr), &attr.attr).unwrap_or_default()
         } else {
             &[]
         }

@@ -13,7 +13,7 @@ use super::invocation;
 use super::operands::Operand;
 use super::state::Kind;
 use super::unpacking::unpacks;
-use super::{Emitter, Mismatch, Signature, Unsupported, bytes, projection::Consumption};
+use super::{Emitter, Mismatch, Signature, Unsupported, bytes, projection::Consumption, strings};
 use crate::analysis;
 use crate::rust_type::{Callable, RustType};
 
@@ -252,6 +252,10 @@ impl Emitter<'_, '_> {
                         args,
                         &[],
                     );
+                }
+                if strings::method(receiver.1, &attr.attr) {
+                    let args = operands.collect();
+                    return self.str_method_of(function, receiver, &python, &attr.attr, args, &[]);
                 }
                 let args = operands.collect::<Vec<_>>();
                 let receiver = Operand::Value(receiver, at);

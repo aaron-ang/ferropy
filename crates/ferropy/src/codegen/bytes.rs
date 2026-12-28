@@ -7,32 +7,11 @@ use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
 
-use super::arguments::{Arguments, unsupported};
+use super::arguments::{Arguments, parameters, unsupported};
 use super::expr::{self, Typed};
 use super::{Emitter, operands::Operand};
 use crate::analysis;
 use crate::rust_type::RustType;
-
-/// The parameters that a call can name of `bytes`, for `None`, or of a method
-/// of `receiver`. ty reports the names that only take a positional argument.
-pub(crate) fn parameters(
-    receiver: Option<RustType>,
-    method: &str,
-) -> Option<&'static [&'static str]> {
-    Some(match (receiver, method) {
-        (None, "bytes") => &["source", "encoding", "errors"],
-        (Some(RustType::Bytes), "decode") | (Some(RustType::String), "encode") => {
-            &["encoding", "errors"]
-        }
-        (Some(RustType::Bytes), "split" | "rsplit") => &["sep", "maxsplit"],
-        (Some(RustType::Bytes), "splitlines") => &["keepends"],
-        (Some(RustType::Bytes), "expandtabs") => &["tabsize"],
-        (Some(RustType::Bytes), "hex") => &["sep", "bytes_per_sep"],
-        (Some(RustType::Bytes), "translate") => &["table", "delete"],
-        (Some(RustType::Bytes), "replace") => &["old", "new", "count"],
-        _ => return None,
-    })
-}
 
 /// Report whether [`Emitter::bytes_method_of`] emits method `name` of a value
 /// of type `receiver`.

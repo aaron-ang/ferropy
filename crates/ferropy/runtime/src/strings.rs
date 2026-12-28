@@ -9,6 +9,10 @@ use crate::{
     Exception, ExceptionKind, PyInt, PyList, Result, Slice, Value, format::MEMORY, raise, repeat,
 };
 
+mod search;
+
+pub use search::{count, endswith, find, index_of, rfind, rindex_of, startswith};
+
 /// Count code points, including combining marks.
 #[must_use]
 pub fn length(value: &str) -> PyInt {

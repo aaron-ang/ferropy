@@ -11,7 +11,7 @@ use super::operands::Operand;
 use super::sequence::Sequence;
 use super::{
     Emitter, Signature, Unsupported, bytes, classes, containers, imports, projection::Consumption,
-    scope::Access,
+    scope::Access, strings,
 };
 use crate::analysis::{self, dunder::Dunder, exceptions};
 use crate::program::Binding;
@@ -64,6 +64,9 @@ impl Emitter<'_, '_> {
             }
             if bytes::method(self.ty(attr.value.as_ref())?, &attr.attr) {
                 return self.bytes_method(call, attr);
+            }
+            if strings::method(self.ty(attr.value.as_ref())?, &attr.attr) {
+                return self.str_method(call, attr);
             }
             if attr.attr.as_str() == "update" && self.ty(attr.value.as_ref())? == Dict {
                 return self.dict_update(call, attr);
