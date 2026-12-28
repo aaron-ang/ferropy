@@ -1,6 +1,5 @@
 use std::{env, fs, path::Path, process::Command};
 
-use super::differential;
 use crate::support::{self, per_release};
 
 per_release!(default: workflows);
@@ -27,8 +26,8 @@ fn workflows(python: &str) {
 }
 
 fn compiler(dir: &Path, python: &str, command: &str) -> Command {
-    let mut compiler = differential::ferropy(dir, command);
-    compiler.args(["--python-version", python]);
+    let mut compiler = support::ferropy(dir);
+    compiler.args([command, "--debug", "--python-version", python]);
     compiler
 }
 

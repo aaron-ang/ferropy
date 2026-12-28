@@ -829,6 +829,20 @@ fn rejects_splitting_a_group_by_group_classes() {
 }
 
 #[test]
+fn rejects_derive_with_a_value_ty_rejects_once() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def main(group: ExceptionGroup[ValueError]) -> None:
+            print(group.derive(5))
+            print(group.derive(["a"]))
+
+        main(ExceptionGroup("g", [ValueError("a")]))
+    "#}), @"
+    input.py:2:11: error[no-matching-overload] No overload of bound method `BaseExceptionGroup.derive` matches arguments
+    input.py:3:11: error[no-matching-overload] No overload of bound method `BaseExceptionGroup.derive` matches arguments
+    ");
+}
+
+#[test]
 fn split_copies_the_cause_and_derive_does_not() {
     differential::compare(indoc! {r#"
         def main() -> None:

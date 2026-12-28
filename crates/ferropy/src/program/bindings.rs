@@ -1,6 +1,8 @@
 use std::{collections::HashSet, ptr};
 
+use ruff_db::parsed::ParsedModuleRef;
 use ruff_python_ast::{Expr, ExprName, StmtClassDef, StmtFunctionDef};
+use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::{
     BindingKind,
     definition::{Definition, DefinitionKind},
@@ -343,6 +345,13 @@ impl<'db> Program<'db> {
             let [definition] = resolution.definitions() else {
                 return Binding::Block(module);
             };
+            // A name that only a `TYPE_CHECKING` block or other dead code binds
+            // stays unbound when the module runs.
+            if let Some(range) = definition_range(db, *definition, &current.parsed)
+                && current.dead.contains(range)
+            {
+                return Binding::Other;
+            }
             let scope = ty_python_core::global_scope(db, model.program_file());
             let Some(symbol) = ty_python_core::place_table(db, scope).symbol_id(name) else {
                 return Binding::Other;
@@ -391,6 +400,20 @@ impl<'db> Program<'db> {
             }
         }
         Binding::Other
+    }
+}
+
+/// The statement that binds a name, for a `def`, a `class` or an import of one.
+fn definition_range(
+    db: &dyn ty_python_core::Db,
+    definition: Definition<'_>,
+    parsed: &ParsedModuleRef,
+) -> Option<TextRange> {
+    match definition.kind(db) {
+        DefinitionKind::Function(function) => Some(function.node(parsed).range()),
+        DefinitionKind::Class(class) => Some(class.node(parsed).range()),
+        DefinitionKind::ImportFrom(import) => Some(import.import(parsed).range()),
+        _ => None,
     }
 }
 

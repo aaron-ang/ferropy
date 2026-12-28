@@ -19,7 +19,7 @@ use ruff_python_ast::{
     ExprContext, ExprGenerator, ExprLambda, ExprList, ExprName, ExprStarred, ExprTuple,
     InterpolatedStringElement, Keyword, MatchCase, Operator, Parameter, Parameters, Pattern, Stmt,
     StmtAugAssign, StmtFor, StmtFunctionDef, StmtImportFrom, StmtRaise, StmtReturn, StmtTry,
-    StmtWith, UnaryOp,
+    StmtWhile, StmtWith, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -427,11 +427,28 @@ impl<'a, 'db> Validator<'a, 'db> {
     // exception again for a `raise` without one, which the emitter does not.
     fn visit_try(&mut self, clauses: &'a StmtTry) {
         self.visit_body(&clauses.body);
-        for handler in &clauses.handlers {
+        let last = clauses.handlers.len().saturating_sub(1);
+        for (index, handler) in clauses.handlers.iter().enumerate() {
             // Python raises `TypeError` where an `except*` clause names one.
             let ExceptHandler::ExceptHandler(clause) = handler;
             if let Some(classes) = clause.type_.as_deref().filter(|_| clauses.is_star) {
                 self.check_no_groups(classes, "`except*` clause that catches");
+            }
+            // CPython raises `SyntaxError` for a bare `except:` that another clause follows.
+            if clause.type_.is_none() && index < last {
+                self.unsupported(
+                    clause.range,
+                    &Unsupported::new("a bare `except:` clause before another clause", false),
+                );
+            }
+            // CPython raises `SyntaxError` for a jump that leaves an `except*` clause.
+            if clauses.is_star {
+                for (range, keyword) in leaving_jumps(&clause.body) {
+                    self.unsupported(
+                        range,
+                        &Unsupported::new(format!("`{keyword}` in an `except*` clause"), false),
+                    );
+                }
             }
             self.visit_except_handler(handler);
         }
@@ -442,9 +459,13 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn unproven(&mut self, parameters: Option<&Parameters>, body: &[Stmt]) {
-        for (range, unsupported) in
-            unwinding::unproven(self.model, self.class_scope(), parameters, body)
-        {
+        for (range, unsupported) in unwinding::unproven(
+            self.model,
+            self.class_scope(),
+            &self.rebound[self.module],
+            parameters,
+            body,
+        ) {
             self.unsupported(range, &unsupported);
         }
     }
@@ -2312,6 +2333,39 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
         }
     }
+}
+
+// The `break`, `continue` and `return` statements in `body` that leave it. A
+// loop or a function in `body` takes the jumps of its own.
+fn leaving_jumps(body: &[Stmt]) -> Vec<(TextRange, &'static str)> {
+    struct Jumps {
+        found: Vec<(TextRange, &'static str)>,
+        loops: usize,
+    }
+    impl<'a> Visitor<'a> for Jumps {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+                Stmt::For(StmtFor { body, orelse, .. })
+                | Stmt::While(StmtWhile { body, orelse, .. }) => {
+                    self.loops += 1;
+                    self.visit_body(body);
+                    self.loops -= 1;
+                    self.visit_body(orelse);
+                }
+                Stmt::Break(_) if self.loops == 0 => self.found.push((stmt.range(), "break")),
+                Stmt::Continue(_) if self.loops == 0 => self.found.push((stmt.range(), "continue")),
+                Stmt::Return(_) => self.found.push((stmt.range(), "return")),
+                _ => visitor::walk_stmt(self, stmt),
+            }
+        }
+    }
+    let mut jumps = Jumps {
+        found: Vec::new(),
+        loops: 0,
+    };
+    jumps.visit_body(body);
+    jumps.found
 }
 
 // Report whether a lambda takes only positional parameters.

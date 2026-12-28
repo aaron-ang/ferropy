@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use ruff_python_ast::{
-    Expr, PythonVersion, Stmt, StmtClassDef, StmtFunctionDef,
+    Expr, Stmt, StmtClassDef, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
@@ -14,12 +14,8 @@ use crate::analysis::decorators;
 
 impl<'a> Collector<'_, 'a, '_> {
     fn annotations(&self) -> bool {
-        if self.version() >= PythonVersion::PY314 {
-            return false;
-        }
-        !self.engine.program.modules[self.module()].parsed.suite().iter().any(|stmt| {
-            matches!(stmt, Stmt::ImportFrom(import) if import.module.as_deref() == Some("__future__") && import.names.iter().any(|alias| alias.name.as_str() == "annotations"))
-        })
+        let suite = self.engine.program.modules[self.module()].parsed.suite();
+        analysis::evaluates_annotations(suite, self.version())
     }
 
     fn definition(&mut self, def: &'a StmtFunctionDef) {

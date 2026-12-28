@@ -128,6 +128,7 @@ pub(super) fn casts(storage: RustType, narrowed: RustType) -> bool {
     match (storage, narrowed) {
         (RustType::Optional(storage), RustType::Optional(narrowed)) => casts(*storage, *narrowed),
         (RustType::Optional(storage), narrowed) => casts(*storage, narrowed),
+        (storage, RustType::Optional(narrowed)) => casts(storage, *narrowed),
         (RustType::Object(storage), RustType::Object(narrowed)) => !narrowed.holds(storage),
         (RustType::Exception, RustType::Object(_)) => true,
         _ => false,

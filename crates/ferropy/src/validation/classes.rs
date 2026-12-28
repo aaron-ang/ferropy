@@ -217,10 +217,13 @@ impl<'a, 'db> Validator<'a, 'db> {
             return false;
         };
         if attr.attr.as_str() == "derive" {
+            // ty already rejects a call that no overload accepts.
             let sequence = argument
                 .inferred_type(self.model)
                 .and_then(|ty| self.rust_type(ty).ok());
-            if !matches!(sequence, Some(RustType::List | RustType::Tuple)) {
+            if !self.ty_errors.contains(&call.range())
+                && !matches!(sequence, Some(RustType::List | RustType::Tuple))
+            {
                 let construct = "`derive` with a value other than a list or a tuple";
                 self.unsupported(argument.range(), &Unsupported::new(construct, true));
             }

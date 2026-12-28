@@ -716,24 +716,7 @@ impl Emitter<'_, '_> {
         params: &[RustType],
         returns: RustType,
     ) -> Result<TokenStream> {
-        // A capture the body does not read only passes through to sibling
-        // calls, so it must not shadow the body's own names.
-        let names = sig
-            .captures
-            .iter()
-            .map(|capture| {
-                if capture.direct {
-                    capture.local.clone()
-                } else {
-                    inherited_key(&capture.id)
-                }
-            })
-            .chain(
-                parameters(def)
-                    .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
-                    .map(|param| param.name.to_string()),
-            )
-            .collect::<Vec<_>>();
+        let names = self.parameter_names(def, sig);
         // The function keeps in cells the variables that nested functions
         // capture and that may change or be unbound when they read them.
         let prefix = format!("{}.<locals>.", sig.name);
@@ -765,6 +748,7 @@ impl Emitter<'_, '_> {
         let yields = analysis::yields(def);
         self.returns = Some(if yields { RustType::None } else { returns });
         self.declared = rebinding::declared_globals(def);
+        let widened = self.widen_objects(&names);
         let cells = self.share_parameters(&names);
         let mut body = self.block(&def.body)?;
         body = quote!(#(#cells)* #body);
@@ -785,7 +769,23 @@ impl Emitter<'_, '_> {
         let args = names
             .iter()
             .zip(&borrowed)
-            .map(|(name, &borrowed)| self.locals[name.as_str()].argument(borrowed))
+            .zip(params)
+            .map(|((name, &borrowed), ty)| {
+                let local = &self.locals[name.as_str()];
+                if self.widened.contains_key(name) {
+                    let id = local.id();
+                    quote!(#id: #ty)
+                } else {
+                    local.argument(borrowed)
+                }
+            })
+            .collect::<Vec<_>>();
+        let widened = widened
+            .into_iter()
+            .map(|(name, value)| {
+                let declaration = self.locals[name.as_str()].declaration();
+                quote!(let #declaration = #value;)
+            })
             .collect::<Vec<_>>();
         // Other modules call a module's functions, and a library's root calls
         // its entry module's.
@@ -808,9 +808,47 @@ impl Emitter<'_, '_> {
         }
         Ok(quote! {
             #visibility fn #id(#(#args),*) -> rt::Result<#returns> {
+                #(#widened)*
                 #body
             }
         })
+    }
+
+    // The names of the locals that the parameters of a function start with.
+    fn parameter_names(&self, def: &StmtFunctionDef, sig: &Signature) -> Vec<String> {
+        // A capture the body does not read only passes through to sibling
+        // calls, so it must not shadow the body's own names.
+        sig.captures
+            .iter()
+            .map(|capture| {
+                if capture.direct {
+                    capture.local.clone()
+                } else {
+                    inherited_key(&capture.id)
+                }
+            })
+            .chain(
+                parameters(def)
+                    .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
+                    .map(|param| param.name.to_string()),
+            )
+            .collect()
+    }
+
+    // Store each parameter that an earlier pass widened at its new type, and
+    // return it with its first value.
+    fn widen_objects(&mut self, names: &[String]) -> Vec<(String, TokenStream)> {
+        names
+            .iter()
+            .filter_map(|name| {
+                let widened = *self.widened.get(name)?;
+                let local = self.locals.get_mut(name)?;
+                let id = local.id();
+                let value = expr::convert((quote!(#id), local.ty), widened)?;
+                local.ty = widened;
+                Some((name.clone(), value))
+            })
+            .collect()
     }
 
     // Move each parameter that a stored generator shares into its cell.
@@ -1193,6 +1231,26 @@ impl Emitter<'_, '_> {
         }
     }
 
+    // Bind the arguments to the parameters of every method in `targets`, or
+    // return `None` where the gate rejected a class that gives the methods of
+    // its bases different parameters.
+    fn bind_targets<'c>(
+        &self,
+        call: &'c ExprCall,
+        targets: &[(usize, Signature)],
+        name: &str,
+        captured: usize,
+    ) -> Result<Option<Vec<Binding<'c>>>> {
+        let bindings: Result<Vec<_>> = targets
+            .iter()
+            .map(|(_, sig)| self.bind_arguments(call, sig, name, captured))
+            .collect();
+        match bindings {
+            Err(error) if error.is::<Mismatch>() && self.shared.rejected() => Ok(None),
+            bindings => bindings.map(Some),
+        }
+    }
+
     // Call the method in `targets` for the class of `object`, which code
     // passes as the first argument when `explicit` is set.
     pub(super) fn invoke_dispatched(
@@ -1214,10 +1272,9 @@ impl Emitter<'_, '_> {
             ));
         }
         let captured = usize::from(passed == Passed::Bound);
-        let bindings = targets
-            .iter()
-            .map(|(_, sig)| self.bind_arguments(call, sig, name, captured))
-            .collect::<Result<Vec<_>>>()?;
+        let Some(bindings) = self.bind_targets(call, targets, name, captured)? else {
+            return Ok((quote!(unreachable!()), targets[0].1.returns));
+        };
         let mut statements = Vec::new();
         let object = if self.stable(object) {
             value
@@ -1282,7 +1339,7 @@ impl Emitter<'_, '_> {
                     }
                     let general = targets[general].1.params[general_index];
                     let value = match runs {
-                        true => expr::specialized(value, general, sig.params[index]),
+                        true => override_argument(&sig, index, value, general, *arg)?,
                         false => (value.0, sig.params[index]),
                     };
                     reachable[index] = *runs;
@@ -1956,6 +2013,32 @@ fn keyword_item(call: &ExprCall, arg: &Expr, value: &TokenStream) -> TokenStream
     quote!((Value::Str(#name.to_owned()), #value))
 }
 
+// Convert an argument to the parameter at `index` of an override, `sig`, where
+// the overridden method takes `general`. ty lets an argument be wider than a
+// parameter typed `Self`, which this rejects. An object never has a class
+// whose type variables do not fit, so those need no check.
+pub(super) fn override_argument(
+    sig: &Signature,
+    index: usize,
+    value: Typed,
+    general: RustType,
+    at: &impl Ranged,
+) -> Result<Typed> {
+    let target = sig.params[index];
+    if general != RustType::Value && expr::casts(value.1, target) {
+        return Err(Unsupported::error(
+            at,
+            "unsupported-operation",
+            format!(
+                "code that can call `{}` with a type that it does not accept",
+                classes::original(&sig.name)
+            ),
+            false,
+        ));
+    }
+    Ok(expr::specialized(value, general, target))
+}
+
 // Pass `positional` and `keywords` to the parameters of `sig` that collect
 // the arguments which no other parameter takes.
 fn collect(
@@ -2081,6 +2164,9 @@ pub(super) fn parameters(def: &StmtFunctionDef) -> impl Iterator<Item = &Paramet
 
 // Arguments with the index of the parameter each binds.
 type Bound<'c> = Vec<(usize, &'c Expr)>;
+
+// The arguments that bind, and whether each parameter got one.
+type Binding<'c> = (Bound<'c>, Vec<bool>);
 
 // The functions defined in the scope of `def`.
 pub(super) fn nested_functions<'a>(

@@ -1556,3 +1556,87 @@ fn rejects_methods_of_cls_with_objects_of_a_base_class() {
         print(B.c(A()))
     "#}), @"input.py:7:16: error[unsupported-syntax] calling `m` of `cls` without an object of type `Self` as the first argument is not supported");
 }
+
+#[test]
+fn self_types_hold_objects_of_every_subclass() {
+    differential::compare(include_str!("../fixtures/self_types.py"));
+}
+
+#[test]
+fn methods_rebind_self_and_pass_it_to_functions() {
+    differential::compare(include_str!("../fixtures/self_types_rebound.py"));
+}
+
+#[test]
+fn rejects_calls_of_overrides_with_a_wider_self_type() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import Self
+
+        class A:
+            def __init__(self) -> None:
+                self.next: Self | None = None
+
+            def join(self, o: Self | None) -> None:
+                self.next = o
+
+            @property
+            def tail(self) -> Self | None:
+                return self.next
+
+            @tail.setter
+            def tail(self, o: Self) -> None:
+                self.next = o
+
+        class B(A):
+            def join(self, o: Self | None) -> None:
+                print("B")
+
+            @property
+            def tail(self) -> Self | None:
+                return self.next
+
+            @tail.setter
+            def tail(self, o: Self) -> None:
+                print("B")
+
+        def link(a: A, b: A) -> None:
+            a.join(b)
+            a.tail = b
+
+        link(A(), A())
+        link(B(), B())
+        B().join(B())
+    "#}), @"
+    input.py:31:12: error[unsupported-operation] code that can call `B.join` with a type that it does not accept is not supported
+    input.py:32:5: error[unsupported-operation] code that can call `B.tail.setter` with a type that it does not accept is not supported
+    ");
+}
+
+#[test]
+fn rejects_a_call_through_a_base_with_another_kind_of_method() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class A:
+            def f(self) -> int:
+                return 1
+
+
+        class B:
+            @staticmethod
+            def f() -> int:
+                return 2
+
+
+        class C(A, B):
+            pass
+
+
+        def call(b: B) -> int:
+            return b.f()
+
+
+        print(call(B()), call(C()))
+    "}), @"
+    input.py:12:7: error[unsupported-syntax] inheriting `f` from `A` and `B`, which define it differently, is not supported
+    input.py:12:7: error[incompatible-method-override] Base classes for class `C` define method `f` incompatibly: `A.f` is incompatible with `B.f`
+    ");
+}

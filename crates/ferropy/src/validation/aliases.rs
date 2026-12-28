@@ -3,10 +3,10 @@
 //! An alias has no native value, so only annotations can name it, and code that
 //! uses a class of the program, which ty finds through the alias.
 
-use std::ptr;
+use std::{mem, ptr};
 
 use ruff_python_ast::{
-    Expr, Operator, Stmt, TypeParams,
+    Expr, ExprCall, Operator, Stmt, StmtFunctionDef, TypeParams, helpers,
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
@@ -25,7 +25,8 @@ use crate::{
 };
 
 /// Report each value that reads a type alias in `suite`, the body of
-/// `module`, and each alias whose own value does more than name types.
+/// `module`, each alias or type variable whose own value does more than name
+/// types, and each annotation whose metadata runs code to compare.
 pub(super) fn check(
     program: &Program,
     classes: &Classes,
@@ -34,11 +35,17 @@ pub(super) fn check(
     report: &mut Report,
 ) {
     let model = &program.modules[module].model;
+    let version = model
+        .program_file()
+        .program(model.db())
+        .python_version(model.db());
     let mut reads = Reads {
         program,
         classes,
         module,
         model,
+        annotations: analysis::evaluates_annotations(suite, version),
+        local: false,
         report,
     };
     reads.visit_body(suite);
@@ -49,6 +56,10 @@ struct Reads<'a, 'db> {
     classes: &'a Classes<'a, 'db>,
     module: usize,
     model: &'a SemanticModel<'db>,
+    // Whether Python evaluates the annotations of the code being visited.
+    annotations: bool,
+    // Whether the code being visited is the body of a function.
+    local: bool,
     report: &'a mut Report,
 }
 
@@ -76,12 +87,38 @@ impl<'a> Visitor<'a> for Reads<'_, '_> {
                     self.unsupported(value, construct);
                 }
             }
-            Some(_) => {}
-            None => visitor::walk_stmt(self, stmt),
+            Some(TypeName { value: None, .. }) => {
+                if let Stmt::Assign(assign) = stmt
+                    && let Expr::Call(call) = assign.value.as_ref()
+                {
+                    self.check_type_variable(call);
+                }
+            }
+            None => match stmt {
+                Stmt::FunctionDef(def) => self.visit_function(def),
+                // Python never evaluates the annotation of a local variable.
+                Stmt::AnnAssign(assign) if self.local => {
+                    if let Some(value) = &assign.value {
+                        self.visit_expr(value);
+                    }
+                    self.visit_expr(&assign.target);
+                }
+                Stmt::ClassDef(_) => {
+                    let local = mem::replace(&mut self.local, false);
+                    visitor::walk_stmt(self, stmt);
+                    self.local = local;
+                }
+                _ => visitor::walk_stmt(self, stmt),
+            },
         }
     }
 
-    fn visit_annotation(&mut self, _: &'a Expr) {}
+    fn visit_annotation(&mut self, annotation: &'a Expr) {
+        if self.annotations && self.compares_metadata(annotation) {
+            let construct = "an annotation whose metadata runs code to compare".to_owned();
+            self.unsupported(annotation, construct);
+        }
+    }
 
     fn visit_type_params(&mut self, _: &'a TypeParams) {}
 
@@ -106,6 +143,49 @@ impl<'a> Visitor<'a> for Reads<'_, '_> {
 }
 
 impl Reads<'_, '_> {
+    fn visit_function(&mut self, def: &StmtFunctionDef) {
+        for decorator in &def.decorator_list {
+            self.visit_decorator(decorator);
+        }
+        self.visit_parameters(&def.parameters);
+        if let Some(returns) = &def.returns {
+            self.visit_annotation(returns);
+        }
+        let local = mem::replace(&mut self.local, true);
+        self.visit_body(&def.body);
+        self.local = local;
+    }
+
+    // Check the constraints, the bound and the default of a type variable,
+    // which Python evaluates when the call runs.
+    fn check_type_variable(&mut self, call: &ExprCall) {
+        let keywords = call.arguments.keywords.iter().map(|keyword| &keyword.value);
+        for value in call.arguments.args.iter().chain(keywords) {
+            if !self.names_types(value) {
+                let construct = "a type variable whose bound, constraint or default runs code";
+                self.unsupported(value, construct.to_owned());
+            }
+        }
+    }
+
+    // Report whether hashing or comparing the metadata of an `Annotated` type
+    // in `annotation` can run a method of the program.
+    fn compares_metadata(&self, annotation: &Expr) -> bool {
+        helpers::any_over_expr(annotation, |expr| {
+            let Expr::Subscript(subscript) = expr else {
+                return false;
+            };
+            let Expr::Tuple(arguments) = subscript.slice.as_ref() else {
+                return false;
+            };
+            aliases::is_annotated(self.model, &subscript.value)
+                && arguments
+                    .iter()
+                    .skip(1)
+                    .any(|value| self.compares_with_code(value))
+        })
+    }
+
     // Report whether evaluating `value` only reads names, attributes and
     // literals and combines them into types.
     fn names_types(&self, value: &Expr) -> bool {

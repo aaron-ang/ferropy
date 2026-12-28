@@ -193,7 +193,7 @@ impl ClassTable {
     pub(crate) fn scope(&self, enclosing: Option<usize>) -> ClassScope<'_> {
         ClassScope {
             table: self,
-            enclosing: enclosing.map(|index| self.exact[index]),
+            enclosing: enclosing.map(|index| self.classes[index]),
         }
     }
 }

@@ -360,7 +360,7 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn rust_type(&self, ty: Type<'db>) -> Result<RustType, UnsupportedType> {
-        let classes = self.program.classes.scope(self.class);
+        let classes = self.program.classes.scope(self.defining.or(self.class));
         let environment = self.model.program_environment();
         rust_type::to_rust_type(self.model.db(), &environment, classes, ty)
     }
