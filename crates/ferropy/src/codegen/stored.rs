@@ -6,15 +6,15 @@ use std::{
     iter,
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, ExprLambda, StmtFunctionDef};
+use ruff_python_ast::{Expr, ExprCall, ExprLambda, Keyword, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::types::Type;
 
 use super::expr::{self, Typed};
-use super::functions::{self, boundary};
+use super::functions::{self, boundary, unpacks};
 use super::operands::Operand;
 use super::state::{Capture, Fallback, Kind};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, imports};
@@ -34,6 +34,94 @@ struct Parameter {
     ty: RustType,
     // The value of the default where the function is made.
     default: Option<Typed>,
+}
+
+// The arguments of a call of a function that a variable, a container or a
+// class holds, as the call passes them.
+pub(super) enum Passing {
+    // The values of the positional arguments, then those of the keyword
+    // arguments, which `names` names in order.
+    Values {
+        values: Vec<TokenStream>,
+        names: Vec<String>,
+    },
+    // The arguments of a call that unpacks, which the statements merge into
+    // `rest` in source order before the call.
+    Merged(Vec<TokenStream>),
+}
+
+// An argument of a call that unpacks, or a keyword that names one.
+enum Item<'a> {
+    Argument(&'a Expr),
+    Keyword(&'a Keyword),
+}
+
+impl Passing {
+    // The call of the method `callee` for `object`, which the statements of
+    // `name`'s call evaluate first, when the call unpacks, as `evaluated` does.
+    pub(super) fn bound_in_place(
+        &self,
+        callee: &TokenStream,
+        object: TokenStream,
+        name: &str,
+    ) -> TokenStream {
+        match self {
+            Self::Values { .. } => self.call(callee, Some(object)),
+            Self::Merged(statements) => {
+                let call = self.call(callee, Some(quote!(object)));
+                quote! {{
+                    let object = #object;
+                    let mut rest = rt::arguments::Arguments::new(#name);
+                    #(#statements)*
+                    #call
+                }}
+            }
+        }
+    }
+
+    // The code that evaluates the arguments of a call of `callee`, a function
+    // value that the call evaluates first.
+    pub(super) fn evaluated(&self, callee: &TokenStream) -> TokenStream {
+        match self {
+            Self::Values { .. } => self.call(callee, None),
+            Self::Merged(statements) => {
+                let call = self.call(&quote!(callee), None);
+                quote! {{
+                    let callee = &#callee;
+                    let mut rest = rt::arguments::Arguments::new(callee.name());
+                    #(#statements)*
+                    #call
+                }}
+            }
+        }
+    }
+
+    // The call of `callee` with these arguments, after `object` when the
+    // function is a method. The values, and `rest` when they are merged, are
+    // in scope.
+    pub(super) fn call(&self, callee: &TokenStream, object: Option<TokenStream>) -> TokenStream {
+        match self {
+            Self::Values { values, names } => {
+                let bound = object.is_some();
+                let values: Vec<TokenStream> = object.into_iter().chain(values.clone()).collect();
+                let names = names.iter().map(String::as_str);
+                match (bound, names.len()) {
+                    (false, 0) => quote!(#callee.call(&mut [#(#values),*])?),
+                    (false, _) => {
+                        quote!(#callee.call_named(&mut [#(#values),*], &[#(#names),*])?)
+                    }
+                    (true, 0) => quote!(#callee.call_bound(&mut [#(#values),*])?),
+                    (true, _) => {
+                        quote!(#callee.call_bound_named(&mut [#(#values),*], &[#(#names),*])?)
+                    }
+                }
+            }
+            Self::Merged(_) => match object {
+                None => quote!(#callee.call_unpacked(rest)?),
+                Some(object) => quote!(#callee.call_bound_unpacked(#object, rest)?),
+            },
+        }
+    }
 }
 
 impl Emitter<'_, '_> {
@@ -310,7 +398,7 @@ impl Emitter<'_, '_> {
         mut sig: Signature,
         object: TokenStream,
         class: usize,
-        arguments: &[TokenStream],
+        passing: &Passing,
         at: TextSize,
     ) -> Result<Typed> {
         self.hold_functions(&mut sig);
@@ -320,12 +408,31 @@ impl Emitter<'_, '_> {
         parameters.remove(0);
         let (bindings, values) = self.received(&name, &parameters, at)?;
         let (result, ty) = self.call_method(sig, object, class, values, at)?;
-        let code = quote!(({
-            #setup
-            let arguments: &mut [Value] = &mut [#(#arguments),*];
-            #bindings
-            #result
-        }));
+        let code = match passing {
+            Passing::Values { values, names } if names.is_empty() => quote!(({
+                #setup
+                let arguments: &mut [Value] = &mut [#(#values),*];
+                #bindings
+                #result
+            })),
+            Passing::Values { values, names } => {
+                let names = names.iter().map(String::as_str);
+                quote!(({
+                    #setup
+                    let mut passed = [#(#values),*];
+                    let arguments = rt::function::Passed::new(&mut passed, &[#(#names),*]);
+                    #bindings
+                    #result
+                }))
+            }
+            Passing::Merged(_) => quote!(({
+                #setup
+                rest.passed(|arguments| -> rt::Result<Value> {
+                    #bindings
+                    Ok(#result)
+                })?
+            })),
+        };
         Ok((code, ty))
     }
 
@@ -342,10 +449,10 @@ impl Emitter<'_, '_> {
         parameters: &[Parameter],
         at: TextSize,
     ) -> Result<(TokenStream, Vec<Typed>)> {
-        let exact = parameters.iter().all(|parameter| {
-            parameter.default.is_none()
-                && matches!(parameter.kind, Kind::PositionalOnly | Kind::Positional)
-        });
+        // Only a positional-only parameter cannot be passed by name.
+        let exact = parameters
+            .iter()
+            .all(|parameter| parameter.default.is_none() && parameter.kind == Kind::Positional);
         if exact {
             let ids = (0..parameters.len())
                 .map(|index| format_ident!("arg{index}"))
@@ -384,7 +491,7 @@ impl Emitter<'_, '_> {
         });
         let passed = parameters.iter().map(|_| false);
         let bindings = quote! {
-            let mut bound = rt::function::positional(#function, arguments)
+            let mut bound = rt::function::collect(#function, arguments)?
                 .bind(#function, &[#(#declared),*], &[#(#passed),*], 0)?;
         };
         Ok((bindings, values))
@@ -413,10 +520,15 @@ impl Emitter<'_, '_> {
         } else {
             TokenStream::new()
         };
+        let arguments = if name == "str" {
+            quote!(arguments)
+        } else {
+            quote!(rt::function::unnamed(#name, arguments)?)
+        };
         let code = quote! {
             rt::Function::builtin(#name, |arguments| {
                 #empty
-                let [arg0] = rt::function::exact(#name, ["object"], arguments)?;
+                let [arg0] = rt::function::exact(#name, ["object"], #arguments)?;
                 Ok(#result)
             })
         };
@@ -543,39 +655,90 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         let (callee, _) = self.borrowed(function)?;
-        let arguments = self.tagged_arguments(call, inferred)?;
-        let code = quote!(#callee.call(&mut [#(#arguments),*])?);
+        let passing = self.passing(call, inferred)?;
+        let code = passing.evaluated(&callee);
         expr::checked(code, inferred).map(Some)
     }
 
     // The arguments of a call of a function that a variable, a container or a
     // class holds, which returns a value of type `inferred`.
-    pub(super) fn tagged_arguments(
-        &mut self,
-        call: &ExprCall,
-        inferred: RustType,
-    ) -> Result<Vec<TokenStream>> {
-        if !call.arguments.keywords.is_empty() {
-            bail!("{}: expected no keywords", self.location(call.start()));
-        }
+    pub(super) fn passing(&mut self, call: &ExprCall, inferred: RustType) -> Result<Passing> {
         if matches!(inferred, RustType::Generator) {
             return Err(suspends(call));
         }
-        let mut arguments = Vec::new();
-        for arg in &call.arguments.args {
-            let represented = analysis::unreachable(&self.model, arg.range())
-                || matches!(self.ty(arg), Ok(ty) if !matches!(ty, RustType::Generator | RustType::Iterable));
-            if !represented {
-                return Err(Unsupported::error(
-                    arg,
-                    "unsupported-operation",
-                    "passing a class, an iterator, an `Iterable`, a `range` or a dict view to a function that a variable or a container holds",
-                    true,
-                ));
-            }
-            arguments.push(self.boxed(arg)?);
+        if unpacks(call) {
+            return self.merged(call).map(Passing::Merged);
         }
-        Ok(arguments)
+        let mut values = Vec::new();
+        for arg in &call.arguments.args {
+            values.push(self.tagged_value(arg)?);
+        }
+        let mut names = Vec::new();
+        for keyword in &call.arguments.keywords {
+            let name = keyword
+                .arg
+                .as_ref()
+                .expect("a call without unpacking names its keywords");
+            values.push(self.tagged_value(&keyword.value)?);
+            names.push(name.to_string());
+        }
+        Ok(Passing::Values { values, names })
+    }
+
+    // Evaluate an argument of a function that a variable, a container or a
+    // class holds, boxed as a tagged value.
+    fn tagged_value(&mut self, arg: &Expr) -> Result<TokenStream> {
+        let represented = analysis::unreachable(&self.model, arg.range())
+            || matches!(self.ty(arg), Ok(ty) if !matches!(ty, RustType::Generator | RustType::Iterable));
+        if !represented {
+            return Err(Unsupported::error(
+                arg,
+                "unsupported-operation",
+                "passing a class, an iterator, an `Iterable`, a `range` or a dict view to a function that a variable or a container holds",
+                true,
+            ));
+        }
+        self.boxed(arg)
+    }
+
+    // Merge the arguments of a call that unpacks, in source order, into `rest`,
+    // which the statements declare before them.
+    fn merged(&mut self, call: &ExprCall) -> Result<Vec<TokenStream>> {
+        // CPython evaluates the positional and starred arguments first, then
+        // the keywords and `**` mappings, each group in source order.
+        let items = call
+            .arguments
+            .args
+            .iter()
+            .map(Item::Argument)
+            .chain(call.arguments.keywords.iter().map(Item::Keyword));
+        let mut statements = Vec::new();
+        for item in items {
+            statements.push(match item {
+                Item::Argument(Expr::Starred(starred)) => {
+                    let iterable = self.starred(starred)?;
+                    quote!(rest.extend(#iterable)?;)
+                }
+                Item::Argument(arg) => {
+                    let value = self.tagged_value(arg)?;
+                    quote!(rest.push(#value);)
+                }
+                Item::Keyword(Keyword {
+                    arg: Some(name),
+                    value,
+                    ..
+                }) => {
+                    let name = name.as_str();
+                    let value = self.tagged_value(value)?;
+                    quote!(rest.keyword(#name, #value)?;)
+                }
+                Item::Keyword(keyword) => {
+                    let mapping = self.string_mapping(&keyword.value)?;
+                    quote!(rest.unpack(&#mapping)?;)
+                }
+            });
+        }
+        Ok(statements)
     }
 
     // Read a value for a parameter that borrows a function, which calls it

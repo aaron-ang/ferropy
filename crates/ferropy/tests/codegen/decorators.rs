@@ -1278,7 +1278,7 @@ fn rejects_export_markers_on_methods() {
 }
 
 #[test]
-fn rejects_uses_of_decorated_methods_other_than_calls_by_position() {
+fn rejects_uses_of_decorated_methods_other_than_calls() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         from typing import TypeVar
 
@@ -1301,19 +1301,72 @@ fn rejects_uses_of_decorated_methods_other_than_calls_by_position() {
 
 
         a = A()
-        print(a.plain(1, b=2))
-        print(a.plain(*[1, 2]))
-        print(a.plain(a=1))
         f = a.plain
         g = A.plain
     "#}), @"
     input.py:18:16: error[unsupported-syntax] method `plain` as a value is not supported yet
-    input.py:22:18: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:23:15: error[unsupported-syntax] starred argument is not supported yet
-    input.py:24:15: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:25:5: error[unsupported-syntax] method `plain` as a value is not supported yet
-    input.py:26:5: error[unsupported-syntax] method `plain` as a value is not supported yet
+    input.py:22:5: error[unsupported-syntax] method `plain` as a value is not supported yet
+    input.py:23:5: error[unsupported-syntax] method `plain` as a value is not supported yet
     ");
+}
+
+#[test]
+fn decorated_methods_take_keywords_and_unpacked_arguments() {
+    differential::compare(indoc! {r#"
+        from typing import TypeVar
+
+        F = TypeVar("F")
+
+
+        def same(function: F) -> F:
+            return function
+
+
+        class A:
+            @same
+            def plain(self, a: int, b: int = 1) -> int:
+                return a * 10 + b
+
+            @same
+            def kw(self, *, x: int, y: int = 2) -> int:
+                return x - y
+
+
+        class B(A):
+            @same
+            def plain(self, a: int, b: int = 5) -> int:
+                return a * 100 + b
+
+
+        @same
+        def twice(a: int, b: int = 1) -> int:
+            return 2 * (a + b)
+
+
+        def run() -> None:
+            a = A()
+            b = B()
+            print(a.plain(1, b=2), a.plain(*[3]), a.plain(a=5))
+            print(a.plain(**{"a": 4, "b": 6}), a.plain(*[7], **{"b": 8}))
+            print(b.plain(b=9, a=2), b.plain(*[2], **{"b": 8}))
+            print(A.plain(a, 4, b=3), A.plain(a, 4, **{"b": 2}))
+            print(a.kw(x=5), a.kw(y=1, x=5), a.kw(**{"x": 9}))
+            print(twice(1, b=2), twice(*[3]), twice(**{"a": 4}))
+            m: dict[str, int] = {"a": 2}
+            n: dict[str, int] = {"a": 3, "b": 1}
+            try:
+                print(a.plain(**m, **n))
+            except TypeError:
+                print("duplicate")
+            k: dict[str, int] = {"x": 2}
+            try:
+                print(a.kw(x=1, **k))
+            except TypeError:
+                print("duplicate keyword")
+
+
+        run()
+    "#});
 }
 
 #[test]

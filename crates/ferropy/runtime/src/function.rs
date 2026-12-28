@@ -1,6 +1,7 @@
 //! Functions that a program keeps as values.
 
 use std::{
+    array,
     cell::RefCell,
     fmt,
     hash::{Hash, Hasher},
@@ -11,6 +12,7 @@ use std::{
 use crate::{
     Result, Value,
     arguments::{self, Arguments},
+    raise,
 };
 
 /// A function that a variable or a container holds, or that a function
@@ -23,7 +25,37 @@ use crate::{
 #[derive(Clone)]
 pub struct Function(Option<Object>);
 
-type Object = Rc<Named<dyn Fn(&mut [Value]) -> Result<Value>>>;
+type Object = Rc<Named<dyn Fn(Passed<'_>) -> Result<Value>>>;
+
+/// The arguments of a call, as a function's code receives them, in the style
+/// of `CPython`'s vectorcall: the values of the positional arguments, then the
+/// values of the keyword arguments, whose names the last part of the slice
+/// lists in order.
+pub struct Passed<'a> {
+    values: &'a mut [Value],
+    names: &'a [&'a str],
+}
+
+impl<'a> Passed<'a> {
+    /// The arguments whose values are `values`, where the last `names.len()`
+    /// of them are keyword arguments with those names.
+    #[must_use]
+    pub fn new(values: &'a mut [Value], names: &'a [&'a str]) -> Self {
+        Self { values, names }
+    }
+
+    /// Report whether the call passes no arguments.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+impl<'a> From<&'a mut [Value]> for Passed<'a> {
+    fn from(values: &'a mut [Value]) -> Self {
+        Self::new(values, &[])
+    }
+}
 
 struct Named<F: ?Sized> {
     name: &'static str,
@@ -35,7 +67,7 @@ impl Function {
     /// A new function object named `name`, which runs `code`. The code can
     /// take the arguments out of the slice.
     #[must_use]
-    pub fn new(name: &'static str, code: impl Fn(&mut [Value]) -> Result<Value> + 'static) -> Self {
+    pub fn new(name: &'static str, code: impl Fn(Passed<'_>) -> Result<Value> + 'static) -> Self {
         Self(Some(Rc::new(Named {
             name,
             builtin: false,
@@ -47,7 +79,7 @@ impl Function {
     #[must_use]
     pub fn builtin(
         name: &'static str,
-        code: impl Fn(&mut [Value]) -> Result<Value> + 'static,
+        code: impl Fn(Passed<'_>) -> Result<Value> + 'static,
     ) -> Self {
         Self(Some(Rc::new(Named {
             name,
@@ -60,6 +92,12 @@ impl Function {
         self.0.as_ref().expect("only dropping takes the object")
     }
 
+    /// The name that the function was made with.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.object().name
+    }
+
     /// Call the function with positional arguments.
     ///
     /// # Errors
@@ -67,7 +105,27 @@ impl Function {
     /// Raises the exception that the function raises, or a type error for
     /// arguments that the function does not take.
     pub fn call(&self, arguments: &mut [Value]) -> Result<Value> {
-        (self.object().code)(arguments)
+        self.call_named(arguments, &[])
+    }
+
+    /// Call the function with positional arguments, then keyword arguments
+    /// whose values follow them and whose names are `names`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Function::call`] raises.
+    pub fn call_named(&self, arguments: &mut [Value], names: &[&str]) -> Result<Value> {
+        (self.object().code)(Passed::new(arguments, names))
+    }
+
+    /// Call the function with arguments that a call merged from starred and
+    /// `**` arguments.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Function::call`] raises.
+    pub fn call_unpacked(&self, arguments: Arguments) -> Result<Value> {
+        arguments.passed(|passed| (self.object().code)(passed))
     }
 
     /// Call the function that a class holds with an object of the class, the
@@ -78,8 +136,31 @@ impl Function {
     ///
     /// Raises what [`Function::call`] raises.
     pub fn call_bound(&self, arguments: &mut [Value]) -> Result<Value> {
+        self.call_bound_named(arguments, &[])
+    }
+
+    /// Call the function that a class holds, as [`Function::call_bound`] does,
+    /// with the keyword arguments of [`Function::call_named`].
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Function::call`] raises.
+    pub fn call_bound_named(&self, arguments: &mut [Value], names: &[&str]) -> Result<Value> {
         let first = usize::from(self.object().builtin);
-        self.call(&mut arguments[first..])
+        self.call_named(&mut arguments[first..], names)
+    }
+
+    /// Call the function that a class holds with `object` and the merged
+    /// `arguments`, as [`Function::call_bound`] does.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Function::call`] raises.
+    pub fn call_bound_unpacked(&self, object: Value, mut arguments: Arguments) -> Result<Value> {
+        if !self.object().builtin {
+            arguments.prepend(object);
+        }
+        self.call_unpacked(arguments)
     }
 
     /// The text of the function.
@@ -156,32 +237,67 @@ pub(crate) fn undeferred<T>(code: impl FnOnce() -> T) -> T {
 }
 
 /// Take the arguments of a call of `function`, which requires every one of
-/// `parameters`.
+/// `parameters`, each of which takes a positional or a keyword argument.
+/// Without keyword arguments a call takes its values in order.
 ///
 /// # Errors
 ///
-/// Raises a type error for another number of arguments.
-pub fn exact<const N: usize>(
-    function: &str,
-    parameters: [&str; N],
-    arguments: &mut [Value],
+/// Raises a type error for another number of arguments, for a keyword that
+/// names no parameter or one that the call already passed, and for a missing
+/// argument.
+pub fn exact<'a, const N: usize>(
+    function: &'static str,
+    parameters: [&'static str; N],
+    arguments: impl Into<Passed<'a>>,
 ) -> Result<[Value; N]> {
-    let passed = arguments.len();
-    let arguments: &mut [Value; N] = arguments
-        .try_into()
-        .map_err(|_| arguments::mismatched(function, &parameters, passed))?;
-    Ok(arguments.each_mut().map(mem::take))
+    let passed = arguments.into();
+    if passed.names.is_empty() {
+        let count = passed.values.len();
+        let values: &mut [Value; N] = passed
+            .values
+            .try_into()
+            .map_err(|_| arguments::mismatched(function, &parameters, count))?;
+        return Ok(values.each_mut().map(mem::take));
+    }
+    let parameters =
+        parameters.map(|name| arguments::Parameter::new(name, arguments::Kind::Positional, true));
+    let mut bound = collect(function, passed)?.bind(function, &parameters, &[false; N], 0)?;
+    Ok(array::from_fn(|index| bound.required(index)))
 }
 
 /// The arguments of a call of `function`, to bind to parameters that have
 /// defaults or collect other arguments.
-#[must_use]
-pub fn positional(function: &'static str, arguments: &mut [Value]) -> Arguments {
+///
+/// # Errors
+///
+/// Raises a type error for a keyword argument that the call already passed.
+pub fn collect<'a>(function: &'static str, arguments: impl Into<Passed<'a>>) -> Result<Arguments> {
+    let passed: Passed = arguments.into();
+    let Passed { values, names } = passed;
+    let positional = values.len() - names.len();
+    let (positional, keywords) = values.split_at_mut(positional);
     let mut bound = Arguments::new(function);
-    for argument in arguments {
-        bound.push(mem::take(argument));
+    for value in positional {
+        bound.push(mem::take(value));
     }
-    bound
+    for (name, value) in names.iter().zip(keywords) {
+        bound.keyword(name, mem::take(value))?;
+    }
+    Ok(bound)
+}
+
+/// Take the arguments of a builtin that takes none by name.
+///
+/// # Errors
+///
+/// Raises a type error when the call passes a keyword argument.
+pub fn unnamed<'a>(function: &str, arguments: impl Into<Passed<'a>>) -> Result<Passed<'a>> {
+    let passed = arguments.into();
+    if passed.names.is_empty() {
+        Ok(passed)
+    } else {
+        Err(raise!(TypeError, "{function}() takes no keyword arguments"))
+    }
 }
 
 #[cfg(test)]

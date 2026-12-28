@@ -1679,15 +1679,30 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     // Visit a call's arguments. The emitter passes keyword arguments and
-    // `**` mappings to the program's own functions, and `print`'s `sep`,
-    // `end` and `flush`, and reports the others.
+    // `**` mappings to the program's own functions and to the functions that
+    // a variable, a container or a class holds, and `print`'s `sep`, `end` and
+    // `flush`, and reports the others.
     fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
         let own = self.own_function(&call.func);
         let raisable = self.check_exception_call(call);
         let matches = self.check_group_call(call);
+        // A function that a parameter, a variable or a container holds receives
+        // the arguments that an own function does, but an exception also keeps
+        // those of its class.
+        let passed = own && !raisable
+            || self.program.function_read(self.module, &call.func) == FunctionRead::Stored
+                && call
+                    .func
+                    .inferred_type(self.model)
+                    .is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Function)));
+        // A decorated method takes keywords and unpacked arguments as a stored
+        // function does.
+        let decorated =
+            matches!(call.func.as_ref(), Expr::Attribute(attr) if self.reads_decorated(attr));
+        let forwards = own || passed || decorated;
         // The emitter spreads starred arguments only into `print`, exceptions
-        // and the program's own functions.
-        if !own && !raisable && !analysis::builtin(self.model, &call.func, "print") {
+        // and the functions that forward them.
+        if !forwards && !raisable && !analysis::builtin(self.model, &call.func, "print") {
             for arg in call
                 .arguments
                 .args
@@ -1701,15 +1716,6 @@ impl<'a, 'db> Validator<'a, 'db> {
         let ordering = ["min", "max", "sorted"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
-        // A function that a parameter, a variable or a container holds
-        // receives the arguments that an own function does, but an exception
-        // also keeps those of its class.
-        let passed = own && !raisable
-            || self.program.function_read(self.module, &call.func) == FunctionRead::Stored
-                && call
-                    .func
-                    .inferred_type(self.model)
-                    .is_some_and(|ty| rust_type::is_function(self.model.db(), ty));
         match call.arguments.args.as_ref() {
             [iterable] if ordering => self.visit_ordered_iterable(iterable),
             _ if matches => {}
@@ -1736,11 +1742,11 @@ impl<'a, 'db> Validator<'a, 'db> {
             let accepted = match &keyword.arg {
                 Some(name) if print => matches!(name.as_str(), "sep" | "end" | "flush"),
                 Some(name) if builtin.contains(&name.as_str()) => true,
-                _ => own,
+                _ => forwards,
             };
             if accepted && builtin.contains(&"key") && keyword.arg.as_deref() == Some("key") {
                 self.visit_key(&keyword.value);
-            } else if accepted && own && keyword.arg.is_some() {
+            } else if accepted && (own || passed) && keyword.arg.is_some() {
                 self.holders.insert(keyword.value.range());
                 self.visit_own_argument(&keyword.value);
             } else if accepted || raisable {

@@ -875,13 +875,26 @@ impl Emitter<'_, '_> {
             statements.push(quote!(let object = #value;));
             quote!(object)
         };
-        let mut arguments = Vec::new();
-        for (position, argument) in self.tagged_arguments(call, inferred)?.iter().enumerate() {
-            let temporary = format_ident!("a{position}");
-            let argument = stmt::ungroup(argument.clone());
-            statements.push(quote!(let #temporary = #argument;));
-            arguments.push(quote!(#temporary));
-        }
+        let passing = match self.passing(call, inferred)? {
+            stored::Passing::Values { values, names } => {
+                let mut temporaries = Vec::new();
+                for (position, value) in values.into_iter().enumerate() {
+                    let temporary = format_ident!("a{position}");
+                    let value = stmt::ungroup(value);
+                    statements.push(quote!(let #temporary = #value;));
+                    temporaries.push(quote!(#temporary));
+                }
+                stored::Passing::Values {
+                    values: temporaries,
+                    names,
+                }
+            }
+            stored::Passing::Merged(merged) => {
+                statements.push(quote!(let mut rest = rt::arguments::Arguments::new(#name);));
+                statements.extend(merged);
+                stored::Passing::Merged(Vec::new())
+            }
+        };
         let at = call.start();
         let called = self.dispatch(at, &object, class, |scope, concrete, object| {
             match scope.classes.lookup(concrete, name) {
@@ -893,10 +906,8 @@ impl Emitter<'_, '_> {
                     let (function, _) = scope.class_value(owner, name, RustType::Function);
                     let ty = scope.program.classes.exact(concrete);
                     let object = expr::boxed((quote!(#object.clone()), ty));
-                    let code = quote! {
-                        rt::Global::get(&#function).call_bound(&mut [#object, #(#arguments),*])?
-                    };
-                    Ok((code, RustType::Value))
+                    let callee = quote!(rt::Global::get(&#function));
+                    Ok((passing.call(&callee, Some(object)), RustType::Value))
                 }
                 Lookup::Function {
                     owner,
@@ -907,7 +918,7 @@ impl Emitter<'_, '_> {
                     let Some(sig) = sig else {
                         return scope.undeclared_class(call, inferred);
                     };
-                    scope.call_tagged(sig, object, concrete, &arguments, at)
+                    scope.call_tagged(sig, object, concrete, &passing, at)
                 }
                 _ => scope.undeclared_class(call, inferred),
             }
@@ -975,9 +986,9 @@ impl Emitter<'_, '_> {
                 role: Role::Decorated,
                 ..
             } => {
-                let arguments = self.tagged_arguments(call, inferred)?;
+                let passing = self.passing(call, inferred)?;
                 let (function, _) = self.class_value(owner, name, RustType::Function);
-                let code = quote!(rt::Global::get(&#function).call(&mut [#(#arguments),*])?);
+                let code = passing.evaluated(&quote!(rt::Global::get(&#function)));
                 expr::checked(code, inferred)?
             }
             Lookup::Function { owner, role, .. } => {
@@ -1093,11 +1104,10 @@ impl Emitter<'_, '_> {
                 ..
             } => {
                 let object = expr::boxed(self.this(attr, true)?);
-                let arguments = self.tagged_arguments(call, inferred)?;
+                let passing = self.passing(call, inferred)?;
                 let (function, _) = self.class_value(owner, &name, RustType::Function);
-                let code = quote! {
-                    rt::Global::get(&#function).call_bound(&mut [#object, #(#arguments),*])?
-                };
+                let callee = quote!(rt::Global::get(&#function));
+                let code = passing.bound_in_place(&callee, object, name.as_str());
                 expr::checked(code, inferred)
             }
             Lookup::Function { owner, role, .. } => {

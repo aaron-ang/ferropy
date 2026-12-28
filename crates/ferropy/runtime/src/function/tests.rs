@@ -1,6 +1,17 @@
-use crate::{PyInt, Value, function, raise};
+use crate::{PyInt, PyTuple, Value, arguments::Arguments, function, raise};
 
 use super::Function;
+
+fn int(value: i64) -> Value {
+    Value::from(PyInt::from(value))
+}
+
+fn pair() -> Function {
+    Function::new("pair", |arguments| {
+        let [a, b] = function::exact("pair", ["a", "b"], arguments)?;
+        Ok(Value::from(PyTuple::new(vec![a, b])))
+    })
+}
 
 fn increment() -> Function {
     Function::new("increment", |arguments| {
@@ -12,11 +23,7 @@ fn increment() -> Function {
 #[test]
 fn calls_take_and_return_tagged_values() {
     assert_eq!(
-        increment()
-            .call(&mut [Value::from(PyInt::from(1))])
-            .unwrap()
-            .repr()
-            .unwrap(),
+        increment().call(&mut [int(1)]).unwrap().repr().unwrap(),
         "2"
     );
 }
@@ -56,4 +63,109 @@ fn dropping_deeply_nested_functions_does_not_recurse() {
 fn functions_fit_in_a_value_of_three_words() {
     assert_eq!(size_of::<Function>(), 2 * size_of::<usize>());
     assert_eq!(size_of::<Value>(), 3 * size_of::<usize>());
+}
+
+#[test]
+fn keywords_bind_parameters_after_the_positional_arguments() {
+    assert_eq!(
+        increment()
+            .call_named(&mut [int(1)], &["n"])
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "2"
+    );
+    assert_eq!(
+        pair()
+            .call_named(&mut [int(1), int(2)], &["b"])
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "(1, 2)"
+    );
+}
+
+#[test]
+fn keywords_reject_unknown_repeated_missing_and_passed_names() {
+    assert_eq!(
+        increment().call_named(&mut [int(1)], &["m"]).unwrap_err(),
+        raise!(
+            TypeError,
+            "increment() got an unexpected keyword argument 'm'"
+        )
+    );
+    assert_eq!(
+        pair()
+            .call_named(&mut [int(1), int(2)], &["a", "a"])
+            .unwrap_err(),
+        raise!(
+            TypeError,
+            "pair got multiple values for keyword argument 'a'"
+        )
+    );
+    assert_eq!(
+        pair().call_named(&mut [int(1)], &["b"]).unwrap_err(),
+        raise!(
+            TypeError,
+            "pair() missing 1 required positional argument: 'a'"
+        )
+    );
+    assert_eq!(
+        pair()
+            .call_named(&mut [int(1), int(2)], &["a"])
+            .unwrap_err(),
+        raise!(TypeError, "pair() got multiple values for argument 'a'")
+    );
+}
+
+#[test]
+fn merged_arguments_call_with_their_names() {
+    let mut arguments = Arguments::new("pair");
+    arguments.push(int(1));
+    arguments.keyword("b", int(2)).unwrap();
+    assert_eq!(
+        pair().call_unpacked(arguments).unwrap().repr().unwrap(),
+        "(1, 2)"
+    );
+}
+
+#[test]
+fn builtins_without_keywords_reject_them() {
+    let abs = Function::builtin("abs", |arguments| {
+        let [x] = function::exact("abs", ["x"], function::unnamed("abs", arguments)?)?;
+        Ok(x)
+    });
+    assert_eq!(
+        abs.call_named(&mut [int(1)], &["x"]).unwrap_err(),
+        raise!(TypeError, "abs() takes no keyword arguments")
+    );
+    assert_eq!(abs.call(&mut [int(-1)]).unwrap().repr().unwrap(), "-1");
+}
+
+#[test]
+fn bound_calls_skip_the_object_of_a_builtin() {
+    let value = || {
+        Function::builtin("value", |arguments| {
+            let [value] = function::exact("value", ["value"], arguments)?;
+            Ok(value)
+        })
+    };
+    assert_eq!(
+        value()
+            .call_bound_named(&mut [int(0), int(7)], &["value"])
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "7"
+    );
+    let mut arguments = Arguments::new("value");
+    arguments.keyword("value", int(7)).unwrap();
+    assert_eq!(
+        value()
+            .call_bound_unpacked(int(0), arguments)
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "7"
+    );
 }

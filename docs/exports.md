@@ -35,9 +35,8 @@ implementation after it runs and is what a library exports. Native code
 Other decorators run when their `def` runs, as in CPython, on top-level
 functions and methods that take no generator and return neither a generator nor
 an `Iterable`; the strict gate rejects them on nested functions, library exports
-and special methods. A decorated method can only be called, with arguments
-passed by position. A Python extension accepts no decorator but the export
-marker.
+and special methods. A decorated method can only be called, not read as a value.
+A Python extension accepts no decorator but the export marker.
 
 ## Rust libraries
 

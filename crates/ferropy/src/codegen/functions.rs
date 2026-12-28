@@ -1643,7 +1643,7 @@ impl Emitter<'_, '_> {
 
     // Borrow the dict that `**` unpacks. CPython checks its keys only once the
     // call runs.
-    fn string_mapping(&mut self, mapping: &Expr) -> Result<TokenStream> {
+    pub(super) fn string_mapping(&mut self, mapping: &Expr) -> Result<TokenStream> {
         let (code, ty) = self.borrowed(mapping)?;
         if ty != RustType::Dict {
             bail!(
@@ -1915,7 +1915,7 @@ fn shared_parameter(
 }
 
 // Report whether a call unpacks an iterable or a mapping.
-fn unpacks(call: &ExprCall) -> bool {
+pub(super) fn unpacks(call: &ExprCall) -> bool {
     call.arguments.args.iter().any(Expr::is_starred_expr)
         || call
             .arguments
