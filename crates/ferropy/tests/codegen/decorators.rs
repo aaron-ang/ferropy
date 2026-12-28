@@ -466,3 +466,84 @@ fn functions_call_functions_defined_after_overloads() {
         print(early())
     "#});
 }
+
+#[test]
+fn overload_signatures_read_the_names_in_their_defaults() {
+    differential::compare(indoc! {r#"
+        from typing import overload
+
+        START = 4
+
+
+        @overload
+        def show(x: int = START, *, k: int = -1, t: tuple[int, ...] = ()) -> int: ...
+        @overload
+        def show(x: str, *, k: int = ..., t: tuple[int, ...] = (1, START)) -> str: ...
+        def show(x: int | str = START, *, k: int = -1, t: tuple[int, ...] = ()) -> int | str:
+            print(k, t)
+            return x
+
+
+        print(show(1), show(), show("a", k=2))
+    "#});
+}
+
+#[test]
+fn rejects_overload_signatures_that_run_code() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from collections.abc import Callable
+        from typing import overload
+
+
+        def noisy(f: Callable[[int], int]) -> Callable[[int], int]:
+            print("noisy")
+            return f
+
+
+        def number() -> int:
+            print("number")
+            return 1
+
+
+        @overload
+        @noisy
+        def show(x: int) -> int: ...
+        @overload
+        def show(x: str, y: int = number(), z: tuple[int, ...] = (1, number())) -> str: ...
+        def show(x: int | str, y: int = 1, z: tuple[int, ...] = ()) -> int | str:
+            return x
+
+
+        print(show(1))
+    "#}), @"
+    input.py:16:1: error[unsupported-syntax] a decorator on an overload signature is not supported
+    input.py:19:27: error[unsupported-syntax] this default of an overload signature is not supported
+    input.py:19:58: error[unsupported-syntax] this default of an overload signature is not supported
+    ");
+}
+
+#[test]
+fn rejects_overload_default_that_can_be_unbound() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import overload
+
+
+        def flag() -> bool:
+            return False
+
+
+        if flag():
+            START = 1
+
+
+        @overload
+        def late(x: int = START) -> int: ...
+        @overload
+        def late(x: str) -> str: ...
+        def late(x: int | str = 1) -> int | str:
+            return x
+
+
+        print(late())
+    "}), @"input.py:13:19: error[possibly-unbound] reading `START` before every path assigns it is not supported");
+}

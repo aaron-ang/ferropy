@@ -201,9 +201,10 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    // Check that the names a type alias reads are bound, as Python does when
-    // it evaluates the type.
-    pub(super) fn evaluate_type(&mut self, value: &Expr) -> Result<()> {
+    // Check that the names in `value`, the type that an alias names or a
+    // default that nothing uses, are bound, as Python does when it evaluates
+    // the expression.
+    pub(super) fn check_bound(&mut self, value: &Expr) -> Result<()> {
         match value {
             Expr::Name(name) => {
                 let builtin = self
@@ -245,16 +246,16 @@ impl Emitter<'_, '_> {
                 }
             }
             Expr::Subscript(subscript) => {
-                self.evaluate_type(&subscript.value)?;
-                self.evaluate_type(&subscript.slice)?;
+                self.check_bound(&subscript.value)?;
+                self.check_bound(&subscript.slice)?;
             }
             Expr::BinOp(union) => {
-                self.evaluate_type(&union.left)?;
-                self.evaluate_type(&union.right)?;
+                self.check_bound(&union.left)?;
+                self.check_bound(&union.right)?;
             }
             Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
                 for element in elts {
-                    self.evaluate_type(element)?;
+                    self.check_bound(element)?;
                 }
             }
             _ => {}

@@ -1962,9 +1962,28 @@ impl<'a, 'db> Validator<'a, 'db> {
         self.typed = typed;
     }
 
+    // An overload signature has no native code, so of what runs when Python
+    // defines it, only the check that its defaults are bound can have an effect.
+    fn overload_signature(&mut self, def: &StmtFunctionDef) {
+        for decorator in decorators::running(self.model, def) {
+            if !decorators::is_overload(self.model, decorator) {
+                let unsupported = Unsupported::new("a decorator on an overload signature", false);
+                self.unsupported(decorator.range(), &unsupported);
+            }
+        }
+        for parameter in def.parameters.iter_non_variadic_params() {
+            let default = parameter.default.as_deref();
+            if let Some(default) = default.filter(|default| !inert_default(default)) {
+                let construct = "this default of an overload signature";
+                self.unsupported(default.range(), &Unsupported::new(construct, false));
+            }
+        }
+    }
+
     fn function(&mut self, stmt: &'a Stmt, def: &'a StmtFunctionDef, top_level: bool) {
         // The implementation that follows an overload signature is the function.
         if decorators::overload(self.model, def) {
+            self.overload_signature(def);
             return;
         }
         let marked = exports::marked(self.program, self.module, def);
@@ -2629,4 +2648,13 @@ enum Member {
 
 fn args(call: &ExprCall, role: Member) -> Vec<(&Expr, Member)> {
     call.arguments.args.iter().map(|arg| (arg, role)).collect()
+}
+
+// Report whether evaluating a default does nothing but read names.
+fn inert_default(default: &Expr) -> bool {
+    match default {
+        Expr::UnaryOp(unary) => unary.operand.is_number_literal_expr(),
+        Expr::Tuple(tuple) => tuple.iter().all(inert_default),
+        default => default.is_name_expr() || default.is_literal_expr(),
+    }
 }

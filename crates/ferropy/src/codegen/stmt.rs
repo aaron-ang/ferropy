@@ -231,6 +231,11 @@ impl Emitter<'_, '_> {
     fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
         // An overload signature defines nothing: the implementation after it does.
         if decorators::overload(&self.model, def) {
+            for parameter in def.parameters.iter_non_variadic_params() {
+                if let Some(default) = &parameter.default {
+                    self.check_bound(default)?;
+                }
+            }
             return Ok(());
         }
         let key = if self.returns.is_none() {
@@ -258,7 +263,7 @@ impl Emitter<'_, '_> {
 
     fn type_name(&mut self, name: &ExprName, value: Option<&Expr>) -> Result<()> {
         if let Some(value) = value {
-            self.evaluate_type(value)?;
+            self.check_bound(value)?;
         }
         self.bind_type(name.id.as_str());
         Ok(())

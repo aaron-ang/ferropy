@@ -32,7 +32,12 @@ pub(crate) fn decorated(program: &Program, module: usize, def: &StmtFunctionDef)
 pub(crate) fn overload(model: &SemanticModel, def: &StmtFunctionDef) -> bool {
     def.decorator_list
         .iter()
-        .any(|decorator| analysis::typing_function(model, &decorator.expression, &["overload"]))
+        .any(|decorator| is_overload(model, decorator))
+}
+
+/// Report whether `decorator` is `typing.overload`.
+pub(crate) fn is_overload(model: &SemanticModel, decorator: &Decorator) -> bool {
+    analysis::typing_function(model, &decorator.expression, &["overload"])
 }
 
 /// Report whether the module at `module` declares an `@overload` signature
