@@ -65,7 +65,7 @@ pub fn filter(function: Option<Callable>, pass: Generator) -> Generator {
 /// a runtime error.
 #[must_use]
 pub fn reversed_view(dict: &PyDict, view: View) -> Generator {
-    Generator::new(dict.reversed(view))
+    Generator::container(dict.reversed(view))
 }
 
 /// `reversed(range(start, end, step))`, which yields the integers of the range
@@ -86,7 +86,7 @@ pub fn reversed_range(start: PyInt, end: PyInt, step: i64) -> Generator {
 pub fn reversed(value: Value) -> Result<Generator> {
     Ok(match value {
         Value::List(list) => reversed_list(list),
-        Value::Dict(dict) => Generator::new(dict.reversed(View::Keys)),
+        Value::Dict(dict) => Generator::container(dict.reversed(View::Keys)),
         Value::Object(object) => reversed_object(object)?,
         immutable @ (Value::Tuple(_) | Value::Str(_) | Value::Bytes(_)) => {
             let mut items = immutable.iterable()?.iter().collect::<Result<Vec<_>>>()?;

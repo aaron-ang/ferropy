@@ -43,7 +43,7 @@ impl Iterable {
     /// Iterate over one view of a dict's entries.
     #[must_use]
     pub fn view(dict: PyDict, view: View) -> Self {
-        Self::new(move || Generator::new(dict.view(view)))
+        Self::new(move || Generator::container(dict.view(view)))
     }
 
     /// Start a pass over the items. An error of an object's `__iter__` is the
@@ -61,9 +61,9 @@ impl Iterable {
     /// Raises what an object's `__iter__` raises.
     pub fn start(&self) -> Result<Generator> {
         Ok(match &self.0 {
-            Kind::Set(set) => Generator::new(set.clone().into_iter()),
-            Kind::FrozenSet(set) => Generator::new(set.clone().into_iter()),
-            Kind::Dict(dict) => Generator::new(dict.view(View::Keys)),
+            Kind::Set(set) => Generator::container(set.clone().into_iter()),
+            Kind::FrozenSet(set) => Generator::container(set.clone().into_iter()),
+            Kind::Dict(dict) => Generator::container(dict.view(View::Keys)),
             Kind::Tuple(tuple) => Generator::new(tuple.clone().into_iter().map(Ok)),
             Kind::Other(iter) => return iter(),
         })

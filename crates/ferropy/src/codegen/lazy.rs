@@ -19,7 +19,7 @@ use crate::rust_type::RustType;
 impl Emitter<'_, '_> {
     // Emit a call of one of the lazy builtins. Python evaluates the arguments,
     // then the keywords, and then each builtin calls `iter` on its iterables
-    // in order. `enumerate` converts its start after the `iter` call, since an
+    // in order. `enumerate` converts its start before the `iter` call, since an
     // `__index__` can run code.
     pub(super) fn lazy_builtin(&mut self, call: &ExprCall, name: &str) -> Result<Typed> {
         let args = call.arguments.args.as_ref();
@@ -103,9 +103,8 @@ impl Emitter<'_, '_> {
         Ok((
             quote!({
                 #binds
-                let pass = #source.pass()?;
                 let start = #start;
-                rt::lazy::enumerate(pass, start)
+                rt::lazy::enumerate(#source.pass()?, start)
             }),
             RustType::Generator,
         ))

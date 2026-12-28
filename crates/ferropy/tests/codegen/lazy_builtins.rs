@@ -547,6 +547,37 @@ fn lazy_iterators_over_an_iterable_continue_after_an_error() {
 }
 
 #[test]
+fn iterators_over_a_changed_container_raise_at_each_step() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        def twice(items: Iterator[object]) -> None:
+            for _ in range(2):
+                try:
+                    print(next(items))
+                except RuntimeError:
+                    print('changed')
+                except StopIteration:
+                    print('ended')
+
+
+        scores = {1: 1}
+        seen = {1}
+        backward = reversed(scores.values())
+        forward = iter(scores)
+        pairs = enumerate(scores.items())
+        elements = zip(seen)
+        scores[2] = 2
+        seen.add(2)
+        twice(backward)
+        twice(forward)
+        twice(pairs)
+        twice(elements)
+    "});
+}
+
+#[test]
 fn rejects_map_that_orders_items_without_an_order() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         print(list(map(max, [[[1j]], [[2j]]])))

@@ -272,6 +272,8 @@ impl Source {
         Ok(match self {
             Self::Generator(generator) => generator,
             Self::Iterable(iterable) => iterable.start()?,
+            Self::Set(set) => Generator::container(set.into_iter()),
+            Self::Dict(dict) => Generator::container(dict.view(View::Keys)),
             other => Generator::new(other.start()?),
         })
     }

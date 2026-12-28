@@ -52,6 +52,8 @@ type Step = Rc<dyn Fn() -> Option<Result<Value>>>;
 
 enum State {
     Items(Items),
+    // The items of a set or dict, which raise again after a change of size.
+    Container(Items),
     Body(Suspended),
     // An iterator object, whose `__next__` gives the items.
     Stepping(AnyObject),
@@ -72,6 +74,12 @@ impl Generator {
     #[must_use]
     pub fn new(items: impl Iterator<Item = Result<Value>> + 'static) -> Self {
         Self::from(State::Items(Box::new(items)))
+    }
+
+    /// A generator that yields the `items` of a set or dict. An error does not
+    /// finish it, since each step after a change of size raises again.
+    pub(crate) fn container(items: impl Iterator<Item = Result<Value>> + 'static) -> Self {
+        Self::from(State::Container(Box::new(items)))
     }
 
     /// A generator that runs `body`, which starts when a handle asks for the
@@ -172,7 +180,11 @@ impl Generator {
                 }
                 result
             }
-            State::Items(_) | State::Stepping(_) | State::Lazy(_) | State::Finished => Ok(()),
+            State::Items(_)
+            | State::Container(_)
+            | State::Stepping(_)
+            | State::Lazy(_)
+            | State::Finished => Ok(()),
         };
         let finished = mem::replace(&mut *state, State::Finished);
         // Dropping what the generator holds can run code that asks for it.
@@ -197,6 +209,10 @@ impl Iterator for Generator {
         };
         let item = match &mut *state {
             State::Items(items) => items.next(),
+            State::Container(items) => match items.next() {
+                Some(item) => return Some(item),
+                None => None,
+            },
             State::Body(body) => body.next(),
             State::Stepping(iterator) => {
                 // The iterator's `__next__` can reach this generator again.
