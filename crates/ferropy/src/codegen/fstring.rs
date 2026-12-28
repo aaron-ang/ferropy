@@ -129,7 +129,7 @@ impl Emitter<'_, '_> {
         Ok(self.program_defines_format()
             && matches!(
                 self.ty(value)?,
-                RustType::Object(_) | RustType::Optional(_) | RustType::Value
+                RustType::Object(_) | RustType::Exception | RustType::Optional(_) | RustType::Value
             ))
     }
 

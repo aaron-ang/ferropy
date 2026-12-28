@@ -91,7 +91,6 @@ class Both:
         return "R"
 
 
-
 class Sub(Fmt):
     pass
 
@@ -110,14 +109,13 @@ class Opt:
     def __format__(self, spec: str) -> str:
         return "opt" + spec
 
+
 def show(v: object) -> str:
     return f"{v:>4}"
 
 
 def maybe(v: Opt | None) -> str:
     return f"{v}"
-
-
 
 
 def conversions() -> None:
@@ -168,12 +166,23 @@ def formatting() -> None:
         print("format error")
 
 
+class Failure(Exception):
+    def __format__(self, spec: str) -> str:
+        return f"<{spec}>"
+
+
+def failures(first: Exception, last: BaseException) -> None:
+    print(f"{first}", f"{first:}", f"{first!s}", f"{last}", f"{last:x}")
+
+
 def main() -> None:
     conversions()
     rounding()
     formatting()
     print(f"{Sub()}", f"{Sub():x}", format(Sub(), "y"))
     print(int(NumSub()), float(NumSub()), int(Num()))
+    failures(Failure("a"), Failure("b"))
+    failures(ValueError("a"), Failure("b"))
     print(show(Fmt()), show(3))
     print(maybe(Opt()), maybe(None))
     xs: list[Fmt] = [Fmt(), Sub()]
