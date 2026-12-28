@@ -573,3 +573,227 @@ fn map_and_filter_take_function_variables_and_containers() {
         print(sorted(['bb', 'a'], key=len))
     "});
 }
+
+#[test]
+fn reversed_list_reads_the_list_live() {
+    differential::compare(indoc! {"
+        values = [1, 2, 3]
+        for value in reversed(values):
+            print(value)
+            if value == 3:
+                values.append(9)
+                values[0] = 7
+        empty = []
+        iterator = reversed(empty)
+        empty.append(1)
+        print(list(iterator), list(reversed(empty)))
+        grown = [1, 2]
+        iterator = reversed(grown)
+        print(next(iterator))
+        grown.pop()
+        grown.pop()
+        print(list(iterator), list(iterator))
+    "});
+}
+
+#[test]
+fn reversed_tuples_strings_and_bytes() {
+    differential::compare(indoc! {"
+        print(list(reversed((4, 5, 6))), list(reversed(())))
+        print(list(reversed('héllo')), list(reversed(b'xyz')))
+        print(list(reversed(range(0))), list(reversed('')))
+    "});
+}
+
+#[test]
+fn reversed_ranges_with_steps_and_big_bounds() {
+    differential::compare(indoc! {"
+        print(list(reversed(range(4))), list(reversed(range(0))))
+        print(list(reversed(range(1, 10, 4))), list(reversed(range(10, 1, -4))))
+        print(list(reversed(range(-7, 7, 5))), list(reversed(range(3, 3))))
+        print(list(reversed(range(5, 1))), list(reversed(range(0, 9, -1))))
+        print(list(reversed(range(2**70, 2**70 + 7, 3))))
+        big = 2**64
+        print(list(reversed(range(big, big - 10, -3))))
+    "});
+}
+
+#[test]
+fn reversed_dicts_and_their_views() {
+    differential::compare(indoc! {"
+        scores = {'a': 1, 'b': 2, 'c': 3}
+        print(list(reversed(scores)), list(reversed(scores.keys())))
+        print(list(reversed(scores.values())), list(reversed(scores.items())))
+        scores['b'] = 20
+        print(list(reversed(scores.values())))
+        del scores['a']
+        print(list(reversed(scores.items())), list(reversed(scores.keys())))
+    "});
+}
+
+#[test]
+fn reversed_dict_changes_raise_runtime_error() {
+    differential::compare(indoc! {"
+        scores = {'a': 1, 'b': 2}
+        try:
+            for key in reversed(scores):
+                print(key)
+                scores['c'] = 3
+        except RuntimeError:
+            print('runtime error')
+        values = {'x': 1}
+        iterator = reversed(values.items())
+        del values['x']
+        try:
+            next(iterator)
+        except RuntimeError:
+            print('removed')
+        print(list(reversed(values.keys())))
+    "});
+}
+
+#[test]
+fn reversed_union_of_list_and_tuple() {
+    differential::compare(indoc! {"
+        def pick(flag: bool) -> list[int] | tuple[int, ...]:
+            if flag:
+                return [1, 2]
+            return (3, 4)
+
+
+        print(list(reversed(pick(True))), list(reversed(pick(False))))
+    "});
+}
+
+#[test]
+fn reversed_calls_dunder_reversed_at_the_call() {
+    differential::compare(indoc! {"
+        class Countdown:
+            def __init__(self, count: int) -> None:
+                self.count = count
+
+            def __iter__(self) -> 'Countdown':
+                return self
+
+            def __next__(self) -> int:
+                if self.count == 0:
+                    raise StopIteration
+                self.count -= 1
+                return self.count
+
+
+        class Rounds:
+            def __reversed__(self) -> Countdown:
+                print('reversed called')
+                return Countdown(3)
+
+
+        rounds = reversed(Rounds())
+        print('made')
+        print(list(rounds), list(rounds))
+    "});
+}
+
+#[test]
+fn reversed_reads_length_once_and_items_from_the_end() {
+    differential::compare(indoc! {"
+        class Letters:
+            def __init__(self, items: list[str]) -> None:
+                self.items = items
+
+            def __len__(self) -> int:
+                print('len')
+                return len(self.items)
+
+            def __getitem__(self, index: int) -> str:
+                print('item', index)
+                return self.items[index]
+
+
+        letters = Letters(['a', 'b', 'c'])
+        for letter in reversed(letters):
+            print(letter)
+        print(sum(1 for _ in reversed(Letters([]))))
+    "});
+}
+
+#[test]
+fn reversed_ends_at_index_error_or_stop_iteration() {
+    differential::compare(indoc! {"
+        class Gap:
+            def __len__(self) -> int:
+                return 4
+
+            def __getitem__(self, index: int) -> int:
+                if index == 1:
+                    raise IndexError
+                return index * 10
+
+
+        class Stop:
+            def __len__(self) -> int:
+                return 4
+
+            def __getitem__(self, index: int) -> int:
+                if index == 2:
+                    raise StopIteration
+                return index
+
+
+        print(list(reversed(Gap())), list(reversed(Stop())))
+    "});
+}
+
+#[test]
+fn reversed_ends_after_a_getitem_error() {
+    differential::compare(indoc! {"
+        class Flaky:
+            def __len__(self) -> int:
+                return 3
+
+            def __getitem__(self, index: int) -> int:
+                if index == 1:
+                    raise ValueError('bad index')
+                return index
+
+
+        iterator = reversed(Flaky())
+        print(next(iterator))
+        try:
+            next(iterator)
+        except ValueError as error:
+            print('error', error)
+        print(list(iterator))
+    "});
+}
+
+#[test]
+fn reversed_in_consumers() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        def gen(values: list[int]) -> Iterator[int]:
+            yield from reversed(values)
+
+
+        values = [1, 2, 3]
+        print(sum(reversed(values)), any(reversed([0, 2])), all(reversed([1, 2])))
+        print({v: i for i, v in enumerate(reversed(values))})
+        print(set(reversed(values)) == {1, 2, 3})
+        print(list(gen(values)))
+        print(list(zip(reversed(values), reversed('ab'))))
+        print(list(map(str, reversed(values))))
+        print(list(filter(None, reversed([0, 1, 2]))))
+        print(tuple(reversed(range(3))), list(enumerate(reversed(range(2)), 1)))
+    "});
+}
+
+#[test]
+fn rejects_reversed_of_a_set() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print(list(reversed({1, 2})))
+    "}), @"
+    input.py:1:12: error[no-matching-overload] No overload of constructor `reversed.__new__` matches arguments
+    ");
+}

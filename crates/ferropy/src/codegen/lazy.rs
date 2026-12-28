@@ -11,6 +11,7 @@ use ruff_text_size::Ranged;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported};
+use crate::analysis::{self, dunder::Dunder};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -56,6 +57,10 @@ impl Emitter<'_, '_> {
             }
             "filter" => match (args, keywords) {
                 ([function, iterable], []) => self.filter(function, iterable),
+                _ => Err(unsupported()),
+            },
+            "reversed" => match (args, keywords) {
+                ([iterable], []) => self.reversed(iterable),
                 _ => Err(unsupported()),
             },
             _ => Err(unsupported()),
@@ -160,6 +165,78 @@ impl Emitter<'_, '_> {
             }),
             RustType::Generator,
         ))
+    }
+
+    // Emit `reversed(iterable)`. A range and a dict view keep their operands,
+    // and the runtime reads any other value by its type.
+    fn reversed(&mut self, iterable: &Expr) -> Result<Typed> {
+        if let Expr::Call(call) = iterable
+            && analysis::builtin(&self.model, &call.func, "range")
+        {
+            let (bindings, start, end, step) = self.range_parts(call)?;
+            return Ok((
+                quote!({
+                    #(#bindings)*
+                    rt::lazy::reversed_range(#start, #end, #step)
+                }),
+                RustType::Generator,
+            ));
+        }
+        if let Expr::Call(_) = iterable
+            && let Some((_, dict, view)) = self.dict_view(iterable)?
+        {
+            let view = format_ident!("{view}");
+            let code = quote!(rt::lazy::reversed_view(&#dict, rt::View::#view));
+            return Ok((code, RustType::Generator));
+        }
+        let (code, ty) = self.expr(iterable)?;
+        // `reversed` returns what the object's `__reversed__` returns, so an
+        // object whose class has one keeps that type.
+        if let RustType::Object(class) = ty
+            && self
+                .classes
+                .defined(class.index, Dunder::Reversed)
+                .is_some()
+        {
+            let range = iterable.range();
+            let (call, returned) = self.dispatch(
+                range.start(),
+                &quote!(target),
+                class,
+                |scope, concrete, handle| {
+                    let method = scope.method_call(
+                        range,
+                        Dunder::Reversed,
+                        concrete,
+                        &handle,
+                        Vec::new(),
+                    )?;
+                    match method {
+                        Some(called) => Ok(called),
+                        None => scope.undeclared_class(&range, RustType::Generator),
+                    }
+                },
+            )?;
+            return Ok((quote!({ let target = #code; #call }), returned));
+        }
+        match ty {
+            RustType::List
+            | RustType::Tuple
+            | RustType::String
+            | RustType::Bytes
+            | RustType::Dict
+            | RustType::Value
+            | RustType::Object(_) => {
+                let value = expr::boxed((code, ty));
+                Ok((quote!(rt::lazy::reversed(#value)?), RustType::Generator))
+            }
+            _ => Err(Unsupported::error(
+                &iterable.range(),
+                "unsupported-operation",
+                "`reversed` of a value whose type the emitter cannot reverse",
+                false,
+            )),
+        }
     }
 
     // Emit the binds of the iterables that a call passes and the expression

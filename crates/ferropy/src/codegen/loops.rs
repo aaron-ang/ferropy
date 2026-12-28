@@ -433,6 +433,19 @@ impl Emitter<'_, '_> {
 
     // Emit a `range` call with positional arguments as a runtime range.
     pub(super) fn range(&mut self, call: &ExprCall) -> Result<TokenStream> {
+        let (bindings, start, end, step) = self.range_parts(call)?;
+        if bindings.is_empty() {
+            return Ok(quote!(rt::range(#start, #end, #step)));
+        }
+        Ok(quote!({ #(#bindings)* rt::range(#start, #end, #step) }))
+    }
+
+    // Emit the bindings of the operands of `range(...)`, and the start, end and
+    // step that the range takes.
+    pub(super) fn range_parts(
+        &mut self,
+        call: &ExprCall,
+    ) -> Result<(Vec<TokenStream>, TokenStream, TokenStream, Literal)> {
         let args = call.arguments.args.as_ref();
         let (bindings, values) = match args {
             [end] => self.integer_operands(&[Some(end)], false, &[0])?,
@@ -453,11 +466,7 @@ impl Emitter<'_, '_> {
             [_, _, step] => self.step(step)?,
             _ => 1,
         };
-        let step = Literal::i64_unsuffixed(step);
-        if bindings.is_empty() {
-            return Ok(quote!(rt::range(#start, #end, #step)));
-        }
-        Ok(quote!({ #(#bindings)* rt::range(#start, #end, #step) }))
+        Ok((bindings, start, end, Literal::i64_unsuffixed(step)))
     }
 
     fn step(&self, expr: &Expr) -> Result<i64> {

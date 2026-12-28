@@ -124,9 +124,17 @@ impl<'a> Validator<'a, '_> {
         // `iter` and `next` take a generator that a name holds, without
         // consuming its items in the call, and so do the lazy builtins, which
         // keep it.
-        let takes = ["iter", "next", "enumerate", "zip", "map", "filter"]
-            .iter()
-            .any(|name| analysis::builtin(self.model, &call.func, name));
+        let takes = [
+            "iter",
+            "next",
+            "enumerate",
+            "zip",
+            "map",
+            "filter",
+            "reversed",
+        ]
+        .iter()
+        .any(|name| analysis::builtin(self.model, &call.func, name));
         let ordering = ["min", "max", "sorted"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));

@@ -139,6 +139,8 @@ pub(crate) enum Dunder {
     Iter,
     #[strum(serialize = "__next__")]
     Next,
+    #[strum(serialize = "__reversed__")]
+    Reversed,
     #[strum(serialize = "__call__")]
     Call,
     #[strum(serialize = "__enter__")]
@@ -185,8 +187,8 @@ enum Kind {
     /// `__format__`, which an f-string field and `format()` call with the spec,
     /// and which the runtime calls for an object it formats.
     Format,
-    /// `__iter__` and `__next__`, which a loop, a conversion or the runtime
-    /// calls to take the items of an object.
+    /// `__iter__`, `__next__` and `__reversed__`, which a loop, a conversion,
+    /// `reversed` or the runtime calls to take the items of an object.
     Iteration,
     /// `__call__`, which a call of an object calls with the arguments of the call.
     Call,
@@ -251,7 +253,7 @@ impl Dunder {
             Self::Round => Kind::Round,
             Self::Format => Kind::Format,
             Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
-            Self::Iter | Self::Next => Kind::Iteration,
+            Self::Iter | Self::Next | Self::Reversed => Kind::Iteration,
             Self::Call => Kind::Call,
             Self::Enter | Self::Exit => Kind::Context,
         }

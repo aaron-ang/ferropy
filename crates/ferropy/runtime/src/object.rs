@@ -183,6 +183,32 @@ pub trait Instance: Sized + 'static {
         Ok(None)
     }
 
+    /// Whether the class has a `__getitem__`, which `reversed` uses to read the
+    /// items of an object that has a `__len__`.
+    const SUBSCRIPTABLE: bool = false;
+
+    /// Call the class's `__reversed__`, which `None` answers for a class without
+    /// one. The iterator it returns steps as the iterator of [`Instance::iter`] does.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__reversed__` raises.
+    fn reversed(object: &Object<Self>) -> Result<Option<Generator>> {
+        let _ = object;
+        Ok(None)
+    }
+
+    /// Call the class's `__getitem__` with `index`, which `None` answers for a
+    /// class without one.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__getitem__` raises.
+    fn item(object: &Object<Self>, index: PyInt) -> Result<Option<Value>> {
+        let _ = (object, index);
+        Ok(None)
+    }
+
     /// Test the truth of an object of the class, with its `__bool__`, or else
     /// its `__len__`, and otherwise true.
     ///
@@ -378,6 +404,9 @@ trait Erased: Any {
     fn index(self: Rc<Self>) -> Result<Option<PyInt>>;
     fn iterate(self: Rc<Self>) -> Result<Option<Generator>>;
     fn next_item(self: Rc<Self>) -> Result<Option<Value>>;
+    fn subscriptable(&self) -> bool;
+    fn reversed(self: Rc<Self>) -> Result<Option<Generator>>;
+    fn item(self: Rc<Self>, index: PyInt) -> Result<Option<Value>>;
 }
 
 impl<T: Instance> Erased for Body<T> {
@@ -452,6 +481,18 @@ impl<T: Instance> Erased for Body<T> {
     fn next_item(self: Rc<Self>) -> Result<Option<Value>> {
         T::next(&Object(self))
     }
+
+    fn subscriptable(&self) -> bool {
+        T::SUBSCRIPTABLE
+    }
+
+    fn reversed(self: Rc<Self>) -> Result<Option<Generator>> {
+        T::reversed(&Object(self))
+    }
+
+    fn item(self: Rc<Self>, index: PyInt) -> Result<Option<Value>> {
+        T::item(&Object(self), index)
+    }
 }
 
 impl AnyObject {
@@ -516,6 +557,21 @@ impl AnyObject {
     // Call the class's `__iter__`, or return `None` for a class without one.
     pub(crate) fn iterate(&self) -> Result<Option<Generator>> {
         Rc::clone(&self.0).iterate()
+    }
+
+    // Report whether the class has a `__getitem__`.
+    pub(crate) fn subscriptable(&self) -> bool {
+        self.0.subscriptable()
+    }
+
+    // Call the class's `__reversed__`, or return `None` for a class without one.
+    pub(crate) fn reversed(&self) -> Result<Option<Generator>> {
+        Rc::clone(&self.0).reversed()
+    }
+
+    // Call the class's `__getitem__` with `index`, or return `None` for a class without one.
+    pub(crate) fn item(&self, index: PyInt) -> Result<Option<Value>> {
+        Rc::clone(&self.0).item(index)
     }
 
     // Call the class's `__next__`. A class without one raises `TypeError`.
