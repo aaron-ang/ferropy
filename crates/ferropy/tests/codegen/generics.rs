@@ -520,3 +520,24 @@ fn objects_that_no_tagged_value_holds() {
     input.py:9:50: error[unsupported-operation] type variable or `object` that stands for a class, a generator, a `range` or a dict view is not supported
     ");
 }
+
+#[test]
+fn items_of_a_container_that_a_test_finds() {
+    differential::compare(indoc! {r#"
+        def show(x: object) -> None:
+            if isinstance(x, list):
+                for item in x:
+                    print("item", item)
+            elif isinstance(x, dict):
+                for key, value in x.items():
+                    print(key, value)
+            elif isinstance(x, tuple):
+                print([item == 1 for item in x])
+
+
+        show([1, "a"])
+        show({"k": [2]})
+        show((1, 2))
+        show(3)
+    "#});
+}

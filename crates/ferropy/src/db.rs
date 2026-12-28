@@ -78,7 +78,12 @@ impl TranspilerDb {
             rule_selection: Arc::new(RuleSelection::from_registry(
                 ty_python_semantic::default_lint_registry(),
             )),
-            analysis_settings: Arc::new(AnalysisSettings::default()),
+            analysis_settings: Arc::new(AnalysisSettings {
+                // Items of a container that a test narrowed `object` to are
+                // objects, which have a native type, rather than unknown.
+                strict_generic_narrowing: true,
+                ..AnalysisSettings::default()
+            }),
             program_settings: Arc::new(program_settings),
         };
         db.program_settings
