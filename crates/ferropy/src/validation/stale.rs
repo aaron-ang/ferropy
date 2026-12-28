@@ -137,6 +137,12 @@ impl Tests<'_, '_, '_> {
         let name = self.classes.mangled(self.class, &attr.attr);
         let holds =
             |ty: Option<Type>| ty.is_some_and(|ty| ty.is_assignable_to(db, &environment, read));
+        // In a generic class, the type of an assigned value names type variables,
+        // which only the type of the attribute itself replaces.
+        let attribute = ide_support::static_member_type_for_attribute(model, attr);
+        if holds(attribute) {
+            return false;
+        }
         self.classes.sharing(class, &name).any(|class| {
             let class = &self.classes.entries[class];
             class
@@ -148,9 +154,8 @@ impl Tests<'_, '_, '_> {
                         let model = &self.program.modules[assignment.module].model;
                         !holds(assignment.target.inferred_type(model))
                     }
-                    Action::Augment => {
-                        !holds(ide_support::static_member_type_for_attribute(model, attr))
-                    }
+                    // The attribute holds the result, which its type covers.
+                    Action::Augment => true,
                     Action::Declare | Action::Delete => false,
                 })
                 || class.members.iter().any(|member| {

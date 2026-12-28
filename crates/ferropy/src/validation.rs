@@ -3,6 +3,7 @@
 mod aliases;
 mod classes;
 mod items;
+mod module_getattr;
 mod named;
 mod operators;
 mod patterns;
@@ -262,6 +263,7 @@ fn validate_module(
         parsed.suite(),
         &mut validator.report,
     );
+    module_getattr::check(model, parsed, &mut validator.report);
     (validator.report, validator.tainted)
 }
 
@@ -936,9 +938,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
         if attr.ctx.is_load() {
             // The module reports a value's error where it binds the value,
-            // but a function's only where the function is used. A module that
-            // always raises leaves its names without a type.
-            if let Some(Type::FunctionLiteral(_) | Type::Never) = expr.inferred_type(self.model) {
+            // but that of a function or a class only where code uses it. A
+            // module that always raises leaves its names without a type.
+            if let Some(Type::FunctionLiteral(_) | Type::ClassLiteral(_) | Type::Never) =
+                expr.inferred_type(self.model)
+            {
                 self.check_type_from(expr, &[]);
             } else {
                 self.check_type(expr);
@@ -1631,6 +1635,28 @@ impl<'a, 'db> Validator<'a, 'db> {
         self.tainted.insert(name.range());
     }
 
+    // Direct callee names and module qualifiers don't need scalar
+    // mappings. Any other expression that yields a module, such as
+    // `__import__("m")`, is a module value and is checked.
+    fn visit_callee(&mut self, callee: &'a Expr) {
+        match callee {
+            Expr::Name(_) => {}
+            Expr::Subscript(_) if self.generic_class(callee).is_some() => {}
+            Expr::Attribute(attr) if self.object_attribute(attr, true) => {}
+            Expr::Attribute(attr) => {
+                let qualifier = matches!(attr.value.as_ref(), Expr::Name(_) | Expr::Attribute(_))
+                    && matches!(
+                        attr.value.inferred_type(self.model),
+                        Some(Type::ModuleLiteral(_))
+                    );
+                if !qualifier && !bytes::class_method(self.model, callee) {
+                    self.visit_expr(&attr.value);
+                }
+            }
+            other => self.visit_expr(other),
+        }
+    }
+
     // Visit a call's arguments. The emitter passes keyword arguments and
     // `**` mappings to the program's own functions, and `print`'s `sep`,
     // `end` and `flush`, and reports the others.
@@ -2005,7 +2031,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Expr::Attribute(attr) = callee else {
             return false;
         };
-        if self.holds_function(attr) {
+        if self.holds_function(attr) || self.reads_decorated(attr) {
             return false;
         }
         analysis::is_super(self.model, &attr.value)
@@ -2018,7 +2044,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Report whether a callee names, directly or through its module, a
     // function the program defines.
     fn own_function(&self, callee: &Expr) -> bool {
-        if self.named_class(callee).is_some() || self.own_method(callee) {
+        if self.generic_class(callee).is_some() || self.own_method(callee) {
             return true;
         }
         let named = match callee {
@@ -2054,7 +2080,12 @@ impl<'a, 'db> Validator<'a, 'db> {
     // defines it, only the check that its defaults are bound can have an effect.
     fn overload_signature(&mut self, def: &StmtFunctionDef) {
         for decorator in decorators::running(self.model, def) {
-            if !decorators::is_overload(self.model, decorator) {
+            // In a class body these only choose how Python binds the method.
+            let binds = self.class_body
+                && ["staticmethod", "classmethod"]
+                    .iter()
+                    .any(|name| analysis::builtin(self.model, &decorator.expression, name));
+            if !binds && !decorators::is_overload(self.model, decorator) {
                 let unsupported = Unsupported::new("a decorator on an overload signature", false);
                 self.unsupported(decorator.range(), &unsupported);
             }
@@ -2687,26 +2718,11 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             {
                 self.visit_isinstance(value, classes);
             }
+            // The check of the whole reports the class.
+            Expr::Subscript(_) if self.generic_class(expr).is_some() => {}
             Expr::Call(call) => {
-                // Direct callee names and module qualifiers don't need scalar
-                // mappings. Any other expression that yields a module, such as
-                // `__import__("m")`, is a module value and is checked.
-                match call.func.as_ref() {
-                    Expr::Name(_) => {}
-                    Expr::Attribute(attr) if self.object_attribute(attr, true) => {}
-                    Expr::Attribute(attr) => {
-                        let qualifier =
-                            matches!(attr.value.as_ref(), Expr::Name(_) | Expr::Attribute(_))
-                                && matches!(
-                                    attr.value.inferred_type(self.model),
-                                    Some(Type::ModuleLiteral(_))
-                                );
-                        if !qualifier && !bytes::class_method(self.model, &call.func) {
-                            self.visit_expr(&attr.value);
-                        }
-                    }
-                    other => self.visit_expr(other),
-                }
+                self.visit_callee(&call.func);
+                self.check_receiver(call);
                 let print = analysis::builtin(self.model, &call.func, "print");
                 self.visit_call_arguments(call, print);
             }

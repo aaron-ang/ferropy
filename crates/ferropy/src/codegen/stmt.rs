@@ -228,13 +228,14 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
+    pub(super) fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
         self.check_markers(&def.decorator_list)?;
         // An overload signature defines nothing: the implementation after it does.
         if decorators::overload(&self.model, def) {
             for parameter in def.parameters.iter_non_variadic_params() {
                 if let Some(default) = &parameter.default {
-                    self.check_bound(default)?;
+                    let checks = self.check_bound(default)?;
+                    self.push(checks);
                 }
             }
             return Ok(());
@@ -264,7 +265,8 @@ impl Emitter<'_, '_> {
 
     fn type_name(&mut self, name: &ExprName, value: Option<&Expr>) -> Result<()> {
         if let Some(value) = value {
-            self.check_bound(value)?;
+            let checks = self.check_bound(value)?;
+            self.push(checks);
         }
         self.bind_type(name.id.as_str());
         Ok(())

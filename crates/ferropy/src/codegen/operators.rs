@@ -123,6 +123,7 @@ impl Emitter<'_, '_> {
                 return scope.undeclared_class(&range, result);
             };
             let called = scope.accessor(range.start(), sig, &handle, concrete, Vec::new())?;
+            let called = expr::specialized(called, RustType::Value, result);
             Ok((scope.converted(called, result, range.start())?, result))
         })
     }
@@ -222,6 +223,7 @@ impl Emitter<'_, '_> {
             };
             let other_code = &other.code;
             let argument = (quote!(#other_code.clone()), other.ty);
+            let argument = expr::specialized(argument, RustType::Value, sig.params[1]);
             let called = self.accessor(
                 range.start(),
                 sig,
@@ -242,10 +244,14 @@ impl Emitter<'_, '_> {
         for ((code, ty), defers) in calls.into_iter().rev() {
             rest = match ty {
                 RustType::Optional(inner) if defers => {
-                    let value = self.converted((quote!(value), *inner), result, range.start())?;
+                    let value = expr::specialized((quote!(value), *inner), RustType::Value, result);
+                    let value = self.converted(value, result, range.start())?;
                     quote!(match #code { Some(value) => #value, None => #rest })
                 }
-                _ => self.converted((code, ty), result, range.start())?,
+                _ => {
+                    let value = expr::specialized((code, ty), RustType::Value, result);
+                    self.converted(value, result, range.start())?
+                }
             };
         }
         Ok(rest)

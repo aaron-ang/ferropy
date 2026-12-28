@@ -29,7 +29,9 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_core::{definition::Definition, place::ScopedPlaceId, semantic_index};
+use ty_python_core::{
+    definition::Definition, place::ScopedPlaceId, semantic_index, symbol::Symbol,
+};
 use ty_python_semantic::types::{SpecialFormType, Type, ide_support, list_members};
 use ty_python_semantic::{SemanticModel, TypeQualifiers};
 
@@ -274,6 +276,24 @@ pub(crate) fn scope_functions<'s>(
     };
     defs.visit_body(body);
     defs.found
+}
+
+/// The definitions of `name` that bind the module's own variable: those in its
+/// scope and those in a scope that declares the name `global`.
+pub(crate) fn global_definitions<'db>(
+    model: &SemanticModel<'db>,
+    name: &str,
+) -> Vec<Definition<'db>> {
+    let db: &dyn ty_python_core::Db = model.db();
+    let index = semantic_index(db, model.program_file());
+    let mut definitions = definitions_named(model, name);
+    definitions.retain(|definition| {
+        let scope = definition.file_scope(db);
+        let table = index.place_table(scope);
+        let symbol = table.symbol_id(name).map(|symbol| table.symbol(symbol));
+        scope.is_global() || symbol.is_some_and(Symbol::is_global)
+    });
+    definitions
 }
 
 /// The definitions of `name` in every scope of the module, including those in

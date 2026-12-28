@@ -530,7 +530,7 @@ impl Emitter<'_, '_> {
                 let (classes, guard) = self.classes(classes)?;
                 let test = quote!(is_instance(&[#(#classes),*]));
                 let test = if let Some(guard) = guard {
-                    quote!({ let value = #value; #guard value.#test })
+                    quote!({ let value = &#value; #guard value.#test })
                 } else {
                     quote!(#value.#test)
                 };
@@ -654,7 +654,7 @@ impl Emitter<'_, '_> {
 // Give the result of a call the type that the arguments make of it. A generic
 // function returns a tagged value where its return annotation names a type
 // variable.
-fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed> {
+pub(super) fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed> {
     if ty == RustType::Value {
         expr::unbox(code, inferred)
     } else {

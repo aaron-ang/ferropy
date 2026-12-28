@@ -22,7 +22,7 @@ use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::types::Type;
 
 use super::{
-    Emitter, Mismatch, Shared, Signature, Unsupported, comparisons, exceptions,
+    Emitter, Mismatch, Shared, Signature, Unsupported, calls, comparisons, exceptions,
     expr::{self, Typed},
     functions::{Passed, Receiver},
     imports,
@@ -30,12 +30,14 @@ use super::{
     operands::Operand,
     projection::Consumption,
     stmt::{self, Source},
+    stored,
 };
 use crate::analysis::{
     self,
     aliases::InferredType,
     class_patterns,
-    classes::{Base, Classes, Lookup, MemberKind, Role},
+    classes::{Base, Classes, Lookup, MemberKind, Role, generic_base},
+    decorators,
     dunder::Dunder,
     exceptions::Attribute,
     ownership::Operations,
@@ -598,10 +600,10 @@ impl Emitter<'_, '_> {
         })
     }
 
-    // A class that did not declare is in a rejected program, which reported
-    // it. Go on with ty's type.
+    // A class that did not declare, or whose name a rejected statement binds,
+    // is in a rejected program, which reported it. Go on with ty's type.
     pub(super) fn undeclared_class(&self, node: &impl Ranged, inferred: RustType) -> Result<Typed> {
-        if self.shared.rejected() {
+        if self.shared.rejected() || !self.poisoned.is_empty() {
             return Ok((quote!(unreachable!()), inferred));
         }
         bail!("{}: undeclared class", self.location(node.start()))
@@ -609,6 +611,16 @@ impl Emitter<'_, '_> {
 
     // Find the check for the class `expr` names. `cls` always holds a class.
     pub(super) fn class_guard(&mut self, expr: &Expr, verb: &str) -> Result<ClassGuard> {
+        if let Expr::Subscript(subscript) = expr {
+            let guard = self.class_guard(&subscript.value, verb)?;
+            let arguments = self.check_bound(&subscript.slice)?;
+            return Ok(match guard {
+                ClassGuard::Declared(guard) if !arguments.is_empty() => {
+                    ClassGuard::Declared(Some(quote!(#guard #arguments)))
+                }
+                guard => guard,
+            });
+        }
         if matches!(expr.inferred_type(&self.model), Some(Type::SubclassOf(_))) {
             return Ok(ClassGuard::Declared(None));
         }
@@ -624,6 +636,23 @@ impl Emitter<'_, '_> {
         };
         if !known && self.shared.rejected() {
             return Ok(ClassGuard::Undeclared);
+        }
+        // The type gives the class that an alias names, so only the alias itself
+        // needs a check.
+        match expr {
+            Expr::Name(name) if self.program.reads_alias_name(self.module, name) => {
+                if self.poisoned.contains(name.id.as_str()) {
+                    return Ok(ClassGuard::Undeclared);
+                }
+                return Ok(ClassGuard::Declared(self.guard(name)?));
+            }
+            Expr::Attribute(attr) => {
+                let owner = self.program.module_of(self.module, &attr.value);
+                if owner.is_some_and(|owner| self.program.names_alias(owner, &attr.attr)) {
+                    return Ok(ClassGuard::Declared(Some(self.attribute_checks(attr)?)));
+                }
+            }
+            _ => {}
         }
         let found = match expr {
             Expr::Name(name) => self.named_function(name, name, verb)?,
@@ -736,6 +765,13 @@ impl Emitter<'_, '_> {
         call: &ExprCall,
         inferred: RustType,
     ) -> Result<Option<Typed>> {
+        let called = self.called_class(call, inferred)?;
+        called
+            .map(|value| calls::specialized(value, inferred))
+            .transpose()
+    }
+
+    fn called_class(&mut self, call: &ExprCall, inferred: RustType) -> Result<Option<Typed>> {
         if let Expr::Attribute(attr) = call.func.as_ref()
             && analysis::is_super(&self.model, &attr.value)
         {
@@ -781,6 +817,10 @@ impl Emitter<'_, '_> {
             return self.undeclared_class(call, inferred).map(Some);
         };
         let (value, class) = self.object(&attr.value)?;
+        if self.decorated(class, &name) {
+            let object = (attr.value.as_ref(), (value, class));
+            return self.call_decorated(call, &name, object, inferred).map(Some);
+        }
         let Some(mut targets) = self.targets(class, &name, |concrete| concrete) else {
             return self.undeclared_class(call, inferred).map(Some);
         };
@@ -804,6 +844,76 @@ impl Emitter<'_, '_> {
         let effects = (!self.stable(&attr.value)).then(|| quote!(#value;));
         let called = self.invoke(call, sig, &label)?;
         Ok(Some(imports::guarded(effects, called)))
+    }
+
+    // Report whether an object of `class` can have a decorated method `name`.
+    fn decorated(&self, class: &'static Class, name: &str) -> bool {
+        self.program.classes.family(class.index).any(|class| {
+            matches!(
+                self.classes.lookup(class, name),
+                Lookup::Function {
+                    role: Role::Decorated,
+                    ..
+                }
+            )
+        })
+    }
+
+    // Call the method `name` of an object, which some of its classes decorate.
+    fn call_decorated(
+        &mut self,
+        call: &ExprCall,
+        name: &str,
+        (object, (value, class)): (&Expr, (TokenStream, &'static Class)),
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let mut statements = Vec::new();
+        let object = if self.stable(object) {
+            value
+        } else {
+            let value = stmt::ungroup(value);
+            statements.push(quote!(let object = #value;));
+            quote!(object)
+        };
+        let mut arguments = Vec::new();
+        for (position, argument) in self.tagged_arguments(call, inferred)?.iter().enumerate() {
+            let temporary = format_ident!("a{position}");
+            let argument = stmt::ungroup(argument.clone());
+            statements.push(quote!(let #temporary = #argument;));
+            arguments.push(quote!(#temporary));
+        }
+        let at = call.start();
+        let called = self.dispatch(at, &object, class, |scope, concrete, object| {
+            match scope.classes.lookup(concrete, name) {
+                Lookup::Function {
+                    owner,
+                    role: Role::Decorated,
+                    ..
+                } => {
+                    let (function, _) = scope.class_value(owner, name, RustType::Function);
+                    let ty = scope.program.classes.exact(concrete);
+                    let object = expr::boxed((quote!(#object.clone()), ty));
+                    let code = quote! {
+                        rt::Global::get(&#function).call_bound(&mut [#object, #(#arguments),*])?
+                    };
+                    Ok((code, RustType::Value))
+                }
+                Lookup::Function {
+                    owner,
+                    role: Role::Method,
+                    ..
+                } => {
+                    let sig = scope.method_signature(owner, concrete, name, Role::Method);
+                    let Some(sig) = sig else {
+                        return scope.undeclared_class(call, inferred);
+                    };
+                    scope.call_tagged(sig, object, concrete, &arguments, at)
+                }
+                _ => scope.undeclared_class(call, inferred),
+            }
+        })?;
+        let (code, ty) = expr::checked(expr::boxed(called), inferred)?;
+        Ok((quote!(({ #(#statements)* #code })), ty))
     }
 
     // Call a function that a class names, such as `Class.method(object)`.
@@ -842,6 +952,16 @@ impl Emitter<'_, '_> {
                 }
                 let object = (object, (value, own));
                 self.invoke_dispatched(call, &label, object, &targets, Passed::Explicit)?
+            }
+            Lookup::Function {
+                owner,
+                role: Role::Decorated,
+                ..
+            } => {
+                let arguments = self.tagged_arguments(call, inferred)?;
+                let (function, _) = self.class_value(owner, name, RustType::Function);
+                let code = quote!(rt::Global::get(&#function).call(&mut [#(#arguments),*])?);
+                expr::checked(code, inferred)?
             }
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, name, role) else {
@@ -950,6 +1070,19 @@ impl Emitter<'_, '_> {
         let name = self.classes.mangled(self.defining, &attr.attr);
         let dunder = name.parse::<Dunder>().ok();
         let called = match self.classes.lookup_after(class, defining, &name) {
+            Lookup::Function {
+                owner,
+                role: Role::Decorated,
+                ..
+            } => {
+                let object = expr::boxed(self.this(attr, true)?);
+                let arguments = self.tagged_arguments(call, inferred)?;
+                let (function, _) = self.class_value(owner, &name, RustType::Function);
+                let code = quote! {
+                    rt::Global::get(&#function).call_bound(&mut [#object, #(#arguments),*])?
+                };
+                expr::checked(code, inferred)
+            }
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, &name, role) else {
                     return self.undeclared_class(call, inferred).map(Some);
@@ -1209,7 +1342,7 @@ impl Emitter<'_, '_> {
                 let Some(sig) = sig else {
                     return self.undeclared_class(node, narrowed);
                 };
-                return self.accessor(node.start(), sig, receiver, class.index, Vec::new());
+                self.accessor(node.start(), sig, receiver, class.index, Vec::new())?
             }
             _ => return self.undeclared_class(node, narrowed),
         };
@@ -1351,7 +1484,16 @@ impl Emitter<'_, '_> {
                     let Some(sig) = sig else {
                         return scope.undeclared_class(node, RustType::None);
                     };
-                    scope.accessor(node.start(), sig, &object, concrete, vec![value.clone()])
+                    let general = scope.classes.lookup(class.index, name);
+                    let general = match general {
+                        Lookup::Property { owner } => {
+                            scope.method_signature(owner, class.index, name, Role::Setter)
+                        }
+                        _ => None,
+                    };
+                    let general = general.map_or(RustType::None, |sig| sig.params[1]);
+                    let value = expr::specialized(value.clone(), general, sig.params[1]);
+                    scope.accessor(node.start(), sig, &object, concrete, vec![value])
                 })?;
             let code = stmt::ungroup(code);
             self.push(quote!(#code;));
@@ -1609,9 +1751,15 @@ impl Emitter<'_, '_> {
     // name.
     pub(super) fn class_definition(&mut self, class: &StmtClassDef) -> Result<()> {
         let index = self.classes.defined_by(&self.model, class);
-        self.check_markers(&class.decorator_list)?;
+        // Record each rejection and go on, so one run reports them all.
+        if let Err(error) = self.check_markers(&class.decorator_list) {
+            self.rejected.push(error.downcast()?);
+        }
         for base in class.bases() {
-            if let Some((_, true)) = self.class_of(base)?
+            if generic_base(&self.model, base) {
+                let checks = self.check_bound(base)?;
+                self.push(checks);
+            } else if let Some((_, true)) = self.class_of(base)?
                 && let ClassGuard::Declared(Some(guard)) = self.class_guard(base, "reading")?
             {
                 self.push(guard);
@@ -1619,8 +1767,12 @@ impl Emitter<'_, '_> {
         }
         let outer = self.class_body.replace(index);
         let result = self.in_class(index, index, |scope| {
-            let mut body = class.body.iter();
-            body.try_for_each(|stmt| scope.class_statement(index, stmt))
+            for stmt in &class.body {
+                if let Err(error) = scope.class_statement(index, stmt) {
+                    scope.rejected.push(error.downcast()?);
+                }
+            }
+            anyhow::Ok(())
         });
         self.class_body = outer;
         result?;
@@ -1633,11 +1785,18 @@ impl Emitter<'_, '_> {
             return Ok(());
         }
         let (target, value) = match stmt {
+            Stmt::FunctionDef(def) if decorators::overload(&self.model, def) => {
+                return self.function_definition(def);
+            }
             Stmt::FunctionDef(def) => {
                 self.check_markers(&def.decorator_list)?;
                 let (name, role) = self.classes.role_of(class, def);
                 let owner = &self.classes.entries[class].statement.name;
-                return self.store_defaults(def, &method_key(owner, &name, role));
+                let key = method_key(owner, &name, role);
+                if role == Role::Decorated {
+                    return self.decorated_method(class, def, &name, &key);
+                }
+                return self.store_defaults(def, &key);
             }
             Stmt::Assign(assign) if let [target] = assign.targets.as_slice() => {
                 (target, &assign.value)
@@ -1662,6 +1821,36 @@ impl Emitter<'_, '_> {
         }
         let value = self.expr(value)?;
         self.write_class(name, class, &key, value)
+    }
+
+    // Run the `def` of the decorated method `name` of `class`, which stores
+    // what its decorators return in the class.
+    fn decorated_method(
+        &mut self,
+        class: usize,
+        def: &StmtFunctionDef,
+        name: &str,
+        key: &str,
+    ) -> Result<()> {
+        let mut copies = Vec::new();
+        for concrete in self.program.classes.family(class).collect::<Vec<_>>() {
+            // An undeclared method is rejected, and its rejection is reported.
+            let Some(sig) = self.method_signature(class, concrete, name, Role::Decorated) else {
+                return Ok(());
+            };
+            stored::check_storable(&sig, &def.name)?;
+            copies.push((concrete, sig));
+        }
+        let RustType::Object(object) = self.program.classes.object(class) else {
+            unreachable!("a class has objects");
+        };
+        let value = self.decorate(def, key, |scope| {
+            scope.stored_method(object, copies, def.name.start())
+        })?;
+        let (value, _) = expr::checked(value, RustType::Function)?;
+        let (path, _) = self.class_value(class, name, RustType::Function);
+        self.push(quote!(rt::Global::store(&#path, #value);));
+        Ok(())
     }
 
     // Emit code from the body of the class `defining` with `Self` as the class
@@ -1738,6 +1927,7 @@ impl Emitter<'_, '_> {
             .iter()
             .filter(|stmt| !analysis::unreachable(&self.model, stmt.range()))
             .filter_map(Stmt::as_function_def_stmt)
+            .filter(|def| !decorators::overload(&self.model, def))
             .map(|def| {
                 let (name, role) = self.classes.role_of(index, def);
                 (def, method_key(&class.name, &name, role), role)

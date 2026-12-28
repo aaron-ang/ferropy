@@ -18,7 +18,7 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use strum::IntoEnumIterator;
 use ty_python_semantic::{
     SemanticModel,
-    types::{KnownClass, Type, TypeVarKind},
+    types::{KnownClass, KnownInstanceType, Type, TypeVarKind},
 };
 
 use crate::{
@@ -62,6 +62,30 @@ pub(crate) fn defers(
             _ => true,
         }
     })
+}
+
+/// The class that `expr` names before any type arguments: `Box` in `Box[int]`.
+pub(crate) fn origin<'e>(model: &SemanticModel, expr: &'e Expr) -> &'e Expr {
+    match expr {
+        Expr::Subscript(subscript)
+            if matches!(expr.inferred_type(model), Some(Type::GenericAlias(_))) =>
+        {
+            &subscript.value
+        }
+        _ => expr,
+    }
+}
+
+/// Report whether `expr` is `Generic[...]`, which only declares the type
+/// variables of a class that inherits from it.
+pub(crate) fn generic_base(model: &SemanticModel, expr: &Expr) -> bool {
+    expr.is_subscript_expr()
+        && matches!(
+            InferredType::inferred_type(expr, model),
+            Some(Type::KnownInstance(KnownInstanceType::SubscriptedGeneric(
+                _
+            )))
+        )
 }
 
 /// The function of a call `super().__eq__(other)` or another method that can
@@ -181,7 +205,7 @@ pub(crate) enum Role {
     Getter,
     Setter,
     Deleter,
-    /// Whatever the function's decorators make of it.
+    /// The value that the function's decorators return.
     Decorated,
 }
 
@@ -809,6 +833,9 @@ struct Resolver<'f, 'a, 'db> {
 
 impl<'db> Resolver<'_, '_, 'db> {
     fn base(&mut self, expr: &Expr) -> Option<Base<'db>> {
+        if generic_base(self.model, expr) {
+            return None;
+        }
         let db = self.model.db();
         let environment = self.model.program_environment();
         let Some(ty) = expr
@@ -964,6 +991,8 @@ impl<'a> Visitor<'a> for Body<'_, 'a, '_> {
             return;
         }
         match stmt {
+            // The implementation that follows an overload signature is the method.
+            Stmt::FunctionDef(def) if analysis::decorators::overload(self.model, def) => {}
             Stmt::FunctionDef(def) => {
                 let kind = MemberKind::Function(def, role(self.model, def));
                 self.bind(&def.name, def.name.range(), kind);
@@ -1039,7 +1068,8 @@ impl<'a> Visitor<'a> for Body<'_, 'a, '_> {
     }
 }
 
-fn role(model: &SemanticModel, def: &StmtFunctionDef) -> Role {
+/// What `def` in a class body binds.
+pub(crate) fn role(model: &SemanticModel, def: &StmtFunctionDef) -> Role {
     let builtin =
         |decorator: &Decorator, name| analysis::builtin(model, &decorator.expression, name);
     match analysis::decorators::running(model, def).as_slice() {

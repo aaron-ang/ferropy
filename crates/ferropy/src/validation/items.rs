@@ -7,9 +7,9 @@
 use ruff_python_ast::{Expr, ExprSubscript};
 use ruff_text_size::Ranged;
 
-use super::Validator;
+use super::{Validator, operators::Method};
 use crate::{
-    analysis::{aliases::InferredType, dunder::Dunder, operators},
+    analysis::{dunder::Dunder, operators},
     rust_type::RustType,
     syntax::Unsupported,
 };
@@ -98,24 +98,24 @@ impl Validator<'_, '_> {
         result: Option<RustType>,
     ) -> Option<String> {
         let dunder = access.dunder();
+        let general = self.special_method(class, dunder);
         for concrete in self.program.classes.family(class) {
             let Some((owner, def)) = self.classes.defined(concrete, dunder) else {
                 continue;
             };
             let name = self.classes.entries[concrete].statement.name.as_str();
-            let module = &self.program.modules[self.classes.entries[owner].module].model;
-            let parameter = |index: usize| {
-                def.parameters
-                    .iter_non_variadic_params()
-                    .nth(index)
-                    .and_then(|parameter| parameter.annotation())
-                    .and_then(|annotation| annotation.inferred_type(module))
-                    .and_then(|ty| self.type_for(concrete, ty).ok())
+            let method = Method {
+                owner,
+                def,
+                concrete,
             };
             let arguments = [(1, key), (2, value)];
             for (index, arg) in arguments {
                 let Some(ty) = arg else { continue };
-                let declared = parameter(index);
+                if general.is_some_and(|general| self.takes_anything(general, index)) {
+                    continue;
+                }
+                let declared = self.parameter_type(method, index);
                 let fits =
                     |other: RustType| declared.is_none_or(|param| operators::accepts(param, other));
                 for other in self.concrete(ty) {
@@ -130,12 +130,9 @@ impl Validator<'_, '_> {
                 }
             }
             if let (Access::Get, Some(result)) = (access, result)
-                && let Some(returned) = def
-                    .returns
-                    .as_deref()
-                    .and_then(|annotation| annotation.inferred_type(module))
-                    .and_then(|ty| self.type_for(concrete, ty).ok())
+                && let Some(returned) = self.return_type(method)
                 && result.join(returned) != result
+                && !general.is_some_and(|general| self.returns_anything(general))
             {
                 return Some(format!(
                     "{syntax} that can call `{name}.{method}` and get a type that the expression does not have",

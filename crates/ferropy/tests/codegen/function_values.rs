@@ -1867,3 +1867,94 @@ fn rejects_functions_that_cannot_be_values() {
     input.py:39:18: error[dynamic-type] `x` has type Unknown
     ");
 }
+
+#[test]
+fn stored_calls_of_generator_functions_are_rejected() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable, Iterator
+
+
+        def gen(n: int) -> Iterator[int]:
+            yield n
+
+
+        def ticks() -> Iterator[int]:
+            yield 1
+
+
+        def body() -> None:
+            g = gen
+            for y in g(4):
+                print(y)
+
+
+        f = gen
+        for x in f(3):
+            print(x)
+        body()
+        fs: dict[str, Callable[[], Iterator[int]]] = {}
+        fs[\"a\"] = ticks
+        for z in fs[\"a\"]():
+            print(z)
+
+
+        class Holder:
+            def __init__(self) -> None:
+                self.f: Callable[[], Iterator[int]] = ticks
+
+            def run(self) -> None:
+                for w in self.f():
+                    print(w)
+
+
+        def go(f: Callable[[], Iterator[int]]) -> int:
+            total = 0
+            for v in f():
+                total += v
+            return total
+
+
+        h = go
+        print(h(ticks))
+    "}), @"
+    input.py:13:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:14:14: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:18:5: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:19:10: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:23:11: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:24:10: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:30:47: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:33:18: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:39:14: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:45:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    ");
+}
+
+#[test]
+fn direct_calls_of_generator_functions_stay_accepted() {
+    differential::compare(indoc! {r"
+        from collections.abc import Callable, Iterable, Iterator
+
+
+        def ticks() -> Iterator[int]:
+            yield 1
+
+
+        def go(f: Callable[[], Iterator[int]]) -> int:
+            total = 0
+            for x in f():
+                total += x
+            return total
+
+
+        def listy() -> list[int]:
+            return [4, 5]
+
+
+        holder: Callable[[], Iterable[int]] = listy
+        total = 0
+        for x in holder():
+            total += x
+        print(total, go(ticks))
+    "});
+}

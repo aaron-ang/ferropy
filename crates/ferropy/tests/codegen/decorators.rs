@@ -310,6 +310,41 @@ fn rejects_decorators_on_functions_with_generators() {
 }
 
 #[test]
+fn rejects_decorators_on_methods_with_generators() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Callable, Iterable, Iterator
+
+
+        def one(a: 'A') -> int:
+            return 1
+
+
+        def returning(f: Callable[['A'], Iterable[int]]) -> Callable[['A'], int]:
+            return one
+
+
+        def taking(f: Callable[['A', Iterator[int]], int]) -> Callable[['A'], int]:
+            return one
+
+
+        class A:
+            @returning
+            def values(self) -> Iterable[int]:
+                return [1]
+
+            @taking
+            def total(self, xs: Iterator[int]) -> int:
+                return 1
+
+
+        print(A().values(), A().total())
+    "}), @"
+    input.py:18:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    input.py:22:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    ");
+}
+
+#[test]
 fn decorated_functions_take_iterables() {
     differential::compare(indoc! {"
         from typing import Callable, Iterable
@@ -747,23 +782,19 @@ fn rejects_typing_decorators_that_can_be_unbound() {
                 return 1
 
 
+        @final
         class Derived(Base):
             @typing.override
             def run(self) -> int:
                 return 2
 
 
-        @final
-        class Last:
-            pass
-
-
         print(show(1), Derived().run())
     "}), @"
     input.py:8:2: error[possibly-unbound] reading `overload` before every path assigns it is not supported
     input.py:10:2: error[possibly-unbound] reading `typing` before every path assigns it is not supported
-    input.py:22:6: error[possibly-unbound] reading `typing` before every path assigns it is not supported
-    input.py:27:2: error[possibly-unbound] reading `final` before every path assigns it is not supported
+    input.py:21:2: error[possibly-unbound] reading `final` before every path assigns it is not supported
+    input.py:23:6: error[possibly-unbound] reading `typing` before every path assigns it is not supported
     ");
 }
 
@@ -820,4 +851,528 @@ fn rejects_overload_default_that_can_be_unbound() {
 
         print(late())
     "}), @"input.py:13:19: error[possibly-unbound] reading `START` before every path assigns it is not supported");
+}
+
+#[test]
+fn decorated_methods_bind_the_object_and_dispatch() {
+    differential::compare(include_str!("../fixtures/decorated_methods.py"));
+}
+
+#[test]
+fn decorated_methods_run_their_decorators_in_the_class_body() {
+    differential::compare(include_str!("../fixtures/decorated_method_evaluation.py"));
+}
+
+#[test]
+fn decorated_methods_call_themselves_through_the_class() {
+    differential::compare(include_str!("../fixtures/decorated_method_recursion.py"));
+}
+
+#[test]
+fn decorated_methods_and_overrides_take_the_same_arguments() {
+    differential::compare(include_str!("../fixtures/decorated_method_arguments.py"));
+}
+
+#[test]
+fn decorated_methods_of_generic_classes() {
+    differential::compare(include_str!("../fixtures/decorated_generic_methods.py"));
+}
+
+#[test]
+fn decorated_methods_take_and_return_objects() {
+    differential::compare(include_str!("../fixtures/decorated_method_objects.py"));
+}
+
+#[test]
+fn decorated_methods_that_other_modules_inherit() {
+    differential::compare(Program::from([
+        (
+            "dmod.py",
+            indoc! {r#"
+                from collections.abc import Callable
+                from typing import TypeVar
+
+                R = TypeVar("R")
+                S = TypeVar("S")
+
+
+                def mark(function: Callable[[S], R]) -> Callable[[S], R]:
+                    print("mark")
+
+                    def inner(self: S) -> R:
+                        print("call")
+                        return function(self)
+
+                    return inner
+
+
+                class Base:
+                    def __init__(self, n: int) -> None:
+                        self.n = n
+
+                    @mark
+                    def twice(self) -> int:
+                        return self.value() * 2
+
+                    def value(self) -> int:
+                        return self.n
+
+
+                class Failure(Exception):
+                    @mark
+                    def describe(self) -> str:
+                        return f"{self.args} {self}"
+            "#},
+        ),
+        (
+            "input.py",
+            indoc! {r#"
+                import dmod
+                from dmod import Base, Failure, mark
+
+
+                class Sub(Base):
+                    def value(self) -> int:
+                        return 10
+
+                    @mark
+                    def twice(self) -> int:
+                        return super().twice() + Base.twice(self)
+
+
+                class Quiet(Sub):
+                    pass
+
+
+                class Worse(Failure):
+                    @dmod.mark
+                    def more(self) -> str:
+                        return "more " + self.describe()
+
+
+                def total(base: Base) -> int:
+                    return base.twice()
+
+
+                print(total(Base(1)), total(Sub(2)), Quiet(3).twice(), dmod.Base.twice(Sub(1)))
+                try:
+                    raise Worse("bad", 1)
+                except Failure as failure:
+                    print(failure.describe())
+                    if isinstance(failure, Worse):
+                        print(failure.more())
+            "#},
+        ),
+    ]));
+}
+
+#[test]
+fn decorated_methods_that_return_the_object() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+        from typing import Self, TypeVar
+
+        F = TypeVar("F")
+        S = TypeVar("S")
+
+
+        def chain(function: Callable[[S, int], S]) -> Callable[[S, int], S]:
+            def inner(self: S, value: int) -> S:
+                print("chain", value)
+                return function(self, value)
+
+            return inner
+
+
+        def same(function: F) -> F:
+            return function
+
+
+        class Builder:
+            def __init__(self) -> None:
+                self.parts: list[int] = []
+
+            @same
+            def add(self, value: int) -> Self:
+                self.parts.append(value)
+                return self
+
+            @chain
+            def put(self, value: int) -> "Builder":
+                self.parts.append(value)
+                return self
+
+            @same
+            def nothing(self) -> None:
+                self.parts.append(0)
+
+
+        class More(Builder):
+            def extra(self) -> int:
+                return len(self.parts)
+
+
+        print(More().add(1).add(2).extra(), Builder().put(3).put(4).parts)
+        more = More()
+        more.add(4).nothing()
+        print(more.parts, more.nothing())
+        b: Builder | None = more
+        if b is not None:
+            b.add(3)
+        print(b.parts if b else None)
+    "#});
+}
+
+#[test]
+fn builtins_that_replace_a_method_do_not_take_the_object() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+        from typing import Any
+
+
+        def text(function: "Callable[[C], str]") -> Callable[[object], str]:
+            return repr
+
+
+        class C:
+            def __repr__(self) -> str:
+                return "C()"
+
+            @text
+            def m(self) -> str:
+                return "m"
+
+
+        c = C()
+        print(C.m(c))
+        try:
+            print(c.m())
+        except TypeError:
+            print("TypeError")
+    "#});
+}
+
+#[test]
+fn overloaded_methods_run_the_implementation() {
+    differential::compare(indoc! {r#"
+        from typing import overload
+
+
+        class C:
+            K = 3
+
+            @overload
+            def m(self, x: int = K) -> int: ...
+            @overload
+            def m(self, x: str) -> str: ...
+            def m(self, x: int | str = K) -> int | str:
+                return x
+
+            @overload
+            @staticmethod
+            def s(x: int) -> int: ...
+            @overload
+            @staticmethod
+            def s(x: str) -> str: ...
+            @staticmethod
+            def s(x: int | str) -> int | str:
+                return x
+
+
+        class D(C):
+            pass
+
+
+        print(C().m() + 1, C().m("a") + "b", C.s(2) + 1, D.s("x") + "y", D().m("q"))
+    "#});
+}
+
+#[test]
+fn rejects_decorated_methods_that_do_not_bind_as_functions() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import TypeVar
+
+        from collections.abc import Callable, Iterator
+
+        F = TypeVar("F")
+
+
+        class Base:
+            pass
+
+
+        def same(function: F) -> F:
+            return function
+
+
+        def number(function: "Callable[[A], int]") -> int:
+            return 3
+
+
+        def early(function: Callable[[Base], int]) -> Callable[[Base], int]:
+            print(function(Base()))
+            return function
+
+
+        class A(Base):
+            @number
+            def count(self) -> int:
+                return 1
+
+            @property
+            @same
+            def size(self) -> int:
+                return 1
+
+            @staticmethod
+            @same
+            def none(value: int) -> int:
+                return value
+
+            @same
+            @classmethod
+            def build(cls) -> int:
+                return 1
+
+            @same
+            def items(self) -> Iterator[int]:
+                yield 1
+
+            @early
+            def wide(self: Base) -> int:
+                return 1
+
+            @same
+            def __init__(self) -> None:
+                self.x = 1
+    "#}), @"
+    input.py:26:5: error[unsupported-syntax] decorator that makes a method something other than a function is not supported
+    input.py:30:5: error[unsupported-syntax] `staticmethod`, `classmethod` or a property with another decorator is not supported
+    input.py:35:5: error[unsupported-syntax] `staticmethod`, `classmethod` or a property with another decorator is not supported
+    input.py:41:5: error[unsupported-syntax] `staticmethod`, `classmethod` or a property with another decorator is not supported
+    input.py:45:5: error[unsupported-syntax] decorator on a generator function is not supported
+    input.py:50:20: error[unsupported-syntax] decorated method that takes objects of another class than its own is not supported
+    input.py:54:9: error[unsupported-syntax] decorator on `__init__` is not supported
+    ");
+}
+
+// ty does not compare a method with the one that it overrides where a decorator
+// returns a `Callable`.
+#[test]
+fn rejects_decorated_overrides_of_another_type() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from collections.abc import Callable
+        from typing import TypeVar
+
+        F = TypeVar("F")
+        S = TypeVar("S")
+        A = TypeVar("A")
+        R = TypeVar("R")
+
+
+        def same(function: F) -> F:
+            return function
+
+
+        def text(function: Callable[[S], R]) -> Callable[[S], str]:
+            return lambda self: "x"
+
+
+        def keep(function: Callable[[S, A], R]) -> Callable[[S, A], R]:
+            return function
+
+
+        class Base:
+            def plain(self) -> int:
+                return 1
+
+            @text
+            def shown(self) -> int:
+                return 1
+
+            @keep
+            def take(self, value: int) -> int:
+                return value
+
+            @keep
+            def more(self, value: int) -> int:
+                return value
+
+            def least(self, value: int = 1) -> int:
+                return value
+
+            def every(self, *values: int) -> int:
+                return len(values)
+
+
+        class Changed(Base):
+            @text
+            def plain(self) -> int:
+                return 1
+
+            def shown(self) -> int:
+                return 1
+
+            def take(self, value: str) -> int:
+                return 1
+
+            def more(self, value: int, *, scale: int) -> int:
+                return value * scale
+
+            @keep
+            def least(self, value: int) -> int:
+                return value
+
+            @text
+            def every(self) -> int:
+                return 1
+
+
+        class Fits(Base):
+            def shown(self) -> str:
+                return "y"
+
+            def take(self, value: int, extra: int = 2, *rest: int) -> int:
+                return value + extra
+
+            @keep
+            def more(self, value: int) -> int:
+                return value
+
+
+        class First:
+            @text
+            def both(self) -> int:
+                return 1
+
+
+        class Second:
+            def both(self) -> int:
+                return 2
+
+
+        class Joined(First, Second):
+            pass
+    "#}), @"
+    input.py:47:9: error[unsupported-syntax] overriding method `plain` of `Base` with one that can have another type is not supported
+    input.py:50:9: error[incompatible-method-override] Invalid override of method `shown`: Definition is incompatible with `Base.shown`
+    input.py:53:9: error[incompatible-method-override] Invalid override of method `take`: Definition is incompatible with `Base.take`
+    input.py:56:9: error[incompatible-method-override] Invalid override of method `more`: Definition is incompatible with `Base.more`
+    input.py:60:9: error[unsupported-syntax] overriding method `least` of `Base` with one that can have another type is not supported
+    input.py:64:9: error[unsupported-syntax] overriding method `every` of `Base` with one that can have another type is not supported
+    input.py:91:7: error[unsupported-syntax] inheriting `both` from `First` and `Second`, which define it differently, is not supported
+    ");
+}
+
+#[test]
+fn rejects_export_markers_on_methods() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from ferropy import export
+
+
+        class A:
+            @export
+            def one(self) -> int:
+                return 1
+    "}), @"input.py:5:5: error[unsupported-syntax] export marker on a method is not supported");
+}
+
+#[test]
+fn rejects_uses_of_decorated_methods_other_than_calls_by_position() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import TypeVar
+
+        F = TypeVar("F")
+
+        def same(function: F) -> F:
+            return function
+
+
+        class A:
+            @same
+            def plain(self, a: int, b: int = 1) -> int:
+                return a + b
+
+
+        class B(A):
+            @classmethod
+            def up(cls) -> int:
+                return super().plain(cls(), 1)
+
+
+        a = A()
+        print(a.plain(1, b=2))
+        print(a.plain(*[1, 2]))
+        print(a.plain(a=1))
+        f = a.plain
+        g = A.plain
+    "#}), @"
+    input.py:18:16: error[unsupported-syntax] method `plain` as a value is not supported yet
+    input.py:22:18: error[unsupported-syntax] keyword argument is not supported yet
+    input.py:23:15: error[unsupported-syntax] starred argument is not supported yet
+    input.py:24:15: error[unsupported-syntax] keyword argument is not supported yet
+    input.py:25:5: error[unsupported-syntax] method `plain` as a value is not supported yet
+    input.py:26:5: error[unsupported-syntax] method `plain` as a value is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_decorated_overrides_whose_types_ty_displays_alike() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {r#"
+                from collections.abc import Callable
+                from typing import TypeVar
+
+                import other
+
+                S = TypeVar("S")
+                R = TypeVar("R")
+
+
+                def log(f: Callable[[S], R]) -> Callable[[S], R]:
+                    return f
+
+
+                class P:
+                    def __init__(self) -> None:
+                        self.n = "here"
+
+
+                class A:
+                    @log
+                    def f(self) -> P:
+                        return P()
+
+                    @log
+                    def g(self) -> int | str | None | float | bytes | list[int] | dict[str, int] | tuple[int, int]:
+                        return 1
+
+
+                class B(A):
+                    @log
+                    def f(self) -> other.P:
+                        return other.P()
+
+                    @log
+                    def g(self) -> int | str | None | float | bytes | list[int] | dict[str, int] | list[str]:
+                        return ["z"]
+
+
+                print(B().f().n)
+            "#},
+        ),
+        (
+            "other.py",
+            indoc! {r#"
+                class P:
+                    def __init__(self) -> None:
+                        self.n = "other"
+            "#},
+        ),
+    ]), @"
+    input.py:31:9: error[unsupported-syntax] overriding method `f` of `A` with one that can have another type is not supported
+    input.py:35:9: error[unsupported-syntax] overriding method `g` of `A` with one that can have another type is not supported
+    ");
 }

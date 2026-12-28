@@ -1,29 +1,33 @@
 //! Check class statements and the attributes of the program's classes.
 
-use std::{collections::HashSet, mem};
+use std::{collections::HashSet, mem, slice};
 
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprContext, Stmt, StmtClassDef, StmtFunctionDef,
+    Expr, ExprAttribute, ExprCall, ExprContext, Stmt, StmtClassDef, StmtFunctionDef, TypeParam,
     visitor::{self, Visitor},
 };
 use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{
     SemanticModel,
-    types::{Type, list_members},
+    types::{BoundTypeVarInstance, KnownInstanceType, Type, TypeVarKind, list_members},
 };
 
 use super::Validator;
 use crate::{
     analysis::{
         self,
-        aliases::InferredType,
-        classes::{Action, Base, Classes, Lookup, Member, MemberKind, Role, Scope},
+        aliases::{self, InferredType},
+        classes::{
+            Action, Base, Classes, Lookup, Member, MemberKind, Role, Scope, generic_base, origin,
+        },
+        decorators,
         dunder::Dunder,
         exceptions::{self, Attribute},
     },
+    exports,
     rust_type::{self, RustType},
-    syntax::Unsupported,
+    syntax::{self, Unsupported},
 };
 
 impl<'a, 'db> Validator<'a, 'db> {
@@ -75,9 +79,8 @@ impl<'a, 'db> Validator<'a, 'db> {
                 &Unsupported::new("class decorator", true),
             );
         }
-        if let Some(parameters) = &class.type_params {
-            let construct = Unsupported::new("type parameter list", false);
-            self.unsupported(parameters.range(), &construct);
+        if let Some(unsupported) = syntax::type_parameters(class.type_params.as_deref()) {
+            self.unsupported(name, &unsupported);
         }
         for keyword in class.keywords() {
             let construct = Unsupported::new("keyword argument of a class", true);
@@ -98,10 +101,20 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn check_bases(&mut self, index: usize, class: &'a StmtClassDef) {
-        for (base, expr) in self.classes.entries[index].bases.iter().zip(class.bases()) {
+        let (generic, bases): (Vec<_>, Vec<_>) = class
+            .bases()
+            .iter()
+            .partition(|base| generic_base(self.model, base));
+        for base in generic {
+            if !declares_variables(self.model, base) {
+                let construct = "`ParamSpec` or `TypeVarTuple` type parameter";
+                self.unsupported(base.range(), &Unsupported::new(construct, false));
+            }
+        }
+        for (base, expr) in self.classes.entries[index].bases.iter().zip(bases) {
             let construct = match base {
                 Base::Exception(_) | Base::External(_) if self.reads_alias(expr) => continue,
-                Base::Class(_) if self.named_class(expr).is_none() => {
+                Base::Class(_) if self.generic_class(expr).is_none() => {
                     "base class other than the name of a class"
                 }
                 Base::Class(_) => continue,
@@ -237,7 +250,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 (line[0].to_owned(), line, true)
             } else {
                 let builtin = |lookup| matches!(lookup, Lookup::Exception(_));
-                let (class, line) = if let Some(class) = self.named_class(&call.func) {
+                let (class, line) = if let Some(class) = self.generic_class(&call.func) {
                     let builtin = builtin(classes.lookup(class, "__init__"));
                     let line = builtin.then(|| classes.exceptions(class));
                     (class, line.unwrap_or_default())
@@ -291,7 +304,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         let inherits = if let Some(line) = exceptions::builtin_line(self.model, &attr.value) {
             self.classes.exceptions(object).contains(&line[0])
         } else {
-            let class = self.named_class(&attr.value)?;
+            let class = self.generic_class(&attr.value)?;
             matches!(self.classes.lookup(class, "__init__"), Lookup::Exception(_))
                 && self.classes.line(object).contains(&class)
         };
@@ -340,6 +353,12 @@ impl<'a, 'db> Validator<'a, 'db> {
                     format!("overriding `{name}` of `{of}` with another kind of attribute")
                 } else if let Some(missing) = self.missing_accessor(index, base, name) {
                     format!("overriding property `{name}` of `{of}` without its {missing}")
+                } else if matches!(member.kind, MemberKind::Function(_, Role::Decorated))
+                    && self.retyped(index, base, name)
+                {
+                    format!(
+                        "overriding method `{name}` of `{of}` with one that can have another type"
+                    )
                 } else {
                     continue;
                 };
@@ -392,7 +411,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 continue;
             }
             let differs = |base: &&usize| {
-                self.stored_type(**base, name).is_some_and(|ty| {
+                self.inherited_type(index, **base, name).is_some_and(|ty| {
                     let mut own = own.into_iter().flatten();
                     !own.any(|own| self.assignable(own, ty))
                 })
@@ -400,8 +419,13 @@ impl<'a, 'db> Validator<'a, 'db> {
             if let Some(&base) = classes.line(index)[1..].iter().find(differs) {
                 reported.insert(name);
                 let of = &classes.entries[base].statement.name;
-                let construct =
-                    format!("overriding `{name}` of `{of}` with a value of another type");
+                let construct = if self.variables(base).is_empty() {
+                    format!("overriding `{name}` of `{of}` with a value of another type")
+                } else {
+                    format!(
+                        "overriding `{name}` of the generic class `{of}` with a value that can have another type"
+                    )
+                };
                 self.unsupported(range, &Unsupported::new(construct, false));
             }
         }
@@ -455,7 +479,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         let (Some(a), Some(b)) = (a, b) else {
             return false;
         };
-        let of = |class| self.stored_type(class, name);
+        let of = |base| self.inherited_type(class, base, name);
         let covers = |from: usize, to: usize| matches!((of(from), of(to)), (Some(from), Some(to)) if self.assignable(from, to));
         // The other class gives a declared attribute its value.
         let stored = |bound: &Bound| {
@@ -477,6 +501,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         if !same || self.missing_accessor(first, second, name).is_some() {
             return true;
         }
+        if Bound::of(classes, class, name).is_none() && self.retyped(first, second, name) {
+            return true;
+        }
         // ty compares functions and properties, and `check_values` compares an
         // attribute of the class itself with both.
         if matches!(a, Bound::Body(Kind::Function(_) | Kind::Property))
@@ -489,6 +516,68 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     fn assignable(&self, from: Type<'db>, to: Type<'db>) -> bool {
         from.is_assignable_to(self.model.db(), &self.environment, to)
+    }
+
+    // The type that `base` gives the attribute `name` in an object of `class`.
+    // ty does not expose the type arguments of an inherited class, so only a type
+    // that is a type variable itself has them applied.
+    fn inherited_type(&self, class: usize, base: usize, name: &str) -> Option<Type<'db>> {
+        let ty = self.stored_type(base, name)?;
+        Some(self.argument(class, base, ty).unwrap_or(ty))
+    }
+
+    // The type that `class` gives `ty`, a type variable of its base class `base`.
+    fn argument(&self, class: usize, base: usize, ty: Type<'db>) -> Option<Type<'db>> {
+        let entry = &self.classes.entries[class];
+        let model = &self.program.modules[entry.module].model;
+        let named = entry.statement.bases().iter();
+        let named = named.filter(|expr| !generic_base(model, expr));
+        entry.bases.iter().zip(named).find_map(|(parent, expr)| {
+            let &Base::Class(parent) = parent else {
+                return None;
+            };
+            let ty = if parent == base {
+                ty
+            } else {
+                self.argument(parent, base, ty)?
+            };
+            let Type::TypeVar(variable) = ty else {
+                return Some(ty);
+            };
+            let variable = declaration(model, variable);
+            let mut variables = self.variables(parent).into_iter();
+            let position = variables.position(|other| other == variable)?;
+            let arguments = &expr.as_subscript_expr()?.slice;
+            let argument = match arguments.as_ref() {
+                Expr::Tuple(tuple) => tuple.elts.get(position)?,
+                argument if position == 0 => argument,
+                _ => return None,
+            };
+            argument.inferred_type(model)
+        })
+    }
+
+    // The type variables of `class`, in the order of its type arguments.
+    fn variables(&self, class: usize) -> Vec<Type<'db>> {
+        let entry = &self.classes.entries[class];
+        let model = &self.program.modules[entry.module].model;
+        if let Some(parameters) = &entry.statement.type_params {
+            let variables = parameters.iter().filter_map(TypeParam::as_type_var);
+            return variables
+                .filter_map(|variable| variable.inferred_type(model))
+                .collect();
+        }
+        let bases = entry.statement.bases();
+        let declared = bases.iter().find(|base| generic_base(model, base));
+        // Without `Generic`, the order in which the bases name the variables.
+        let named = declared.map_or(bases, slice::from_ref);
+        let mut variables = Variables(model, Vec::new());
+        for base in named {
+            if let Expr::Subscript(subscript) = base {
+                variables.visit_expr(&subscript.slice);
+            }
+        }
+        variables.1
     }
 
     // The type of a value that the code of `class` declares or stores as
@@ -520,7 +609,91 @@ impl<'a, 'db> Validator<'a, 'db> {
         list_members::all_members(self.model.db(), &self.environment, members)
             .into_iter()
             .find(|member| self.classes.mangled(Some(class), &member.name) == name)
-            .map(|member| analysis::aliases::expand(self.model.db(), member.ty))
+            .map(|member| aliases::expand(self.model.db(), member.ty))
+    }
+
+    // Report whether the method `name` of `class` can have another type than the
+    // one of `base`. ty compares neither a decorated method that is a `Callable`
+    // with the one it overrides nor a `Callable` that one of two base classes
+    // has, and exposes what one takes and returns only as text.
+    fn retyped(&self, class: usize, base: usize, name: &str) -> bool {
+        let (Some(own), Some(inherited)) =
+            (self.method_type(class, name), self.method_type(base, name))
+        else {
+            return false;
+        };
+        let (own, inherited) = match (own, inherited) {
+            (MethodType::Function(_), MethodType::Function(_)) => return false,
+            (MethodType::Function(own), MethodType::Callable(inherited)) => (own, inherited),
+            (MethodType::Callable(own), MethodType::Function(inherited)) => match &inherited[..] {
+                [inherited] => (vec![own], inherited.clone()),
+                _ => return true,
+            },
+            (MethodType::Callable(own), MethodType::Callable(inherited)) => (vec![own], inherited),
+        };
+        !own.contains(&inherited) || self.ambiguous(&inherited)
+    }
+
+    // Report whether types that differ can have the text `ty`. ty shortens long
+    // unions, and names a class without its module.
+    fn ambiguous(&self, ty: &str) -> bool {
+        ty.contains("... omitted")
+            || ty
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|name| {
+                    let entries = self.classes.entries.iter();
+                    entries
+                        .filter(|entry| entry.statement.name == *name)
+                        .nth(1)
+                        .is_some()
+                })
+    }
+
+    fn method_type(&self, class: usize, name: &str) -> Option<MethodType> {
+        let entry = &self.classes.entries[class];
+        let model = &self.program.modules[entry.module].model;
+        let def = entry.members.iter().find_map(|member| match member.kind {
+            MemberKind::Function(def, Role::Method | Role::Decorated) if member.name == name => {
+                Some(def)
+            }
+            _ => None,
+        })?;
+        let text = |ty: Type<'db>| ty.display(model.db(), &self.environment).to_string();
+        if matches!(def.inferred_type(model), Some(Type::FunctionLiteral(_))) {
+            let annotated = |annotation: Option<&Expr>| annotation?.inferred_type(model).map(text);
+            let returns = annotated(def.returns.as_deref()).unwrap_or_default();
+            let positional = def
+                .parameters
+                .posonlyargs
+                .iter()
+                .chain(&def.parameters.args);
+            let mut taken = Vec::new();
+            let mut accepted = Vec::new();
+            for (position, parameter) in positional.enumerate() {
+                if position > 0 {
+                    if parameter.default.is_some() {
+                        accepted.push(callable_text(&taken, &returns));
+                    }
+                    taken.push(annotated(parameter.annotation()).unwrap_or_default());
+                }
+            }
+            accepted.push(callable_text(&taken, &returns));
+            if def.parameters.vararg.is_some() {
+                taken.push("*".to_owned());
+                accepted.push(callable_text(&taken, &returns));
+            }
+            let mut keywords = def.parameters.kwonlyargs.iter();
+            if keywords.any(|parameter| parameter.default.is_none()) {
+                accepted.clear();
+            }
+            return Some(MethodType::Function(accepted));
+        }
+        let object = def.parameters.iter_non_variadic_params().next()?;
+        let object = object.inferred_type(model)?;
+        list_members::all_members(model.db(), &self.environment, object)
+            .into_iter()
+            .find(|member| self.classes.mangled(Some(class), &member.name) == name)
+            .map(|member| MethodType::Callable(text(member.ty)))
     }
 
     // An accessor that a property of `base` has and its override in `class`
@@ -664,11 +837,8 @@ impl<'a, 'db> Validator<'a, 'db> {
                     } else if special && role != Role::Method {
                         let construct = format!("decorator on `{}`", member.name);
                         self.unsupported(member.range, &Unsupported::new(construct, false));
-                    } else if role == Role::Decorated
-                        && let Some(decorator) =
-                            analysis::decorators::running(self.model, def).first()
-                    {
-                        self.unsupported(decorator.range(), &Unsupported::new("decorator", true));
+                    } else if role == Role::Decorated {
+                        self.check_decorated(index, def);
                     }
                     let first = def
                         .parameters
@@ -748,6 +918,52 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // The value that the decorators of a method return replaces it in the
+    // class, which calls it with the object as a function does.
+    fn check_decorated(&mut self, index: usize, def: &'a StmtFunctionDef) {
+        let running = decorators::running(self.model, def);
+        let descriptor = decorators::descriptor(self.model, def);
+        let returns = def.inferred_type(self.model);
+        // The method runs for objects of its own class only.
+        let object = self.program.classes.object(index);
+        let first = def.parameters.iter_non_variadic_params().next();
+        let wider = first
+            .and_then(|first| first.annotation())
+            .filter(|annotation| {
+                let ty = annotation.inferred_type(self.model);
+                ty.is_some_and(|ty| self.rust_type(ty).is_ok_and(|ty| ty != object))
+            });
+        let marker = running
+            .iter()
+            .find(|decorator| exports::marker(self.program, self.model, &decorator.expression));
+        let rejected = if let Some(decorator) = descriptor {
+            let construct = "`staticmethod`, `classmethod` or a property with another decorator";
+            Some((decorator.range(), construct))
+        } else if let Some(marker) = marker {
+            Some((marker.range(), "export marker on a method"))
+        } else if let Some(annotation) = wider {
+            let construct = "decorated method that takes objects of another class than its own";
+            Some((annotation.range(), construct))
+        } else if analysis::yields(def) {
+            Some((running[0].range(), "decorator on a generator function"))
+        } else if returns
+            .is_some_and(|ty| self.rust_type(ty).is_ok_and(|ty| ty != RustType::Function))
+        {
+            let construct = "decorator that makes a method something other than a function";
+            Some((running[0].range(), construct))
+        } else {
+            None
+        };
+        if let Some((range, construct)) = rejected {
+            self.unsupported(range, &Unsupported::new(construct, false));
+        }
+        for decorator in &running {
+            if descriptor.is_none() && marker.is_none() {
+                self.visit_expr(&decorator.expression);
+            }
+        }
+    }
+
     // The attributes `__slots__` names must be known, and the class cannot
     // also give one of them a value.
     fn check_slots(&mut self, index: usize) {
@@ -779,6 +995,9 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     fn class_statement(&mut self, index: usize, stmt: &'a Stmt) {
         match stmt {
+            Stmt::FunctionDef(def) if decorators::overload(self.model, def) => {
+                self.overload_signature(def);
+            }
             Stmt::FunctionDef(def) => {
                 let (_, role) = self.classes.role_of(index, def);
                 self.method(def, role);
@@ -819,6 +1038,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // The class that `expr` names, which can have type arguments.
+    pub(super) fn generic_class(&self, expr: &Expr) -> Option<usize> {
+        self.named_class(origin(self.model, expr))
+    }
+
     // Check code that reads, sets or deletes an attribute of an object or a
     // class, and report whether `expr` is such code. `called` tells whether
     // a call calls the attribute.
@@ -849,7 +1073,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         if found.is_empty() {
             return false;
         }
-        let named = self.named_class(&attr.value);
+        let named = self.generic_class(&attr.value);
         if named.is_none() {
             self.visit_expr(&attr.value);
         }
@@ -862,7 +1086,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             return true;
         }
         let name = self.classes.mangled(self.class, &attr.attr);
-        if let Some(construct) = self.attribute_error(attr, class, on_class, &name, called) {
+        // Python looks an attribute up on the object that `Box[int]` makes first.
+        if attr.value.is_subscript_expr()
+            && on_class
+            && (!called || name.starts_with('_') || name == "copy_with")
+        {
+            let construct = format!("attribute `{name}` of a class with type arguments");
+            self.unsupported(attr.range(), &Unsupported::new(construct, false));
+        } else if let Some(construct) = self.attribute_error(attr, class, on_class, &name, called) {
             self.unsupported(attr.range(), &construct);
         } else if attr.ctx.is_load() && !called {
             self.check_attribute(attr);
@@ -870,13 +1101,74 @@ impl<'a, 'db> Validator<'a, 'db> {
         true
     }
 
+    // In a class method, `cls` can be a class that inherits from the one that
+    // defines the method, and `cls.method(object)` runs that class's method. ty
+    // accepts an object of the defining class, which the method may not take.
+    pub(super) fn check_receiver(&mut self, call: &ExprCall) {
+        let Expr::Attribute(attr) = call.func.as_ref() else {
+            return;
+        };
+        let Some(ty @ Type::SubclassOf(_)) = attr.value.inferred_type(self.model) else {
+            return;
+        };
+        let Some((class, _)) = self.classes.exact(self.model, ty, self.class) else {
+            return;
+        };
+        let Some(Lookup::Function {
+            owner,
+            role: Role::Method | Role::Decorated,
+            ..
+        }) = self.found(attr)
+        else {
+            return;
+        };
+        let name = self.classes.mangled(self.class, &attr.attr);
+        let overridden = self.program.classes.family(class).any(|class| {
+            !matches!(self.classes.lookup(class, &name), Lookup::Function { owner: found, .. } if found == owner)
+        });
+        let db = self.model.db();
+        let is_self = |ty: Type| {
+            matches!(ty, Type::TypeVar(variable)
+                if matches!(variable.typevar(db).kind(db), TypeVarKind::TypingSelf { .. }))
+        };
+        let first = call.arguments.args.first();
+        let own = first
+            .and_then(|object| object.inferred_type(self.model))
+            .is_some_and(|ty| match ty {
+                // A test can narrow `Self`, which stays an object of its class.
+                Type::Intersection(narrowed) => narrowed.iter_positive(db).any(is_self),
+                ty => is_self(ty),
+            });
+        if overridden && !own {
+            let construct = format!(
+                "calling `{}` of `cls` without an object of type `Self` as the first argument",
+                attr.attr
+            );
+            self.unsupported(attr.range(), &Unsupported::new(construct, false));
+        }
+    }
+
     // Report whether `attr` reads a function that an attribute of an object or
     // a class holds, rather than one of the class's methods.
     pub(super) fn holds_function(&self, attr: &ExprAttribute) -> bool {
-        if special(&attr.attr) {
-            return false;
-        }
-        let lookup = if analysis::is_super(self.model, &attr.value) {
+        !special(&attr.attr)
+            && self
+                .found(attr)
+                .is_some_and(|lookup| !matches!(lookup, Lookup::Function { .. }))
+            && attr
+                .inferred_type(self.model)
+                .is_some_and(|ty| rust_type::is_function(self.model.db(), ty))
+    }
+
+    // Report whether `attr` reads a method that a decorator returned.
+    pub(super) fn reads_decorated(&self, attr: &ExprAttribute) -> bool {
+        let decorated = Role::Decorated;
+        matches!(self.found(attr), Some(Lookup::Function { role, .. }) if role == decorated)
+    }
+
+    // What an attribute of an object or a class of the program finds.
+    fn found(&self, attr: &ExprAttribute) -> Option<Lookup<'a>> {
+        if analysis::is_super(self.model, &attr.value) {
             self.class.map(|class| {
                 let name = self.classes.mangled(self.class, &attr.attr);
                 self.classes.lookup_after(class, class, &name)
@@ -887,11 +1179,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 let name = self.classes.mangled(self.class, &attr.attr);
                 Some(self.classes.lookup(class, &name))
             })
-        };
-        lookup.is_some_and(|lookup| !matches!(lookup, Lookup::Function { .. }))
-            && attr
-                .inferred_type(self.model)
-                .is_some_and(|ty| rust_type::is_function(self.model.db(), ty))
+        }
     }
 
     // Check code that uses an attribute of a built-in exception class, or of
@@ -1122,7 +1410,11 @@ impl Validator<'_, '_> {
             return unsupported(construct, false);
         }
         match found {
-            Lookup::Function { role, .. } if called && !(on_class && role == Role::Method) => None,
+            Lookup::Function { role, .. }
+                if called && !(on_class && matches!(role, Role::Method | Role::Decorated)) =>
+            {
+                None
+            }
             Lookup::Function { .. } => unsupported(format!("method `{name}` as a value"), true),
             Lookup::Instance if called && !on_class && default => None,
             _ if called => unsupported(format!("calling the value of attribute `{name}`"), true),
@@ -1144,6 +1436,19 @@ impl Validator<'_, '_> {
     }
 }
 
+// The type of a method without the object that it takes first, as ty displays
+// a `Callable`.
+enum MethodType {
+    // One for each number of positional arguments that the function accepts.
+    Function(Vec<String>),
+    Callable(String),
+}
+
+fn callable_text(parameters: &[String], returns: &str) -> String {
+    let end = if parameters.is_empty() { "" } else { ", /" };
+    format!("({}{end}) -> {returns}", parameters.join(", "))
+}
+
 // What the body of one class makes of a name.
 #[derive(PartialEq)]
 enum Kind {
@@ -1160,6 +1465,8 @@ impl Kind {
         });
         bindings.next().map(|member| match member.kind {
             MemberKind::Function(_, Role::Getter | Role::Setter | Role::Deleter) => Self::Property,
+            // Both bind the object that a call goes through.
+            MemberKind::Function(_, Role::Decorated) => Self::Function(Role::Method),
             MemberKind::Function(_, role) => Self::Function(role),
             MemberKind::Value(_) => Self::Value,
             MemberKind::Declaration | MemberKind::Other => Self::Other,
@@ -1287,4 +1594,43 @@ fn returns_result(dunder: Dunder) -> bool {
 // Report whether Python gives `name` a meaning of its own.
 pub(super) fn special(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
+}
+
+// Report whether every argument of `Generic[...]` is a `TypeVar`.
+fn declares_variables(model: &SemanticModel, base: &Expr) -> bool {
+    let Expr::Subscript(subscript) = base else {
+        return false;
+    };
+    let variable = |expr: &Expr| {
+        let ty = InferredType::inferred_type(expr, model);
+        ty.is_some_and(|ty| aliases::is_type_variable_object(model, ty))
+    };
+    match subscript.slice.as_ref() {
+        Expr::Tuple(tuple) => tuple.iter().all(variable),
+        argument => variable(argument),
+    }
+}
+
+// The type of the object that declares a type variable, which is the same in
+// every class that uses it.
+fn declaration<'db>(model: &SemanticModel<'db>, variable: BoundTypeVarInstance<'db>) -> Type<'db> {
+    Type::KnownInstance(KnownInstanceType::TypeVar(variable.typevar(model.db())))
+}
+
+// The declarations of the type variables that an expression names.
+struct Variables<'m, 'db>(&'m SemanticModel<'db>, Vec<Type<'db>>);
+
+impl Visitor<'_> for Variables<'_, '_> {
+    fn visit_expr(&mut self, expr: &Expr) {
+        let variable = match expr.inferred_type(self.0) {
+            Some(Type::TypeVar(variable)) => Some(declaration(self.0, variable)),
+            ty => ty.filter(|&ty| aliases::is_type_variable_object(self.0, ty)),
+        };
+        if let Some(variable) = variable
+            && !self.1.contains(&variable)
+        {
+            self.1.push(variable);
+        }
+        visitor::walk_expr(self, expr);
+    }
 }

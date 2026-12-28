@@ -25,7 +25,7 @@ fn class_statements() {
             pass
 
 
-        class Generic1[T]:
+        class Generic1[*Ts]:
             pass
 
 
@@ -61,7 +61,7 @@ fn class_statements() {
     input.py:9:13: error[unsupported-syntax] base class from outside the program is not supported yet
     input.py:13:12: error[unsupported-syntax] base class from outside the program is not supported yet
     input.py:17:16: error[unsupported-syntax] keyword argument of a class is not supported yet
-    input.py:21:15: error[unsupported-syntax] type parameter list is not supported
+    input.py:21:7: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
     input.py:25:13: error[unsupported-type] `type` has type type
     input.py:25:22: error[unsupported-type] `type` has type type
     input.py:29:1: error[unsupported-syntax] class decorator is not supported yet
@@ -623,7 +623,7 @@ fn accessors_and_private_names() {
     insta::assert_snapshot!(errors, @"
     input.py:11:9: error[unsupported-syntax] binding `twice` twice in a class body is not supported
     input.py:16:16: error[unsupported-syntax] private name `__helper` of the module in a class is not supported
-    input.py:18:5: error[unsupported-syntax] decorator is not supported yet
+    input.py:18:5: error[unsupported-syntax] `staticmethod`, `classmethod` or a property with another decorator is not supported
     input.py:22:20: error[unsupported-syntax] default value of an instance or class parameter is not supported
     ");
 }

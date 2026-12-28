@@ -4,8 +4,10 @@
 
 use ruff_python_ast::{
     CmpOp, Expr, ExprBinOp, ExprCall, ExprCompare, ExprUnaryOp, Operator, StmtAugAssign,
+    StmtFunctionDef,
 };
 use ruff_text_size::{Ranged, TextRange};
+use ty_python_semantic::{HasDefinition, ResolvedDefinition};
 
 use super::{Validator, items::Access};
 use crate::{
@@ -18,7 +20,67 @@ use crate::{
     syntax::Unsupported,
 };
 
-impl Validator<'_, '_> {
+// The method that an object of the class `concrete` runs, whose definition is
+// in the body of `owner`.
+#[derive(Clone, Copy)]
+pub(super) struct Method<'a> {
+    pub(super) owner: usize,
+    pub(super) def: &'a StmtFunctionDef,
+    pub(super) concrete: usize,
+}
+
+impl<'a> From<&Attempt<'a>> for Method<'a> {
+    fn from(attempt: &Attempt<'a>) -> Self {
+        Self {
+            owner: attempt.owner,
+            def: attempt.def,
+            concrete: attempt.concrete,
+        }
+    }
+}
+
+impl<'a> Validator<'a, '_> {
+    pub(super) fn special_method(&self, concrete: usize, dunder: Dunder) -> Option<Method<'a>> {
+        let (owner, def) = self.classes.defined(concrete, dunder)?;
+        Some(Method {
+            owner,
+            def,
+            concrete,
+        })
+    }
+
+    // The type of the parameter `index` of `method`, or `None` without an
+    // annotation that has a Rust type.
+    pub(super) fn parameter_type(&self, method: Method, index: usize) -> Option<RustType> {
+        let mut parameters = method.def.parameters.iter_non_variadic_params();
+        self.annotated_type(method, parameters.nth(index)?.annotation()?)
+    }
+
+    pub(super) fn return_type(&self, method: Method) -> Option<RustType> {
+        self.annotated_type(method, method.def.returns.as_deref()?)
+    }
+
+    fn annotated_type(&self, method: Method, annotation: &Expr) -> Option<RustType> {
+        let owner = &self.program.modules[self.classes.entries[method.owner].module].model;
+        let ty = annotation.inferred_type(owner)?;
+        self.type_for(method.concrete, ty).ok()
+    }
+
+    // Report whether the method that ty checks a call against takes a type
+    // variable or an `object` as parameter `index`. An override that takes one
+    // type belongs to a class that fixes the variable to it, and ty has
+    // checked that the argument has that type.
+    pub(super) fn takes_anything(&self, general: Method, index: usize) -> bool {
+        self.parameter_type(general, index)
+            .is_some_and(holds_anything)
+    }
+
+    // Report whether the method that ty checks a call against returns a type
+    // variable, for which ty gives the expression the type that it stands for.
+    pub(super) fn returns_anything(&self, general: Method) -> bool {
+        self.return_type(general).is_some_and(holds_anything)
+    }
+
     // The construct for an `@` whose operands are both values that are not
     // objects of the program, which the emitter does not translate.
     pub(super) fn unsupported_matmul(&self, expr: &Expr) -> Option<Unsupported> {
@@ -42,7 +104,7 @@ impl Validator<'_, '_> {
         };
         let operands = (binary.left.as_ref(), binary.right.as_ref());
         let operation = Operation::Binary(binary.op);
-        self.check_pairs(binary.range(), operation, operands, result);
+        self.check_pairs(binary.range(), operation, Some(binary), operands, result);
     }
 
     // Check the methods that each ordering comparison of `compare` calls, whose
@@ -54,7 +116,13 @@ impl Validator<'_, '_> {
             }
             let operands = (&compare.operands[index], &compare.operands[index + 1]);
             let range = operands.0.range().cover(operands.1.range());
-            self.check_pairs(range, Operation::Ordering(op), operands, RustType::Bool);
+            self.check_pairs(
+                range,
+                Operation::Ordering(op),
+                None,
+                operands,
+                RustType::Bool,
+            );
         }
     }
 
@@ -99,7 +167,7 @@ impl Validator<'_, '_> {
         }
         let operands = (assign.target.as_ref(), assign.value.as_ref());
         let operation = Operation::Augmented(assign.op);
-        self.check_pairs(assign.range(), operation, operands, target);
+        self.check_pairs(assign.range(), operation, None, operands, target);
     }
 
     // Check the method that a unary operator calls for each class of its
@@ -123,7 +191,7 @@ impl Validator<'_, '_> {
     // each class that `operand` can be. The method takes no other operand, so
     // only its result can fail to fit the expression.
     fn check_method(&mut self, expr: &Expr, operand: &Expr, dunder: Dunder, subject: &str) {
-        let Some(ty @ RustType::Object(_)) = self.operand_type(operand) else {
+        let Some(ty @ RustType::Object(class)) = self.operand_type(operand) else {
             return;
         };
         let Some(result) = expr
@@ -132,16 +200,19 @@ impl Validator<'_, '_> {
         else {
             return;
         };
+        let pair = Pair {
+            subject: subject.to_owned(),
+            types: (ty, ty),
+            result,
+            general: operators::unary_attempt(self.program, self.classes, dunder, class.index)
+                .into_iter()
+                .collect(),
+        };
         for concrete in self.concrete(ty).into_iter().flatten() {
             let Some(attempt) =
                 operators::unary_attempt(self.program, self.classes, dunder, concrete)
             else {
                 continue;
-            };
-            let pair = Pair {
-                subject: subject.to_owned(),
-                types: (ty, ty),
-                result,
             };
             if let Some(construct) = self.attempt_error(&pair, &attempt) {
                 self.unsupported(expr.range(), &Unsupported::new(construct, false));
@@ -156,6 +227,7 @@ impl Validator<'_, '_> {
         &mut self,
         range: TextRange,
         operation: Operation,
+        binary: Option<&ExprBinOp>,
         (left_expr, right_expr): (&Expr, &Expr),
         result: RustType,
     ) {
@@ -176,14 +248,21 @@ impl Validator<'_, '_> {
             Operation::Augmented(op) => format!("a `{}=`", op.as_str()),
             Operation::Ordering(op) => format!("a `{}`", op.as_str()),
         };
+        let static_class = |ty: RustType| match ty {
+            RustType::Object(class) => Some(class.index),
+            _ => None,
+        };
+        let general =
+            self.checked_methods(operation, binary, static_class(left), static_class(right));
+        let pair = Pair {
+            subject,
+            types: (left, right),
+            result,
+            general,
+        };
         for a in self.concrete(left) {
             for b in self.concrete(right) {
                 let attempts = operation.attempts(self.program, classes, a, b);
-                let pair = Pair {
-                    subject: subject.clone(),
-                    types: (left, right),
-                    result,
-                };
                 for attempt in &attempts {
                     if let Some(construct) = self.attempt_error(&pair, attempt) {
                         self.unsupported(range, &Unsupported::new(construct, false));
@@ -203,6 +282,51 @@ impl Validator<'_, '_> {
                 }
             }
         }
+    }
+
+    // The methods for operands of the classes `left` and `right` that ty has
+    // checked the operands against. ty passes over a method that does not take
+    // the operand, while Python calls it anyway, and tells which methods it
+    // chose only for a binary operator. The other operators have checked every
+    // method if all are of one operand and take the same type.
+    fn checked_methods(
+        &self,
+        operation: Operation,
+        binary: Option<&ExprBinOp>,
+        left: Option<usize>,
+        right: Option<usize>,
+    ) -> Vec<Attempt<'a>> {
+        let db = self.model.db();
+        let mut attempts = operation.attempts(self.program, self.classes, left, right);
+        if let Some(binary) = binary {
+            let chosen = ty_python_semantic::definitions_for_bin_op(self.model, binary)
+                .map_or_else(Vec::new, |(definitions, _)| definitions);
+            attempts.retain(|attempt| {
+                let module = self.classes.entries[attempt.owner].module;
+                let method = attempt.def.definition(&self.program.modules[module].model);
+                // ty gives the overload that it chose, not the implementation.
+                chosen.iter().any(|chosen| {
+                    matches!(chosen, ResolvedDefinition::Definition(chosen)
+                        if chosen.scope(db) == method.scope(db)
+                            && chosen.place(db) == method.place(db))
+                })
+            });
+        } else {
+            let operand = |(side, class, dunder)| {
+                let method = self.special_method(class, dunder)?;
+                let mut parameters = method.def.parameters.iter_non_variadic_params();
+                let annotation = parameters.nth(1)?.annotation()?;
+                let module = self.classes.entries[method.owner].module;
+                let ty = annotation.inferred_type(&self.program.modules[module].model)?;
+                Some((side, ty))
+            };
+            let mut operands = operation.candidates(self.classes, left, right).map(operand);
+            let first = operands.next();
+            if !operands.all(|other| other.is_some() && Some(other) == first) {
+                attempts.clear();
+            }
+        }
+        attempts
     }
 
     // The type of the sequence that `operation` repeats by an object when no
@@ -245,27 +369,22 @@ impl Validator<'_, '_> {
     // The construct that keeps `in` from calling `__contains__` on an object
     // of the class `class` with a needle of type `needle`, or `None`.
     fn membership_error(&self, class: usize, needle: RustType) -> Option<String> {
+        let general = self.special_method(class, Dunder::Contains);
+        if general.is_some_and(|general| self.takes_anything(general, 1)) {
+            // Every class that inherits from this one has the method too.
+            return None;
+        }
         for concrete in self.program.classes.family(class) {
-            let Some((owner, def)) = self.classes.defined(concrete, Dunder::Contains) else {
+            let Some(method) = self.special_method(concrete, Dunder::Contains) else {
                 let name = self.classes.entries[concrete].statement.name.as_str();
                 return Some(format!(
                     "`in` on an object of `{name}`, which has no `__contains__`"
                 ));
             };
-            let module = &self.program.modules[self.classes.entries[owner].module].model;
-            let parameter = def
-                .parameters
-                .iter_non_variadic_params()
-                .nth(1)
-                .and_then(|parameter| parameter.annotation());
+            let parameter = self.parameter_type(method, 1);
             for other in self.concrete(needle) {
                 let other = other.map_or(needle, |class| self.program.classes.exact(class));
-                let accepts = parameter
-                    .and_then(|annotation| annotation.inferred_type(module))
-                    .is_none_or(|ty| {
-                        self.type_for(concrete, ty)
-                            .is_ok_and(|param| operators::accepts(param, other))
-                    });
+                let accepts = parameter.is_none_or(|param| operators::accepts(param, other));
                 if !accepts {
                     let name = self.classes.entries[concrete].statement.name.as_str();
                     return Some(format!(
@@ -285,7 +404,6 @@ impl Validator<'_, '_> {
             Side::Left => right,
             Side::Right => left,
         };
-        let owner = &self.program.modules[self.classes.entries[attempt.owner].module].model;
         let caller = format!(
             "{} that can call `{}.{}`",
             pair.subject, self.classes.entries[attempt.concrete].statement.name, attempt.dunder,
@@ -293,40 +411,39 @@ impl Validator<'_, '_> {
         let other = attempt
             .other
             .map_or(static_other, |class| self.program.classes.exact(class));
-        let parameter = attempt
-            .def
-            .parameters
-            .iter_non_variadic_params()
-            .nth(1)
-            .and_then(|parameter| parameter.annotation());
+        // A pair whose own method is another one gets its type from that.
+        let general = pair
+            .general
+            .iter()
+            .find(|general| general.side == attempt.side && general.dunder == attempt.dunder)
+            .map(Method::from);
         // An ordinary call passes a `bool` to an `int` parameter, as `convert`
         // does, so the attempt must too.
-        let accepts = |param: RustType| operators::accepts(param, other);
-        if let Some(annotation) = parameter
-            && let Some(ty) = annotation.inferred_type(owner)
-            && !self.type_for(attempt.concrete, ty).is_ok_and(accepts)
+        if let Some(param) = self.parameter_type(attempt.into(), 1)
+            && !operators::accepts(param, other)
+            && !general.is_some_and(|general| self.takes_anything(general, 1))
         {
             return Some(format!("{caller} with a type that it does not accept"));
         }
-        let ty = attempt
-            .def
-            .returns
-            .as_deref()
-            .and_then(|returns| returns.inferred_type(owner))?;
-        let Ok(returned) = self.type_for(attempt.concrete, ty) else {
-            return Some(format!(
-                "{caller} and get a type that the expression does not have"
-            ));
-        };
-        (pair.result.join(returned) != pair.result)
-            .then(|| format!("{caller} and get a type that the expression does not have"))
+        let returned = self.return_type(attempt.into())?;
+        (pair.result.join(returned) != pair.result
+            && !general.is_some_and(|general| self.returns_anything(general)))
+        .then(|| format!("{caller} and get a type that the expression does not have"))
     }
 }
 
+// Report whether `ty` holds the value of a type variable or an `object`.
+fn holds_anything(ty: RustType) -> bool {
+    matches!(ty, RustType::Value | RustType::Optional(RustType::Value))
+}
+
 // A pair of operands and the result that the operator gives.
-struct Pair {
+struct Pair<'a> {
     // The operation as a message names it, such as "a `+`".
     subject: String,
     types: (RustType, RustType),
     result: RustType,
+    // The methods for the classes that ty gives the operands which ty checked
+    // the operands against.
+    general: Vec<Attempt<'a>>,
 }

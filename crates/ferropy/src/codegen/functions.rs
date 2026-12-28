@@ -91,15 +91,16 @@ fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool, reads: Reads) -> 
                     .chain(def.returns.as_deref())
                     .all(plain_annotation)
         }
-        // The gate accepts only method decorators that call nothing, and
-        // bases without hooks.
+        // The gate accepts only bases without hooks.
         Stmt::ClassDef(class) => {
             class.bases().iter().all(plain_annotation)
                 && class.keywords().is_empty()
-                && class
-                    .body
-                    .iter()
-                    .all(|stmt| call_free(model, stmt, true, reads))
+                && class.body.iter().all(|stmt| {
+                    let decorated = matches!(stmt, Stmt::FunctionDef(def)
+                            if !decorators::overload(model, def)
+                                && analysis::classes::role(model, def) == Role::Decorated);
+                    !decorated && call_free(model, stmt, true, reads)
+                })
         }
         Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
         Stmt::Expr(s) => plain_value(&s.value),
@@ -398,8 +399,8 @@ impl Emitter<'_, '_> {
         let args = &def.parameters;
         let plain = match role {
             None => top || !decorators::decorated(self.program, self.module, def),
-            Some(Role::Decorated) => false,
             Some(Role::Static) => true,
+            Some(Role::Decorated) if decorators::descriptor(&self.model, def).is_some() => false,
             Some(_) => !args.posonlyargs.is_empty() || !args.args.is_empty(),
         };
         plain && !def.is_async
@@ -631,7 +632,8 @@ impl Emitter<'_, '_> {
             return Implicit::None;
         };
         match self.classes.role_of(defining, def).1 {
-            Role::Static | Role::Decorated => Implicit::None,
+            Role::Static => Implicit::None,
+            Role::Decorated if decorators::descriptor(&self.model, def).is_some() => Implicit::None,
             Role::Class => Implicit::Class,
             _ => Implicit::Object(self.program.classes.exact(class)),
         }
@@ -930,6 +932,20 @@ impl Emitter<'_, '_> {
         let Some(sig) = self.functions.get(key).cloned() else {
             return Ok(());
         };
+        stored::check_storable(&sig, &def.name)?;
+        let value = self.decorate(def, key, |scope| scope.stored_function(sig, &def.name))?;
+        let ty = self.ty(def)?;
+        let value = expr::checked(value, ty)?;
+        self.bind(def.name.as_str(), def.name.range(), value.0, value.1)
+    }
+
+    // What the decorators of `def` make of the function that `make` returns.
+    pub(super) fn decorate(
+        &mut self,
+        def: &StmtFunctionDef,
+        key: &str,
+        make: impl FnOnce(&mut Self) -> Result<TokenStream>,
+    ) -> Result<TokenStream> {
         let mut callees = Vec::new();
         for decorator in decorators::running(&self.model, def) {
             let (code, ty) = self.expr(&decorator.expression)?;
@@ -947,15 +963,12 @@ impl Emitter<'_, '_> {
             callees.push(callee);
         }
         self.store_defaults(def, key)?;
-        stored::check_storable(&sig, &def.name)?;
-        let function = self.stored_function(sig, &def.name)?;
+        let function = make(self)?;
         let mut value = expr::boxed((function, RustType::Function));
         for callee in callees.iter().rev() {
             value = quote!(#callee.call(&mut [#value])?);
         }
-        let ty = self.ty(def)?;
-        let value = expr::checked(value, ty)?;
-        self.bind(def.name.as_str(), def.name.range(), value.0, value.1)
+        Ok(value)
     }
 
     // The parameter each argument binds, in the order Python evaluates the
@@ -1234,8 +1247,8 @@ impl Emitter<'_, '_> {
         }
         let (code, ty) =
             self.dispatch(call.start(), &object, class, |scope, concrete, object| {
-                let position = targets.iter().position(|(target, _)| *target == concrete);
-                let position = position.expect("every class of the object has a target");
+                let general = target_position(targets, class.index);
+                let position = target_position(targets, concrete);
                 let sig = targets[position].1.clone();
                 let (bound, given) = &bindings[position];
                 let mut arguments = vec![None; sig.params.len()];
@@ -1252,8 +1265,10 @@ impl Emitter<'_, '_> {
                 }
                 let explicit = usize::from(passed == Passed::Explicit);
                 let (mut positional, mut keywords) = (Vec::new(), Vec::new());
-                for (&(index, _), (arg, runs, value)) in bound[explicit..].iter().zip(&values) {
-                    let mut value = value.clone();
+                let indices = bound.iter().zip(&bindings[general].0).skip(explicit);
+                for ((&(index, _), &(general_index, _)), (arg, runs, value)) in indices.zip(&values)
+                {
+                    let value = value.clone();
                     match sig.collects(index) {
                         Some(Kind::Variadic) => {
                             positional.push(expr::boxed(value));
@@ -1265,9 +1280,11 @@ impl Emitter<'_, '_> {
                         }
                         None => {}
                     }
-                    if !runs {
-                        value.1 = sig.params[index];
-                    }
+                    let general = targets[general].1.params[general_index];
+                    let value = match runs {
+                        true => expr::specialized(value, general, sig.params[index]),
+                        false => (value.0, sig.params[index]),
+                    };
                     reachable[index] = *runs;
                     sources[index] = Some(*arg);
                     arguments[index] = Some((arg.start(), value));
@@ -1798,6 +1815,11 @@ pub(super) enum Passed {
 fn created(class: usize) -> TokenStream {
     let new = classes::new(class);
     quote!(let object = #new;)
+}
+
+fn target_position(targets: &[(usize, Signature)], class: usize) -> usize {
+    let position = targets.iter().position(|(target, _)| *target == class);
+    position.expect("every class of the object has a target")
 }
 
 // The signature that evaluates the argument at `position` for every method in
