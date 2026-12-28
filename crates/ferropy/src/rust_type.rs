@@ -13,6 +13,8 @@ use ty_python_semantic::types::{
     KnownClass, ProgramEnvironment, Specialization, Type, TypeVarKind, UnionType,
 };
 
+use crate::analysis::aliases;
+
 // TODO(https://github.com/aaron-ang/ferropy/issues/10): ty releases after 0.0.25
 // expose tuple element types (https://github.com/astral-sh/ruff/pull/31972).
 // After upgrading, store native container elements instead of tagged values.
@@ -212,6 +214,7 @@ impl ClassScope<'_> {
         environment: &ProgramEnvironment<'db>,
         ty: Type<'db>,
     ) -> Option<&'static Class> {
+        let ty = aliases::expand(db, ty);
         match ty {
             // An instance of several classes has a class that inherits from
             // all of them, which only their own relation can name.
@@ -503,7 +506,7 @@ impl Error for UnsupportedType {}
 // Narrowing a dynamic value can wrap it in an intersection, even inside a union.
 // A divergent type marks inference ty could not finish, so it is unknown too.
 pub(crate) fn contains_dynamic<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
-    match ty {
+    match aliases::expand(db, ty) {
         Type::Dynamic(_) | Type::Divergent(_) => true,
         Type::Union(union) => union
             .elements(db)
@@ -529,6 +532,7 @@ pub fn to_rust_type<'db>(
     classes: ClassScope,
     ty: Type<'db>,
 ) -> Result<RustType, UnsupportedType> {
+    let ty = aliases::expand(db, ty);
     // Dynamic types are assignable to everything, so reject them before the assignability checks.
     if contains_dynamic(db, ty) {
         return Err(UnsupportedType::Dynamic);
@@ -670,7 +674,7 @@ fn join_union<'db>(
 /// Report whether `ty` is that of a function or a `Callable`, which can be
 /// narrowed. A class is not one.
 pub(crate) fn is_function<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
-    match ty {
+    match aliases::expand(db, ty) {
         Type::FunctionLiteral(_) | Type::Callable(_) => true,
         Type::Intersection(intersection) => intersection
             .iter_positive(db)
@@ -689,9 +693,9 @@ pub(crate) fn holds_function<'db>(
 ) -> bool {
     let holds =
         |ty| is_function(db, ty) || is_type_variable(db, ty) || anything(db, environment, ty);
-    match ty {
+    match aliases::expand(db, ty) {
         Type::Union(union) => union.elements(db).iter().copied().any(holds),
-        _ => holds(ty),
+        ty => holds(ty),
     }
 }
 
@@ -702,17 +706,17 @@ pub(crate) fn anything<'db>(
     ty: Type<'db>,
 ) -> bool {
     let object = KnownClass::Object.to_instance(db, environment);
-    match ty {
+    match aliases::expand(db, ty) {
         Type::Intersection(intersection) => {
             intersection.iter_positive(db).all(|part| part == object)
         }
-        _ => ty == object,
+        ty => ty == object,
     }
 }
 
 /// Report whether `ty` is a type variable of a function, which can be narrowed.
 pub(crate) fn is_type_variable<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
-    match ty {
+    match aliases::expand(db, ty) {
         Type::TypeVar(variable) => matches!(
             variable.typevar(db).kind(db),
             TypeVarKind::LegacyTypeVar | TypeVarKind::Pep695TypeVar
@@ -762,16 +766,50 @@ pub(crate) fn holds_object<'db>(
     classes: ClassScope,
     ty: Type<'db>,
 ) -> bool {
+    holds_matching(db, environment, classes, ty, |held| {
+        !matches!(held, Held::Dynamic)
+    })
+}
+
+/// What a value can be or hold.
+#[derive(Clone, Copy)]
+pub(crate) enum Held {
+    /// An object of the class, or of one that inherits from it.
+    Object(&'static Class),
+    /// An exception, or a value of any type.
+    Any,
+    /// A value whose type ty does not know, such as an item of a tuple that a
+    /// test narrows from `object`.
+    Dynamic,
+}
+
+/// Report whether `matches` accepts something that a value of `ty` can be or
+/// hold.
+pub(crate) fn holds_matching<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
+    ty: Type<'db>,
+    matches: impl Fn(Held) -> bool,
+) -> bool {
+    let exception = KnownClass::BaseException.to_instance(db, environment);
     // A recursive alias repeats a type.
     let mut seen = HashSet::new();
     let mut pending = elements(db, ty);
     while let Some(ty) = pending.pop() {
-        let exception = KnownClass::BaseException.to_instance(db, environment);
-        if classes.instance(db, environment, ty).is_some()
-            || anything(db, environment, ty)
+        let held = if let Some(class) = classes.instance(db, environment, ty) {
+            Some(Held::Object(class))
+        } else if anything(db, environment, ty)
             || !matches!(ty, Type::Never | Type::Dynamic(_))
                 && ty.is_assignable_to(db, environment, exception)
         {
+            Some(Held::Any)
+        } else if contains_dynamic(db, ty) {
+            Some(Held::Dynamic)
+        } else {
+            None
+        };
+        if held.is_some_and(&matches) {
             return true;
         }
         if seen.insert(ty) {
@@ -812,18 +850,18 @@ pub(crate) fn specialization<'db>(
     ty: Type<'db>,
     class: KnownClass,
 ) -> Option<Specialization<'db>> {
-    match ty {
+    match aliases::expand(db, ty) {
         Type::Intersection(intersection) => intersection
             .iter_positive(db)
             .find_map(|part| specialization(db, environment, part, class)),
-        _ => ty.known_specialization(db, environment, class),
+        ty => ty.known_specialization(db, environment, class),
     }
 }
 
 fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
-    match ty {
+    match aliases::expand(db, ty) {
         Type::Union(union) => union.elements(db).to_vec(),
-        _ => vec![ty],
+        ty => vec![ty],
     }
 }
 
@@ -836,6 +874,7 @@ pub(crate) fn hashable<'db>(
     classes: ClassScope,
     ty: Type<'db>,
 ) -> bool {
+    let ty = aliases::expand(db, ty);
     if contains_dynamic(db, ty) || matches!(ty, Type::Never) {
         return false;
     }

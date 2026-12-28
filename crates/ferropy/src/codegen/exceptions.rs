@@ -8,7 +8,6 @@ use ruff_python_ast::{
     ExprCall, StmtAssert, StmtRaise, StmtTry,
 };
 use ruff_text_size::Ranged;
-use ty_python_semantic::HasType;
 
 use super::{
     Emitter,
@@ -20,6 +19,7 @@ use super::{
 };
 use crate::analysis::{
     self,
+    aliases::InferredType,
     classes::Lookup,
     deletions,
     exceptions::{self, Attribute},

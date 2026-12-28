@@ -4,14 +4,19 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprList, ExprSubscript, ExprTuple, ExprYield, ExprYieldFrom,
-    Identifier, Operator, Stmt, StmtAssign, StmtAugAssign, StmtFunctionDef, StmtIf,
+    Expr, ExprAttribute, ExprCall, ExprList, ExprName, ExprSubscript, ExprTuple, ExprYield,
+    ExprYieldFrom, Identifier, Operator, Stmt, StmtAssign, StmtAugAssign, StmtFunctionDef, StmtIf,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Emitter, Unsupported, classes, expr, projection::Consumption};
-use crate::analysis::{self, flow, named, ownership::Operations};
+use crate::analysis::{
+    self,
+    aliases::{self, TypeName},
+    flow, named,
+    ownership::Operations,
+};
 use crate::rust_type::RustType;
 use crate::syntax;
 
@@ -239,12 +244,19 @@ impl Emitter<'_, '_> {
         result
     }
 
+    fn type_name(&mut self, name: &ExprName, value: Option<&Expr>) -> Result<()> {
+        if let Some(value) = value {
+            self.evaluate_type(value)?;
+        }
+        self.bind_type(name.id.as_str());
+        Ok(())
+    }
+
     fn statement(&mut self, stmt: &Stmt) -> Result<()> {
-        // A type variable has no runtime value, so its name only records that
+        // A type variable or alias has no runtime value, so its name only records that
         // the declaration ran.
-        if let Some(name) = analysis::type_variable(&self.model, stmt) {
-            self.bind_import(name.id.as_str());
-            return Ok(());
+        if let Some(TypeName { name, value }) = aliases::type_name(&self.model, stmt) {
+            return self.type_name(name, value);
         }
         match stmt {
             Stmt::Assign(assign) => self.assignment(assign)?,

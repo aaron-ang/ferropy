@@ -8,9 +8,11 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{Type, ide_support, ide_support::UnreachableKind},
 };
+
+use crate::analysis::aliases::InferredType;
 
 /// The expressions whose literal value ty may use: indices, exponents and
 /// tests.

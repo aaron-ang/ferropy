@@ -9,7 +9,7 @@ use ruff_python_ast::{
 use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{Type, list_members},
 };
 
@@ -17,6 +17,7 @@ use super::Validator;
 use crate::{
     analysis::{
         self,
+        aliases::InferredType,
         classes::{Action, Base, Classes, HOOKS, Lookup, MemberKind, Role, Scope, TEXT},
         exceptions::{self, Attribute},
     },
@@ -94,6 +95,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn check_bases(&mut self, index: usize, class: &'a StmtClassDef) {
         for (base, expr) in self.classes.entries[index].bases.iter().zip(class.bases()) {
             let construct = match base {
+                Base::Exception(_) | Base::External(_) if self.reads_alias(expr) => continue,
                 Base::Class(_) if self.named_class(expr).is_none() => {
                     "base class other than the name of a class"
                 }
@@ -513,7 +515,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         list_members::all_members(self.model.db(), &self.environment, members)
             .into_iter()
             .find(|member| self.classes.mangled(Some(class), &member.name) == name)
-            .map(|member| member.ty)
+            .map(|member| analysis::aliases::expand(self.model.db(), member.ty))
     }
 
     // An accessor that a property of `base` has and its override in `class`

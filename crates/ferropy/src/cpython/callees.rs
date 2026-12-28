@@ -11,11 +11,12 @@ use ruff_text_size::Ranged as _;
 use ty_module_resolver::Module;
 use ty_python_core::definition::{Definition, DefinitionKind, ParameterDefinitionNodeKind};
 use ty_python_semantic::{
-    Db, HasType as _, ImportAliasResolution, SemanticModel,
+    Db, ImportAliasResolution, SemanticModel,
     types::{KnownClass, Type, ide_support, list_members},
 };
 
 use super::Blocked;
+use crate::analysis::aliases::InferredType as _;
 use crate::rust_type;
 
 /// The functions of the standard library that read or change the calling

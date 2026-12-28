@@ -1,5 +1,6 @@
 //! Check syntax and types before emitting any statements.
 
+mod aliases;
 mod classes;
 mod named;
 mod patterns;
@@ -20,13 +21,14 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextLen, TextRange};
 use ty_python_core::{FileScopeId, semantic_index};
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{KnownClass, ProgramEnvironment, Type},
 };
 
 use crate::{
     analysis::{
         self, CallableAnnotation,
+        aliases::{InferredType, TypeName},
         classes::{Classes, Lookup, Role},
         closure::{self, Binding},
         exceptions,
@@ -235,6 +237,13 @@ fn validate_module(
     validator.check_rebound();
     named::check(model, parsed.suite(), &mut validator.report);
     type_checking::check(model, parsed, &mut validator.report);
+    aliases::check(
+        program,
+        classes,
+        module,
+        parsed.suite(),
+        &mut validator.report,
+    );
     (validator.report, validator.tainted)
 }
 
@@ -309,7 +318,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     let construct = format!("matching an exception with `{name}`");
                     Unsupported::new(construct, planned)
                 }
-                _ if self.named_class(class).is_some() => continue,
+                _ if self.named_class(class).is_some() || self.reads_alias(class) => continue,
                 _ => {
                     let function = class.is_lambda_expr()
                         || matches!(
@@ -365,6 +374,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             } else if self.typed
                 && analysis::builtin_class(self.model, name).is_none()
                 && self.named_class(name).is_none()
+                && !self.reads_alias(name)
             {
                 self.add(
                     name,
@@ -500,7 +510,7 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     // A deleted name has no type to check, but the container and key of a
     // deleted item do. Calls bind the module's functions and imports
-    // directly, and a type variable has no value, so deleting their names
+    // directly, and a type variable or alias has no value, so deleting their names
     // cannot unbind them.
     fn visit_deletion(&mut self, target: &'a Expr) {
         match target {
@@ -508,10 +518,10 @@ impl<'a, 'db> Validator<'a, 'db> {
                 if self.enclosing.is_empty()
                     && (self.functions.contains(name.id.as_str())
                         || self.imported.contains(name.id.as_str())
-                        || self.type_variable(&name.id)) =>
+                        || self.type_name(&name.id)) =>
             {
                 let construct = format!(
-                    "deleting the function, import or type variable `{}`",
+                    "deleting the function, import, type variable or type alias `{}`",
                     name.id
                 );
                 self.unsupported(name.range(), &Unsupported::new(construct, false));
@@ -546,11 +556,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
-    fn type_variable(&self, name: &str) -> bool {
+    fn type_name(&self, name: &str) -> bool {
         let suite = self.parsed.suite().iter();
         suite
-            .filter_map(|stmt| analysis::type_variable(self.model, stmt))
-            .any(|declared| declared.id == name)
+            .filter_map(|stmt| analysis::aliases::type_name(self.model, stmt))
+            .any(|declared| declared.name.id == name)
     }
 
     // Visit the iterable that `min`, `max` or `sorted` orders. The emitter
@@ -699,9 +709,19 @@ impl<'a, 'db> Validator<'a, 'db> {
         self.check_type_from(expr, &operands(expr));
     }
 
+    // Report whether `expr` reads a type alias, or an attribute of one. The
+    // alias check reports that read alone.
+    fn reads_alias(&self, expr: &Expr) -> bool {
+        let read = |expr: &Expr| self.program.reads_alias(self.module, expr);
+        match expr {
+            Expr::Attribute(attr) => read(expr) || read(&attr.value),
+            _ => read(expr),
+        }
+    }
+
     // Check the type of `expr`, which can inherit an error from `operands`.
     fn check_type_from(&mut self, expr: &Expr, operands: &[&Expr]) {
-        if !self.typed {
+        if !self.typed || self.reads_alias(expr) {
             return;
         }
         let Some((code, reason)) = self.type_error(expr) else {
@@ -1438,7 +1458,9 @@ impl<'a, 'db> Validator<'a, 'db> {
                 self.tainted.insert(name.range());
                 self.tainted.insert(alias.range());
             } else {
-                self.check_imported(alias);
+                if !source.is_some_and(|source| self.program.names_alias(source, &alias.name)) {
+                    self.check_imported(alias);
+                }
                 let ty = alias.inferred_type(self.model);
                 self.check_outside(alias.range(), ty, source, &alias.name);
             }
@@ -1474,7 +1496,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         if matches!(
             ty,
             Type::ModuleLiteral(_) | Type::FunctionLiteral(_) | Type::Dynamic(_)
-        ) || analysis::is_type_variable_object(self.model, ty)
+        ) || analysis::aliases::is_type_object(self.model, ty)
             || self.rust_type(ty).is_ok()
             || matches!(self.classes.exact(self.model, ty, None), Some((_, true)))
         {
@@ -2256,9 +2278,12 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             // ty checks the declaration, which has no value to represent. In a
             // block or a function, it may not have run before a `def` reads
             // the name.
-            _ if let Some(name) = analysis::type_variable(self.model, stmt) => {
+            _ if let Some(TypeName { name, .. }) =
+                analysis::aliases::type_name(self.model, stmt) =>
+            {
                 if !self.parsed.suite().contains(stmt) {
-                    let construct = "type variable declared in a block or a function";
+                    let construct =
+                        "type variable or alias declared in a block, a class or a function";
                     self.unsupported(name.range(), &Unsupported::new(construct, false));
                 }
             }
@@ -2429,7 +2454,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         // The emitter replaces an operand that never runs with `unreachable!()`.
-        if analysis::unreachable(self.model, expr.range()) {
+        if analysis::unreachable(self.model, expr.range()) || self.reads_alias(expr) {
             return;
         }
         // An unpacking target has no type of its own. Check each element instead.

@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "ty_python_semantic::HasType::inferred_type", reason = "it returns a type alias as a type of its own; import `analysis::aliases::InferredType` instead" },
+]

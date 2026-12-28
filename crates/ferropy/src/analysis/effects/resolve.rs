@@ -5,13 +5,14 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::{Definition, DefinitionKind};
-use ty_python_semantic::{HasDefinition as _, HasType as _, types::Type};
+use ty_python_semantic::{HasDefinition as _, types::Type};
 
 use super::{
     Value, Values,
     graph::{Body, Engine},
     summaries,
 };
+use crate::analysis::aliases::InferredType as _;
 use crate::program::Binding;
 
 struct Member {

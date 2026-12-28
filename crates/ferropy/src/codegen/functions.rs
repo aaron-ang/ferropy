@@ -12,7 +12,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{KnownClass, Type},
 };
 
@@ -26,6 +26,7 @@ use super::{
 };
 use crate::analysis::{
     self,
+    aliases::{self, InferredType},
     classes::{HOOKS, Role},
     closure, flow, rebinding,
 };
@@ -61,7 +62,7 @@ fn held(ty: RustType) -> RustType {
 fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool, reads: Reads) -> bool {
     let plain_value = |expr: &Expr| CallFree::check(expr, reads);
     match stmt {
-        _ if analysis::type_variable(model, stmt).is_some() => true,
+        _ if aliases::type_name(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => {
             (def.decorator_list.is_empty() || marker)
                 && def

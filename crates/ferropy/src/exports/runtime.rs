@@ -6,8 +6,9 @@ use ty_python_core::{
     definition::{Definition, DefinitionKind},
     semantic_index,
 };
-use ty_python_semantic::{HasType as _, types::Type};
+use ty_python_semantic::types::Type;
 
+use crate::analysis::aliases::InferredType as _;
 use crate::program::Program;
 
 pub(super) fn available(program: &Program, module: usize, expr: &Expr) -> bool {

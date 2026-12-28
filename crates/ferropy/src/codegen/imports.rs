@@ -7,14 +7,18 @@ use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Alias, Expr, ExprAttribute, ExprName, Identifier, Stmt, StmtClassDef, StmtFunctionDef,
+    Alias, Expr, ExprAttribute, ExprList, ExprName, ExprTuple, Identifier, Stmt, StmtClassDef,
+    StmtFunctionDef,
 };
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::{HasType, types::Type};
+use ty_python_semantic::types::Type;
 
 use super::{Emitter, Signature, Unsupported, expr::Typed, finals, scope::Access};
-use crate::analysis;
+use crate::analysis::{
+    self,
+    aliases::{self, InferredType},
+};
 use crate::program::{self, Binding, bound_name};
 use crate::rust_type::RustType;
 
@@ -150,18 +154,18 @@ impl Emitter<'_, '_> {
                     false,
                 ));
             }
-            let type_variable =
-                ty.is_some_and(|ty| analysis::is_type_variable_object(&self.model, ty));
-            if type_variable && self.returns.is_none() && self.stores_value(name) {
+            let type_name = ty.is_some_and(|ty| aliases::is_type_object(&self.model, ty))
+                || source.is_some_and(|source| self.program.names_alias(source, &alias.name));
+            if type_name && self.returns.is_none() && self.stores_value(name) {
                 return Err(Unsupported::error(
                     alias,
                     "unsupported-operation",
-                    format!("importing the type variable `{name}` over a value"),
+                    format!("importing the type variable or alias `{name}` over a value"),
                     false,
                 ));
             }
             let marker =
-                type_variable || function || class || matches!(ty, Some(Type::ModuleLiteral(_)));
+                type_name || function || class || matches!(ty, Some(Type::ModuleLiteral(_)));
             match source {
                 Some(source) if !marker => {
                     let narrowed = self.ty(alias)?;
@@ -170,7 +174,7 @@ impl Emitter<'_, '_> {
                     self.bind(name.as_str(), name.range(), value, ty)?;
                 }
                 Some(source)
-                    if type_variable
+                    if type_name
                         || (self.program.modules[source].cyclic
                             || self.block_function(source, alias))
                             && (function || class) =>
@@ -182,13 +186,78 @@ impl Emitter<'_, '_> {
                         Access::Import,
                     )?;
                     self.push(quote!(#check;));
-                    self.bind_import(name.as_str());
+                    if type_name {
+                        self.bind_type(name.as_str());
+                    } else {
+                        self.bind_import(name.as_str());
+                    }
                 }
                 None if program::imports_type_checking(import, alias) => {
                     self.bind(name.as_str(), name.range(), quote!(false), RustType::Bool)?;
                 }
                 _ => self.bind_import(name.as_str()),
             }
+        }
+        Ok(())
+    }
+
+    // Check that the names a type alias reads are bound, as Python does when
+    // it evaluates the type.
+    pub(super) fn evaluate_type(&mut self, value: &Expr) -> Result<()> {
+        match value {
+            Expr::Name(name) => {
+                let builtin = self
+                    .model
+                    .reaching_definitions(name)
+                    .is_none_or(|reaching| reaching.definitions().is_empty());
+                if !builtin && !self.poisoned.contains(name.id.as_str()) {
+                    let guard = self.guard(name)?;
+                    self.push(quote!(#guard));
+                    let key = name.id.as_str();
+                    // A call may have run a function that deletes the name.
+                    if self.rebound.contains(key)
+                        && (self.declared.contains(key)
+                            || analysis::module_level(&self.model, name))
+                    {
+                        let (path, _) = self.global(self.module, key, RustType::None);
+                        self.push(quote!(rt::Global::name(&#path, #key)?;));
+                    }
+                }
+            }
+            Expr::Attribute(attr) => {
+                let guard = self.guard_module(&attr.value)?;
+                self.push(quote!(#guard));
+                if let Some(module) = self.program.module_of(self.module, &attr.value) {
+                    let name = attr.attr.as_str();
+                    if self.program.modules[module].cyclic {
+                        let (check, _) =
+                            self.read_global(module, name, RustType::None, Access::Attribute)?;
+                        self.push(quote!(#check;));
+                    } else if let Binding::Block(owner) = self.program.binding(module, name) {
+                        let owner = &self.program.modules[owner].name;
+                        return Err(Unsupported::error(
+                            attr,
+                            "unsupported-operation",
+                            format!("reading `{name}`, which `{owner}` binds in a block"),
+                            false,
+                        ));
+                    }
+                }
+            }
+            Expr::Subscript(subscript) => {
+                self.evaluate_type(&subscript.value)?;
+                self.evaluate_type(&subscript.slice)?;
+            }
+            Expr::BinOp(union) => {
+                self.evaluate_type(&union.left)?;
+                self.evaluate_type(&union.right)?;
+            }
+            Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                for element in elts {
+                    self.evaluate_type(element)?;
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -224,8 +293,27 @@ impl Emitter<'_, '_> {
             && (self.program.modules[self.module].cyclic
                 || matches!(self.shared.globals.get(&key), Some((_, RustType::None))))
         {
-            let (path, _) = self.global(self.module, name, RustType::None);
-            self.push(quote!(rt::Global::store(&#path, ());));
+            // The gate rejects reads of a type from another module, so state
+            // that later holds a value needs no record of the type.
+            if let (path, RustType::None) = self.global(self.module, name, RustType::None) {
+                self.push(quote!(rt::Global::store(&#path, ());));
+            }
+        }
+    }
+
+    // Bind a name to a type. A name that the module also gives values stays
+    // unbound, because native code can read it only after such a value.
+    pub(super) fn bind_type(&mut self, name: &str) {
+        self.bind_import(name);
+        let db: &dyn ty_python_core::Db = self.model.db();
+        let mut definitions = analysis::definitions_named(&self.model, name);
+        definitions.retain(|definition| definition.file_scope(db).is_global());
+        let valued = definitions.len() > 1
+            && definitions
+                .iter()
+                .any(|&definition| !self.program.binds_alias(definition));
+        if self.returns.is_none() && valued {
+            self.bound.remove(name);
         }
     }
 

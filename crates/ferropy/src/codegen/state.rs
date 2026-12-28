@@ -8,14 +8,16 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, PythonVersion};
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_python_semantic::{HasType, SemanticModel, types::Type};
+use ty_python_semantic::{SemanticModel, types::Type};
 
 use super::comprehensions::Frame;
 use super::expr::Typed;
 use super::loops::Exits;
 use super::scope::Local;
 use super::{Crate, Unsupported, finals, functions};
-use crate::analysis::{classes::Classes, ownership::Operations, rebinding::Rebound};
+use crate::analysis::{
+    aliases::InferredType, classes::Classes, ownership::Operations, rebinding::Rebound,
+};
 use crate::diagnostics;
 use crate::program::{Module, Program};
 use crate::rust_type::{self, RustType, UnsupportedType};
@@ -346,7 +348,7 @@ impl<'db> Emitter<'_, 'db> {
         result.map(|()| block)
     }
 
-    pub(super) fn ty(&self, node: &(impl HasType + Ranged)) -> Result<RustType> {
+    pub(super) fn ty(&self, node: &(impl InferredType + Ranged)) -> Result<RustType> {
         let ty = node
             .inferred_type(&self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;

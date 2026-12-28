@@ -12,12 +12,12 @@ use ruff_python_stdlib::builtins;
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{KnownClass, Type, UnionType},
 };
 
 use crate::{
-    analysis::{self, classes},
+    analysis::{self, aliases::InferredType, classes},
     syntax::Unsupported,
 };
 

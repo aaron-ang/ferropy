@@ -7,13 +7,14 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{KnownClass, Type, UnionType, list_members},
 };
 
 use crate::{
     analysis::{
         self,
+        aliases::InferredType,
         classes::{Action, Classes, Lookup, MemberKind, Role},
     },
     program::Program,
@@ -219,6 +220,8 @@ impl<'db> Finder<'_, '_, 'db> {
     }
 
     // Collect the values that `pattern` matches, unless it can match others.
+    // Members of `IntEnum` and `StrEnum` equal plain literals, which this does
+    // not model, so enum support must extend it.
     fn values(&self, pattern: &Pattern, values: &mut Vec<Type<'db>>) -> bool {
         let (db, environment) = (self.model.db(), self.model.program_environment());
         let value = match pattern {
@@ -303,7 +306,7 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
         list_members::all_members(model.db(), &model.program_environment(), class)
             .into_iter()
             .find(|member| member.name == name)
-            .map(|member| member.ty)
+            .map(|member| analysis::aliases::expand(model.db(), member.ty))
     }
 
     fn have(self, class: usize, name: &str) -> bool {

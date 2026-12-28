@@ -19,7 +19,7 @@ use ruff_python_ast::{
     Expr, ExprAttribute, ExprCall, ExprName, Stmt, StmtAugAssign, StmtClassDef, StmtFunctionDef,
 };
 use ruff_text_size::{Ranged, TextSize};
-use ty_python_semantic::{HasType, types::Type};
+use ty_python_semantic::types::Type;
 
 use super::{
     Emitter, Mismatch, Shared, Signature, Unsupported, comparisons, exceptions,
@@ -32,7 +32,9 @@ use super::{
     stmt::{self, Source},
 };
 use crate::analysis::{
-    self, class_patterns,
+    self,
+    aliases::InferredType,
+    class_patterns,
     classes::{Base, Classes, Lookup, MemberKind, Role, TEXT},
     exceptions::Attribute,
     ownership::Operations,

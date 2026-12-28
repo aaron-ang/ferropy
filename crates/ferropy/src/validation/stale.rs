@@ -18,13 +18,14 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{KnownClass, Type, UnionType, ide_support},
 };
 
 use crate::{
     analysis::{
         self,
+        aliases::InferredType,
         classes::{Action, Classes, MemberKind},
     },
     diagnostics::Report,

@@ -14,14 +14,17 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{HasType, SemanticModel};
+use ty_python_semantic::SemanticModel;
 
 use super::numbers::{self, Pending};
 use super::sites::{Check, Site};
 use super::values::{self, Item, Repr, Shape, Value};
 use super::{Blocked, ident, order};
 use crate::program::Program;
-use crate::{analysis, exports};
+use crate::{
+    analysis::{self, aliases::InferredType},
+    exports,
+};
 
 /// A native function's code.
 pub(super) struct Code {
@@ -690,7 +693,7 @@ impl Emitter<'_, '_> {
             .collect()
     }
 
-    pub(super) fn shape(&self, node: &(impl HasType + Ranged)) -> Result<Shape> {
+    pub(super) fn shape(&self, node: &(impl InferredType + Ranged)) -> Result<Shape> {
         let db = self.model.db();
         let environment = self.model.program_environment();
         node.inferred_type(self.model)

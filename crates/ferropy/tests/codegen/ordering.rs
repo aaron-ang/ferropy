@@ -567,9 +567,6 @@ fn rejects_values_the_runtime_does_not_order() {
     input.py:11:53: error[unsupported-operation] ordering `list[complex]` values with `sorted` is not supported
     input.py:12:5: error[invalid-argument-type] Argument to bound method `list.sort` is incorrect: Argument type `dict[str, int]` does not satisfy upper bound `SupportsDunderLT[Any] | SupportsDunderGT[Any]` of type variable `SupportsRichComparisonT`
     input.py:13:11: error[unsupported-operation] ordering by `list[int | None]` keys with `sorted` is not supported
-    input.py:16:7: error[unsupported-type] `TypeAlias` has type <special-form 'typing.TypeAlias'>
-    input.py:16:19: error[unsupported-type] `list` has type <class 'list'>
-    input.py:16:19: error[unsupported-type] `list['Tree | int']` has type <class 'list[Tree | int]'>
     input.py:20:11: error[unsupported-operation] ordering `Tree` values with `sorted` is not supported
     input.py:20:26: error[unsupported-operation] ordering `list[Any]` values with `min` is not supported
     ");

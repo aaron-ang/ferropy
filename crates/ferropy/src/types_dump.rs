@@ -82,7 +82,9 @@ impl<'ast> Visitor<'ast> for ExpressionCollector<'_, '_> {
     fn visit_expr(&mut self, expr: &'ast Expr) {
         let db = self.model.db();
         let classes = self.classes.scope(self.class);
-        let (inferred_type, rust_type) = match expr.inferred_type(self.model) {
+        #[expect(clippy::disallowed_methods, reason = "the dump shows an alias by name")]
+        let inferred = expr.inferred_type(self.model);
+        let (inferred_type, rust_type) = match inferred {
             Some(ty) => (
                 ty.display(db, self.environment).to_string(),
                 match rust_type::to_rust_type(db, self.environment, classes, ty) {

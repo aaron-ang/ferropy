@@ -1,14 +1,17 @@
 use std::{collections::HashSet, ptr};
 
-use ruff_python_ast::{Expr, StmtClassDef, StmtFunctionDef};
+use ruff_python_ast::{Expr, ExprName, StmtClassDef, StmtFunctionDef};
 use ty_python_core::{
     BindingKind,
     definition::{Definition, DefinitionKind},
 };
-use ty_python_semantic::{DefinitionResolution, HasType, types::Type};
+use ty_python_semantic::{DefinitionResolution, types::Type};
 
 use super::{Module, Program};
-use crate::analysis;
+use crate::analysis::{
+    self,
+    aliases::{self, InferredType},
+};
 
 /// What a module's namespace binds a name to once the module has run.
 pub(crate) enum Binding<'a> {
@@ -122,6 +125,90 @@ impl<'db> Program<'db> {
                     None => matches!(alias.inferred_type(model), Some(Type::FunctionLiteral(_))),
                 }
             }
+            _ => false,
+        }
+    }
+
+    /// Report whether `expr`, in the module at `module`, can read a type alias
+    /// by the name that its statement or an import of it binds.
+    pub(crate) fn reads_alias(&self, module: usize, expr: &Expr) -> bool {
+        match expr {
+            Expr::Attribute(attr) => self
+                .module_of(module, &attr.value)
+                .is_some_and(|owner| self.names_alias(owner, &attr.attr)),
+            Expr::Name(name) => self.reads_alias_name(module, name),
+            _ => false,
+        }
+    }
+
+    /// Report the same for a name.
+    pub(crate) fn reads_alias_name(&self, module: usize, name: &ExprName) -> bool {
+        let reaching = self.modules[module].model.reaching_definitions(name);
+        reaching.is_some_and(|reaching| {
+            let mut definitions = reaching.definitions().iter();
+            definitions.any(|&definition| self.binds_alias(definition))
+        })
+    }
+
+    /// Report whether `definition` is the statement of a type alias or an
+    /// import of one.
+    pub(crate) fn binds_alias(&self, definition: Definition<'db>) -> bool {
+        self.defines_alias(definition, &mut HashSet::new())
+    }
+
+    /// Report whether the statement of a type alias, or an import of one, can
+    /// bind `name` in `module`.
+    pub(crate) fn names_alias(&self, module: usize, name: &str) -> bool {
+        self.reaches_alias(module, name, &mut HashSet::new())
+    }
+
+    // Report the same after the imports in `seen`, which can form a cycle.
+    fn reaches_alias<'a>(
+        &'a self,
+        module: usize,
+        name: &'a str,
+        seen: &mut HashSet<(usize, &'a str)>,
+    ) -> bool {
+        if !seen.insert((module, name)) {
+            return false;
+        }
+        let Module { model, cyclic, .. } = &self.modules[module];
+        // A module in an import cycle can read the name before the last
+        // statement that binds it runs.
+        let definitions = if *cyclic {
+            let db: &dyn ty_python_core::Db = model.db();
+            let mut definitions = analysis::definitions_named(model, name);
+            definitions.retain(|definition| definition.file_scope(db).is_global());
+            definitions
+        } else {
+            self.module_definitions(module, name)
+                .map_or_else(Vec::new, |resolution| resolution.definitions().to_vec())
+        };
+        let mut definitions = definitions.into_iter();
+        definitions.any(|definition| self.defines_alias(definition, seen))
+    }
+
+    fn defines_alias<'a>(
+        &'a self,
+        definition: Definition<'db>,
+        seen: &mut HashSet<(usize, &'a str)>,
+    ) -> bool {
+        let db = self.modules[0].model.db();
+        let Some(module) = self.module_index(definition.file(db)) else {
+            return false;
+        };
+        let Module { model, parsed, .. } = &self.modules[module];
+        match definition.kind(db) {
+            DefinitionKind::TypeAlias(_) => true,
+            DefinitionKind::AnnotatedAssignment(assignment) => {
+                aliases::declares_alias(model, assignment.annotation(parsed))
+            }
+            DefinitionKind::Assignment(assignment) => {
+                aliases::is_alias(model, assignment.value(parsed))
+            }
+            DefinitionKind::ImportFrom(import) => self
+                .source_index(module, import.import(parsed))
+                .is_some_and(|source| self.reaches_alias(source, &import.alias(parsed).name, seen)),
             _ => false,
         }
     }

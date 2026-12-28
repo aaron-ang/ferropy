@@ -3,9 +3,9 @@ mod runtime;
 use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
-use ty_python_semantic::{HasType, SemanticModel, types::Type};
+use ty_python_semantic::{SemanticModel, types::Type};
 
-use crate::analysis;
+use crate::analysis::{self, aliases::InferredType};
 use crate::db::TranspilerDb;
 use crate::program::{self, Program};
 

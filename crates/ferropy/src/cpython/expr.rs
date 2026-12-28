@@ -4,7 +4,6 @@ use quote::{ToTokens as _, format_ident, quote};
 use ruff_db::source;
 use ruff_python_ast::{BoolOp, Expr, ExprBinOp, Number, Operator, UnaryOp};
 use ruff_text_size::{Ranged as _, TextRange};
-use ty_python_semantic::HasType as _;
 
 use super::callees;
 use super::function::{Emitter, local_ident};
@@ -12,6 +11,8 @@ use super::global_ident;
 use super::numbers::{self, binds_in};
 use super::sites::{self, Check, ConstantUse};
 use super::values::{self, Repr, Reshare, Shape, Value};
+
+use crate::analysis::aliases::InferredType as _;
 
 impl Emitter<'_, '_> {
     /// Emit `expr` as a condition: a Rust `bool` expression.

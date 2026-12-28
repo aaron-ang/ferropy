@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use ruff_python_ast::{Expr, ExprCall};
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{HasType as _, types::Type};
+use ty_python_semantic::types::Type;
 
 use super::super::{
     Cause, Invocation, Phase, ResultKind, Value, Values,
@@ -10,7 +10,7 @@ use super::super::{
     resolve, summaries,
 };
 use super::{Collector, unknown};
-use crate::analysis;
+use crate::analysis::{self, aliases::InferredType as _};
 
 impl<'a> Collector<'_, 'a, '_> {
     fn external_targets(

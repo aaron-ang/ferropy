@@ -8,11 +8,14 @@ use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType, ide_support};
-use ty_python_semantic::{Db, HasType, ImportAliasResolution, SemanticModel};
+use ty_python_semantic::{Db, ImportAliasResolution, SemanticModel};
 
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported};
-use crate::analysis;
+use crate::analysis::{
+    self,
+    aliases::{self, InferredType},
+};
 use crate::program::{Module, Program};
 use crate::rust_type::{self, RustType};
 
@@ -30,6 +33,7 @@ fn orderable<'db>(db: &'db dyn Db, environment: &ProgramEnvironment<'db>, ty: Ty
         ty: Type<'db>,
         enclosing: &mut Vec<Type<'db>>,
     ) -> bool {
+        let ty = aliases::expand(db, ty);
         if rust_type::contains_dynamic(db, ty) || enclosing.contains(&ty) {
             return false;
         }

@@ -16,13 +16,14 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{KnownClass, Type, TypeVarKind},
 };
 
 use crate::{
     analysis::{
         self,
+        aliases::{self, InferredType},
         exceptions::{self, Builtin},
     },
     program::Program,
@@ -559,6 +560,15 @@ impl<'a, 'db> Classes<'a, 'db> {
             .is_some_and(|class| !binds(class, "__hash__"))
     }
 
+    /// Report whether hashing or comparing objects of the class at `class` runs
+    /// a method of the program.
+    pub(crate) fn compares_with_code(&self, class: usize) -> bool {
+        self.line(class).into_iter().any(|class| {
+            let mut members = self.entries[class].members.iter();
+            members.any(|member| matches!(member.name.as_str(), "__eq__" | "__hash__"))
+        })
+    }
+
     /// The `__del__` method of the class at `class`, with the class whose
     /// body defines it.
     pub(crate) fn finalizer(&self, class: usize) -> Option<(usize, &'a StmtFunctionDef)> {
@@ -588,6 +598,7 @@ impl<'a, 'db> Classes<'a, 'db> {
         enclosing: Option<usize>,
     ) -> Vec<(usize, bool)> {
         let db = model.db();
+        let ty = aliases::expand(db, ty);
         match ty {
             Type::Union(union) => union
                 .elements(db)

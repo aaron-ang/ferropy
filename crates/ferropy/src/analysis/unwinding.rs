@@ -25,12 +25,12 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_core::{place::PlaceExpr, scope::FileScopeId, semantic_index, symbol::Symbol};
 use ty_python_semantic::{
-    HasType, SemanticModel,
+    SemanticModel,
     types::{KnownClass, Type},
 };
 
 use crate::{
-    analysis::{self, exceptions, flow},
+    analysis::{self, aliases::InferredType, exceptions, flow},
     rust_type::{self, ClassScope, RustType},
     syntax::Unsupported,
 };
