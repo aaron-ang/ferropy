@@ -73,7 +73,9 @@ fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool, reads: Reads) -> 
     match stmt {
         _ if aliases::type_name(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => {
-            (marker || decorators::running(model, def).is_empty())
+            (marker
+                || decorators::overload(model, def)
+                || decorators::running(model, def).is_empty())
                 && def
                     .parameters
                     .iter_non_variadic_params()

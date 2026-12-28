@@ -440,3 +440,29 @@ fn decorated_functions_take_objects_with_text_and_equality() {
 fn overloads_take_objects_with_text_and_equality() {
     differential::compare(include_str!("../fixtures/overloaded_objects.py"));
 }
+
+#[test]
+fn functions_call_functions_defined_after_overloads() {
+    differential::compare(indoc! {r#"
+        from typing import overload
+
+
+        def early() -> str:
+            return show(1) + later("x")
+
+
+        @overload
+        def show(x: int) -> str: ...
+        @overload
+        def show(x: str) -> str: ...
+        def show(x: int | str) -> str:
+            return f"show {x}"
+
+
+        def later(x: str) -> str:
+            return "later " + show(x)
+
+
+        print(early())
+    "#});
+}
