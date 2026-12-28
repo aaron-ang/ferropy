@@ -152,6 +152,19 @@ pub(super) fn checked(code: TokenStream, ty: RustType) -> Result<Typed> {
     })
 }
 
+// Convert an argument to the parameter type `target` of an override, where the
+// overridden method takes `general`. A type variable can stand for another type
+// in each subclass, and an object never has a class whose type does not fit.
+pub(super) fn specialized(value: Typed, general: RustType, target: RustType) -> Typed {
+    let (code, ty) = &value;
+    let fits = target != Bool && convert(value.clone(), target).is_some();
+    if general != RustType::Value || fits || matches!(ty, RustType::Generator | RustType::Iterable)
+    {
+        return value;
+    }
+    checked(boxed((quote!(#code.clone()), *ty)), target).unwrap_or(value)
+}
+
 // Leave code that ty proves unreachable. A value that does not match its
 // annotation can lead there, since `Callable[..., R]` lets a call pass one.
 pub(super) fn mismatch() -> TokenStream {

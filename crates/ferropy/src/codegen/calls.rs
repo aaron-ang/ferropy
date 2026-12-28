@@ -654,7 +654,7 @@ impl Emitter<'_, '_> {
 // Give the result of a call the type that the arguments make of it. A generic
 // function returns a tagged value where its return annotation names a type
 // variable.
-fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed> {
+pub(super) fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed> {
     if ty == RustType::Value {
         expr::unbox(code, inferred)
     } else {

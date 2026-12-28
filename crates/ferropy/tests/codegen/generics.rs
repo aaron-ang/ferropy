@@ -541,3 +541,463 @@ fn items_of_a_container_that_a_test_finds() {
         show(3)
     "#});
 }
+
+#[test]
+fn generic_classes() {
+    differential::compare(include_str!("../fixtures/generic_classes.py"));
+}
+
+#[test]
+fn generic_classes_compare_their_items() {
+    differential::compare(include_str!("../fixtures/generic_class_equality.py"));
+}
+
+#[test]
+fn classes_inherit_from_generic_classes() {
+    differential::compare(include_str!("../fixtures/generic_class_inheritance.py"));
+}
+
+#[test]
+fn overrides_take_the_type_that_their_class_gives_a_variable() {
+    differential::compare(include_str!("../fixtures/generic_class_overrides.py"));
+}
+
+#[test]
+fn subclasses_assign_and_compare_attributes_of_a_type_variable() {
+    differential::compare(include_str!("../fixtures/generic_class_attributes.py"));
+}
+
+#[test]
+fn generic_classes_that_iterate() {
+    differential::compare(include_str!("../fixtures/generic_class_iteration.py"));
+}
+
+#[test]
+fn classes_with_type_parameter_lists() {
+    differential::compare_since(
+        "3.12",
+        indoc! {r#"
+        class Stack[T]:
+            def __init__(self) -> None:
+                self.items: list[T] = []
+
+            def push(self, item: T) -> None:
+                self.items.append(item)
+
+            def pop(self) -> T:
+                return self.items.pop()
+
+            def peek(self) -> T | None:
+                return self.items[-1] if self.items else None
+
+            @property
+            def size(self) -> int:
+                return len(self.items)
+
+            @classmethod
+            def make(cls) -> "Stack[T]":
+                return cls()
+
+
+        s = Stack[int]()
+        s.push(1)
+        s.push(2)
+        print(s.pop() + 1, s.peek(), s.size)
+        t: Stack[str] = Stack()
+        print(t.peek())
+        u = Stack[str].make()
+        u.push("x")
+        print(u.pop() + "y")
+
+
+        class Cache[K, V]:
+            hits: int = 0
+
+            def __init__(self, size: int) -> None:
+                self.data: dict[K, V] = {}
+                self.size = size
+
+            def put(self, k: K, v: V) -> None:
+                self.data[k] = v
+
+            def get(self, k: K, default: V) -> V:
+                if k in self.data:
+                    self.hits += 1
+                    return self.data[k]
+                return default
+
+            def convert[W](self, k: K, w: W) -> tuple[V, W]:
+                return self.data[k], w
+
+            def __eq__(self, other: object) -> bool:
+                return isinstance(other, Cache) and self.data == other.data
+
+
+        c = Cache[str, int](3)
+        c.put("a", 1)
+        print(c.get("a", 0) + 1, c.get("b", 5), c.hits)
+        print(c.convert("a", "z"), c == Cache[str, int](3), Cache[int, int](1) == Cache[str, int](2))
+        type C2 = Cache[str, float]
+        d: C2 = Cache(1)
+        d.put("q", 2)
+        print(d.get("q", 0.5) / 4)
+        try:
+            c.convert("zz", 1)
+        except KeyError as e:
+            print("KeyError", e)
+    "#},
+    );
+}
+
+#[test]
+fn type_parameters_as_type_arguments() {
+    differential::compare_since(
+        "3.12",
+        indoc! {r#"
+        class Box[T]:
+            def __init__(self, x: T) -> None:
+                self.x = x
+
+
+        class Sub[T](Box[T]):
+            pass
+
+
+        class SubL[T](Box[list[T]]):
+            pass
+
+
+        def f[T](x: T) -> Box[T]:
+            return Box[T](x)
+
+
+        def g[T](x: T) -> Box[list[T]]:
+            return Box[list[T]]([x])
+
+
+        print(Sub(1).x, f(2).x, SubL([1]).x, g("a").x)
+
+
+        class Pair[A, B](Box[B]):
+            d: B
+
+            def set(self, a: A, b: B) -> None:
+                self.x = b
+                self.d = b
+
+
+        class P2(Pair[int, str]):
+            d = "k"
+
+            def go(self) -> None:
+                self.x = "s"
+
+
+        class Other:
+            def __init__(self) -> None:
+                self.x = "o"
+
+
+        class Both(Box[str], Other):
+            pass
+
+
+        p = P2("a")
+        print(p.d)
+        p.set(1, "b")
+        p.go()
+        print(p.x, p.d)
+        print(Both("z").x)
+    "#},
+    );
+}
+
+#[test]
+fn rejects_overriding_attributes_of_a_type_variable_with_another_type() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import Generic, TypeVar
+
+        T = TypeVar("T")
+        U = TypeVar("U")
+
+
+        class Box(Generic[T]):
+            def __init__(self, x: T) -> None:
+                self.x = x
+                self.items = [x]
+
+
+        class Bad(Box[int]):
+            def reset(self) -> None:
+                self.x = "a"
+
+
+        class Bad2(Box[U]):
+            def reset(self) -> None:
+                self.x = 1
+
+
+        class Items(Box[int]):
+            def reset(self) -> None:
+                self.items = ["a"]
+
+
+        class Mid(Box[list[U]]):
+            pass
+
+
+        class Low(Mid[int]):
+            def reset(self) -> None:
+                self.x = [1]
+
+
+        def f(b: Box[int]) -> int:
+            return b.x
+
+
+        print(f(Bad(1)))
+    "#}), @"
+    input.py:15:9: error[unsupported-syntax] overriding `x` of the generic class `Box` with a value that can have another type is not supported
+    input.py:20:9: error[unsupported-syntax] overriding `x` of the generic class `Box` with a value that can have another type is not supported
+    input.py:25:9: error[unsupported-syntax] overriding `items` of the generic class `Box` with a value that can have another type is not supported
+    input.py:34:9: error[unsupported-syntax] overriding `x` of the generic class `Box` with a value that can have another type is not supported
+    ");
+}
+
+// ty gives an object that `except` finds unknown type arguments.
+#[test]
+fn rejects_attributes_of_a_caught_generic_exception() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import Generic, TypeVar
+
+        T = TypeVar("T")
+
+
+        class Err(Exception, Generic[T]):
+            def __init__(self, v: T) -> None:
+                super().__init__(v)
+                self.v = v
+
+
+        try:
+            raise Err(3)
+        except Err as e:
+            print(e.v)
+    "#}), @"input.py:15:11: error[unsupported-type] `e.v` has type Unknown");
+}
+
+#[test]
+fn generic_exception_classes() {
+    differential::compare_error(indoc! {r#"
+        from typing import Generic, TypeVar
+
+        T = TypeVar("T")
+
+
+        class Err(Exception, Generic[T]):
+            def __init__(self, v: T) -> None:
+                super().__init__(v)
+                self.v = v
+
+
+        class Sub(Err[int]):
+            pass
+
+
+        class Plain(Exception, Generic[T]):
+            pass
+
+
+        try:
+            raise Err[int](3)
+        except Err as e:
+            print(e, e.args)
+        try:
+            raise Sub(4)
+        except Err as e:
+            print(repr(e))
+        try:
+            raise Plain[str]("p")
+        except Plain as e:
+            print(repr(e), e.args)
+        raise Sub(9)
+    "#});
+}
+
+#[test]
+fn generic_classes_of_other_modules() {
+    differential::compare_since(
+        "3.12",
+        [
+            (
+                "input.py",
+                indoc! {r#"
+                import g_lib
+                from g_lib import Node, make
+
+                n = make(1)
+                m = g_lib.Node[str]("a", None)
+                print(n.value + 1, m.value + "b", n.next is None)
+
+
+                class Sub(g_lib.Node[int]):
+                    pass
+
+
+                s = Sub(1, Node(2, None))
+                if s.next is not None:
+                    print(s.next.value + 1)
+                k: "Node[int] | None" = Node(1, Node(2, Node(3, None)))
+                while k is not None:
+                    print(k.value)
+                    k = k.next
+            "#},
+            ),
+            (
+                "g_lib.py",
+                indoc! {r#"
+                from __future__ import annotations
+
+
+                class Node[V]:
+                    __slots__ = ("next", "value")
+
+                    def __init__(self, value: V, next: Node[V] | None) -> None:
+                        self.value = value
+                        self.next = next
+
+
+                def make[W](v: W) -> Node[W]:
+                    return Node(v, None)
+            "#},
+            ),
+        ],
+    );
+}
+
+// Python reads the type arguments before it evaluates those of the call.
+#[test]
+fn type_arguments_are_read_before_call_arguments() {
+    differential::compare([
+        (
+            "input.py",
+            indoc! {r#"
+            from typing import Generic, TypeVar
+
+
+            def say(x: int) -> int:
+                print("say", x)
+                return x
+
+
+            T = TypeVar("T")
+
+
+            class Box(Generic[T]):
+                def __init__(self, item: T) -> None:
+                    self.item = item
+
+
+            def late(n: int) -> None:
+                import g_cyc
+                if n and Box[g_cyc.Later](g_cyc.Later()).item.n:
+                    print("built")
+                print(say(2) + Box[g_cyc.Later](g_cyc.Later()).item.n)
+
+
+            late(0)
+            late(1)
+        "#},
+        ),
+        ("g_cyc.py", "class Later:\n    n = 3\n"),
+    ]);
+}
+
+#[test]
+fn rejects_generic_classes_used_as_values() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import Generic, TypeVar
+
+        T = TypeVar("T")
+
+
+        class Box(Generic[T]):
+            n = 1
+
+            def __init__(self, item: T) -> None:
+                self.item = item
+
+            @classmethod
+            def _make(cls) -> int:
+                return 1
+
+
+        def size() -> int:
+            return 1
+
+
+        class Bad(Box[size()]):
+            pass
+
+
+        X = Box[int]
+        print(Box[int], X(1))
+        print(isinstance(1, Box[int]))
+        print(Box[int].n, Box[int]._make(), Box.__parameters__)
+        Box[int].n = 2
+        try:
+            print(Box[size()](1))
+        except Box[int]:
+            pass
+    "#}), @"
+    input.py:21:15: error[invalid-type-form] Function calls are not allowed in type expressions
+    input.py:21:15: error[unsupported-syntax] a type argument that runs code is not supported
+    input.py:26:7: error[unsupported-type] `Box[int]` has type <class 'Box[int]'>
+    input.py:26:17: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:27:21: error[unsupported-class] `Box[int]` is not a class that isinstance supports
+    input.py:28:7: error[unsupported-syntax] attribute `n` of a class with type arguments is not supported
+    input.py:28:19: error[unsupported-syntax] attribute `_make` of a class with type arguments is not supported
+    input.py:28:37: error[missing-attribute] Class `Box` has no attribute `__parameters__`
+    input.py:28:37: error[unsupported-syntax] attribute `__parameters__` is not supported yet
+    input.py:29:1: error[unsupported-syntax] attribute `n` of a class with type arguments is not supported
+    input.py:31:15: error[invalid-type-form] Function calls are not allowed in type expressions
+    input.py:31:15: error[unsupported-syntax] a type argument that runs code is not supported
+    input.py:32:8: error[invalid-exception-caught] Invalid object caught in an exception handler: Object has type `<class 'Box[int]'>`
+    input.py:32:8: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_generic_classes_over_parameter_lists() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from typing import Generic, ParamSpec
+        from typing_extensions import TypeVarTuple, Unpack
+
+        P = ParamSpec("P")
+        Ts = TypeVarTuple("Ts")
+
+
+        class A(Generic[P]):
+            pass
+
+
+        class B(Generic[Unpack[Ts]]):
+            pass
+
+
+        class C[**Q]:
+            pass
+
+
+        class D[*Us]:
+            pass
+    "#}), @r#"
+    input.py:2:6: error[unsupported-syntax] importing `typing_extensions` from outside the source root is not supported yet
+    input.py:4:5: error[unsupported-type] `ParamSpec("P")` has type ParamSpec
+    input.py:5:6: error[unsupported-type] `TypeVarTuple("Ts")` has type TypeVarTuple
+    input.py:8:9: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
+    input.py:12:9: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
+    input.py:16:7: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
+    input.py:20:7: error[unsupported-syntax] `ParamSpec` or `TypeVarTuple` type parameter is not supported
+    "#);
+}

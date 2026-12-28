@@ -22,7 +22,7 @@ use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::types::Type;
 
 use super::{
-    Emitter, Mismatch, Shared, Signature, Unsupported, comparisons, exceptions,
+    Emitter, Mismatch, Shared, Signature, Unsupported, calls, comparisons, exceptions,
     expr::{self, Typed},
     functions::{Passed, Receiver},
     imports,
@@ -35,7 +35,7 @@ use crate::analysis::{
     self,
     aliases::InferredType,
     class_patterns,
-    classes::{Base, Classes, Lookup, MemberKind, Role},
+    classes::{Base, Classes, Lookup, MemberKind, Role, generic_base},
     dunder::Dunder,
     exceptions::Attribute,
     ownership::Operations,
@@ -609,6 +609,16 @@ impl Emitter<'_, '_> {
 
     // Find the check for the class `expr` names. `cls` always holds a class.
     pub(super) fn class_guard(&mut self, expr: &Expr, verb: &str) -> Result<ClassGuard> {
+        if let Expr::Subscript(subscript) = expr {
+            let guard = self.class_guard(&subscript.value, verb)?;
+            let arguments = self.check_bound(&subscript.slice)?;
+            return Ok(match guard {
+                ClassGuard::Declared(guard) if !arguments.is_empty() => {
+                    ClassGuard::Declared(Some(quote!(#guard #arguments)))
+                }
+                guard => guard,
+            });
+        }
         if matches!(expr.inferred_type(&self.model), Some(Type::SubclassOf(_))) {
             return Ok(ClassGuard::Declared(None));
         }
@@ -753,6 +763,13 @@ impl Emitter<'_, '_> {
         call: &ExprCall,
         inferred: RustType,
     ) -> Result<Option<Typed>> {
+        let called = self.called_class(call, inferred)?;
+        called
+            .map(|value| calls::specialized(value, inferred))
+            .transpose()
+    }
+
+    fn called_class(&mut self, call: &ExprCall, inferred: RustType) -> Result<Option<Typed>> {
         if let Expr::Attribute(attr) = call.func.as_ref()
             && analysis::is_super(&self.model, &attr.value)
         {
@@ -1226,7 +1243,7 @@ impl Emitter<'_, '_> {
                 let Some(sig) = sig else {
                     return self.undeclared_class(node, narrowed);
                 };
-                return self.accessor(node.start(), sig, receiver, class.index, Vec::new());
+                self.accessor(node.start(), sig, receiver, class.index, Vec::new())?
             }
             _ => return self.undeclared_class(node, narrowed),
         };
@@ -1368,7 +1385,16 @@ impl Emitter<'_, '_> {
                     let Some(sig) = sig else {
                         return scope.undeclared_class(node, RustType::None);
                     };
-                    scope.accessor(node.start(), sig, &object, concrete, vec![value.clone()])
+                    let general = scope.classes.lookup(class.index, name);
+                    let general = match general {
+                        Lookup::Property { owner } => {
+                            scope.method_signature(owner, class.index, name, Role::Setter)
+                        }
+                        _ => None,
+                    };
+                    let general = general.map_or(RustType::None, |sig| sig.params[1]);
+                    let value = expr::specialized(value.clone(), general, sig.params[1]);
+                    scope.accessor(node.start(), sig, &object, concrete, vec![value])
                 })?;
             let code = stmt::ungroup(code);
             self.push(quote!(#code;));
@@ -1628,7 +1654,10 @@ impl Emitter<'_, '_> {
         let index = self.classes.defined_by(&self.model, class);
         self.check_markers(&class.decorator_list)?;
         for base in class.bases() {
-            if let Some((_, true)) = self.class_of(base)?
+            if generic_base(&self.model, base) {
+                let checks = self.check_bound(base)?;
+                self.push(checks);
+            } else if let Some((_, true)) = self.class_of(base)?
                 && let ClassGuard::Declared(Some(guard)) = self.class_guard(base, "reading")?
             {
                 self.push(guard);

@@ -207,25 +207,39 @@ impl Emitter<'_, '_> {
     pub(super) fn check_markers(&mut self, decorators: &[Decorator]) -> Result<()> {
         for decorator in decorators {
             if decorators::marks(&self.model, decorator) {
-                self.check_bound(&decorator.expression)?;
+                // A class body can bind the name too, but only later.
+                let body = self.class_body.take();
+                let checks = self.check_bound(&decorator.expression);
+                self.class_body = body;
+                self.push(checks?);
             }
         }
         Ok(())
     }
 
-    // Check that the names in `value`, the type that an alias names or a
-    // default that nothing uses, are bound, as Python does when it evaluates
-    // the expression.
-    pub(super) fn check_bound(&mut self, value: &Expr) -> Result<()> {
+    // Return the checks that the names in `value`, a type or a default that
+    // nothing uses, are bound, which Python makes when it evaluates it.
+    pub(super) fn check_bound(&mut self, value: &Expr) -> Result<TokenStream> {
+        let mut checks = TokenStream::new();
         match value {
             Expr::Name(name) => {
-                let builtin = self
+                if let Some((value, _)) = self.class_name(name)? {
+                    return Ok(quote!(let _ = #value;));
+                }
+                // A type parameter is bound wherever code can name it.
+                let db: &dyn ty_python_core::Db = self.model.db();
+                let bound = self
                     .model
                     .reaching_definitions(name)
-                    .is_none_or(|reaching| reaching.definitions().is_empty());
-                if !builtin && !self.poisoned.contains(name.id.as_str()) {
+                    .is_none_or(|reaching| {
+                        let mut definitions = reaching.definitions().iter();
+                        definitions.all(|definition| {
+                            matches!(definition.kind(db), DefinitionKind::TypeVar(_))
+                        })
+                    });
+                if !bound && !self.poisoned.contains(name.id.as_str()) {
                     let guard = self.guard(name)?;
-                    self.push(quote!(#guard));
+                    checks.extend(quote!(#guard));
                     let key = name.id.as_str();
                     // A call may have run a function that deletes the name.
                     if self.rebound.contains(key)
@@ -233,30 +247,29 @@ impl Emitter<'_, '_> {
                             || analysis::module_level(&self.model, name))
                     {
                         let (path, _) = self.global(self.module, key, RustType::None);
-                        self.push(quote!(rt::Global::name(&#path, #key)?;));
+                        checks.extend(quote!(rt::Global::name(&#path, #key)?;));
                     }
                 }
             }
             Expr::Attribute(attr) => {
-                let checks = self.attribute_checks(attr)?;
-                self.push(checks);
+                checks.extend(self.attribute_checks(attr)?);
             }
             Expr::Subscript(subscript) => {
-                self.check_bound(&subscript.value)?;
-                self.check_bound(&subscript.slice)?;
+                checks.extend(self.check_bound(&subscript.value)?);
+                checks.extend(self.check_bound(&subscript.slice)?);
             }
             Expr::BinOp(union) => {
-                self.check_bound(&union.left)?;
-                self.check_bound(&union.right)?;
+                checks.extend(self.check_bound(&union.left)?);
+                checks.extend(self.check_bound(&union.right)?);
             }
             Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
                 for element in elts {
-                    self.check_bound(element)?;
+                    checks.extend(self.check_bound(element)?);
                 }
             }
             _ => {}
         }
-        Ok(())
+        Ok(checks)
     }
 
     // Return the checks that a read of the module attribute `attr`, as in

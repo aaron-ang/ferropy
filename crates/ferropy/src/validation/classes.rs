@@ -1,29 +1,31 @@
 //! Check class statements and the attributes of the program's classes.
 
-use std::{collections::HashSet, mem};
+use std::{collections::HashSet, mem, slice};
 
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprContext, Stmt, StmtClassDef, StmtFunctionDef,
+    Expr, ExprAttribute, ExprCall, ExprContext, Stmt, StmtClassDef, StmtFunctionDef, TypeParam,
     visitor::{self, Visitor},
 };
 use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{
     SemanticModel,
-    types::{Type, list_members},
+    types::{BoundTypeVarInstance, KnownInstanceType, Type, list_members},
 };
 
 use super::Validator;
 use crate::{
     analysis::{
         self,
-        aliases::InferredType,
-        classes::{Action, Base, Classes, Lookup, Member, MemberKind, Role, Scope},
+        aliases::{self, InferredType},
+        classes::{
+            Action, Base, Classes, Lookup, Member, MemberKind, Role, Scope, generic_base, origin,
+        },
         dunder::Dunder,
         exceptions::{self, Attribute},
     },
     rust_type::{self, RustType},
-    syntax::Unsupported,
+    syntax::{self, Unsupported},
 };
 
 impl<'a, 'db> Validator<'a, 'db> {
@@ -75,9 +77,8 @@ impl<'a, 'db> Validator<'a, 'db> {
                 &Unsupported::new("class decorator", true),
             );
         }
-        if let Some(parameters) = &class.type_params {
-            let construct = Unsupported::new("type parameter list", false);
-            self.unsupported(parameters.range(), &construct);
+        if let Some(unsupported) = syntax::type_parameters(class.type_params.as_deref()) {
+            self.unsupported(name, &unsupported);
         }
         for keyword in class.keywords() {
             let construct = Unsupported::new("keyword argument of a class", true);
@@ -98,10 +99,20 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn check_bases(&mut self, index: usize, class: &'a StmtClassDef) {
-        for (base, expr) in self.classes.entries[index].bases.iter().zip(class.bases()) {
+        let (generic, bases): (Vec<_>, Vec<_>) = class
+            .bases()
+            .iter()
+            .partition(|base| generic_base(self.model, base));
+        for base in generic {
+            if !declares_variables(self.model, base) {
+                let construct = "`ParamSpec` or `TypeVarTuple` type parameter";
+                self.unsupported(base.range(), &Unsupported::new(construct, false));
+            }
+        }
+        for (base, expr) in self.classes.entries[index].bases.iter().zip(bases) {
             let construct = match base {
                 Base::Exception(_) | Base::External(_) if self.reads_alias(expr) => continue,
-                Base::Class(_) if self.named_class(expr).is_none() => {
+                Base::Class(_) if self.generic_class(expr).is_none() => {
                     "base class other than the name of a class"
                 }
                 Base::Class(_) => continue,
@@ -237,7 +248,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 (line[0].to_owned(), line, true)
             } else {
                 let builtin = |lookup| matches!(lookup, Lookup::Exception(_));
-                let (class, line) = if let Some(class) = self.named_class(&call.func) {
+                let (class, line) = if let Some(class) = self.generic_class(&call.func) {
                     let builtin = builtin(classes.lookup(class, "__init__"));
                     let line = builtin.then(|| classes.exceptions(class));
                     (class, line.unwrap_or_default())
@@ -291,7 +302,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         let inherits = if let Some(line) = exceptions::builtin_line(self.model, &attr.value) {
             self.classes.exceptions(object).contains(&line[0])
         } else {
-            let class = self.named_class(&attr.value)?;
+            let class = self.generic_class(&attr.value)?;
             matches!(self.classes.lookup(class, "__init__"), Lookup::Exception(_))
                 && self.classes.line(object).contains(&class)
         };
@@ -392,7 +403,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 continue;
             }
             let differs = |base: &&usize| {
-                self.stored_type(**base, name).is_some_and(|ty| {
+                self.inherited_type(index, **base, name).is_some_and(|ty| {
                     let mut own = own.into_iter().flatten();
                     !own.any(|own| self.assignable(own, ty))
                 })
@@ -400,8 +411,13 @@ impl<'a, 'db> Validator<'a, 'db> {
             if let Some(&base) = classes.line(index)[1..].iter().find(differs) {
                 reported.insert(name);
                 let of = &classes.entries[base].statement.name;
-                let construct =
-                    format!("overriding `{name}` of `{of}` with a value of another type");
+                let construct = if self.variables(base).is_empty() {
+                    format!("overriding `{name}` of `{of}` with a value of another type")
+                } else {
+                    format!(
+                        "overriding `{name}` of the generic class `{of}` with a value that can have another type"
+                    )
+                };
                 self.unsupported(range, &Unsupported::new(construct, false));
             }
         }
@@ -455,7 +471,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         let (Some(a), Some(b)) = (a, b) else {
             return false;
         };
-        let of = |class| self.stored_type(class, name);
+        let of = |base| self.inherited_type(class, base, name);
         let covers = |from: usize, to: usize| matches!((of(from), of(to)), (Some(from), Some(to)) if self.assignable(from, to));
         // The other class gives a declared attribute its value.
         let stored = |bound: &Bound| {
@@ -491,6 +507,68 @@ impl<'a, 'db> Validator<'a, 'db> {
         from.is_assignable_to(self.model.db(), &self.environment, to)
     }
 
+    // The type that `base` gives the attribute `name` in an object of `class`.
+    // ty does not expose the type arguments of an inherited class, so only a type
+    // that is a type variable itself has them applied.
+    fn inherited_type(&self, class: usize, base: usize, name: &str) -> Option<Type<'db>> {
+        let ty = self.stored_type(base, name)?;
+        Some(self.argument(class, base, ty).unwrap_or(ty))
+    }
+
+    // The type that `class` gives `ty`, a type variable of its base class `base`.
+    fn argument(&self, class: usize, base: usize, ty: Type<'db>) -> Option<Type<'db>> {
+        let entry = &self.classes.entries[class];
+        let model = &self.program.modules[entry.module].model;
+        let named = entry.statement.bases().iter();
+        let named = named.filter(|expr| !generic_base(model, expr));
+        entry.bases.iter().zip(named).find_map(|(parent, expr)| {
+            let &Base::Class(parent) = parent else {
+                return None;
+            };
+            let ty = if parent == base {
+                ty
+            } else {
+                self.argument(parent, base, ty)?
+            };
+            let Type::TypeVar(variable) = ty else {
+                return Some(ty);
+            };
+            let variable = declaration(model, variable);
+            let mut variables = self.variables(parent).into_iter();
+            let position = variables.position(|other| other == variable)?;
+            let arguments = &expr.as_subscript_expr()?.slice;
+            let argument = match arguments.as_ref() {
+                Expr::Tuple(tuple) => tuple.elts.get(position)?,
+                argument if position == 0 => argument,
+                _ => return None,
+            };
+            argument.inferred_type(model)
+        })
+    }
+
+    // The type variables of `class`, in the order of its type arguments.
+    fn variables(&self, class: usize) -> Vec<Type<'db>> {
+        let entry = &self.classes.entries[class];
+        let model = &self.program.modules[entry.module].model;
+        if let Some(parameters) = &entry.statement.type_params {
+            let variables = parameters.iter().filter_map(TypeParam::as_type_var);
+            return variables
+                .filter_map(|variable| variable.inferred_type(model))
+                .collect();
+        }
+        let bases = entry.statement.bases();
+        let declared = bases.iter().find(|base| generic_base(model, base));
+        // Without `Generic`, the order in which the bases name the variables.
+        let named = declared.map_or(bases, slice::from_ref);
+        let mut variables = Variables(model, Vec::new());
+        for base in named {
+            if let Expr::Subscript(subscript) = base {
+                variables.visit_expr(&subscript.slice);
+            }
+        }
+        variables.1
+    }
+
     // The type of a value that the code of `class` declares or stores as
     // `name`.
     fn stored_type(&self, class: usize, name: &str) -> Option<Type<'db>> {
@@ -520,7 +598,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         list_members::all_members(self.model.db(), &self.environment, members)
             .into_iter()
             .find(|member| self.classes.mangled(Some(class), &member.name) == name)
-            .map(|member| analysis::aliases::expand(self.model.db(), member.ty))
+            .map(|member| aliases::expand(self.model.db(), member.ty))
     }
 
     // An accessor that a property of `base` has and its override in `class`
@@ -819,6 +897,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // The class that `expr` names, which can have type arguments.
+    pub(super) fn generic_class(&self, expr: &Expr) -> Option<usize> {
+        self.named_class(origin(self.model, expr))
+    }
+
     // Check code that reads, sets or deletes an attribute of an object or a
     // class, and report whether `expr` is such code. `called` tells whether
     // a call calls the attribute.
@@ -849,7 +932,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         if found.is_empty() {
             return false;
         }
-        let named = self.named_class(&attr.value);
+        let named = self.generic_class(&attr.value);
         if named.is_none() {
             self.visit_expr(&attr.value);
         }
@@ -862,7 +945,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             return true;
         }
         let name = self.classes.mangled(self.class, &attr.attr);
-        if let Some(construct) = self.attribute_error(attr, class, on_class, &name, called) {
+        // Python looks an attribute up on the object that `Box[int]` makes first.
+        if attr.value.is_subscript_expr()
+            && on_class
+            && (!called || name.starts_with('_') || name == "copy_with")
+        {
+            let construct = format!("attribute `{name}` of a class with type arguments");
+            self.unsupported(attr.range(), &Unsupported::new(construct, false));
+        } else if let Some(construct) = self.attribute_error(attr, class, on_class, &name, called) {
             self.unsupported(attr.range(), &construct);
         } else if attr.ctx.is_load() && !called {
             self.check_attribute(attr);
@@ -1287,4 +1377,43 @@ fn returns_result(dunder: Dunder) -> bool {
 // Report whether Python gives `name` a meaning of its own.
 pub(super) fn special(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
+}
+
+// Report whether every argument of `Generic[...]` is a `TypeVar`.
+fn declares_variables(model: &SemanticModel, base: &Expr) -> bool {
+    let Expr::Subscript(subscript) = base else {
+        return false;
+    };
+    let variable = |expr: &Expr| {
+        let ty = InferredType::inferred_type(expr, model);
+        ty.is_some_and(|ty| aliases::is_type_variable_object(model, ty))
+    };
+    match subscript.slice.as_ref() {
+        Expr::Tuple(tuple) => tuple.iter().all(variable),
+        argument => variable(argument),
+    }
+}
+
+// The type of the object that declares a type variable, which is the same in
+// every class that uses it.
+fn declaration<'db>(model: &SemanticModel<'db>, variable: BoundTypeVarInstance<'db>) -> Type<'db> {
+    Type::KnownInstance(KnownInstanceType::TypeVar(variable.typevar(model.db())))
+}
+
+// The declarations of the type variables that an expression names.
+struct Variables<'m, 'db>(&'m SemanticModel<'db>, Vec<Type<'db>>);
+
+impl Visitor<'_> for Variables<'_, '_> {
+    fn visit_expr(&mut self, expr: &Expr) {
+        let variable = match expr.inferred_type(self.0) {
+            Some(Type::TypeVar(variable)) => Some(declaration(self.0, variable)),
+            ty => ty.filter(|&ty| aliases::is_type_variable_object(self.0, ty)),
+        };
+        if let Some(variable) = variable
+            && !self.1.contains(&variable)
+        {
+            self.1.push(variable);
+        }
+        visitor::walk_expr(self, expr);
+    }
 }

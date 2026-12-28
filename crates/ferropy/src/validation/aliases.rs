@@ -3,6 +3,8 @@
 //! An alias has no native value, so only annotations can name it, and code that
 //! uses a class of the program, which ty finds through the alias.
 
+use std::ptr;
+
 use ruff_python_ast::{
     Expr, Operator, Stmt, TypeParams,
     visitor::{self, Visitor},
@@ -14,7 +16,7 @@ use crate::{
     analysis::{
         self,
         aliases::{self, InferredType, TypeName},
-        classes::Classes,
+        classes::{Classes, generic_base, origin},
     },
     diagnostics::Report,
     program::Program,
@@ -87,6 +89,16 @@ impl<'a> Visitor<'a> for Reads<'_, '_> {
         if self.program.reads_alias(self.module, expr) {
             let construct = "a type alias used as a value".to_owned();
             self.unsupported(expr, construct);
+            return;
+        }
+        let model = self.model;
+        if let Expr::Subscript(subscript) = expr
+            && (generic_base(model, expr) || !ptr::eq(origin(model, expr), expr))
+        {
+            if !generic_base(model, expr) && !self.names_types(&subscript.slice) {
+                let construct = "a type argument that runs code".to_owned();
+                self.unsupported(subscript.slice.as_ref(), construct);
+            }
             return;
         }
         visitor::walk_expr(self, expr);

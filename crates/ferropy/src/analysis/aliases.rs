@@ -101,7 +101,8 @@ pub(crate) fn is_type_object(model: &SemanticModel, ty: Type) -> bool {
         || is_alias_object(ty) && !matches!(ty, Type::ClassLiteral(_))
 }
 
-fn is_type_variable_object(model: &SemanticModel, ty: Type) -> bool {
+/// Report whether `ty` is that of a `TypeVar` itself.
+pub(crate) fn is_type_variable_object(model: &SemanticModel, ty: Type) -> bool {
     matches!(ty, Type::KnownInstance(KnownInstanceType::TypeVar(variable))
         if variable.kind(model.db()) == TypeVarKind::LegacyTypeVar)
 }

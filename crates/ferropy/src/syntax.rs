@@ -3,7 +3,7 @@
 
 use ruff_python_ast::{
     CmpOp, Comprehension, Expr, ExprGenerator, ExprList, ExprListComp, ExprSetComp, ExprTuple,
-    Keyword, Operator, Stmt, StmtFunctionDef, UnaryOp,
+    Keyword, Operator, Stmt, StmtFunctionDef, TypeParams, UnaryOp,
 };
 
 /// A construct the emitter does not translate.
@@ -68,14 +68,19 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
 /// translates, other than its decorators.
 pub(crate) fn function(def: &StmtFunctionDef) -> Option<Unsupported> {
     let unsupported = |construct: &str| Some(Unsupported::new(construct, UNPLANNED));
-    let mut variables = def.type_params.iter().flat_map(|list| list.iter());
     if def.is_async {
         unsupported("`async` function")
-    } else if variables.any(|variable| !variable.is_type_var()) {
-        unsupported("`ParamSpec` or `TypeVarTuple` type parameter")
     } else {
-        None
+        type_parameters(def.type_params.as_deref())
     }
+}
+
+/// Name a type parameter that the emitter never translates.
+pub(crate) fn type_parameters(parameters: Option<&TypeParams>) -> Option<Unsupported> {
+    let mut variables = parameters.into_iter().flat_map(|list| list.iter());
+    variables
+        .any(|variable| !variable.is_type_var())
+        .then(|| Unsupported::new("`ParamSpec` or `TypeVarTuple` type parameter", UNPLANNED))
 }
 
 // A keyword argument the emitter does not pass, reported at the keyword
