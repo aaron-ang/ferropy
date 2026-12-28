@@ -101,6 +101,10 @@ pub(super) fn emit_module<'db>(
                 run()
             }
         });
+        // A redefined function shares a signature that need not match its defaults.
+        if emitter.shared.kind == Crate::CLibrary && !emitter.shared.rejected() {
+            items.extend(emitter.c_abi_defaults(program)?);
+        }
     }
     if root {
         // Libraries leave the global allocator to the program linking them.

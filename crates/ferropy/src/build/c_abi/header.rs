@@ -33,7 +33,11 @@ pub(super) fn generate(source: &Path, name: &str) -> Result<Vec<u8>> {
              * An optional result is a bool *has_result, then the result. OK writes the flag\n\
              * with the result, or with false for None. A string result that does not fit also\n\
              * sets it. Other statuses leave both untouched.\n\
-             * All arguments are required. No allocation or runtime value is transferred.\n\
+             * An argument with a default has a bool given_ flag before it. A false given_ flag\n\
+             * means the default that Python evaluated when it defined the function: the rest of\n\
+             * the argument is then ignored and not checked. An optional argument whose default is\n\
+             * written as None has no given_ flag, because a false has_ flag already means None.\n\
+             * Arguments without a default are required. No allocation or runtime value is transferred.\n\
              * The first calling thread owns the module. Other threads receive\n\
              * {prefix}_EXCEPTION with RuntimeError, even after that thread exits.\n\
              * Keep the library loaded while its calling threads remain alive.\n\

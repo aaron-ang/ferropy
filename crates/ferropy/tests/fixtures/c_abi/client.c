@@ -620,6 +620,134 @@ static void optionals(void) {
     optional_spellings();
 }
 
+static void status_line(const char *label, uint32_t status, const char *message) {
+    printf("%s:%u:%s\n", label, (unsigned)status, message);
+}
+
+static void float_bits_line(const char *label, uint32_t status, double value) {
+    uint64_t bits = 0;
+    memcpy(&bits, &value, sizeof(bits));
+    printf("%s:%u:%016" PRIx64 "\n", label, (unsigned)status, bits);
+}
+
+static void defaults(void) {
+    bool bool_value = false;
+    uint32_t status = ferropy_finance_defaulted_bool(false, false, &bool_value, NULL);
+    printf("defaulted_bool_omitted:%u:%d\n", (unsigned)status, (int)bool_value);
+    status = ferropy_finance_defaulted_bool(true, false, &bool_value, NULL);
+    printf("defaulted_bool_given:%u:%d\n", (unsigned)status, (int)bool_value);
+
+    double float_value = 0.0;
+    status = ferropy_finance_defaulted_float(false, INFINITY, &float_value, NULL);
+    float_bits_line("defaulted_float_omitted", status, float_value);
+    status = ferropy_finance_defaulted_float(true, 2.5, &float_value, NULL);
+    float_bits_line("defaulted_float_given", status, float_value);
+
+    int64_t integer_value = 0;
+    status = ferropy_finance_defaulted_integer(false, INT64_MIN, &integer_value, NULL);
+    integer_status("defaulted_integer_omitted", status, integer_value);
+    status = ferropy_finance_defaulted_integer(true, 3, &integer_value, NULL);
+    integer_status("defaulted_integer_given", status, integer_value);
+
+    char buffer[64];
+    Ferropy_finance_String text = {buffer, sizeof(buffer), 0};
+    char message[160];
+    Ferropy_finance_Error error = {message, sizeof(message), 0};
+    status = ferropy_finance_defaulted_text(false, NULL, 3, &text, &error);
+    show_bytes("defaulted_text_omitted", status, (const unsigned char *)buffer, text.required - 1);
+    static const char invalid[] = "\xff";
+    status = ferropy_finance_defaulted_text(false, invalid, 1, &text, &error);
+    show_bytes("defaulted_text_omitted", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_defaulted_text(true, "given", 5, &text, &error);
+    show_bytes("defaulted_text_given", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_defaulted_text(true, NULL, 3, &text, &error);
+    status_line("defaulted_text_null", status, message);
+    status = ferropy_finance_defaulted_text(true, invalid, 1, &text, &error);
+    status_line("defaulted_text_invalid", status, message);
+
+    status = ferropy_finance_optional_default_integer(false, false, 0, &integer_value, NULL);
+    integer_status("optional_default_integer_omitted", status, integer_value);
+    status = ferropy_finance_optional_default_integer(true, false, 0, &integer_value, NULL);
+    integer_status("optional_default_integer_none", status, integer_value);
+    status = ferropy_finance_optional_default_integer(true, true, 5, &integer_value, NULL);
+    integer_status("optional_default_integer_value", status, integer_value);
+
+    status = ferropy_finance_optional_default_float(false, false, 0.0, &float_value, NULL);
+    float_bits_line("optional_default_float_omitted", status, float_value);
+    status = ferropy_finance_optional_default_float(true, false, 0.0, &float_value, NULL);
+    float_bits_line("optional_default_float_none", status, float_value);
+    status = ferropy_finance_optional_default_float(true, true, 2.0, &float_value, NULL);
+    float_bits_line("optional_default_float_value", status, float_value);
+
+    status = ferropy_finance_optional_default_bool(false, false, false, &text, &error);
+    show_bytes("optional_default_bool_omitted", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_optional_default_bool(true, false, false, &text, &error);
+    show_bytes("optional_default_bool_none", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_optional_default_bool(true, true, false, &text, &error);
+    show_bytes("optional_default_bool_value", status, (const unsigned char *)buffer, text.required - 1);
+
+    status = ferropy_finance_optional_default_text(false, false, NULL, 0, &text, &error);
+    show_bytes("optional_default_text_omitted", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_optional_default_text(true, false, NULL, 0, &text, &error);
+    show_bytes("optional_default_text_none", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_optional_default_text(true, true, "xy", 2, &text, &error);
+    show_bytes("optional_default_text_value", status, (const unsigned char *)buffer, text.required - 1);
+
+    status = ferropy_finance_optional_none_default(true, 4, &integer_value, NULL);
+    integer_status("optional_none_default_value", status, integer_value);
+    status = ferropy_finance_optional_none_default(false, 0, &integer_value, NULL);
+    integer_status("optional_none_default_none", status, integer_value);
+
+    status = ferropy_finance_expression_none_default(false, false, 0, &text, &error);
+    show_bytes("expression_none_default_omitted", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_expression_none_default(true, false, 0, &text, &error);
+    show_bytes("expression_none_default_none", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_expression_none_default(true, true, 4, &text, &error);
+    show_bytes("expression_none_default_value", status, (const unsigned char *)buffer, text.required - 1);
+
+    status = ferropy_finance_float_default(false, 0.0, &text, &error);
+    show_bytes("float_default_omitted", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_float_default(true, 2.5, &text, &error);
+    show_bytes("float_default_given", status, (const unsigned char *)buffer, text.required - 1);
+
+    status = ferropy_finance_integer_default(false, 0, &text, &error);
+    show_bytes("integer_default_omitted", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_integer_default(true, 5, &text, &error);
+    show_bytes("integer_default_given", status, (const unsigned char *)buffer, text.required - 1);
+
+    status = ferropy_finance_big_default(false, 0, &text, &error);
+    show_bytes("big_default_omitted", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_big_default(true, 5, &text, &error);
+    show_bytes("big_default_given", status, (const unsigned char *)buffer, text.required - 1);
+
+    status = ferropy_finance_counted_default(false, 0, &integer_value, NULL);
+    integer_status("counted_default_first", status, integer_value);
+    status = ferropy_finance_counted_default(false, 0, &integer_value, NULL);
+    integer_status("counted_default_second", status, integer_value);
+    status = ferropy_finance_id_counter(&integer_value, NULL);
+    integer_status("id_counter", status, integer_value);
+
+    status = ferropy_finance_rebound_default(false, 0, &integer_value, NULL);
+    integer_status("rebound_default_omitted", status, integer_value);
+    status = ferropy_finance_rebound_default(true, 5, &integer_value, NULL);
+    integer_status("rebound_default_given", status, integer_value);
+
+    status = ferropy_finance_mixed_defaults(1, true, 20, true, 30, true, 40, 50, &text, &error);
+    show_bytes("mixed_defaults_all", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_mixed_defaults(1, false, 0, false, 0, false, 0, 50, &text, &error);
+    show_bytes("mixed_defaults_omitted", status, (const unsigned char *)buffer, text.required - 1);
+
+    status = ferropy_finance_names_default(false, 0, false, 0, false, false, 0, &text, &error);
+    show_bytes("names_default_omitted", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_names_default(true, 10, true, 20, true, true, 30, &text, &error);
+    show_bytes("names_default_given", status, (const unsigned char *)buffer, text.required - 1);
+
+    status = ferropy_finance_tagged("x", 1, false, NULL, 0, &text, &error);
+    show_bytes("tagged_omitted", status, (const unsigned char *)buffer, text.required - 1);
+    status = ferropy_finance_tagged(invalid, 1, false, NULL, 0, &text, &error);
+    status_line("tagged_invalid", status, message);
+}
+
 static void strings(void) {
     round_trips();
     invalid_arguments();
@@ -686,7 +814,16 @@ static void *thread_entry(void *unused) {
 }
 #endif
 
+/* The module's code has not run yet, so reading the default must run it. */
+static void first_call(void) {
+    int64_t value = 0;
+    uint32_t status = ferropy_finance_counted_default(false, 0, &value, NULL);
+    assert(status == FERROPY_FINANCE_OK);
+    assert(value == 1);
+}
+
 int main(void) {
+    first_call();
     scalar_results();
     bool named_result = false;
     assert(ferropy_finance_parameter_names(true, true, true, true, true, true, true, true,
@@ -698,6 +835,7 @@ int main(void) {
     integer_conversions();
     exceptions();
     optionals();
+    defaults();
     uint32_t status = ferropy_finance_identity(1.0, NULL, NULL);
     assert(status == FERROPY_FINANCE_INVALID_ARGUMENT);
     strings();

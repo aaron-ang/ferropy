@@ -24,7 +24,7 @@ pub(super) fn function(function: &Function, strings: bool) -> TokenStream {
         .iter()
         .any(|ty| ty.scalar == Scalar::Str)
     {
-        quote!(#[doc = " A `str` argument needs `length` readable bytes, or a null pointer when `length` is zero."])
+        quote!(#[doc = " A `str` argument that the caller gives needs `length` readable bytes, or a null pointer when `length` is zero."])
     } else {
         TokenStream::new()
     };
@@ -100,24 +100,28 @@ struct Argument {
 
 fn argument(parameter: Parameter) -> Argument {
     match parameter {
-        Parameter::Scalar { name, ty, flag } => {
+        Parameter::Scalar {
+            name,
+            ty,
+            flag,
+            given,
+        } => {
             let c_type = ty.scalar.value();
             let value = match ty.scalar {
                 Scalar::Float => quote!(super::rt::PyNumber::Float(#name)),
                 Scalar::Int => quote!(super::rt::PyNumber::Int(super::rt::PyInt::from(#name))),
                 Scalar::Bool | Scalar::Str => quote!(#name),
             };
-            match flag {
-                Some(flag) => Argument {
-                    signature: quote!(#flag: bool, #name: #c_type,),
-                    conversion: TokenStream::new(),
-                    value: quote!(#flag.then(|| #value)),
-                },
-                None => Argument {
-                    signature: quote!(#name: #c_type,),
-                    conversion: TokenStream::new(),
-                    value,
-                },
+            let value = match &flag {
+                Some(flag) => quote!(#flag.then(|| #value)),
+                None => value,
+            };
+            let mut signature = flags(given.as_ref(), flag.as_ref());
+            signature.extend(quote!(#name: #c_type,));
+            Argument {
+                signature,
+                conversion: TokenStream::new(),
+                value: with_default(given.as_ref(), value),
             }
         }
         Parameter::Text {
@@ -126,22 +130,63 @@ fn argument(parameter: Parameter) -> Argument {
             length,
             value,
             flag,
+            given,
         } => {
-            let signature = quote!(#pointer: *const ::std::ffi::c_char, #length: usize,);
+            let mut signature = flags(given.as_ref(), flag.as_ref());
+            signature.extend(quote!(#pointer: *const ::std::ffi::c_char, #length: usize,));
             let text = quote!(unsafe { self::text(#python, #pointer, #length) }?);
-            let (signature, text) = match flag {
-                Some(flag) => (
-                    quote!(#flag: bool, #signature),
-                    quote!(if #flag { Some(#text) } else { None }),
-                ),
-                None => (signature, text),
+            let text = match &flag {
+                Some(flag) => quote!(if #flag { Some(#text) } else { None }),
+                None => text,
             };
-            Argument {
-                signature,
-                conversion: quote!(let #value = #text;),
-                value: quote!(#value),
+            match given {
+                Some(given) => {
+                    let flag = &given.flag;
+                    let default = &given.default;
+                    let text = quote!(if #flag { Some(#text) } else { None });
+                    Argument {
+                        signature,
+                        conversion: quote!(let #value = #text;),
+                        value: quote! {
+                            match #value {
+                                Some(present) => present,
+                                None => super::m0::#default().map_err(Failure::Python)?,
+                            }
+                        },
+                    }
+                }
+                None => Argument {
+                    signature,
+                    conversion: quote!(let #value = #text;),
+                    value: quote!(#value),
+                },
             }
         }
+    }
+}
+
+/// The C parameters before a value, in order.
+fn flags(given: Option<&Given>, flag: Option<&Ident>) -> TokenStream {
+    let flags = given.map(|given| &given.flag).into_iter().chain(flag);
+    quote!(#(#flags: bool,)*)
+}
+
+/// The value the caller gives, or else the default. Reading a default runs the
+/// module's code, so this is part of the call, after every conversion.
+fn with_default(given: Option<&Given>, value: TokenStream) -> TokenStream {
+    match given {
+        Some(given) => {
+            let flag = &given.flag;
+            let default = &given.default;
+            quote! {
+                if #flag {
+                    #value
+                } else {
+                    super::m0::#default().map_err(Failure::Python)?
+                }
+            }
+        }
+        None => value,
     }
 }
 
@@ -168,12 +213,14 @@ pub(super) fn take_string(module: &str) -> TokenStream {
 }
 
 /// A parameter after naming. A `str` argument is two C parameters, and an
-/// optional one has a flag before its value.
+/// optional one has a flag before its value. A parameter with a default has
+/// a flag that says whether the caller gave it, before the others.
 enum Parameter {
     Scalar {
         name: Ident,
         ty: Type,
         flag: Option<Ident>,
+        given: Option<Given>,
     },
     Text {
         python: String,
@@ -181,7 +228,15 @@ enum Parameter {
         length: Ident,
         value: Ident,
         flag: Option<Ident>,
+        given: Option<Given>,
     },
+}
+
+/// The flag that says the caller gave a parameter, and the function that
+/// reads its default when the caller did not.
+struct Given {
+    flag: Ident,
+    default: Ident,
 }
 
 impl Scalar {
@@ -250,6 +305,10 @@ fn parameters(function: &Function) -> Vec<Parameter> {
         .into_iter()
         .enumerate()
         .map(|(index, (python, name, length, ty))| {
+            let given = function.given[index].then(|| Given {
+                flag: unique(&mut taken, &format!("given_{}", name.unraw())),
+                default: format_ident!("default_{}_{index}", function.position),
+            });
             let flag = ty
                 .optional
                 .then(|| unique(&mut taken, &format!("has_{}", name.unraw())));
@@ -261,8 +320,14 @@ fn parameters(function: &Function) -> Vec<Parameter> {
                     // `c_base` never yields `__`, so this local cannot shadow a C name.
                     value: format_ident!("__value{index}"),
                     flag,
+                    given,
                 },
-                None => Parameter::Scalar { name, ty, flag },
+                None => Parameter::Scalar {
+                    name,
+                    ty,
+                    flag,
+                    given,
+                },
             }
         })
         .collect()

@@ -23,7 +23,11 @@ expression: header
 * An optional result is a bool *has_result, then the result. OK writes the flag
 * with the result, or with false for None. A string result that does not fit also
 * sets it. Other statuses leave both untouched.
-* All arguments are required. No allocation or runtime value is transferred.
+* An argument with a default has a bool given_ flag before it. A false given_ flag
+* means the default that Python evaluated when it defined the function: the rest of
+* the argument is then ignored and not checked. An optional argument whose default is
+* written as None has no given_ flag, because a false has_ flag already means None.
+* Arguments without a default are required. No allocation or runtime value is transferred.
 * The first calling thread owns the module. Other threads receive
 * FERROPY_FINANCE_EXCEPTION with RuntimeError, even after that thread exits.
 * Keep the library loaded while its calling threads remain alive.
@@ -539,6 +543,177 @@ uint32_t ferropy_finance_mixed(bool has_small2,
                                int64_t last,
                                struct Ferropy_finance_String *result,
                                struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `id_counter`.
+ */
+uint32_t ferropy_finance_id_counter(int64_t *result,
+                                    struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `defaulted_bool`.
+ */
+uint32_t ferropy_finance_defaulted_bool(bool given_flag,
+                                        bool flag,
+                                        bool *result,
+                                        struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `defaulted_float`.
+ */
+uint32_t ferropy_finance_defaulted_float(bool given_value,
+                                         double value,
+                                         double *result,
+                                         struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `defaulted_integer`.
+ */
+uint32_t ferropy_finance_defaulted_integer(bool given_value,
+                                           int64_t value,
+                                           int64_t *result,
+                                           struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `defaulted_text`.
+ */
+uint32_t ferropy_finance_defaulted_text(bool given_text,
+                                        const char *text,
+                                        size_t text_length,
+                                        struct Ferropy_finance_String *result,
+                                        struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `optional_default_integer`.
+ */
+uint32_t ferropy_finance_optional_default_integer(bool given_value,
+                                                  bool has_value,
+                                                  int64_t value,
+                                                  int64_t *result,
+                                                  struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `optional_default_float`.
+ */
+uint32_t ferropy_finance_optional_default_float(bool given_value,
+                                                bool has_value,
+                                                double value,
+                                                double *result,
+                                                struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `optional_default_bool`.
+ */
+uint32_t ferropy_finance_optional_default_bool(bool given_value,
+                                               bool has_value,
+                                               bool value,
+                                               struct Ferropy_finance_String *result,
+                                               struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `optional_default_text`.
+ */
+uint32_t ferropy_finance_optional_default_text(bool given_value,
+                                               bool has_value,
+                                               const char *value,
+                                               size_t value_length,
+                                               struct Ferropy_finance_String *result,
+                                               struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `optional_none_default`.
+ */
+uint32_t ferropy_finance_optional_none_default(bool has_value,
+                                               int64_t value,
+                                               int64_t *result,
+                                               struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `expression_none_default`.
+ */
+uint32_t ferropy_finance_expression_none_default(bool given_value,
+                                                 bool has_value,
+                                                 int64_t value,
+                                                 struct Ferropy_finance_String *result,
+                                                 struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `float_default`.
+ */
+uint32_t ferropy_finance_float_default(bool given_e,
+                                       double e,
+                                       struct Ferropy_finance_String *result,
+                                       struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `integer_default`.
+ */
+uint32_t ferropy_finance_integer_default(bool given_n,
+                                         int64_t n,
+                                         struct Ferropy_finance_String *result,
+                                         struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `big_default`.
+ */
+uint32_t ferropy_finance_big_default(bool given_n,
+                                     int64_t n,
+                                     struct Ferropy_finance_String *result,
+                                     struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `counted_default`.
+ */
+uint32_t ferropy_finance_counted_default(bool given_value,
+                                         int64_t value,
+                                         int64_t *result,
+                                         struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `rebound_default`.
+ */
+uint32_t ferropy_finance_rebound_default(bool given_value,
+                                         int64_t value,
+                                         int64_t *result,
+                                         struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `mixed_defaults`.
+ */
+uint32_t ferropy_finance_mixed_defaults(int64_t required,
+                                        bool given_defaulted,
+                                        int64_t defaulted,
+                                        bool given_keyword,
+                                        int64_t keyword,
+                                        bool given_kwonly,
+                                        int64_t kwonly,
+                                        int64_t last,
+                                        struct Ferropy_finance_String *result,
+                                        struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `names_default`.
+ */
+uint32_t ferropy_finance_names_default(bool given_x2,
+                                       int64_t x,
+                                       bool given_given_x,
+                                       int64_t given_x,
+                                       bool given_has_x,
+                                       bool has_has_x,
+                                       int64_t has_x,
+                                       struct Ferropy_finance_String *result,
+                                       struct Ferropy_finance_Error *error);
+
+/**
+ * Call the selected Python function `tagged`.
+ */
+uint32_t ferropy_finance_tagged(const char *text,
+                                size_t text_length,
+                                bool given_tag,
+                                const char *tag,
+                                size_t tag_length,
+                                struct Ferropy_finance_String *result,
+                                struct Ferropy_finance_Error *error);
 
 /**
  * Copies the kept string into `result`, without running Python.

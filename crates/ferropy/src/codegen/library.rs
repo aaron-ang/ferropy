@@ -197,7 +197,7 @@ fn parameter(name: &str, taken: &mut HashSet<String>) -> Ident {
 }
 
 /// A type named from the crate root, which imports nothing from the runtime.
-fn qualified(ty: &RustType) -> TokenStream {
+pub(super) fn qualified(ty: &RustType) -> TokenStream {
     match ty {
         RustType::Bool => quote!(bool),
         RustType::F64 => quote!(f64),
