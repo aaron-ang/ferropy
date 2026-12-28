@@ -598,10 +598,10 @@ impl Emitter<'_, '_> {
         })
     }
 
-    // A class that did not declare is in a rejected program, which reported
-    // it. Go on with ty's type.
+    // A class that did not declare, or whose name a rejected statement binds,
+    // is in a rejected program, which reported it. Go on with ty's type.
     pub(super) fn undeclared_class(&self, node: &impl Ranged, inferred: RustType) -> Result<Typed> {
-        if self.shared.rejected() {
+        if self.shared.rejected() || !self.poisoned.is_empty() {
             return Ok((quote!(unreachable!()), inferred));
         }
         bail!("{}: undeclared class", self.location(node.start()))
