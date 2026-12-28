@@ -359,7 +359,7 @@ fn rejects_what_generators_cannot_hand_back() {
     input.py:10:9: error[unsupported-syntax] value of a `yield` expression is not supported
     input.py:11:15: error[unsupported-syntax] value of a `yield` expression is not supported
     input.py:15:9: error[unsupported-syntax] value of a `yield` expression is not supported
-    input.py:15:20: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
+    input.py:15:20: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:20:11: error[invalid-yield] Yield type `Literal["a"]` does not match annotated yield type `int`
     input.py:21:16: error[invalid-yield] Yield type `str` does not match annotated yield type `int`
     input.py:24:5: error[missing-annotation] unannotated return for `unannotated`
@@ -459,10 +459,10 @@ fn rejects_reading_the_value_of_a_yield() {
     input.py:15:12: error[unsupported-syntax] value of a `yield` expression is not supported
     input.py:17:18: error[unsupported-syntax] value of a `yield` expression is not supported
     input.py:19:18: error[unsupported-syntax] value of a `yield` expression is not supported
-    input.py:30:2: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
-    input.py:30:10: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
-    input.py:31:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
-    input.py:34:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
-    input.py:34:8: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
+    input.py:30:2: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:30:10: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:31:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:34:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:34:8: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     ");
 }

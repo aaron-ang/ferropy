@@ -252,7 +252,7 @@ fn generator_expressions_stay_lazy() {
 fn rejects_unsupported_comprehensions() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         print((x for x in range(3)))
-        print(sum(x for x in range(3)))
+        print(enumerate(x for x in range(3)))
         print([x for x in (y for y in range(3))])
         k = 1
         for y in (w for w in (z * k for z in range(3))):
@@ -261,8 +261,9 @@ fn rejects_unsupported_comprehensions() {
         for n in (v for u in range(2) for v in (u + n for _ in range(1))):
             pass
     "}), @"
-    input.py:1:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
-    input.py:2:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
+    input.py:1:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:2:7: error[unsupported-type] `enumerate(x for x in range(3))` has type enumerate[int]
+    input.py:2:17: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:5:22: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
     input.py:8:40: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
     ");
@@ -743,13 +744,13 @@ fn rejects_misused_stored_generators() {
         a, b, c = g
         h = k = (x for x in range(3))
     "}), @"
-    input.py:2:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
-    input.py:3:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
-    input.py:3:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
+    input.py:2:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:3:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:3:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:3:15: error[unsupported-type] `[g]` has type list[GeneratorType[int, None, None]]
-    input.py:3:16: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
-    input.py:4:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
-    input.py:5:9: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
+    input.py:3:16: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:4:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:5:9: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Iterator
@@ -814,7 +815,7 @@ fn rejects_generators_beside_unsupported_values() {
             return (x for x in range(3)) if flag else None
     "}), @"
     input.py:4:26: error[unsupported-type] `Iterator[int] | None` has type Iterator[int] | None
-    input.py:5:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet
+    input.py:5:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:5:12: error[unsupported-type] `(x for x in range(3)) if flag else None` has type GeneratorType[int, None, None] | None
     ");
     insta::assert_snapshot!(differential::rejected(indoc! {"
@@ -844,7 +845,7 @@ fn rejects_generators_beside_unsupported_values() {
     insta::assert_snapshot!(differential::rejected(Program::from([
         ("input.py", "import numbers_\nprint(numbers_.g)\n"),
         ("numbers_.py", "g = (x * 2 for x in range(3))\n"),
-    ])), @"input.py:2:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet");
+    ])), @"input.py:2:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet");
 }
 
 #[test]

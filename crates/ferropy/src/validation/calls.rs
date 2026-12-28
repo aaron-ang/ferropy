@@ -114,7 +114,6 @@ impl<'a> Validator<'a, '_> {
                 self.unsupported(arg.range(), &syntax::starred_argument());
             }
         }
-        let consumes = self.consumes_arguments(call);
         // `iter` and `next` take a generator that a name holds, without
         // consuming its items in the call.
         let takes = ["iter", "next"]
@@ -127,7 +126,8 @@ impl<'a> Validator<'a, '_> {
             [iterable] if ordering => self.visit_ordered_iterable(iterable),
             _ if matches => {}
             args => {
-                for arg in args {
+                for (index, arg) in args.iter().enumerate() {
+                    let consumes = self.consumes_argument(call, index);
                     if consumes || passed || takes {
                         self.holders.insert(arg.range());
                     }
@@ -172,6 +172,8 @@ impl<'a> Validator<'a, '_> {
             &["default", "key"]
         } else if builtin("sorted") || self.list_sort(callee) {
             &["reverse", "key"]
+        } else if builtin("sum") {
+            &["start"]
         } else if builtin("bytes") {
             bytes::parameters(None, "bytes").unwrap_or_default()
         } else if let Expr::Attribute(attr) = callee {

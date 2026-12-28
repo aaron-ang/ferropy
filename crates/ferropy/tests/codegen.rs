@@ -4,6 +4,8 @@ mod aliases;
 mod bindings;
 #[path = "codegen/boolean.rs"]
 mod boolean;
+#[path = "codegen/builtins.rs"]
+mod builtins;
 #[path = "codegen/bytes.rs"]
 mod bytes;
 #[path = "codegen/c_abi.rs"]

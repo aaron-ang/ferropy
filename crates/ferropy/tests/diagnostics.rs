@@ -349,10 +349,13 @@ fn dynamic_annotations_report_once() {
 #[test]
 fn comprehension_reported_as_construct() {
     let errors = report(indoc! {"
-        def f(n: int) -> int:
-            return sum(i for i in range(n) if n)
+        def f(n: int) -> None:
+            print(enumerate(i for i in range(n) if n))
     "});
-    insta::assert_snapshot!(errors, @"input.py:2:16: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, `set()`, `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an argument of `iter()` or `next()` is not supported yet");
+    insta::assert_snapshot!(errors, @"
+    input.py:2:11: error[unsupported-type] `enumerate(i for i in range(n) if n)` has type enumerate[int]
+    input.py:2:21: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    ");
 }
 
 #[test]

@@ -13,12 +13,14 @@ use crate::{
 #[derive(Clone)]
 pub struct Iterable(Kind);
 
-// Set methods treat these containers in their own way, so they stay known.
+// Set methods and `tuple()` treat these containers in their own way, so they
+// stay known.
 #[derive(Clone)]
 enum Kind {
     Set(PySet),
     FrozenSet(PyFrozenSet),
     Dict(PyDict),
+    Tuple(PyTuple),
     Other(Rc<dyn Fn() -> Result<Generator>>),
 }
 
@@ -62,6 +64,7 @@ impl Iterable {
             Kind::Set(set) => Generator::new(set.clone().into_iter()),
             Kind::FrozenSet(set) => Generator::new(set.clone().into_iter()),
             Kind::Dict(dict) => Generator::new(dict.view(View::Keys)),
+            Kind::Tuple(tuple) => Generator::new(tuple.clone().into_iter().map(Ok)),
             Kind::Other(iter) => return iter(),
         })
     }
@@ -90,7 +93,7 @@ impl From<PyList> for Iterable {
 
 impl From<PyTuple> for Iterable {
     fn from(tuple: PyTuple) -> Self {
-        Self::new(move || Generator::new(tuple.clone().into_iter().map(Ok)))
+        Self(Kind::Tuple(tuple))
     }
 }
 
@@ -140,6 +143,7 @@ impl From<Iterable> for Source {
             Kind::Set(set) => Self::Set(set),
             Kind::FrozenSet(set) => Self::FrozenSet(set),
             Kind::Dict(dict) => Self::Dict(dict),
+            Kind::Tuple(tuple) => Self::Tuple(tuple),
             Kind::Other(_) => Self::Iterable(iterable),
         }
     }

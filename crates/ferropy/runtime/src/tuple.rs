@@ -5,7 +5,7 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, PyList, Result, Slice, Value,
+    PyInt, PyList, Result, Slice, Source, Value,
     compare::{self, Order},
     raise, repeat, slice,
     value::{self, position},
@@ -26,6 +26,18 @@ impl PyTuple {
     #[must_use]
     pub fn length(&self) -> PyInt {
         BigInt::from(self.0.len()).into()
+    }
+
+    /// Create a tuple from an iterable, as `tuple(iterable)` does. A tuple
+    /// argument is returned as is.
+    ///
+    /// # Errors
+    /// Raises the errors of iterating `source`.
+    pub fn from_source(source: Source) -> Result<Self> {
+        match source {
+            Source::Tuple(tuple) => Ok(tuple),
+            other => Ok(Self::new(other.start()?.collect::<Result<Vec<_>>>()?)),
+        }
     }
 
     /// Repeat this tuple `count` times, as `t * n` does.
@@ -219,3 +231,6 @@ impl Iterator for TupleIter {
         Some(item)
     }
 }
+
+#[cfg(test)]
+mod tests;

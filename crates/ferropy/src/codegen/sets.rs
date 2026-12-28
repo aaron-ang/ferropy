@@ -1,6 +1,6 @@
 //! Sets and frozensets: displays, methods, operators and comparisons.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{CmpOp, Expr, ExprAttribute, ExprSet, Operator};
@@ -74,15 +74,20 @@ impl Emitter<'_, '_> {
             let items = self.generator_items(generator)?;
             return Ok(quote!(Source::fallible(#items)));
         }
-        // A `range` and a dict view have no type of their own. A dict that a
-        // call returns has one, and set methods look its keys up.
-        let value = if self.ty(expr).is_ok() {
-            self.expr(expr)?
-        } else {
-            self.iterable(expr)?
-        };
+        let value = self.iterable_value(expr)?;
         let value = expr::started(value, self.shared.next_method);
         typed_source(value, expr.range(), Some(self.python_type(expr)))
+    }
+
+    // The value of an iterable expression, before its pass starts.
+    pub(super) fn iterable_value(&mut self, expr: &Expr) -> Result<Typed> {
+        // A `range` and a dict view have no type of their own. A dict that a
+        // call returns has one, and set methods look its keys up.
+        if self.ty(expr).is_ok() {
+            self.expr(expr)
+        } else {
+            self.iterable(expr)
+        }
     }
 
     fn sources(&mut self, args: &[Expr]) -> Result<TokenStream> {
@@ -91,6 +96,31 @@ impl Emitter<'_, '_> {
             sources.push(self.source(arg)?);
         }
         Ok(quote!(&mut [#(#sources),*]))
+    }
+
+    // Emit a call of `set` or `frozenset`.
+    pub(super) fn set_constructor(
+        &mut self,
+        node: &impl Ranged,
+        name: &str,
+        args: &[Operand],
+    ) -> Result<Typed> {
+        Ok(match (name, args) {
+            ("set", []) => (quote!(PySet::new()), RustType::Set),
+            ("set", [arg]) => {
+                let source = self.source_operand(arg)?;
+                (quote!(PySet::from_source(#source)?), RustType::Set)
+            }
+            ("frozenset", []) => (quote!(PyFrozenSet::default()), RustType::FrozenSet),
+            ("frozenset", [arg]) => {
+                let source = self.source_operand(arg)?;
+                (
+                    quote!(PyFrozenSet::from_source(#source)?),
+                    RustType::FrozenSet,
+                )
+            }
+            _ => bail!("{}: unsupported {name} call", self.location(node.start())),
+        })
     }
 
     pub(super) fn set_method(
@@ -194,8 +224,9 @@ pub(super) fn typed_source(
         | RustType::FrozenSet
         | RustType::Dict
         | RustType::List
+        | RustType::Tuple
         | RustType::Iterable => Ok(quote!(Source::from(#code))),
-        RustType::Tuple => Ok(quote!(Source::values(#code))),
+        RustType::Value => Ok(quote!(Source::from_value(#code)?)),
         RustType::Generator => Ok(quote!(Source::fallible(#code))),
         RustType::Object(_) => {
             let value = expr::boxed((code, ty));

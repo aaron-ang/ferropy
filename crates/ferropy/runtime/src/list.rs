@@ -11,7 +11,7 @@ use std::{
 use num_bigint::BigInt;
 
 use crate::{
-    PyInt, Result, Slice, Value,
+    PyInt, Result, Slice, Source, Value,
     compare::{self, Order, Step},
     object::object_items,
     order, raise, repeat, slice,
@@ -210,6 +210,16 @@ impl PyList {
     #[inline]
     pub fn append(&self, value: Value) {
         self.0.borrow_mut().push(value);
+    }
+
+    /// Create a list from an iterable, as `list(iterable)` does. The list is
+    /// a copy, even of a list argument.
+    ///
+    /// # Errors
+    /// Raises the errors of iterating `source`.
+    pub fn from_source(source: Source) -> Result<Self> {
+        let values = source.start()?.collect::<Result<Vec<_>>>()?;
+        Ok(Self::new(values))
     }
 
     /// Append the elements of an iterable, as `xs += values` does.

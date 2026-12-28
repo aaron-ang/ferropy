@@ -13,7 +13,7 @@ use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
-    Exception, ExceptionKind, Iterable, PyDict, PyInt, PyList, PyTuple, Result, Value,
+    Exception, ExceptionKind, Iterable, PyDict, PyInt, PyList, PyTuple, Result, Value, View,
     compare::{self, Order},
     hash,
     key::{self, Candidates, Key, Undecided},
@@ -178,6 +178,8 @@ pub enum Source {
     Dict(PyDict),
     /// A `list`, whose items are its elements.
     List(PyList),
+    /// A `tuple`, whose items are its elements.
+    Tuple(PyTuple),
     /// An iterable whose pass starts once a method reaches it.
     Iterable(Iterable),
     /// Any other iterable, consumed in order.
@@ -199,7 +201,9 @@ impl Source {
         match self {
             Self::Set(set) => Some(TableRef::Cell(set.0.borrow())),
             Self::FrozenSet(set) => Some(TableRef::Plain(&set.0.table)),
-            Self::Dict(_) | Self::List(_) | Self::Iterable(_) | Self::Iter(_) => None,
+            Self::Dict(_) | Self::List(_) | Self::Tuple(_) | Self::Iterable(_) | Self::Iter(_) => {
+                None
+            }
         }
     }
 
@@ -207,7 +211,9 @@ impl Source {
         match self {
             Self::Set(set) => Some(set.id()),
             Self::FrozenSet(set) => Some(set.id()),
-            Self::Dict(_) | Self::List(_) | Self::Iterable(_) | Self::Iter(_) => None,
+            Self::Dict(_) | Self::List(_) | Self::Tuple(_) | Self::Iterable(_) | Self::Iter(_) => {
+                None
+            }
         }
     }
 
@@ -220,9 +226,41 @@ impl Source {
             Self::FrozenSet(set) => Box::new(set.0.table.keys().into_iter().map(Ok)),
             Self::Dict(dict) => Box::new(dict.keys().into_iter().map(Ok)),
             Self::List(list) => Box::new(list.clone().into_iter().map(Ok)),
+            Self::Tuple(tuple) => Box::new(tuple.clone().into_iter().map(Ok)),
             Self::Iterable(iterable) => Box::new(iterable.iter()),
             Self::Iter(values) => Box::new(values),
         }
+    }
+
+    /// Start a pass over the items, as the built-in `iter` does. A set or
+    /// dict that changes during the pass raises an error.
+    ///
+    /// # Errors
+    ///
+    /// Raises what an object's `__iter__` raises.
+    pub fn start(self) -> Result<Box<dyn Iterator<Item = Result<Value>>>> {
+        Ok(match self {
+            Self::Set(set) => Box::new(set.into_iter()),
+            Self::FrozenSet(set) => Box::new(set.into_iter()),
+            Self::Dict(dict) => Box::new(dict.view(View::Keys)),
+            Self::List(list) => Box::new(list.into_iter().map(Ok)),
+            Self::Tuple(tuple) => Box::new(tuple.into_iter().map(Ok)),
+            Self::Iterable(iterable) => Box::new(iterable.start()?),
+            Self::Iter(values) => values,
+        })
+    }
+
+    /// Turn a value of one of several iterable types into the source that
+    /// the builtin iterates, as `set(value)` does.
+    ///
+    /// # Errors
+    /// Raises a type error for a value that is not iterable.
+    pub fn from_value(value: Value) -> Result<Self> {
+        let type_name = value.type_name();
+        let iterable = value
+            .iterable()
+            .map_err(|_| raise!(TypeError, "'{type_name}' object is not iterable"))?;
+        Ok(iterable.into())
     }
 }
 
@@ -241,6 +279,12 @@ impl From<PyFrozenSet> for Source {
 impl From<PyList> for Source {
     fn from(list: PyList) -> Self {
         Self::List(list)
+    }
+}
+
+impl From<PyTuple> for Source {
+    fn from(tuple: PyTuple) -> Self {
+        Self::Tuple(tuple)
     }
 }
 
@@ -287,10 +331,19 @@ impl Source {
             Self::Set(set) => set.has(key),
             Self::FrozenSet(set) => set.has(key),
             Self::Dict(dict) => dict.has(key),
-            Self::List(_) | Self::Iterable(_) | Self::Iter(_) => {
+            Self::List(_) | Self::Tuple(_) | Self::Iterable(_) | Self::Iter(_) => {
                 unreachable!("only sets and dicts look up keys")
             }
         }
+    }
+
+    // Report whether the operand has no table, so that its elements are
+    // iterated, which can run user code.
+    fn iterates(&self) -> bool {
+        matches!(
+            self,
+            Self::List(_) | Self::Tuple(_) | Self::Iterable(_) | Self::Iter(_)
+        )
     }
 
     // Test membership unless an `__eq__` has to decide.
@@ -416,10 +469,7 @@ fn intersection_multi(so: &Source, others: &mut [Source]) -> Result<PySet> {
 }
 
 fn difference(so: &Source, other: &mut Source) -> Result<PySet> {
-    if matches!(
-        other,
-        Source::List(_) | Source::Iterable(_) | Source::Iter(_)
-    ) {
+    if other.iterates() {
         let result = PySet::wrap(so.sized().clone());
         result.remove_all(other)?;
         return Ok(result);
@@ -803,10 +853,7 @@ impl PySet {
                 return Ok(());
             }
         }
-        if matches!(
-            other,
-            Source::List(_) | Source::Iterable(_) | Source::Iter(_)
-        ) {
+        if other.iterates() {
             for value in other.iterate() {
                 self.add(value?)?;
             }
@@ -907,10 +954,7 @@ impl PySet {
             self.clear();
             return Ok(());
         }
-        if !matches!(
-            other,
-            Source::List(_) | Source::Iterable(_) | Source::Iter(_)
-        ) {
+        if !other.iterates() {
             return self.toggle(other.remaining());
         }
         // Collect `other` first, since an iterable may iterate the receiver.

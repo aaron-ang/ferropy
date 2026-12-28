@@ -157,10 +157,7 @@ impl Emitter<'_, '_> {
     // when a class of the program defines `dunder`, since the runtime does not
     // call the method. The strict gate checks the argument of a direct call.
     pub(super) fn check_unknown_object(&self, operand: &Operand, dunder: Dunder) -> Result<()> {
-        let mut classes = 0..self.classes.entries.len();
-        if matches!(operand, Operand::Value((_, RustType::Value), _))
-            && classes.any(|class| self.classes.defined(class, dunder).is_some())
-        {
+        if matches!(operand, Operand::Value((_, RustType::Value), _)) && self.defines(dunder) {
             return Err(Unsupported::error(
                 &operand.range(),
                 "unsupported-operation",
@@ -171,6 +168,11 @@ impl Emitter<'_, '_> {
             ));
         }
         Ok(())
+    }
+
+    // Report whether a class of the program defines `dunder`.
+    pub(super) fn defines(&self, dunder: Dunder) -> bool {
+        (0..self.classes.entries.len()).any(|class| self.classes.defined(class, dunder).is_some())
     }
 
     // As `check_unknown_object`, for an argument that converts to a `float`.
@@ -185,7 +187,7 @@ impl Emitter<'_, '_> {
             Operand::Read(_, expr) | Operand::Held(_, expr) => {
                 let value = self.value_operand(operand)?;
                 let value = expr::started(value, self.shared.next_method);
-                sets::typed_source(value, expr.range(), Some(self.python_type(expr)))
+                sets::typed_source(value, expr.range(), Some(self.python_type(*expr)))
             }
             Operand::Value(value, at) => {
                 sets::typed_source(value.clone(), TextRange::empty(*at), None)

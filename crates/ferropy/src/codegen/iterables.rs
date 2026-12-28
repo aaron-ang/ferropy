@@ -1,0 +1,281 @@
+//! The builtins that read every item of an iterable: `list`, `tuple`, `any`,
+//! `all` and `sum`.
+
+use anyhow::{Result, bail};
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use ruff_python_ast::{Expr, ExprCall, Operator};
+use ruff_text_size::Ranged;
+use ty_python_semantic::types::Type;
+
+use super::expr::{self, Typed};
+use super::operands::Operand;
+use super::operators::{self, Operation};
+use super::{Emitter, Unsupported, sets};
+use crate::{
+    analysis::{self, aliases::InferredType, dunder::Dunder},
+    rust_type::{Class, RustType},
+};
+
+impl Emitter<'_, '_> {
+    // Emit a call of `list`, `tuple`, `any` or `all`.
+    pub(super) fn iterable_builtin(
+        &mut self,
+        node: &impl Ranged,
+        name: &str,
+        args: &[Operand],
+    ) -> Result<Typed> {
+        Ok(match (name, args) {
+            ("list", []) => (quote!(PyList::new(Vec::new())), RustType::List),
+            ("list", [arg]) => {
+                let source = self.source_operand(arg)?;
+                (quote!(PyList::from_source(#source)?), RustType::List)
+            }
+            ("tuple", []) => (quote!(PyTuple::new(Vec::new())), RustType::Tuple),
+            ("any" | "all", [arg]) => {
+                let source = self.source_operand(arg)?;
+                let method = format_ident!("{name}");
+                (quote!(#source.#method()?), RustType::Bool)
+            }
+            ("tuple", [arg]) => {
+                let source = self.source_operand(arg)?;
+                (quote!(PyTuple::from_source(#source)?), RustType::Tuple)
+            }
+            ("sum", [arg, start @ ..]) => self.sum_value(arg, start.first())?,
+            _ => bail!("{}: unsupported {name} call", self.location(node.start())),
+        })
+    }
+
+    // Emit a call of `sum` as a function value, whose items have no known
+    // type. Without `__radd__`, the total keeps the kind of the start.
+    fn sum_value(&mut self, iterable: &Operand, start: Option<&Operand>) -> Result<Typed> {
+        let start = match start {
+            Some(start) => self.value_operand(start)?,
+            None => (quote!(PyInt::from(0)), RustType::Int),
+        };
+        let total = match start.1 {
+            ty if ty.is_numeric() => RustType::Number,
+            ty @ (RustType::List | RustType::Tuple | RustType::String | RustType::Bytes) => ty,
+            _ => {
+                return Err(Unsupported::error(
+                    &iterable.range(),
+                    "unsupported-operation",
+                    "`sum` as a function value with a start that is not a number, a list or a tuple",
+                    false,
+                ));
+            }
+        };
+        if self.defines(Dunder::RAdd) {
+            return Err(Unsupported::error(
+                &iterable.range(),
+                "unsupported-operation",
+                "`sum` as a function value in a program that defines `__radd__`",
+                false,
+            ));
+        }
+        let source = self.source_operand(iterable)?;
+        let start = expr::boxed(start);
+        sum_result(quote!(#source.sum(#start, PYTHON)?), total)
+    }
+
+    // Emit a call of `sum`. Python evaluates the iterable, then the start,
+    // and then calls `iter` on the iterable, so the source is made last.
+    pub(super) fn sum(&mut self, call: &ExprCall) -> Result<Typed> {
+        let (iterable, start) = match (
+            call.arguments.args.as_ref(),
+            call.arguments.keywords.as_ref(),
+        ) {
+            ([iterable], []) => (iterable, None),
+            ([iterable], [keyword]) if keyword.arg.as_deref() == Some("start") => {
+                (iterable, Some(&keyword.value))
+            }
+            ([iterable, start], []) => (iterable, Some(start)),
+            _ => bail!("{}: unsupported sum call", self.location(call.start())),
+        };
+        let unsupported = || {
+            Unsupported::error(
+                &call.range(),
+                "unsupported-operation",
+                format!("`sum` of `{}` values", self.python_type(call)),
+                false,
+            )
+        };
+        let Some(kinds) = self.sum_kinds(call) else {
+            return Err(unsupported());
+        };
+        if kinds.iter().any(|ty| matches!(ty, RustType::Object(_))) {
+            // ty adds the default start to the result, for an empty iterable.
+            let mut rest = kinds;
+            if start.is_none()
+                && let Some(index) = rest.iter().position(|ty| *ty == RustType::Int)
+            {
+                rest.remove(index);
+            }
+            let [RustType::Object(class)] = rest.as_slice() else {
+                return Err(unsupported());
+            };
+            let class = *class;
+            return self.sum_objects(call, iterable, start, class);
+        }
+        let start_type = match start {
+            Some(start) => self.ty(start)?,
+            None => RustType::Int,
+        };
+        let target = match kinds.as_slice() {
+            [RustType::Int] if start_type == RustType::Int => RustType::Int,
+            [RustType::F64] if start_type == RustType::F64 => RustType::F64,
+            [RustType::Complex] if start_type == RustType::Complex => RustType::Complex,
+            // A `str` or `bytes` start raises an error.
+            &[ty @ (RustType::List | RustType::Tuple | RustType::String | RustType::Bytes)] => ty,
+            _ if kinds.iter().all(|ty| {
+                matches!(
+                    ty,
+                    RustType::Bool
+                        | RustType::Int
+                        | RustType::F64
+                        | RustType::Complex
+                        | RustType::Number
+                )
+            }) =>
+            {
+                RustType::Number
+            }
+            _ => return Err(unsupported()),
+        };
+        let (start_code, start_ty) = self.sum_start(start)?;
+        let (value, source) = self.sum_iterable(iterable)?;
+        let start_value = expr::boxed((quote!(start), start_ty));
+        let (result, ty) = sum_result(quote!(total), target)?;
+        Ok((
+            quote!({
+                let iterable = #value;
+                let start = #start_code;
+                let total = #source.sum(#start_value, PYTHON)?;
+                #result
+            }),
+            ty,
+        ))
+    }
+
+    // Emit a `sum` whose items are objects of `class`. The first item adds to
+    // the start with the operator's methods, and each later item adds to the
+    // total. An empty source gives the start.
+    fn sum_objects(
+        &mut self,
+        call: &ExprCall,
+        iterable: &Expr,
+        start: Option<&Expr>,
+        class: &'static Class,
+    ) -> Result<Typed> {
+        let object = RustType::Object(class);
+        let name = self.classes.entries[class.index].statement.name.to_string();
+        let (start_code, start_ty) = self.sum_start(start)?;
+        let start_name = start.map_or_else(|| "int".to_owned(), |start| self.python_type(start));
+        let (value, source) = self.sum_iterable(iterable)?;
+        let operation = Operation {
+            range: call.range(),
+            kind: analysis::operators::Operation::Binary(Operator::Add),
+        };
+        let item = |code: TokenStream| -> Result<operators::Operand> {
+            let (code, ty) = expr::unbox(code, object)?;
+            Ok(operators::Operand {
+                code,
+                ty,
+                name: name.clone(),
+            })
+        };
+        let start_operand = operators::Operand {
+            code: quote!(start),
+            ty: start_ty,
+            name: start_name,
+        };
+        let (first, _) =
+            self.object_binary(operation, start_operand, item(quote!(first))?, object)?;
+        let total_operand = operators::Operand {
+            code: quote!(total),
+            ty: object,
+            name: name.clone(),
+        };
+        let (step, _) =
+            self.object_binary(operation, total_operand, item(quote!(item))?, object)?;
+        let (empty, total, result) = if start_ty == object {
+            (quote!(start), quote!(total), object)
+        } else {
+            (
+                expr::boxed((quote!(start), start_ty)),
+                expr::boxed((quote!(total), object)),
+                RustType::Value,
+            )
+        };
+        Ok((
+            quote!({
+                let iterable = #value;
+                let start = #start_code;
+                let mut items = #source.start()?;
+                match items.next() {
+                    None => #empty,
+                    Some(first) => {
+                        let first = first?;
+                        let mut total = #first;
+                        for item in items {
+                            let item = item?;
+                            total = #step;
+                        }
+                        #total
+                    }
+                }
+            }),
+            result,
+        ))
+    }
+
+    // The start of a `sum`, which is `0` unless the call gives one.
+    fn sum_start(&mut self, start: Option<&Expr>) -> Result<Typed> {
+        match start {
+            Some(start) => self.expr(start),
+            None => Ok((quote!(PyInt::from(0)), RustType::Int)),
+        }
+    }
+
+    // The value of the iterable of a `sum`, and the source that starts its pass
+    // from the variable `iterable`, once the start is evaluated.
+    fn sum_iterable(&mut self, iterable: &Expr) -> Result<(TokenStream, TokenStream)> {
+        if let Expr::Generator(generator) = iterable {
+            let items = self.generator_items(generator)?;
+            return Ok((items, quote!(Source::fallible(iterable))));
+        }
+        let (value, ty) = self.iterable_value(iterable)?;
+        let started = expr::started((quote!(iterable), ty), self.shared.next_method);
+        let python = Some(self.python_type(iterable));
+        let source = sets::typed_source(started, iterable.range(), python)?;
+        Ok((value, source))
+    }
+
+    // The representations of the types of a `sum`'s result, or `None` when
+    // one has none.
+    fn sum_kinds(&self, call: &ExprCall) -> Option<Vec<RustType>> {
+        let elements = match call.inferred_type(&self.model)? {
+            Type::Union(union) => union.elements(self.model.db()).to_vec(),
+            ty => vec![ty],
+        };
+        let mut kinds = Vec::new();
+        for element in elements {
+            let kind = self.rust_type(element).ok()?;
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        Some(kinds)
+    }
+}
+
+// The value of a `sum`, converted to the representation of its type.
+fn sum_result(total: TokenStream, target: RustType) -> Result<Typed> {
+    let number = quote!(#total.number()?);
+    Ok(match target {
+        RustType::Int => (quote!(#number.integer()?), RustType::Int),
+        RustType::F64 => (quote!(#number.float()?), RustType::F64),
+        RustType::Complex => (quote!(#number.complex()?), RustType::Complex),
+        _ => expr::unbox(total, target)?,
+    })
+}
