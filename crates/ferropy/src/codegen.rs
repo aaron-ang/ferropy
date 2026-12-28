@@ -8,6 +8,7 @@ mod classes;
 mod collections;
 mod comparisons;
 mod comprehensions;
+mod conversions;
 mod exceptions;
 mod expr;
 mod finals;

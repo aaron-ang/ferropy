@@ -1284,3 +1284,14 @@ fn free_threaded_placement_notes_keep_functions_on_source() {
     input.py:8:5: `native` needs the interpreter: a function on free-threaded Python
     ");
 }
+
+#[test]
+fn int_of_a_value_that_is_not_text_or_a_number_is_rejected() {
+    let errors = report(indoc! {"
+        def convert(value: int | str) -> None:
+            print(int(value))
+    "});
+    insta::assert_snapshot!(errors, @r#"
+    input.py:2:11: error[unsupported-operation] `int` of a value that is not known to be a number, `str` or `bytes` is not supported
+    "#);
+}

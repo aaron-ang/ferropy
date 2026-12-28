@@ -515,6 +515,7 @@ impl Emitter<'_, '_> {
                 };
                 (test, Bool)
             }
+            ("int", [] | [_] | [_, _]) => (self.int_call(node, args)?, RustType::Int),
             ("bool", []) => (quote!(false), Bool),
             ("bool", [Operand::Expr(arg)]) => (self.truth(arg)?, Bool),
             ("repr", [arg]) => {

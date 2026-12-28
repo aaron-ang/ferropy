@@ -6,6 +6,7 @@ use std::{
 
 use crate::{
     Complex64, Exception, PyInt, Python, Result, Truth, complex, float, format, identity, power,
+    raise,
 };
 
 /// A numeric value whose Python kind is only known at runtime.
@@ -124,6 +125,23 @@ impl PyNumber {
         match self.positive() {
             Self::Int(n) => Ok(n),
             _ => Err(Exception::TYPE),
+        }
+    }
+
+    /// Truncate a real value toward zero, as `int` does.
+    ///
+    /// # Errors
+    /// Raises `ValueError` for NaN, `OverflowError` for an infinity, and
+    /// `TypeError` for complex values.
+    pub fn truncate(&self) -> Result<PyInt> {
+        match self {
+            Self::Bool(b) => Ok(PyInt::from(i64::from(*b))),
+            Self::Int(n) => Ok(n.clone()),
+            Self::Float(f) => float::truncate(*f),
+            Self::Complex(_) => Err(raise!(
+                TypeError,
+                "int() argument must be a string, a bytes-like object or a real number, not 'complex'"
+            )),
         }
     }
 

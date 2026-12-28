@@ -68,7 +68,7 @@ impl FromStr for PyInt {
 }
 
 // CPython's default `sys.get_int_max_str_digits()`.
-const MAX_STR_DIGITS: usize = 4300;
+pub(crate) const MAX_STR_DIGITS: usize = 4300;
 // 2^14285 exceeds 10^4300, so values this wide have too many digits.
 const MAX_STR_BITS: u64 = 14286;
 

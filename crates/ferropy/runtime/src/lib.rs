@@ -29,6 +29,7 @@ mod module;
 mod number;
 pub mod object;
 pub mod order;
+pub mod parse;
 pub mod patterns;
 mod power;
 mod python;

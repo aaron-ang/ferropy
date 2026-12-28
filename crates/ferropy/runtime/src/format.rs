@@ -265,7 +265,7 @@ struct Spec {
 }
 
 // Unicode decimal digits occur in consecutive groups of ten.
-fn decimal(c: char) -> Option<u64> {
+pub(crate) fn decimal(c: char) -> Option<u64> {
     if let Some(digit) = c.to_digit(10) {
         return Some(u64::from(digit));
     }
