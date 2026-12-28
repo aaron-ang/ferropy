@@ -151,6 +151,9 @@ impl<'a> Validator<'a, '_> {
                 }
                 for (index, arg) in args.iter().enumerate() {
                     if index == 0 && (map || filter) {
+                        if map && arg.is_starred_expr() {
+                            self.unsupported(arg.range(), &syntax::starred_argument());
+                        }
                         self.visit_function_value(arg);
                         continue;
                     }
@@ -175,12 +178,13 @@ impl<'a> Validator<'a, '_> {
         for keyword in &call.arguments.keywords {
             let accepted = match &keyword.arg {
                 Some(name) if print => matches!(name.as_str(), "sep" | "end" | "flush"),
-                Some(name) if builtin.contains(&name.as_str()) => true,
+                Some(name) if builtin.contains(&name.as_str()) => {
+                    self.visit_builtin_keyword(name, &keyword.value);
+                    continue;
+                }
                 _ => forwards,
             };
-            if accepted && builtin.contains(&"key") && keyword.arg.as_deref() == Some("key") {
-                self.visit_key(&keyword.value);
-            } else if accepted && (own || passed) && keyword.arg.is_some() {
+            if accepted && (own || passed) && keyword.arg.is_some() {
                 self.holders.insert(keyword.value.range());
                 self.visit_own_argument(&keyword.value);
             } else if accepted || raisable {
@@ -188,6 +192,20 @@ impl<'a> Validator<'a, '_> {
             } else {
                 self.visit_keyword(keyword);
             }
+        }
+    }
+
+    // Check a keyword argument that the emitter accepts for a builtin.
+    fn visit_builtin_keyword(&mut self, name: &str, value: &'a Expr) {
+        match name {
+            "key" => self.visit_key(value),
+            "iterable" => {
+                self.holders.insert(value.range());
+                if !self.visit_iterable_source(value) {
+                    self.visit_expr(value);
+                }
+            }
+            _ => self.visit_expr(value),
         }
     }
 
@@ -209,8 +227,10 @@ impl<'a> Validator<'a, '_> {
             &["default", "key"]
         } else if builtin("sorted") || self.list_sort(callee) {
             &["reverse", "key"]
-        } else if builtin("sum") || builtin("enumerate") {
+        } else if builtin("sum") {
             &["start"]
+        } else if builtin("enumerate") {
+            &["iterable", "start"]
         } else if builtin("zip") || builtin("map") {
             &["strict"]
         } else if builtin("bytes") {

@@ -271,6 +271,7 @@ impl Source {
     pub fn pass(self) -> Result<Generator> {
         Ok(match self {
             Self::Generator(generator) => generator,
+            Self::Iterable(iterable) => iterable.start()?,
             other => Generator::new(other.start()?),
         })
     }

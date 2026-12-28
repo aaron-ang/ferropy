@@ -419,6 +419,156 @@ fn map_applies_builtin_and_program_functions() {
 }
 
 #[test]
+fn map_converts_items_with_builtin_functions() {
+    differential::compare(indoc! {"
+        def double(value: int) -> int:
+            return value * 2
+
+
+        words = ['3', ' 4 ']
+        flags: list[int] = [True, 2]
+        prices = {'a': 1.5, 'b': 2.5}
+        print(list(map(int, words)), list(map(float, words)), list(map(int, '123')))
+        print(list(map(str, flags)), list(map(int, flags)), list(map(round, [1.26], [1])))
+        print(list(map(int, prices.values())), list(map(len, prices.items())))
+        print(list(map(len, prices)), list(map(str.encode, prices.keys())))
+        print(list(map(int, (word for word in words))), list(map(float, range(2))))
+        print(list(map(int, filter(None, ['1', '']))), list(map(float, reversed(words))))
+        print(list(map(int, map(str, [4, 5]))), list(map(float, map(double, [1]))))
+        print(list(map(int, map(lambda n: 'x1'[1:] * n, [1, 2]))))
+        print(list(map(sum, [[1, 2], [3]])), list(map(any, [[1, 0], [0]])))
+        try:
+            print(list(map(int, ['1', 'x'])))
+        except ValueError:
+            print('ValueError')
+    "});
+}
+
+#[test]
+fn map_calls_print_with_an_item_of_each_iterable() {
+    differential::compare(indoc! {"
+        from typing import Callable
+
+
+        def each(show: Callable[[int], None], values: list[int]) -> None:
+            for value in values:
+                show(value)
+
+
+        for result in map(print, ['a', 'b'], [[1], [2]]):
+            print(result)
+        each(print, [1, 2])
+    "});
+}
+
+#[test]
+fn map_calls_objects_through_builtin_functions() {
+    differential::compare(indoc! {"
+        class Box:
+            def __init__(self, size: int) -> None:
+                self.size = size
+
+            def __len__(self) -> int:
+                return self.size
+
+            def __abs__(self) -> int:
+                return self.size + 100
+
+
+        boxes = [Box(0), Box(2)]
+        print(list(map(len, boxes)), list(map(abs, boxes)), list(map(bool, boxes)))
+        print(list(map(len, map(str, [1, 22]))))
+    "});
+}
+
+#[test]
+fn map_orders_items_with_min_max_and_sorted() {
+    differential::compare(indoc! {"
+        rows: list[list[int]] = [[4, 2], [3]]
+        print(list(map(min, rows)), list(map(max, rows)), list(map(sorted, rows)))
+        print(list(map(min, [3, -1], [0, 5])), list(map(max, 'ab', 'ba')))
+        rows.append([])
+        try:
+            print(list(map(max, rows)))
+        except ValueError:
+            print('ValueError')
+        try:
+            print(list(map(min, [1, 2], ['a', 'b'])))
+        except TypeError:
+            print('TypeError')
+    "});
+}
+
+#[test]
+fn rejects_map_that_orders_items_without_an_order() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print(list(map(max, [[[1j]], [[2j]]])))
+    "}), @"input.py:1:16: error[unsupported-operation] ordering `list[complex]` values with `max` is not supported");
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print(list(map(max, zip([1], [2]))))
+    "}), @"input.py:1:16: error[unsupported-operation] `max` as a function of values whose types are not known is not supported yet");
+}
+
+#[test]
+fn orders_the_items_of_lazy_iterators() {
+    differential::compare(indoc! {"
+        values = [3, 1, 2]
+        print(sorted(enumerate(values)), max(zip(values, 'abc')))
+        print(sorted(zip(values, 'abc'), reverse=True))
+        print(min(map(abs, values)), sorted(map(str, values)), sorted(reversed(values)))
+        print(max(enumerate(values), key=lambda pair: pair[1]))
+        print(max(filter(None, values), default=0), max(map(abs, values), default=None))
+        print(min(map(abs, values[:0]), default=None))
+    "});
+}
+
+#[test]
+fn rejects_ordering_lazy_iterators_whose_items_have_no_order() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        print(sorted(zip([1j], [2])))
+    "}), @"input.py:1:7: error[unsupported-operation] ordering `tuple[complex, int]` values with `sorted` is not supported");
+}
+
+#[test]
+fn orders_by_keys_that_hold_items() {
+    differential::compare(indoc! {"
+        rows = [[3, 1], [2, 9], [2]]
+        print(sorted(rows, key=max), sorted(rows, key=min), sorted(rows, key=sorted))
+        print(sorted(rows, key=tuple), max(rows, key=list), sorted(['ba', 'ab'], key=list))
+    "});
+}
+
+#[test]
+fn enumerate_evaluates_named_arguments_in_order() {
+    differential::compare(indoc! {"
+        def start(value: int) -> int:
+            print('start')
+            return value
+
+
+        def values() -> list[str]:
+            print('values')
+            return ['a', 'b']
+
+
+        print(list(enumerate(iterable=values(), start=start(2))))
+        print(list(enumerate(start=start(3), iterable=values())))
+        print(list(enumerate(iterable=range(2))), list(enumerate(iterable={'a': 1}.items())))
+    "});
+}
+
+#[test]
+fn rejects_map_with_a_starred_function() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Any
+
+
+        def call(args: list[Any]) -> None:
+            map(*args)
+    "}), @"input.py:5:9: error[unsupported-syntax] starred argument is not supported yet");
+}
+
+#[test]
 fn map_applies_lambdas_and_stops_at_the_shortest() {
     differential::compare(indoc! {"
         print(list(map(lambda value: value + 1, [1, 2])))
@@ -615,6 +765,7 @@ fn reversed_ranges_with_steps_and_big_bounds() {
         print(list(reversed(range(2**70, 2**70 + 7, 3))))
         big = 2**64
         print(list(reversed(range(big, big - 10, -3))))
+        print(list(reversed(range(5, -9223372036854775808, -9223372036854775808))))
     "});
 }
 

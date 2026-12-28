@@ -673,13 +673,16 @@ impl Emitter<'_, '_> {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.hash()?), RustType::Int)
             }
-            ("print", _) => {
-                return Err(Unsupported::error(
-                    node,
-                    "unsupported-operation",
-                    "`print` as a value",
-                    false,
-                ));
+            ("print", args) => {
+                let mut statements = TokenStream::new();
+                for (index, arg) in args.iter().enumerate() {
+                    if index > 0 {
+                        statements.extend(quote!(rt::print!(" ");));
+                    }
+                    let value = self.tagged_operand(arg)?;
+                    statements.extend(quote!(rt::print!("{}", #value.to_str()?);));
+                }
+                (quote!({ #statements rt::print!("\n"); }), RustType::None)
             }
             _ => {
                 return Err(Unsupported::error(

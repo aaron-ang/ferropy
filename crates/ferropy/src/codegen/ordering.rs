@@ -218,7 +218,7 @@ impl<'db> Emitter<'_, 'db> {
 
 // The type argument at `index` of each member of a union of instances of
 // `classes`, as the element types of a union of lists.
-fn arguments<'db>(
+pub(super) fn arguments<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
     ty: Type<'db>,
@@ -512,27 +512,30 @@ impl<'db> Emitter<'_, 'db> {
         };
         let classes: &[KnownClass] = match ty {
             RustType::Set | RustType::FrozenSet => &[KnownClass::Set, KnownClass::FrozenSet],
-            RustType::Generator => &[
-                KnownClass::GeneratorType,
-                KnownClass::Generator,
-                KnownClass::Iterator,
-            ],
-            RustType::Object(_) | RustType::Iterable => &[KnownClass::Iterable],
+            RustType::Iterable => &[KnownClass::Iterable],
             _ => &[KnownClass::List, KnownClass::Tuple],
+        };
+        // ty solves the `Iterable` protocol of an object only in a call, and
+        // keeps the type arguments of the builtin iterators private, so the
+        // call's type gives the items: the list of `sorted`, or the result of
+        // `min` and `max`, which can also be a default of `None`.
+        let from_call = || {
+            let ty = call.inferred_type(&self.model)?;
+            if name == "sorted" {
+                return arguments(db, &environment, ty, &[KnownClass::List], 0);
+            }
+            let default = call.arguments.find_keyword("default");
+            let mut types = rust_type::elements(db, ty);
+            if !keyed && default.is_some_and(|default| default.value.is_none_literal_expr()) {
+                types.retain(|&ty| self.rust_type(ty) != Ok(RustType::None));
+            }
+            Some(types)
         };
         let types = match ty {
             RustType::String => Some(vec![KnownClass::Str.to_instance(db, &environment)]),
             RustType::Bytes => Some(vec![KnownClass::Int.to_instance(db, &environment)]),
-            // ty solves the `Iterable` protocol of an object only in a call, so
-            // the call's type gives the items: the list of `sorted`, or the
-            // result of `min` and `max`.
-            RustType::Object(_) => call.inferred_type(&self.model).and_then(|ty| {
-                if name == "sorted" {
-                    arguments(db, &environment, ty, &[KnownClass::List], 0)
-                } else {
-                    Some(vec![ty])
-                }
-            }),
+            RustType::Object(_) => from_call(),
+            RustType::Generator => self.item_types(iterable).or_else(from_call),
             _ => iterable
                 .inferred_type(&self.model)
                 .and_then(|ty| arguments(db, &environment, ty, classes, 0)),
@@ -654,64 +657,31 @@ impl<'db> Emitter<'_, 'db> {
             let ty = self.rust_type(ty).unwrap_or(RustType::Value);
             item = Some(item.map_or(ty, |item: RustType| item.join(ty)));
         }
+        if let Some(function) = self.ordering_function(key) {
+            let value = &[quote!(item.clone())];
+            let value = expr::boxed(self.ordering_value(key, function, value, items)?);
+            let closure = quote!(|item: &Value| -> rt::Result<Value> { Ok(#value) });
+            return Ok((TokenStream::new(), Some(closure)));
+        }
         let (setup, closure, returns) = self.key_function(key, item.unwrap_or(RustType::Value))?;
         if self.builtin_function(key) {
-            // A builtin's key is ordered when its representation is: a
-            // number is when ty proves every value real, as `abs` keeps.
-            let real = UnionType::from_two_elements(
-                db,
-                &environment,
-                KnownClass::Int.to_instance(db, &environment),
-                KnownClass::Float.to_instance(db, &environment),
-            );
-            // The key of `sum` adds what each value holds.
-            let numbers = if analysis::builtin(&self.model, key, "sum") {
-                let classes = [
-                    KnownClass::List,
-                    KnownClass::Tuple,
-                    KnownClass::Set,
-                    KnownClass::FrozenSet,
-                    KnownClass::Dict,
-                ];
-                items.and_then(|items| {
-                    items
-                        .into_iter()
-                        .map(|ty| arguments(db, &environment, ty, &classes, 0))
-                        .collect::<Option<Vec<_>>>()
-                        .map(|types| types.concat())
-                })
-            } else {
-                items
-            };
-            let reals = numbers.is_some_and(|numbers| {
-                numbers
-                    .into_iter()
-                    .all(|ty| ty.is_assignable_to(db, &environment, real))
-            });
-            return match returns {
-                RustType::Bool
-                | RustType::Int
-                | RustType::F64
-                | RustType::String
-                | RustType::Bytes => Ok((setup, Some(closure))),
-                RustType::Number if reals => Ok((setup, Some(closure))),
-                _ => {
-                    let function = match key {
-                        Expr::Attribute(attr) => match attr.value.as_ref() {
-                            Expr::Name(class) => format!("{}.{}", class.id, attr.attr),
-                            _ => attr.attr.to_string(),
-                        },
-                        Expr::Name(name) => name.id.to_string(),
-                        _ => bail!("{}: expected a builtin", self.location(key.start())),
-                    };
-                    Err(Unsupported::error(
-                        call,
-                        "unsupported-operation",
-                        format!("ordering by the keys that `{function}` returns with `{name}`"),
-                        false,
-                    ))
-                }
-            };
+            if !self.orders_builtin_keys(key, returns, items) {
+                let function = match key {
+                    Expr::Attribute(attr) => match attr.value.as_ref() {
+                        Expr::Name(class) => format!("{}.{}", class.id, attr.attr),
+                        _ => attr.attr.to_string(),
+                    },
+                    Expr::Name(name) => name.id.to_string(),
+                    _ => bail!("{}: expected a builtin", self.location(key.start())),
+                };
+                return Err(Unsupported::error(
+                    call,
+                    "unsupported-operation",
+                    format!("ordering by the keys that `{function}` returns with `{name}`"),
+                    false,
+                ));
+            }
+            return Ok((setup, Some(closure)));
         }
         let types = match key {
             Expr::Lambda(lambda) => key_types(&self.model, &lambda.body),
@@ -739,8 +709,117 @@ impl<'db> Emitter<'_, 'db> {
         Ok((setup, Some(closure)))
     }
 
+    // Report whether `<` orders the keys that the builtin `key` returns for
+    // values of the types `items`, which `returns` represents. Numbers are
+    // ordered when ty proves every value real, as `abs` keeps.
+    fn orders_builtin_keys(
+        &self,
+        key: &Expr,
+        returns: RustType,
+        items: Option<Vec<Type<'db>>>,
+    ) -> bool {
+        let builtin = |name| analysis::builtin(&self.model, key, name);
+        let copies = builtin("list") || builtin("tuple");
+        // The key of `sum`, `list` or `tuple` is made of what each value holds.
+        let parts = if copies || builtin("sum") {
+            items.and_then(|items| self.held_by_all(items))
+        } else {
+            items
+        };
+        match returns {
+            RustType::Bool | RustType::Int | RustType::F64 | RustType::String | RustType::Bytes => {
+                true
+            }
+            RustType::Number => parts.is_some_and(|parts| {
+                let db = self.model.db();
+                let environment = self.model.program_environment();
+                let real = UnionType::from_two_elements(
+                    db,
+                    &environment,
+                    KnownClass::Int.to_instance(db, &environment),
+                    KnownClass::Float.to_instance(db, &environment),
+                );
+                parts
+                    .into_iter()
+                    .all(|ty| ty.is_assignable_to(db, &environment, real))
+            }),
+            _ => copies && parts.is_some_and(|parts| self.unordered(&parts).is_none()),
+        }
+    }
+
+    // The types of the items of every value of `types`.
+    fn held_by_all(&self, types: Vec<Type<'db>>) -> Option<Vec<Type<'db>>> {
+        let held = types.into_iter().map(|ty| self.held_types(ty));
+        Some(held.collect::<Option<Vec<_>>>()?.concat())
+    }
+
+    // The type that holds values of all of `types`, unless `<` orders them.
+    fn unordered(&self, types: &[Type<'db>]) -> Option<Type<'db>> {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        types
+            .iter()
+            .copied()
+            .reduce(|a, b| UnionType::from_two_elements(db, &environment, a, b))
+            .filter(|&ty| !self.orderable(CmpOp::Lt, ty))
+    }
+
+    // The name of `function` if it is a builtin that orders its arguments.
+    pub(super) fn ordering_function(&self, function: &Expr) -> Option<&'static str> {
+        ["min", "max", "sorted"]
+            .into_iter()
+            .find(|name| analysis::builtin(&self.model, function, name))
+    }
+
+    // Call `min`, `max` or `sorted` as a function value with `args`, which are
+    // tagged values of `types`. One argument is an iterable of the values.
+    pub(super) fn ordering_value(
+        &self,
+        function: &Expr,
+        name: &str,
+        args: &[TokenStream],
+        types: Option<Vec<Type<'db>>>,
+    ) -> Result<Typed> {
+        let single = args.len() == 1;
+        let types = if single {
+            types.and_then(|types| self.held_by_all(types))
+        } else {
+            types
+        };
+        let Some(types) = types else {
+            return Err(Unsupported::error(
+                function,
+                "unsupported-operation",
+                format!("`{name}` as a function of values whose types are not known"),
+                true,
+            ));
+        };
+        if let Some(ty) = self.unordered(&types) {
+            let db = self.model.db();
+            let ty = ty
+                .display(db, &self.model.program_environment())
+                .to_string();
+            return Err(Unsupported::error(
+                function,
+                "unsupported-operation",
+                format!("ordering `{ty}` values with `{name}`"),
+                false,
+            ));
+        }
+        let values = if single {
+            quote!(rt::Source::from_value(#(#args)*)?.start()?.collect::<rt::Result<Vec<Value>>>()?)
+        } else {
+            quote!([#(#args),*])
+        };
+        if name == "sorted" {
+            return Ok((quote!(rt::order::sorted(#values, false)?), RustType::List));
+        }
+        let order = format_ident!("{name}");
+        Ok((quote!(rt::order::#order(#values)?), RustType::Value))
+    }
+
     // The type that the annotations of `function` say it returns.
-    fn returned_type(&self, function: &Expr) -> Option<Type<'db>> {
+    pub(super) fn returned_type(&self, function: &Expr) -> Option<Type<'db>> {
         returned_type(self.program, self.module, function, &mut Vec::new())
     }
 }

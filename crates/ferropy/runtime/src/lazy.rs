@@ -125,14 +125,13 @@ fn reversed_object(object: AnyObject) -> Result<Generator> {
     let Some(length) = object.length()? else {
         return no_length(object.class().name);
     };
-    let last = (length > PyInt::from(0)).then(|| length - PyInt::from(1));
-    let cursor = RefCell::new(last);
+    let before = |index: PyInt| (index > PyInt::from(0)).then(|| index - PyInt::from(1));
+    let cursor = RefCell::new(before(length));
     Ok(Generator::lazy(move || {
         let index = cursor.borrow().clone()?;
         match object.item(index.clone()) {
             Ok(Some(item)) => {
-                let before = index - PyInt::from(1);
-                *cursor.borrow_mut() = (before >= PyInt::from(0)).then_some(before);
+                *cursor.borrow_mut() = before(index);
                 Some(Ok(item))
             }
             Ok(None) => {

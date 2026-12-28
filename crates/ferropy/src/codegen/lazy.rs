@@ -1,6 +1,8 @@
 //! The builtins that yield items as the consumer asks for them: `enumerate`,
-//! `zip`, `map` and `filter`. Their result is a generator that holds the
+//! `zip`, `map`, `filter` and `reversed`. Their result is a generator that holds the
 //! passes over their iterables and the function that `map` and `filter` call.
+
+use std::slice;
 
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
@@ -32,17 +34,12 @@ impl Emitter<'_, '_> {
         };
         match name {
             "enumerate" => {
-                let (iterable, start) = match (args, keywords) {
-                    ([iterable], []) => (iterable, None),
-                    ([iterable], [Keyword { arg, value, .. }])
-                        if arg.as_ref().is_some_and(|arg| arg.as_str() == "start") =>
-                    {
-                        (iterable, Some(value))
-                    }
-                    ([iterable, start], []) => (iterable, Some(start)),
-                    _ => return Err(unsupported()),
-                };
-                self.enumerate(iterable, start)
+                let positional = ["iterable", "start"].into_iter().zip(args);
+                let named = keywords.iter().filter_map(|keyword| {
+                    let name = keyword.arg.as_ref()?;
+                    Some((name.as_str(), &keyword.value))
+                });
+                self.enumerate(positional.chain(named))
             }
             "zip" => {
                 let strict = Self::strict_keyword(keywords, &unsupported)?;
@@ -84,26 +81,30 @@ impl Emitter<'_, '_> {
         Ok(strict)
     }
 
-    // Emit `enumerate(iterable)` or `enumerate(iterable, start)`.
-    fn enumerate(&mut self, iterable: &Expr, start: Option<&Expr>) -> Result<Typed> {
+    // Emit `enumerate(iterable, start)` from its arguments in the order in
+    // which the call names them.
+    fn enumerate<'e>(&mut self, args: impl Iterator<Item = (&'e str, &'e Expr)>) -> Result<Typed> {
         let name = format_ident!("part0");
-        let (value, source) = self.iterable_source(iterable, &name, true)?;
-        let (start_bind, start_code) = match start {
-            Some(start) => {
-                let (code, ty) = self.expr(start)?;
-                let at = start.start();
-                let operand = Operand::Value((quote!(start_value), ty), at);
-                let index = self.integer_operand(&operand)?;
-                (quote!(let start_value = #code;), index)
+        let mut binds = TokenStream::new();
+        let mut source = TokenStream::new();
+        let mut start = quote!(PyInt::from(0));
+        for (parameter, arg) in args {
+            if parameter == "iterable" {
+                let (value, found) = self.iterable_source(arg, &name, true)?;
+                binds.extend(quote!(let #name = #value;));
+                source = found;
+            } else {
+                let (code, ty) = self.expr(arg)?;
+                binds.extend(quote!(let start_value = #code;));
+                let operand = Operand::Value((quote!(start_value), ty), arg.start());
+                start = self.integer_operand(&operand)?;
             }
-            None => (TokenStream::new(), quote!(PyInt::from(0))),
-        };
+        }
         Ok((
             quote!({
-                let #name = #value;
-                #start_bind
+                #binds
                 let pass = #source.pass()?;
-                let start = #start_code;
+                let start = #start;
                 rt::lazy::enumerate(pass, start)
             }),
             RustType::Generator,
@@ -129,8 +130,7 @@ impl Emitter<'_, '_> {
     // Emit `map(function, *iterables, strict=strict)`, which evaluates the
     // function before the iterables.
     fn map(&mut self, function: &Expr, iterables: &[Expr], strict: Option<&Expr>) -> Result<Typed> {
-        let arity = iterables.len();
-        let function = self.callable(function, arity)?;
+        let function = self.callable(function, iterables)?;
         let (binds, passes) = self.passes(iterables)?;
         let (strict_bind, strict_read) = self.strict_read(strict)?;
         Ok((
@@ -151,7 +151,7 @@ impl Emitter<'_, '_> {
         let function = if matches!(function, Expr::NoneLiteral(_)) {
             quote!(None)
         } else {
-            let callable = self.callable(function, 1)?;
+            let callable = self.callable(function, slice::from_ref(iterable))?;
             quote!(Some(#callable))
         };
         let name = format_ident!("part0");
@@ -281,10 +281,11 @@ impl Emitter<'_, '_> {
     }
 
     // Emit the function that a `map` or `filter` call applies to items, as a
-    // boxed `Callable` over the items of its `arity` passes.
-    fn callable(&mut self, function: &Expr, arity: usize) -> Result<TokenStream> {
+    // boxed `Callable` over an item of each of `iterables`. A builtin function
+    // receives an item in the representation of its type, as in a call.
+    fn callable(&mut self, function: &Expr, iterables: &[Expr]) -> Result<TokenStream> {
         if self.builtin_function(function) {
-            if arity == 0 {
+            if iterables.is_empty() {
                 return Err(Unsupported::error(
                     function,
                     "unsupported-operation",
@@ -292,10 +293,21 @@ impl Emitter<'_, '_> {
                     false,
                 ));
             }
-            let args = (0..arity)
-                .map(|index| (quote!(args[#index].clone()), RustType::Value))
-                .collect();
-            let value = self.builtin_value(function, args, RustType::Value)?;
+            let items = (0..iterables.len()).map(|index| quote!(args[#index].clone()));
+            let value = if let Some(name) = self.ordering_function(function) {
+                let types = iterables
+                    .iter()
+                    .map(|iterable| self.item_types(iterable))
+                    .collect::<Option<Vec<_>>>()
+                    .map(|types| types.concat());
+                self.ordering_value(function, name, &items.collect::<Vec<_>>(), types)?
+            } else {
+                let args = items
+                    .zip(iterables)
+                    .map(|(item, iterable)| expr::unbox(item, self.item_type(iterable)))
+                    .collect::<Result<_>>()?;
+                self.builtin_value(function, args, RustType::Value)?
+            };
             let value = expr::boxed(value);
             return Ok(quote!(Box::new(|args: &mut [Value]| -> rt::Result<Value> { Ok(#value) })));
         }
