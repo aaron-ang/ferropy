@@ -7,9 +7,11 @@ use unicode_general_category::{self, GeneralCategory};
 
 use crate::{Exception, ExceptionKind, PyInt, Result, Slice, Value, format::MEMORY, raise, repeat};
 
+mod pad;
 mod search;
 mod split;
 
+pub use pad::{center, expandtabs, ljust, rjust, zfill};
 pub use search::{count, endswith, find, index_of, rfind, rindex_of, startswith};
 pub use split::{
     join, lstrip, partition, removeprefix, removesuffix, replace, rpartition, rsplit, rstrip,

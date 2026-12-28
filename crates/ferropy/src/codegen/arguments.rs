@@ -23,7 +23,7 @@ pub(crate) fn parameters(
         }
         (Some(RustType::Bytes | RustType::String), "split" | "rsplit") => &["sep", "maxsplit"],
         (Some(RustType::Bytes | RustType::String), "splitlines") => &["keepends"],
-        (Some(RustType::Bytes), "expandtabs") => &["tabsize"],
+        (Some(RustType::Bytes | RustType::String), "expandtabs") => &["tabsize"],
         (Some(RustType::Bytes), "hex") => &["sep", "bytes_per_sep"],
         (Some(RustType::Bytes), "translate") => &["table", "delete"],
         (Some(RustType::Bytes | RustType::String), "replace") => &["old", "new", "count"],

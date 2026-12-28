@@ -37,6 +37,11 @@ pub(super) fn method(receiver: RustType, name: &str) -> bool {
                 | "removeprefix"
                 | "removesuffix"
                 | "replace"
+                | "center"
+                | "ljust"
+                | "rjust"
+                | "zfill"
+                | "expandtabs"
         )
 }
 
@@ -208,6 +213,32 @@ impl Emitter<'_, '_> {
                 let limit = self.count_operand(arguments.get(2), -1)?;
                 (
                     quote!(rt::strings::replace(&#value, #old, #new, #limit)?),
+                    RustType::String,
+                )
+            }
+            ("center" | "ljust" | "rjust", Some(width)) => {
+                let width = self.index_operand(width)?;
+                let fill = if let Some(fill) = arguments.get(1) {
+                    self.text_operand(fill)?
+                } else {
+                    quote!(" ")
+                };
+                (
+                    quote!(rt::strings::#function(&#value, #width, #fill)?),
+                    RustType::String,
+                )
+            }
+            ("zfill", Some(width)) => {
+                let width = self.index_operand(width)?;
+                (
+                    quote!(rt::strings::zfill(&#value, #width)?),
+                    RustType::String,
+                )
+            }
+            ("expandtabs", _) => {
+                let size = self.count_operand(first, 8)?;
+                (
+                    quote!(rt::strings::expandtabs(&#value, #size)?),
                     RustType::String,
                 )
             }

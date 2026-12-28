@@ -203,3 +203,53 @@ fn str_split_optional_separator() {
         print('a b'.split(maybe), 'a b'.strip(maybe), 'xax'.strip(None))
     "});
 }
+
+#[test]
+fn str_pad_to_a_width() {
+    differential::compare(indoc! {r"
+        s = 'ab'
+        print(s.center(7), s.center(7, '*'), s.center(5, '-'), s.center(1), s.center(-3))
+        print(s.ljust(5, '.'), s.rjust(5, '.'), s.ljust(1), s.rjust(4, 'é'), 'é'.center(4, '€'))
+        print('ab'.center(6, '😀'), ''.ljust(2), 'x'.rjust(3, '\t'), 'abc'.center(4, ' '))
+        print('42'.zfill(5), '-42'.zfill(5), '+'.zfill(3), 'x'.zfill(0), ''.zfill(2), '-'.zfill(1))
+        print('€'.zfill(3), '+é'.zfill(4), '--'.zfill(4))
+    "});
+}
+
+#[test]
+fn str_pad_fill_must_be_one_character() {
+    differential::compare_error(indoc! {r"
+        print('a'.center(3, 'xy'))
+    "});
+}
+
+#[test]
+fn str_pad_empty_fill_raises() {
+    differential::compare_error(indoc! {r"
+        print('a'.rjust(3, ''))
+    "});
+}
+
+#[test]
+fn str_pad_width_out_of_range_raises() {
+    differential::compare_error(indoc! {r"
+        print('a'.ljust(2 ** 70))
+    "});
+}
+
+#[test]
+fn str_expandtabs_columns() {
+    differential::compare(indoc! {r"
+        print('a\tb\tc'.expandtabs(), 'a\tbc\td'.expandtabs(4), 'ab\n\tc'.expandtabs(3))
+        print('\t'.expandtabs(0), 'é\t€\t😀x'.expandtabs(2), 'a\rb\tc'.expandtabs(4))
+        print('a\tb'.expandtabs(tabsize=5), 'a\t\tb'.expandtabs(-1), ''.expandtabs())
+    "});
+}
+
+#[test]
+fn str_pad_unbound() {
+    differential::compare(indoc! {r"
+        print(list(map(str.zfill, ['7', '-1'], [3, 3])))
+        print(list(map(str.center, ['a'], [3])))
+    "});
+}
