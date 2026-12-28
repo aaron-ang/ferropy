@@ -51,7 +51,7 @@ fn call(receiver: &TokenStream, method: &str, single: bool, other: &TokenStream)
     let other = if single {
         quote!(Source::from(#other))
     } else {
-        quote!(vec![Source::from(#other)])
+        quote!(&mut [Source::from(#other)])
     };
     quote!(#receiver.#method(#other)?)
 }
@@ -83,7 +83,7 @@ impl Emitter<'_, '_> {
         for arg in args {
             sources.push(self.source(arg)?);
         }
-        Ok(quote!(vec![#(#sources),*]))
+        Ok(quote!(&mut [#(#sources),*]))
     }
 
     pub(super) fn set_method(

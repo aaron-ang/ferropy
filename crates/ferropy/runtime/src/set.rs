@@ -559,8 +559,8 @@ macro_rules! shared {
             /// # Errors
             /// Raises the errors of iterating an operand, and a type error for
             /// an unhashable element.
-            pub fn union(&self, mut others: Vec<Source>) -> Result<Self> {
-                union(&self.source(), &mut others).map($wrap)
+            pub fn union(&self, others: &mut [Source]) -> Result<Self> {
+                union(&self.source(), others).map($wrap)
             }
 
             /// Return the elements in the receiver and every other, as
@@ -569,8 +569,8 @@ macro_rules! shared {
             /// # Errors
             /// Raises the errors of iterating an operand, and a type error for
             /// an unhashable element.
-            pub fn intersection(&self, mut others: Vec<Source>) -> Result<Self> {
-                intersection_multi(&self.source(), &mut others).map($wrap)
+            pub fn intersection(&self, others: &mut [Source]) -> Result<Self> {
+                intersection_multi(&self.source(), others).map($wrap)
             }
 
             /// Return the elements in the receiver and no other, as
@@ -579,8 +579,8 @@ macro_rules! shared {
             /// # Errors
             /// Raises the errors of iterating an operand, and a type error for
             /// an unhashable element.
-            pub fn difference(&self, mut others: Vec<Source>) -> Result<Self> {
-                difference_multi(&self.source(), &mut others).map($wrap)
+            pub fn difference(&self, others: &mut [Source]) -> Result<Self> {
+                difference_multi(&self.source(), others).map($wrap)
             }
 
             /// Return the elements in exactly one operand, as
@@ -867,7 +867,7 @@ impl PySet {
     /// # Errors
     /// Raises the errors of iterating an operand, and a type error for an
     /// unhashable element.
-    pub fn update(&self, mut others: Vec<Source>) -> Result<()> {
+    pub fn update(&self, others: &mut [Source]) -> Result<()> {
         others.iter_mut().try_for_each(|other| self.add_all(other))
     }
 
@@ -877,9 +877,9 @@ impl PySet {
     /// # Errors
     /// Raises the errors of iterating an operand, and a type error for an
     /// unhashable element.
-    pub fn intersection_update(&self, mut others: Vec<Source>) -> Result<()> {
+    pub fn intersection_update(&self, others: &mut [Source]) -> Result<()> {
         let since = self.table().changes;
-        let result = intersection_multi(&self.source(), &mut others)?.into_table();
+        let result = intersection_multi(&self.source(), others)?.into_table();
         let _removed = self.0.borrow_mut().keep(result, since);
         Ok(())
     }
@@ -890,7 +890,7 @@ impl PySet {
     /// # Errors
     /// Raises the errors of iterating an operand, and a type error for an
     /// unhashable element.
-    pub fn difference_update(&self, mut others: Vec<Source>) -> Result<()> {
+    pub fn difference_update(&self, others: &mut [Source]) -> Result<()> {
         others
             .iter_mut()
             .try_for_each(|other| self.remove_all(other))
