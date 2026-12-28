@@ -143,6 +143,15 @@ unreachable, such as the `else` after a test for each member of the union.
 Native code has no cycle collector. It never frees a nested function or a
 lambda that a variable or a container it reads also holds.
 
+## Results of overloaded functions in native code
+
+A call of a function with `@overload` signatures converts the result to the
+return type of the signature that a type checker selects. A type checker does
+not compare the implementation's results with that signature. A result that
+does not convert, such as a `str` for an `int`, raises `TypeError` at the call,
+where CPython returns it. As for functions held as values, the conversion does
+not check the whole annotation.
+
 ## Assertions in native code
 
 Native code always checks `assert` statements. It ignores `PYTHONOPTIMIZE`,

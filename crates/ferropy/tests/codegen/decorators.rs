@@ -724,6 +724,35 @@ fn rejects_overload_named_by_an_expression_that_runs_code() {
     ");
 }
 
+// A type checker does not compare what the implementation returns with the
+// signatures, so a result that does not convert raises at the call. CPython
+// returns it.
+#[test]
+fn overload_results_convert_to_the_type_of_the_signature() {
+    differential::native_prints(
+        indoc! {r#"
+            from typing import overload
+
+
+            @overload
+            def show(x: int) -> int: ...
+            @overload
+            def show(x: str) -> int | str: ...
+            def show(x: int | str) -> int | str:
+                return "text"
+
+
+            print(show("a"))
+            try:
+                print(show(1))
+            except TypeError as error:
+                print(error)
+        "#},
+        "3.14",
+        "text\nexpected a number, got str\n",
+    );
+}
+
 #[test]
 fn rejects_overload_default_that_can_be_unbound() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
