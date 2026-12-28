@@ -2031,7 +2031,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Expr::Attribute(attr) = callee else {
             return false;
         };
-        if self.holds_function(attr) {
+        if self.holds_function(attr) || self.reads_decorated(attr) {
             return false;
         }
         analysis::is_super(self.model, &attr.value)

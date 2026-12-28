@@ -1420,9 +1420,5 @@ fn rejects_decorators_that_run_on_methods_and_classes() {
             @wrap
             def value(self) -> int:
                 return 2
-    "#}), @"
-    input.py:11:1: error[unsupported-syntax] class decorator is not supported yet
-    input.py:23:5: error[unsupported-syntax] decorator is not supported yet
-    input.py:24:9: error[unsupported-syntax] overriding `value` of `Base` with another kind of attribute is not supported
-    ");
+    "#}), @"input.py:11:1: error[unsupported-syntax] class decorator is not supported yet");
 }

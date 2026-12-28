@@ -21,9 +21,11 @@ use crate::{
         classes::{
             Action, Base, Classes, Lookup, Member, MemberKind, Role, Scope, generic_base, origin,
         },
+        decorators,
         dunder::Dunder,
         exceptions::{self, Attribute},
     },
+    exports,
     rust_type::{self, RustType},
     syntax::{self, Unsupported},
 };
@@ -351,6 +353,12 @@ impl<'a, 'db> Validator<'a, 'db> {
                     format!("overriding `{name}` of `{of}` with another kind of attribute")
                 } else if let Some(missing) = self.missing_accessor(index, base, name) {
                     format!("overriding property `{name}` of `{of}` without its {missing}")
+                } else if matches!(member.kind, MemberKind::Function(_, Role::Decorated))
+                    && self.retyped(index, base, name)
+                {
+                    format!(
+                        "overriding method `{name}` of `{of}` with one that can have another type"
+                    )
                 } else {
                     continue;
                 };
@@ -493,6 +501,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         if !same || self.missing_accessor(first, second, name).is_some() {
             return true;
         }
+        if Bound::of(classes, class, name).is_none() && self.retyped(first, second, name) {
+            return true;
+        }
         // ty compares functions and properties, and `check_values` compares an
         // attribute of the class itself with both.
         if matches!(a, Bound::Body(Kind::Function(_) | Kind::Property))
@@ -599,6 +610,73 @@ impl<'a, 'db> Validator<'a, 'db> {
             .into_iter()
             .find(|member| self.classes.mangled(Some(class), &member.name) == name)
             .map(|member| aliases::expand(self.model.db(), member.ty))
+    }
+
+    // Report whether the method `name` of `class` can have another type than the
+    // one of `base`. ty compares neither a decorated method that is a `Callable`
+    // with the one it overrides nor a `Callable` that one of two base classes
+    // has, and exposes what one takes and returns only as text.
+    fn retyped(&self, class: usize, base: usize, name: &str) -> bool {
+        let (Some(own), Some(inherited)) =
+            (self.method_type(class, name), self.method_type(base, name))
+        else {
+            return false;
+        };
+        match (own, inherited) {
+            (MethodType::Function(_), MethodType::Function(_)) => false,
+            (MethodType::Function(own), MethodType::Callable(inherited)) => {
+                !own.contains(&inherited)
+            }
+            (MethodType::Callable(own), MethodType::Function(inherited)) => inherited != [own],
+            (MethodType::Callable(own), MethodType::Callable(inherited)) => own != inherited,
+        }
+    }
+
+    fn method_type(&self, class: usize, name: &str) -> Option<MethodType> {
+        let entry = &self.classes.entries[class];
+        let model = &self.program.modules[entry.module].model;
+        let def = entry.members.iter().find_map(|member| match member.kind {
+            MemberKind::Function(def, Role::Method | Role::Decorated) if member.name == name => {
+                Some(def)
+            }
+            _ => None,
+        })?;
+        let text = |ty: Type<'db>| ty.display(model.db(), &self.environment).to_string();
+        if matches!(def.inferred_type(model), Some(Type::FunctionLiteral(_))) {
+            let annotated = |annotation: Option<&Expr>| annotation?.inferred_type(model).map(text);
+            let returns = annotated(def.returns.as_deref()).unwrap_or_default();
+            let positional = def
+                .parameters
+                .posonlyargs
+                .iter()
+                .chain(&def.parameters.args);
+            let mut taken = Vec::new();
+            let mut accepted = Vec::new();
+            for (position, parameter) in positional.enumerate() {
+                if position > 0 {
+                    if parameter.default.is_some() {
+                        accepted.push(callable_text(&taken, &returns));
+                    }
+                    taken.push(annotated(parameter.annotation()).unwrap_or_default());
+                }
+            }
+            accepted.push(callable_text(&taken, &returns));
+            if def.parameters.vararg.is_some() {
+                taken.push("*".to_owned());
+                accepted.push(callable_text(&taken, &returns));
+            }
+            let mut keywords = def.parameters.kwonlyargs.iter();
+            if keywords.any(|parameter| parameter.default.is_none()) {
+                accepted.clear();
+            }
+            return Some(MethodType::Function(accepted));
+        }
+        let object = def.parameters.iter_non_variadic_params().next()?;
+        let object = object.inferred_type(model)?;
+        list_members::all_members(model.db(), &self.environment, object)
+            .into_iter()
+            .find(|member| self.classes.mangled(Some(class), &member.name) == name)
+            .map(|member| MethodType::Callable(text(member.ty)))
     }
 
     // An accessor that a property of `base` has and its override in `class`
@@ -742,11 +820,8 @@ impl<'a, 'db> Validator<'a, 'db> {
                     } else if special && role != Role::Method {
                         let construct = format!("decorator on `{}`", member.name);
                         self.unsupported(member.range, &Unsupported::new(construct, false));
-                    } else if role == Role::Decorated
-                        && let Some(decorator) =
-                            analysis::decorators::running(self.model, def).first()
-                    {
-                        self.unsupported(decorator.range(), &Unsupported::new("decorator", true));
+                    } else if role == Role::Decorated {
+                        self.check_decorated(index, def);
                     }
                     let first = def
                         .parameters
@@ -823,6 +898,52 @@ impl<'a, 'db> Validator<'a, 'db> {
         {
             let construct = format!("`{}` that returns an iterator", member.name);
             self.unsupported(returns.range(), &Unsupported::new(construct, false));
+        }
+    }
+
+    // The value that the decorators of a method return replaces it in the
+    // class, which calls it with the object as a function does.
+    fn check_decorated(&mut self, index: usize, def: &'a StmtFunctionDef) {
+        let running = decorators::running(self.model, def);
+        let descriptor = decorators::descriptor(self.model, def);
+        let returns = def.inferred_type(self.model);
+        // The method runs for objects of its own class only.
+        let object = self.program.classes.object(index);
+        let first = def.parameters.iter_non_variadic_params().next();
+        let wider = first
+            .and_then(|first| first.annotation())
+            .filter(|annotation| {
+                let ty = annotation.inferred_type(self.model);
+                ty.is_some_and(|ty| self.rust_type(ty).is_ok_and(|ty| ty != object))
+            });
+        let marker = running
+            .iter()
+            .find(|decorator| exports::marker(self.program, self.model, &decorator.expression));
+        let rejected = if let Some(decorator) = descriptor {
+            let construct = "`staticmethod`, `classmethod` or a property with another decorator";
+            Some((decorator.range(), construct))
+        } else if let Some(marker) = marker {
+            Some((marker.range(), "export marker on a method"))
+        } else if let Some(annotation) = wider {
+            let construct = "decorated method that takes objects of another class than its own";
+            Some((annotation.range(), construct))
+        } else if analysis::yields(def) {
+            Some((running[0].range(), "decorator on a generator function"))
+        } else if returns
+            .is_some_and(|ty| self.rust_type(ty).is_ok_and(|ty| ty != RustType::Function))
+        {
+            let construct = "decorator that makes a method something other than a function";
+            Some((running[0].range(), construct))
+        } else {
+            None
+        };
+        if let Some((range, construct)) = rejected {
+            self.unsupported(range, &Unsupported::new(construct, false));
+        }
+        for decorator in &running {
+            if descriptor.is_none() && marker.is_none() {
+                self.visit_expr(&decorator.expression);
+            }
         }
     }
 
@@ -963,10 +1084,24 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Report whether `attr` reads a function that an attribute of an object or
     // a class holds, rather than one of the class's methods.
     pub(super) fn holds_function(&self, attr: &ExprAttribute) -> bool {
-        if special(&attr.attr) {
-            return false;
-        }
-        let lookup = if analysis::is_super(self.model, &attr.value) {
+        !special(&attr.attr)
+            && self
+                .found(attr)
+                .is_some_and(|lookup| !matches!(lookup, Lookup::Function { .. }))
+            && attr
+                .inferred_type(self.model)
+                .is_some_and(|ty| rust_type::is_function(self.model.db(), ty))
+    }
+
+    // Report whether `attr` reads a method that a decorator returned.
+    pub(super) fn reads_decorated(&self, attr: &ExprAttribute) -> bool {
+        let decorated = Role::Decorated;
+        matches!(self.found(attr), Some(Lookup::Function { role, .. }) if role == decorated)
+    }
+
+    // What an attribute of an object or a class of the program finds.
+    fn found(&self, attr: &ExprAttribute) -> Option<Lookup<'a>> {
+        if analysis::is_super(self.model, &attr.value) {
             self.class.map(|class| {
                 let name = self.classes.mangled(self.class, &attr.attr);
                 self.classes.lookup_after(class, class, &name)
@@ -977,11 +1112,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 let name = self.classes.mangled(self.class, &attr.attr);
                 Some(self.classes.lookup(class, &name))
             })
-        };
-        lookup.is_some_and(|lookup| !matches!(lookup, Lookup::Function { .. }))
-            && attr
-                .inferred_type(self.model)
-                .is_some_and(|ty| rust_type::is_function(self.model.db(), ty))
+        }
     }
 
     // Check code that uses an attribute of a built-in exception class, or of
@@ -1212,7 +1343,11 @@ impl Validator<'_, '_> {
             return unsupported(construct, false);
         }
         match found {
-            Lookup::Function { role, .. } if called && !(on_class && role == Role::Method) => None,
+            Lookup::Function { role, .. }
+                if called && !(on_class && matches!(role, Role::Method | Role::Decorated)) =>
+            {
+                None
+            }
             Lookup::Function { .. } => unsupported(format!("method `{name}` as a value"), true),
             Lookup::Instance if called && !on_class && default => None,
             _ if called => unsupported(format!("calling the value of attribute `{name}`"), true),
@@ -1234,6 +1369,19 @@ impl Validator<'_, '_> {
     }
 }
 
+// The type of a method without the object that it takes first, as ty displays
+// a `Callable`.
+enum MethodType {
+    // One for each number of positional arguments that the function accepts.
+    Function(Vec<String>),
+    Callable(String),
+}
+
+fn callable_text(parameters: &[String], returns: &str) -> String {
+    let end = if parameters.is_empty() { "" } else { ", /" };
+    format!("({}{end}) -> {returns}", parameters.join(", "))
+}
+
 // What the body of one class makes of a name.
 #[derive(PartialEq)]
 enum Kind {
@@ -1250,6 +1398,8 @@ impl Kind {
         });
         bindings.next().map(|member| match member.kind {
             MemberKind::Function(_, Role::Getter | Role::Setter | Role::Deleter) => Self::Property,
+            // Both bind the object that a call goes through.
+            MemberKind::Function(_, Role::Decorated) => Self::Function(Role::Method),
             MemberKind::Function(_, role) => Self::Function(role),
             MemberKind::Value(_) => Self::Value,
             MemberKind::Declaration | MemberKind::Other => Self::Other,

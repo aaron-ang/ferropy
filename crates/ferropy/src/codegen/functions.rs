@@ -91,15 +91,15 @@ fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool, reads: Reads) -> 
                     .chain(def.returns.as_deref())
                     .all(plain_annotation)
         }
-        // The gate accepts only method decorators that call nothing, and
-        // bases without hooks.
+        // The gate accepts only bases without hooks.
         Stmt::ClassDef(class) => {
             class.bases().iter().all(plain_annotation)
                 && class.keywords().is_empty()
-                && class
-                    .body
-                    .iter()
-                    .all(|stmt| call_free(model, stmt, true, reads))
+                && class.body.iter().all(|stmt| {
+                    let decorated = matches!(stmt, Stmt::FunctionDef(def)
+                            if analysis::classes::role(model, def) == Role::Decorated);
+                    !decorated && call_free(model, stmt, true, reads)
+                })
         }
         Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
         Stmt::Expr(s) => plain_value(&s.value),
@@ -398,8 +398,8 @@ impl Emitter<'_, '_> {
         let args = &def.parameters;
         let plain = match role {
             None => top || !decorators::decorated(self.program, self.module, def),
-            Some(Role::Decorated) => false,
             Some(Role::Static) => true,
+            Some(Role::Decorated) if decorators::descriptor(&self.model, def).is_some() => false,
             Some(_) => !args.posonlyargs.is_empty() || !args.args.is_empty(),
         };
         plain && !def.is_async
@@ -631,7 +631,8 @@ impl Emitter<'_, '_> {
             return Implicit::None;
         };
         match self.classes.role_of(defining, def).1 {
-            Role::Static | Role::Decorated => Implicit::None,
+            Role::Static => Implicit::None,
+            Role::Decorated if decorators::descriptor(&self.model, def).is_some() => Implicit::None,
             Role::Class => Implicit::Class,
             _ => Implicit::Object(self.program.classes.exact(class)),
         }
@@ -930,6 +931,20 @@ impl Emitter<'_, '_> {
         let Some(sig) = self.functions.get(key).cloned() else {
             return Ok(());
         };
+        stored::check_storable(&sig, &def.name)?;
+        let value = self.decorate(def, key, |scope| scope.stored_function(sig, &def.name))?;
+        let ty = self.ty(def)?;
+        let value = expr::checked(value, ty)?;
+        self.bind(def.name.as_str(), def.name.range(), value.0, value.1)
+    }
+
+    // What the decorators of `def` make of the function that `make` returns.
+    pub(super) fn decorate(
+        &mut self,
+        def: &StmtFunctionDef,
+        key: &str,
+        make: impl FnOnce(&mut Self) -> Result<TokenStream>,
+    ) -> Result<TokenStream> {
         let mut callees = Vec::new();
         for decorator in decorators::running(&self.model, def) {
             let (code, ty) = self.expr(&decorator.expression)?;
@@ -947,15 +962,12 @@ impl Emitter<'_, '_> {
             callees.push(callee);
         }
         self.store_defaults(def, key)?;
-        stored::check_storable(&sig, &def.name)?;
-        let function = self.stored_function(sig, &def.name)?;
+        let function = make(self)?;
         let mut value = expr::boxed((function, RustType::Function));
         for callee in callees.iter().rev() {
             value = quote!(#callee.call(&mut [#value])?);
         }
-        let ty = self.ty(def)?;
-        let value = expr::checked(value, ty)?;
-        self.bind(def.name.as_str(), def.name.range(), value.0, value.1)
+        Ok(value)
     }
 
     // The parameter each argument binds, in the order Python evaluates the

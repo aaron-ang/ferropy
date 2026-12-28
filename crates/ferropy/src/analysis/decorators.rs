@@ -1,9 +1,9 @@
 //! The decorators of a `def` that run when the `def` runs.
 
-use ruff_python_ast::{Decorator, Stmt, StmtFunctionDef};
-use ty_python_semantic::SemanticModel;
+use ruff_python_ast::{Decorator, Expr, Stmt, StmtFunctionDef};
+use ty_python_semantic::{SemanticModel, types::Type};
 
-use crate::analysis;
+use crate::analysis::{self, aliases::InferredType};
 use crate::exports;
 use crate::program::Program;
 
@@ -25,6 +25,23 @@ pub(crate) fn running<'a>(model: &SemanticModel, def: &'a StmtFunctionDef) -> Ve
 pub(crate) fn decorated(program: &Program, module: usize, def: &StmtFunctionDef) -> bool {
     !exports::marked(program, module, def)
         && !running(&program.modules[module].model, def).is_empty()
+}
+
+/// The first decorator of a method that makes it a static or class method or an
+/// accessor of a property.
+pub(crate) fn descriptor<'a>(
+    model: &SemanticModel,
+    def: &'a StmtFunctionDef,
+) -> Option<&'a Decorator> {
+    running(model, def).into_iter().find(|decorator| {
+        ["staticmethod", "classmethod", "property"]
+            .iter()
+            .any(|name| analysis::builtin(model, &decorator.expression, name))
+            || matches!(&decorator.expression, Expr::Attribute(attribute) if matches!(
+                attribute.value.inferred_type(model),
+                Some(Type::PropertyInstance(_))
+            ))
+    })
 }
 
 /// Report whether `def` is an `@overload` signature. The implementation that

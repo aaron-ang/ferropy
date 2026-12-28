@@ -1,7 +1,10 @@
 //! Functions that variables, containers and tagged values hold: the handles
 //! that code reading a function as a value makes, and the calls of them.
 
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    collections::{BTreeSet, HashSet},
+    iter,
+};
 
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, Literal, Span, TokenStream};
@@ -14,10 +17,10 @@ use super::expr::{self, Typed};
 use super::functions::{self, boundary};
 use super::operands::Operand;
 use super::state::{Capture, Fallback, Kind};
-use super::{Emitter, Signature, Unsupported, comprehensions, imports};
+use super::{Emitter, Signature, Unsupported, classes, comprehensions, imports};
 use crate::analysis::{self, aliases::InferredType, closure, decorators};
 use crate::program::FunctionRead;
-use crate::rust_type::RustType;
+use crate::rust_type::{Class, RustType};
 
 // The builtins that take one argument of any type and can be stored. Only
 // `str` can also be called without one.
@@ -169,14 +172,7 @@ impl Emitter<'_, '_> {
         mut sig: Signature,
         at: &impl Ranged,
     ) -> Result<TokenStream> {
-        for index in 0..sig.params.len() {
-            if matches!(sig.params[index], RustType::Callable(_)) {
-                self.update_signature(sig.module, &sig.name, |sig| {
-                    sig.params[index] = RustType::Function;
-                });
-                sig.params[index] = RustType::Function;
-            }
-        }
+        self.hold_functions(&mut sig);
         for capture in &sig.captures {
             if !capture.cell && !self.captures_value(capture) {
                 return Err(Unsupported::error(
@@ -195,24 +191,7 @@ impl Emitter<'_, '_> {
             }
         }
         let first = sig.captures.len();
-        let mut parameters = Vec::new();
-        for index in first..sig.params.len() {
-            let (name, kind) = sig.names[index].clone().expect("only captures are unnamed");
-            let default = match &sig.defaults[index] {
-                None => None,
-                Some(Fallback::Constant(value)) => Some(value.clone()),
-                Some(_) => {
-                    let (code, ty) = self.fallback(&sig, index, at.start())?;
-                    Some((held(&mut setup, index, &code), ty))
-                }
-            };
-            parameters.push(Parameter {
-                name,
-                kind,
-                ty: functions::held(sig.annotated[index]),
-                default,
-            });
-        }
+        let parameters = self.parameters(&sig, &mut setup, at.start())?;
         let (bindings, values) = self.received(&sig.name, &parameters, at.start())?;
         for (argument, value) in arguments[first..].iter_mut().zip(values) {
             *argument = Some((at.start(), value));
@@ -224,6 +203,130 @@ impl Emitter<'_, '_> {
             #setup
             rt::Function::new(#name, move |arguments| { #bindings Ok(#result) })
         }))
+    }
+
+    // Take every function that a parameter of `sig` borrows as a value.
+    fn hold_functions(&mut self, sig: &mut Signature) {
+        for index in 0..sig.params.len() {
+            if matches!(sig.params[index], RustType::Callable(_)) {
+                self.update_signature(sig.module, &sig.name, |sig| {
+                    sig.params[index] = RustType::Function;
+                });
+                sig.params[index] = RustType::Function;
+            }
+        }
+    }
+
+    // The parameters of a stored function that calls `sig`, which holds the
+    // values that `setup` gives the defaults.
+    fn parameters(
+        &mut self,
+        sig: &Signature,
+        setup: &mut TokenStream,
+        at: TextSize,
+    ) -> Result<Vec<Parameter>> {
+        let mut parameters = Vec::new();
+        for index in sig.captures.len()..sig.params.len() {
+            let (name, kind) = sig.names[index].clone().expect("only captures are unnamed");
+            let default = match &sig.defaults[index] {
+                None => None,
+                Some(Fallback::Constant(value)) => Some(value.clone()),
+                Some(_) => {
+                    let (code, ty) = self.fallback(sig, index, at)?;
+                    Some((held(setup, index, &code), ty))
+                }
+            };
+            parameters.push(Parameter {
+                name,
+                kind,
+                ty: functions::held(sig.annotated[index]),
+                default,
+            });
+        }
+        Ok(parameters)
+    }
+
+    // Make a method a function that takes tagged arguments. The first is an
+    // object of `class` or of a subclass, whose copy in `copies` it calls.
+    pub(super) fn stored_method(
+        &mut self,
+        class: &'static Class,
+        mut copies: Vec<(usize, Signature)>,
+        at: TextSize,
+    ) -> Result<TokenStream> {
+        for (_, sig) in &mut copies {
+            self.hold_functions(sig);
+        }
+        let own = &copies[0].1;
+        let name = classes::original(&own.name).to_owned();
+        let mut setup = TokenStream::new();
+        let mut parameters = self.parameters(own, &mut setup, at)?;
+        parameters[0].ty = RustType::Object(class);
+        let (bindings, mut values) = self.received(&name, &parameters, at)?;
+        let (object, _) = values.remove(0);
+        let result = self.dispatch(at, &quote!(object), class, |scope, concrete, object| {
+            let sig = copies.iter().find(|(copy, _)| *copy == concrete);
+            let sig = sig.expect("every subclass has a copy").1.clone();
+            scope.call_method(sig, object, concrete, values.clone(), at)
+        })?;
+        let result = expr::boxed(result);
+        Ok(quote!({
+            #setup
+            rt::Function::new(#name, move |arguments| {
+                #bindings
+                let object = #object;
+                Ok(#result)
+            })
+        }))
+    }
+
+    // Call the method `sig` for `object`, whose class is `class`, and tag its
+    // result.
+    fn call_method(
+        &mut self,
+        sig: Signature,
+        object: TokenStream,
+        class: usize,
+        values: Vec<Typed>,
+        at: TextSize,
+    ) -> Result<Typed> {
+        let object = if sig.borrowed[0] {
+            object
+        } else {
+            quote!(#object.clone())
+        };
+        let object = (object, self.program.classes.exact(class));
+        let arguments = iter::once(object).chain(values);
+        let arguments: Vec<_> = arguments.map(|value| Some((at, value))).collect();
+        let reachable = vec![true; arguments.len()];
+        let result = expr::boxed(self.call_copy(sig, arguments, &reachable, &[])?);
+        Ok((result, RustType::Value))
+    }
+
+    // Call the method in `sig`, which `object` binds, with the tagged
+    // `arguments`, whose number and types only a run of the call checks.
+    pub(super) fn call_tagged(
+        &mut self,
+        mut sig: Signature,
+        object: TokenStream,
+        class: usize,
+        arguments: &[TokenStream],
+        at: TextSize,
+    ) -> Result<Typed> {
+        self.hold_functions(&mut sig);
+        let name = classes::original(&sig.name).to_owned();
+        let mut setup = TokenStream::new();
+        let mut parameters = self.parameters(&sig, &mut setup, at)?;
+        parameters.remove(0);
+        let (bindings, values) = self.received(&name, &parameters, at)?;
+        let (result, ty) = self.call_method(sig, object, class, values, at)?;
+        let code = quote!(({
+            #setup
+            let arguments: &mut [Value] = &mut [#(#arguments),*];
+            #bindings
+            #result
+        }));
+        Ok((code, ty))
     }
 
     // Report whether the function being emitted holds the value of `capture`.
@@ -439,13 +542,25 @@ impl Emitter<'_, '_> {
         if !matches!(self.ty(function.as_ref()), Ok(RustType::Function)) {
             return Ok(None);
         }
+        let (callee, _) = self.borrowed(function)?;
+        let arguments = self.tagged_arguments(call, inferred)?;
+        let code = quote!(#callee.call(&mut [#(#arguments),*])?);
+        expr::checked(code, inferred).map(Some)
+    }
+
+    // The arguments of a call of a function that a variable, a container or a
+    // class holds, which returns a value of type `inferred`.
+    pub(super) fn tagged_arguments(
+        &mut self,
+        call: &ExprCall,
+        inferred: RustType,
+    ) -> Result<Vec<TokenStream>> {
         if !call.arguments.keywords.is_empty() {
             bail!("{}: expected no keywords", self.location(call.start()));
         }
         if matches!(inferred, RustType::Generator) {
             return Err(suspends(call));
         }
-        let (callee, _) = self.borrowed(function)?;
         let mut arguments = Vec::new();
         for arg in &call.arguments.args {
             let represented = analysis::unreachable(&self.model, arg.range())
@@ -460,8 +575,7 @@ impl Emitter<'_, '_> {
             }
             arguments.push(self.boxed(arg)?);
         }
-        let code = quote!(#callee.call(&mut [#(#arguments),*])?);
-        expr::checked(code, inferred).map(Some)
+        Ok(arguments)
     }
 
     // Read a value for a parameter that borrows a function, which calls it

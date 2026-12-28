@@ -70,6 +70,18 @@ impl Function {
         (self.object().code)(arguments)
     }
 
+    /// Call the function that a class holds with an object of the class, the
+    /// first of `arguments`. Only a function written in Python takes the
+    /// object. Python does not bind a builtin.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Function::call`] raises.
+    pub fn call_bound(&self, arguments: &mut [Value]) -> Result<Value> {
+        let first = usize::from(self.object().builtin);
+        self.call(&mut arguments[first..])
+    }
+
     /// The text of the function.
     #[must_use]
     pub fn repr(&self) -> String {

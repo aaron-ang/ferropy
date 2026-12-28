@@ -815,6 +815,10 @@ impl Emitter<'_, '_> {
             return self.undeclared_class(call, inferred).map(Some);
         };
         let (value, class) = self.object(&attr.value)?;
+        if self.decorated(class, &name) {
+            let object = (attr.value.as_ref(), (value, class));
+            return self.call_decorated(call, &name, object, inferred).map(Some);
+        }
         let Some(mut targets) = self.targets(class, &name, |concrete| concrete) else {
             return self.undeclared_class(call, inferred).map(Some);
         };
@@ -838,6 +842,76 @@ impl Emitter<'_, '_> {
         let effects = (!self.stable(&attr.value)).then(|| quote!(#value;));
         let called = self.invoke(call, sig, &label)?;
         Ok(Some(imports::guarded(effects, called)))
+    }
+
+    // Report whether an object of `class` can have a decorated method `name`.
+    fn decorated(&self, class: &'static Class, name: &str) -> bool {
+        self.program.classes.family(class.index).any(|class| {
+            matches!(
+                self.classes.lookup(class, name),
+                Lookup::Function {
+                    role: Role::Decorated,
+                    ..
+                }
+            )
+        })
+    }
+
+    // Call the method `name` of an object, which some of its classes decorate.
+    fn call_decorated(
+        &mut self,
+        call: &ExprCall,
+        name: &str,
+        (object, (value, class)): (&Expr, (TokenStream, &'static Class)),
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let mut statements = Vec::new();
+        let object = if self.stable(object) {
+            value
+        } else {
+            let value = stmt::ungroup(value);
+            statements.push(quote!(let object = #value;));
+            quote!(object)
+        };
+        let mut arguments = Vec::new();
+        for (position, argument) in self.tagged_arguments(call, inferred)?.iter().enumerate() {
+            let temporary = format_ident!("a{position}");
+            let argument = stmt::ungroup(argument.clone());
+            statements.push(quote!(let #temporary = #argument;));
+            arguments.push(quote!(#temporary));
+        }
+        let at = call.start();
+        let called = self.dispatch(at, &object, class, |scope, concrete, object| {
+            match scope.classes.lookup(concrete, name) {
+                Lookup::Function {
+                    owner,
+                    role: Role::Decorated,
+                    ..
+                } => {
+                    let (function, _) = scope.class_value(owner, name, RustType::Function);
+                    let ty = scope.program.classes.exact(concrete);
+                    let object = expr::boxed((quote!(#object.clone()), ty));
+                    let code = quote! {
+                        rt::Global::get(&#function).call_bound(&mut [#object, #(#arguments),*])?
+                    };
+                    Ok((code, RustType::Value))
+                }
+                Lookup::Function {
+                    owner,
+                    role: Role::Method,
+                    ..
+                } => {
+                    let sig = scope.method_signature(owner, concrete, name, Role::Method);
+                    let Some(sig) = sig else {
+                        return scope.undeclared_class(call, inferred);
+                    };
+                    scope.call_tagged(sig, object, concrete, &arguments, at)
+                }
+                _ => scope.undeclared_class(call, inferred),
+            }
+        })?;
+        let (code, ty) = expr::checked(expr::boxed(called), inferred)?;
+        Ok((quote!(({ #(#statements)* #code })), ty))
     }
 
     // Call a function that a class names, such as `Class.method(object)`.
@@ -876,6 +950,16 @@ impl Emitter<'_, '_> {
                 }
                 let object = (object, (value, own));
                 self.invoke_dispatched(call, &label, object, &targets, Passed::Explicit)?
+            }
+            Lookup::Function {
+                owner,
+                role: Role::Decorated,
+                ..
+            } => {
+                let arguments = self.tagged_arguments(call, inferred)?;
+                let (function, _) = self.class_value(owner, name, RustType::Function);
+                let code = quote!(rt::Global::get(&#function).call(&mut [#(#arguments),*])?);
+                expr::checked(code, inferred)?
             }
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, name, role) else {
@@ -984,6 +1068,19 @@ impl Emitter<'_, '_> {
         let name = self.classes.mangled(self.defining, &attr.attr);
         let dunder = name.parse::<Dunder>().ok();
         let called = match self.classes.lookup_after(class, defining, &name) {
+            Lookup::Function {
+                owner,
+                role: Role::Decorated,
+                ..
+            } => {
+                let object = expr::boxed(self.this(attr, true)?);
+                let arguments = self.tagged_arguments(call, inferred)?;
+                let (function, _) = self.class_value(owner, &name, RustType::Function);
+                let code = quote! {
+                    rt::Global::get(&#function).call_bound(&mut [#object, #(#arguments),*])?
+                };
+                expr::checked(code, inferred)
+            }
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, &name, role) else {
                     return self.undeclared_class(call, inferred).map(Some);
@@ -1683,7 +1780,11 @@ impl Emitter<'_, '_> {
                 self.check_markers(&def.decorator_list)?;
                 let (name, role) = self.classes.role_of(class, def);
                 let owner = &self.classes.entries[class].statement.name;
-                return self.store_defaults(def, &method_key(owner, &name, role));
+                let key = method_key(owner, &name, role);
+                if role == Role::Decorated {
+                    return self.decorated_method(class, def, &name, &key);
+                }
+                return self.store_defaults(def, &key);
             }
             Stmt::Assign(assign) if let [target] = assign.targets.as_slice() => {
                 (target, &assign.value)
@@ -1708,6 +1809,35 @@ impl Emitter<'_, '_> {
         }
         let value = self.expr(value)?;
         self.write_class(name, class, &key, value)
+    }
+
+    // Run the `def` of the decorated method `name` of `class`, which stores
+    // what its decorators return in the class.
+    fn decorated_method(
+        &mut self,
+        class: usize,
+        def: &StmtFunctionDef,
+        name: &str,
+        key: &str,
+    ) -> Result<()> {
+        let mut copies = Vec::new();
+        for concrete in self.program.classes.family(class).collect::<Vec<_>>() {
+            // An undeclared method is rejected, and its rejection is reported.
+            let Some(sig) = self.method_signature(class, concrete, name, Role::Decorated) else {
+                return Ok(());
+            };
+            copies.push((concrete, sig));
+        }
+        let RustType::Object(object) = self.program.classes.object(class) else {
+            unreachable!("a class has objects");
+        };
+        let value = self.decorate(def, key, |scope| {
+            scope.stored_method(object, copies, def.name.start())
+        })?;
+        let (value, _) = expr::checked(value, RustType::Function)?;
+        let (path, _) = self.class_value(class, name, RustType::Function);
+        self.push(quote!(rt::Global::store(&#path, #value);));
+        Ok(())
     }
 
     // Emit code from the body of the class `defining` with `Self` as the class

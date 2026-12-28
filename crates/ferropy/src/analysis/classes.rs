@@ -205,7 +205,7 @@ pub(crate) enum Role {
     Getter,
     Setter,
     Deleter,
-    /// Whatever the function's decorators make of it.
+    /// The value that the function's decorators return.
     Decorated,
 }
 
@@ -1066,7 +1066,8 @@ impl<'a> Visitor<'a> for Body<'_, 'a, '_> {
     }
 }
 
-fn role(model: &SemanticModel, def: &StmtFunctionDef) -> Role {
+/// What `def` in a class body binds.
+pub(crate) fn role(model: &SemanticModel, def: &StmtFunctionDef) -> Role {
     let builtin =
         |decorator: &Decorator, name| analysis::builtin(model, &decorator.expression, name);
     match analysis::decorators::running(model, def).as_slice() {
