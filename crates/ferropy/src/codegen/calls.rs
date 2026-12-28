@@ -530,7 +530,7 @@ impl Emitter<'_, '_> {
                 let (classes, guard) = self.classes(classes)?;
                 let test = quote!(is_instance(&[#(#classes),*]));
                 let test = if let Some(guard) = guard {
-                    quote!({ let value = #value; #guard value.#test })
+                    quote!({ let value = &#value; #guard value.#test })
                 } else {
                     quote!(#value.#test)
                 };

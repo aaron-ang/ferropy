@@ -1487,3 +1487,46 @@ fn rejects_class_aliases_that_a_function_replaces() {
     input.py:14:11: error[not-callable] Object of type `Literal[3]` is not callable
     ");
 }
+
+#[test]
+fn values_tested_against_a_class_alias_stay_usable() {
+    differential::compare(indoc! {"
+        class A:
+            n = 1
+
+
+        class B(A):
+            m = 2
+
+            def __eq__(self, other: object) -> bool:
+                if isinstance(other, Y):
+                    return self.m == other.m
+                return other == 1
+
+
+        Y = B
+
+
+        def f(v: A | int) -> int:
+            if isinstance(v, Y):
+                return v.m
+            if isinstance(v, A):
+                return v.n
+            return v
+
+
+        print(f(A()), f(B()), f(3), B() == B(), B() == 1)
+    "});
+}
+
+#[test]
+fn rejects_classes_that_a_module_binds_in_a_block() {
+    insta::assert_snapshot!(differential::rejected([
+        ("input.py", "import lib\nfrom lib import C, Err\nif isinstance(1, lib.Err):\n    raise lib.Err('a')\ntry:\n    raise Err('b')\nexcept Err:\n    raise C('c')\n"),
+        ("lib.py", "import other\nif other.flag():\n    from other import C, Err\n"),
+        ("other.py", "class C(Exception): pass\nErr = C\ndef flag() -> bool:\n    return False\n"),
+    ]), @"
+    input.py:2:17: error[unsupported-operation] importing `C`, which `lib` binds in a block is not supported
+    input.py:3:18: error[unsupported-operation] reading `Err`, which `lib` binds in a block is not supported
+    ");
+}

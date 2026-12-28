@@ -173,8 +173,8 @@ impl<'db> Program<'db> {
 
     // Report whether `expr`, in the module at `module`, reads a class of the
     // program, by its own name or by aliases and imports that lead to it. Each
-    // of those must be the only definition of its name, so that no code sees
-    // another value.
+    // of those must be the only definition of its name and stand at module
+    // level, so that no code sees another value.
     fn reads_class<'a>(
         &'a self,
         module: usize,
