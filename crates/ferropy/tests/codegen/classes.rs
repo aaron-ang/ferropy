@@ -2575,3 +2575,91 @@ fn union_text_equality_truth_patterns_and_storage() {
         print(g.n)
     "#});
 }
+
+#[test]
+fn iterable_builtins_over_unions() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class A:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __iter__(self) -> Iterator[int]:
+                yield self.n
+                yield self.n + 1
+
+            def __reversed__(self) -> Iterator[int]:
+                yield self.n + 1
+                yield self.n
+
+
+        class B:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __iter__(self) -> Iterator[int]:
+                yield self.n
+
+            def __reversed__(self) -> Iterator[int]:
+                print("reversed B")
+                yield self.n
+
+
+        def show(x: A | B) -> None:
+            print(list(x), tuple(x), sum(x), any(x), all(x), sum(x, 5))
+            print(list(enumerate(x, 1)), list(zip(x, x)), list(map(str, x)))
+            print(list(filter(None, x)), list(reversed(x)), min(x), sorted(x, reverse=True))
+            print([i for i in reversed(x)], list(map(lambda v: v + 1, x)))
+
+
+        for v in (A(1), B(0), A(-1)):
+            show(v)
+    "#});
+}
+
+#[test]
+fn sum_and_lazy_builtins_over_items_of_unions() {
+    differential::compare(indoc! {r#"
+        class A:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __add__(self, other: "A | B") -> "A | B":
+                return B(self.n + other.n)
+
+            def __radd__(self, other: int) -> "A":
+                return A(self.n + other)
+
+
+        class B:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __add__(self, other: "A | B") -> "A | B":
+                return A(self.n * other.n)
+
+            def __radd__(self, other: int) -> "B":
+                return B(self.n - other)
+
+
+        def big(x: A | B) -> bool:
+            return x.n > 1
+
+
+        def total(xs: list[A | B]) -> None:
+            t = sum(xs)
+            print(t if isinstance(t, int) else t.n)
+            s = sum(xs, A(10))
+            print(s.n, isinstance(s, A))
+
+
+        total([A(1), B(2), A(3)])
+        total([B(4)])
+        total([])
+        print([x.n for x in filter(big, [A(1), B(2)])])
+        print([x.n for x in map(lambda x: x, [A(1), B(2)])], [(i, x.n) for i, x in enumerate([A(1), B(2)])])
+        print([(x.n, y.n) for x, y in zip([A(1), B(2)], [B(3), A(4)])], [x.n for x in reversed([A(1), B(2)])])
+    "#});
+}

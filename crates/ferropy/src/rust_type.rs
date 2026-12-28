@@ -877,34 +877,40 @@ fn impossible<'db>(
 }
 
 // The representation of a union whose elements are all instances of the
-// program's classes: the one class when they are all instances of it, or a
-// union of the classes that no other one holds.
+// program's classes.
 fn union_of_classes<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
     classes: ClassScope,
     union: UnionType<'db>,
 ) -> Option<RustType> {
-    let mut found = union
+    let found = union
         .elements(db)
         .iter()
         .map(|&element| classes.instance(db, environment, element))
         .collect::<Option<Vec<_>>>()?;
-    found.sort_by_key(|class| class.index);
-    found.dedup();
-    let top: Vec<_> = found
+    Some(of_classes(found))
+}
+
+/// The type of a value that is an object of one of `classes`, which are not
+/// empty: the one class when it holds all the others, or a union of the classes
+/// that no other one holds.
+pub(crate) fn of_classes(mut classes: Vec<&'static Class>) -> RustType {
+    classes.sort_by_key(|class| class.index);
+    classes.dedup();
+    let top: Vec<_> = classes
         .iter()
         .copied()
         .filter(|&class| {
-            !found
+            !classes
                 .iter()
                 .any(|&other| other != class && other.holds(class))
         })
         .collect();
-    Some(match top.as_slice() {
+    match top.as_slice() {
         &[class] => RustType::Object(class),
         _ => RustType::Union(Union::intern(top)),
-    })
+    }
 }
 
 /// Report whether `ty` is that of a function or a `Callable`, which can be
