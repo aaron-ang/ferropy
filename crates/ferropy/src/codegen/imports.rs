@@ -7,8 +7,8 @@ use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Alias, Expr, ExprAttribute, ExprList, ExprName, ExprTuple, Identifier, Stmt, StmtClassDef,
-    StmtFunctionDef,
+    Alias, Decorator, Expr, ExprAttribute, ExprList, ExprName, ExprTuple, Identifier, Stmt,
+    StmtClassDef, StmtFunctionDef,
 };
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
@@ -18,6 +18,7 @@ use super::{Emitter, Signature, Unsupported, expr::Typed, finals, scope::Access}
 use crate::analysis::{
     self,
     aliases::{self, InferredType},
+    decorators,
 };
 use crate::program::{self, Binding, bound_name};
 use crate::rust_type::RustType;
@@ -196,6 +197,17 @@ impl Emitter<'_, '_> {
                     self.bind(name.as_str(), name.range(), quote!(false), RustType::Bool)?;
                 }
                 _ => self.bind_import(name.as_str()),
+            }
+        }
+        Ok(())
+    }
+
+    // Check that the names of the typing decorators in `decorators` are bound.
+    // Nothing else about them runs.
+    pub(super) fn check_markers(&mut self, decorators: &[Decorator]) -> Result<()> {
+        for decorator in decorators {
+            if decorators::marks(&self.model, decorator) {
+                self.check_bound(&decorator.expression)?;
             }
         }
         Ok(())

@@ -40,6 +40,13 @@ pub(crate) fn is_overload(model: &SemanticModel, decorator: &Decorator) -> bool 
     analysis::typing_function(model, &decorator.expression, &["overload"])
 }
 
+/// Report whether `decorator` is one of the `typing` functions that Ferropy
+/// does not call.
+pub(crate) fn marks(model: &SemanticModel, decorator: &Decorator) -> bool {
+    is_overload(model, decorator)
+        || analysis::typing_function(model, &decorator.expression, MARKERS)
+}
+
 /// Report whether the module at `module` declares an `@overload` signature
 /// for its top-level function `name`.
 pub(crate) fn overloaded(program: &Program, module: usize, name: &str) -> bool {

@@ -724,6 +724,49 @@ fn rejects_overload_named_by_an_expression_that_runs_code() {
     ");
 }
 
+#[test]
+fn rejects_typing_decorators_that_can_be_unbound() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import TYPE_CHECKING
+
+        if TYPE_CHECKING:
+            import typing
+            from typing import final, overload
+
+
+        @overload
+        def show(x: int) -> int: ...
+        @typing.overload
+        def show(x: str) -> str: ...
+        def show(x: int | str) -> int | str:
+            return x
+
+
+        class Base:
+            def run(self) -> int:
+                return 1
+
+
+        class Derived(Base):
+            @typing.override
+            def run(self) -> int:
+                return 2
+
+
+        @final
+        class Last:
+            pass
+
+
+        print(show(1), Derived().run())
+    "}), @"
+    input.py:8:2: error[possibly-unbound] reading `overload` before every path assigns it is not supported
+    input.py:10:2: error[possibly-unbound] reading `typing` before every path assigns it is not supported
+    input.py:22:6: error[possibly-unbound] reading `typing` before every path assigns it is not supported
+    input.py:27:2: error[possibly-unbound] reading `final` before every path assigns it is not supported
+    ");
+}
+
 // A type checker does not compare what the implementation returns with the
 // signatures, so a result that does not convert raises at the call. CPython
 // returns it.
