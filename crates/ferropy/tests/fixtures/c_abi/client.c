@@ -197,18 +197,18 @@ static void round_trips(void) {
 }
 
 static void invalid_arguments(void) {
-    static const char lone[] = {(char)0x80};
-    static const char truncated[] = {(char)0xe6, (char)0x97};
-    static const char overlong[] = {(char)0xc0, (char)0x80};
-    static const char surrogate[] = {(char)0xed, (char)0xa0, (char)0x80};
-    static const char above[] = {(char)0xf4, (char)0x90, (char)0x80, (char)0x80};
+    static const char lone[] = "\x80";
+    static const char truncated[] = "\xe6\x97";
+    static const char overlong[] = "\xc0\x80";
+    static const char surrogate[] = "\xed\xa0\x80";
+    static const char above[] = "\xf4\x90\x80\x80";
     invalid_text("invalid", NULL, 3);
     invalid_text("invalid", "", SIZE_MAX);
-    invalid_text("invalid", lone, sizeof(lone));
-    invalid_text("invalid", truncated, sizeof(truncated));
-    invalid_text("invalid", overlong, sizeof(overlong));
-    invalid_text("invalid", surrogate, sizeof(surrogate));
-    invalid_text("invalid", above, sizeof(above));
+    invalid_text("invalid", lone, sizeof(lone) - 1);
+    invalid_text("invalid", truncated, sizeof(truncated) - 1);
+    invalid_text("invalid", overlong, sizeof(overlong) - 1);
+    invalid_text("invalid", surrogate, sizeof(surrogate) - 1);
+    invalid_text("invalid", above, sizeof(above) - 1);
     int64_t calls = -1;
     uint32_t status = ferropy_finance_string_calls(&calls, NULL);
     integer_status("string_calls", status, calls);
