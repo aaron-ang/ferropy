@@ -155,11 +155,14 @@ pub(crate) fn emit_program(
                             .path(db)
                             .as_system_path()
                             .context("entry is not on disk")?;
-                        let target = Release {
-                            version,
-                            free_threaded: free_threaded(python, entry, version)?,
-                        };
-                        cpython::report(program, &mut report, &HashSet::new(), target)?;
+                        // Only the notes on a fallback build need the environment.
+                        if let Ok(free_threaded) = free_threaded(python, entry, version) {
+                            let target = Release {
+                                version,
+                                free_threaded,
+                            };
+                            cpython::report(program, &mut report, &HashSet::new(), target)?;
+                        }
                     }
                     Crate::Library => units::report_strict(program, &mut report, &silenced),
                 }
