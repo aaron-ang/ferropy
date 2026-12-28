@@ -131,6 +131,15 @@ impl PyList {
         Ok(Self::new(values))
     }
 
+    /// Build a new list of this list's elements followed by `other`'s, as
+    /// `a + b` does. Neither list changes.
+    #[must_use]
+    pub fn concat(&self, other: &Self) -> Self {
+        let mut values = self.0.borrow().clone();
+        values.extend(other.0.borrow().iter().cloned());
+        Self::new(values)
+    }
+
     /// Repeat this list `count` times in place, as `xs *= n` does.
     ///
     /// # Errors

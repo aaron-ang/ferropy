@@ -41,6 +41,13 @@ impl PyTuple {
         Ok(Self::new(repeat::repeat(&self.0, count)?))
     }
 
+    /// Build a new tuple of this tuple's elements followed by `other`'s, as
+    /// `a + b` does.
+    #[must_use]
+    pub fn concat(&self, other: &Self) -> Self {
+        Self(self.0.iter().chain(other.0.iter()).cloned().collect())
+    }
+
     /// Read an element, counting from the end for negative indices.
     ///
     /// # Errors
