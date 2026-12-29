@@ -1026,3 +1026,8 @@ fn rejects_reversed_of_a_set() {
     input.py:1:12: error[no-matching-overload] No overload of constructor `reversed.__new__` matches arguments
     ");
 }
+
+#[test]
+fn a_function_that_raises_stop_iteration_ends_the_iterator() {
+    differential::compare_unordered(include_str!("../fixtures/lazy_builtins_stop.py"));
+}

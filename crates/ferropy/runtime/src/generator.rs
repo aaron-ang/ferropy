@@ -209,10 +209,20 @@ impl Generator {
         step
     }
 
+    // Take the next item, or the `StopIteration` with which a function that the
+    // iterator calls ends it.
+    fn advance(&self) -> Option<Result<Value>> {
+        let step = match &*self.0.borrow() {
+            State::Lazy(step) => Some(Rc::clone(step)),
+            _ => None,
+        };
+        step.map_or_else(|| self.clone().next(), |step| step())
+    }
+
     // Resume what is no generator of the program, or has finished.
     fn step_iterator(&self, resume: Resume) -> Result<Stop> {
         match resume {
-            Resume::Next | Resume::Send(Value::None) => match self.clone().next() {
+            Resume::Next | Resume::Send(Value::None) => match self.advance() {
                 Some(item) => item.map(Stop::Yielded),
                 None => Ok(Stop::Returned(Value::None)),
             },
@@ -299,7 +309,7 @@ impl Iterator for Generator {
                 // The step asks other generators for their items, so no borrow is held.
                 let step = Rc::clone(step);
                 drop(state);
-                return step();
+                return step().filter(|item| !stops(item));
             }
             State::Finished | State::Exhausted => return None,
         };
@@ -308,6 +318,12 @@ impl Iterator for Generator {
         }
         item
     }
+}
+
+// Whether a step ends its iterator by raising `StopIteration`, as a function
+// that `map` calls can.
+fn stops(item: &Result<Value>) -> bool {
+    matches!(item, Err(error) if error.is(ExceptionKind::StopIteration))
 }
 
 fn executing() -> Exception {
