@@ -224,7 +224,7 @@ impl Yields {
             {
                 return Poll::Ready(Err(self.exited(body.as_mut(), context, exit)));
             }
-            body.as_mut().poll(context).map_err(raised)
+            body.as_mut().poll(context).map_err(Coroutine::raised)
         })
         .await
     }
@@ -242,7 +242,7 @@ impl Yields {
             let closed = body
                 .as_mut()
                 .poll(context)
-                .map(|result| result.err().map(raised));
+                .map(|result| result.err().map(Coroutine::raised));
             closed.map(|error| error.filter(|error| !error.is(ExceptionKind::GeneratorExit)))
         };
         if let Poll::Ready(error) = close() {
@@ -273,11 +273,6 @@ fn forwarded(sent: Result<Value>, close: impl FnOnce() -> Result<()>) -> Result<
         }
         Err(exception) => Ok(Resume::Throw(exception)),
     }
-}
-
-// What an awaited body raises in the body that awaits it.
-fn raised(error: Exception) -> Exception {
-    leaked(error, Kind::Coroutine)
 }
 
 fn ignored(kind: Kind) -> Exception {

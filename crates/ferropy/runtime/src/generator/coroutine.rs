@@ -6,7 +6,10 @@ use std::{
     rc::Rc,
 };
 
-use super::suspended::{Kind, Resume, Stop, Suspended, Yields};
+use super::{
+    leaked,
+    suspended::{Kind, Resume, Stop, Suspended, Yields},
+};
 use crate::{Exception, Result, Value, raise};
 
 struct Inner {
@@ -105,6 +108,14 @@ impl Coroutine {
         };
         finish(state);
         step
+    }
+
+    /// What an awaited body that raises `error` raises in the body that awaits
+    /// it: `RuntimeError` in place of a `StopIteration`.
+    #[cold]
+    #[must_use]
+    pub fn raised(error: Exception) -> Exception {
+        leaked(error, Kind::Coroutine)
     }
 
     fn state(&self) -> Result<RefMut<'_, Option<Suspended>>> {
