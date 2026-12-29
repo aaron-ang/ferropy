@@ -82,7 +82,9 @@ impl Emitter<'_, '_> {
             }
             ("throw", [exception]) => {
                 let made = self.exception(exception)?;
-                if matches!(self.class_of(exception)?, Some((_, true))) {
+                if self.names_group(exception)
+                    || matches!(self.class_of(exception)?, Some((_, true)))
+                {
                     // The generator receives what creating the exception
                     // raises.
                     quote!(#generator.throw(

@@ -170,6 +170,12 @@ impl Emitter<'_, '_> {
         self.converted(object, RustType::Exception, expr.start())
     }
 
+    // Report whether `expr` names a built-in class of exception groups.
+    pub(super) fn names_group(&self, expr: &Expr) -> bool {
+        exceptions::builtin_line(&self.model, expr)
+            .is_some_and(|line| exceptions::is_group(line[0]))
+    }
+
     // The exception that calling the built-in class `class` with `args`
     // makes, or `None` when `class` is not one.
     pub(super) fn builtin_exception(

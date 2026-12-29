@@ -137,3 +137,24 @@ try:
 except KeyError as error:
     print(repr(error))
 print(seen)
+
+
+# Creating a group without arguments raises inside the generator, and an error
+# in the argument itself does not reach it.
+def guarded() -> Generator[int]:
+    try:
+        yield 1
+    except (TypeError, KeyError):
+        print("inside")
+        yield 2
+
+
+guard = guarded()
+print(next(guard), guard.throw(ExceptionGroup))
+guard = guarded()
+errors: dict[str, ValueError] = {}
+print(next(guard))
+try:
+    guard.throw(errors["missing"])
+except KeyError as error:
+    print("outside", error)
