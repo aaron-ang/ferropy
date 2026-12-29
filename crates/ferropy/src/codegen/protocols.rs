@@ -6,10 +6,10 @@
 //! Each method takes the object as its receiver, as
 //! [`operators`](super::operators) does.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{ExprSubscript, StmtAugAssign};
+use ruff_python_ast::{Expr, ExprSubscript, StmtAugAssign};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::operands::Operand;
@@ -18,10 +18,10 @@ use super::state::Kind;
 use super::{
     Emitter, Unsupported,
     expr::{self, Typed, discard},
-    functions,
+    functions, iteration,
 };
 use crate::{
-    analysis::{classes::Role, dunder::Dunder},
+    analysis::{classes::Role, dunder::Dunder, iterables::Form},
     rust_type::{Receivers, RustType},
 };
 
@@ -103,21 +103,19 @@ impl Emitter<'_, '_> {
             object,
             receivers,
             |scope, concrete, handle| {
-                let test = if scope.classes.defined(concrete, Dunder::Bool).is_some() {
-                    let Some(called) =
-                        scope.method_call(range, Dunder::Bool, concrete, &handle, Vec::new())?
-                    else {
-                        return scope.undeclared_class(&range, RustType::Bool);
-                    };
-                    scope.converted(called, RustType::Bool, range.start())?
-                } else if scope.classes.defined(concrete, Dunder::Len).is_some() {
-                    let Some(called) =
-                        scope.method_call(range, Dunder::Len, concrete, &handle, Vec::new())?
-                    else {
-                        return scope.undeclared_class(&range, RustType::Bool);
-                    };
-                    let length = scope.converted(called, RustType::Int, range.start())?;
-                    quote!(Truth::truth(&rt::object::sized(#length)?))
+                let no_arguments = Vec::new();
+                let defined = scope.method_result(
+                    range,
+                    Dunder::Bool,
+                    concrete,
+                    &handle,
+                    no_arguments,
+                    RustType::Bool,
+                )?;
+                let test = if let Some(test) = defined {
+                    test
+                } else if let Some(length) = scope.checked_length(range, concrete, &handle)? {
+                    quote!(Truth::truth(&#length))
                 } else {
                     discard(&handle, quote!(true))
                 };
@@ -127,82 +125,211 @@ impl Emitter<'_, '_> {
         Ok(value)
     }
 
-    // Emit `len(object)`, which calls the class's `__len__` and checks the
-    // length. A class without one raises `TypeError`.
-    pub(super) fn object_len(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+    // Emit `len(arg)`.
+    pub(super) fn length(&mut self, range: TextRange, arg: &Operand) -> Result<TokenStream> {
+        if self.operand_type(arg)?.receivers().is_some() {
+            let object = self.value_operand(arg)?;
+            return self.object_length(range, object);
+        }
+        self.check_unknown_object(arg, Dunder::Len)?;
+        let (value, ty) = self.borrowed_operand(arg)?;
+        Ok(match ty {
+            RustType::String => quote!(rt::strings::length(&#value)),
+            RustType::Bytes
+            | RustType::List
+            | RustType::Dict
+            | RustType::Tuple
+            | RustType::Set
+            | RustType::FrozenSet => quote!(#value.length()),
+            RustType::Value | RustType::Union(_) => quote!(#value.length()?),
+            _ => bail!("{}: unsupported len argument", self.location(arg.start())),
+        })
+    }
+
+    // The length of the object that `object` evaluates to. A class without a
+    // `__len__` raises `TypeError`.
+    fn object_length(&mut self, range: TextRange, (object, ty): Typed) -> Result<TokenStream> {
         let Some(receivers) = ty.receivers() else {
             unreachable!("only an object has a `__len__` to call")
         };
         let (value, _) = self.dispatch(
             range.start(),
-            &code,
+            &object,
             receivers,
             |scope, concrete, handle| {
-                if scope.classes.defined(concrete, Dunder::Len).is_none() {
+                let length = if let Some(length) = scope.checked_length(range, concrete, &handle)? {
+                    length
+                } else {
                     let name = scope.classes.entries[concrete].statement.name.as_str();
-                    let code = quote!(rt::object::no_length::<PyInt>(#name)?);
-                    return Ok((code, RustType::Int));
-                }
-                let Some(called) =
-                    scope.method_call(range, Dunder::Len, concrete, &handle, Vec::new())?
-                else {
-                    return scope.undeclared_class(&range, RustType::Int);
+                    quote!(rt::object::no_length::<PyInt>(#name)?)
                 };
-                let length = scope.converted(called, RustType::Int, range.start())?;
-                Ok((quote!(rt::object::sized(#length)?), RustType::Int))
+                Ok((length, RustType::Int))
             },
         )?;
-        Ok((value, RustType::Int))
+        Ok(value)
     }
 
-    // Emit `needle in haystack` where the haystack is an object: its class's
-    // `__contains__` receives the needle, or a class without one is searched
-    // by iteration. The needle is evaluated first.
-    pub(super) fn object_contains(
+    // Call the `__len__` of the class `concrete` and check the length, or return
+    // `None` for a class without one.
+    fn checked_length(
         &mut self,
         range: TextRange,
-        needle: Typed,
-        haystack: Typed,
+        concrete: usize,
+        handle: &TokenStream,
+    ) -> Result<Option<TokenStream>> {
+        let length = self.method_result(
+            range,
+            Dunder::Len,
+            concrete,
+            handle,
+            Vec::new(),
+            RustType::Int,
+        )?;
+        Ok(length.map(|length| quote!(rt::object::sized(#length)?)))
+    }
+
+    // Emit `needle in haystack`. Python evaluates the needle first.
+    pub(super) fn membership(
+        &mut self,
+        range: TextRange,
+        needle: &Operand,
+        haystack: &Operand,
     ) -> Result<TokenStream> {
-        let (needle_code, needle_ty) = needle;
+        if let Operand::Expr(expr) = haystack
+            && (!matches!(self.form(expr), Form::Value)
+                || self.ty(*expr).is_ok_and(|ty| ty == RustType::Generator))
+        {
+            return self.iterated_membership(needle, expr);
+        }
+        let ty = self.operand_type(haystack)?;
+        if ty.receivers().is_some() {
+            let needle = self.value_operand(needle)?;
+            let haystack = self.value_operand(haystack)?;
+            return self.object_membership(range, needle, haystack);
+        }
+        if ty == RustType::String {
+            let needle = self.string_operand(needle)?;
+            let haystack = self.string_operand(haystack)?;
+            return Ok(quote!(rt::strings::contains(&#needle, &#haystack)));
+        }
+        if !matches!(
+            ty,
+            RustType::Bytes | RustType::List | RustType::Dict | RustType::Tuple
+        ) && !ty.is_set()
+        {
+            bail!(
+                "{}: unsupported membership test",
+                self.location(range.start())
+            );
+        }
+        let needle = self.boxed_operand(needle)?;
+        // Reading a local in place has no side effects, so it can follow the
+        // needle directly. Unwrapping or unboxing it can fail, so it cannot.
+        if let Operand::Held((haystack, _), _) = haystack {
+            return Ok(quote!(#haystack.contains(&#needle)?));
+        }
+        if let Operand::Expr(Expr::Name(name)) = haystack {
+            let (haystack, _) = self.read(name, false)?;
+            if self
+                .stored(name)
+                .is_some_and(|(place, _)| self.ownership.same_place(&place, &haystack))
+            {
+                return Ok(quote!(#haystack.contains(&#needle)?));
+            }
+        }
+        let (haystack, _) = self.value_operand(haystack)?;
         let mut sequence = Sequence::default();
-        let (haystack_code, haystack_ty) = haystack;
+        let needle = sequence.bind("needle", needle);
+        Ok(sequence.value(quote!(#haystack.contains(&#needle)?)))
+    }
+
+    // Emit a membership test in a `range`, a dict view or a generator, which
+    // has no representation with a test of its own.
+    fn iterated_membership(&mut self, needle: &Operand, haystack: &Expr) -> Result<TokenStream> {
+        let mut sequence = Sequence::default();
+        let needle = sequence.bind("needle", self.boxed_operand(needle)?);
+        if let Form::Range(call) = self.form(haystack) {
+            let (operands, start, end, step) = self.range_parts(call)?;
+            sequence.append(operands);
+            let test = quote!(rt::range_contains(#start, #end, #step, &#needle)?);
+            return Ok(sequence.value(test));
+        }
+        let iterated = self.iterated(haystack)?;
+        let place = sequence.bind("haystack", iterated.held());
+        let test = match iterated.kind {
+            iteration::Kind::View("keys") => quote!(#place.contains(&#needle)?),
+            iteration::Kind::View("items") => quote!(#place.contains_item(&#needle)?),
+            kind => {
+                let Some(pass) = self.pass(kind, place)? else {
+                    bail!(
+                        "{}: unsupported membership test",
+                        self.location(haystack.start())
+                    );
+                };
+                let values = pass.values();
+                quote!(rt::object::search(#values, &#needle)?)
+            }
+        };
+        Ok(sequence.value(test))
+    }
+
+    // Emit a membership test in an object: its class's `__contains__` receives
+    // the needle, or a class without one is searched by iteration.
+    fn object_membership(
+        &mut self,
+        range: TextRange,
+        (needle, needle_ty): Typed,
+        (haystack, haystack_ty): Typed,
+    ) -> Result<TokenStream> {
         let Some(receivers) = haystack_ty.receivers() else {
             unreachable!("only an object has a `__contains__` to call")
         };
-        let (value, _) = self.dispatch(
+        let mut sequence = Sequence::default();
+        let needle = sequence.bind("needle", needle);
+        let haystack = sequence.bind("haystack", haystack);
+        let (test, _) = self.dispatch(
             range.start(),
-            &quote!(haystack),
+            &haystack,
             receivers,
             |scope, concrete, handle| {
-                if scope.classes.defined(concrete, Dunder::Contains).is_none() {
-                    let needle = expr::boxed((quote!(needle), needle_ty));
-                    let haystack = quote!(Value::from(#handle.clone()));
-                    return Ok((
-                        quote!(rt::object::contains(#haystack, &#needle)?),
-                        RustType::Bool,
-                    ));
-                }
-                let argument = (quote!(needle), needle_ty);
-                let Some(called) = scope.method_call(
+                let arguments = vec![(needle.clone(), needle_ty)];
+                let defined = scope.method_result(
                     range,
                     Dunder::Contains,
                     concrete,
                     &handle,
-                    vec![argument],
-                )?
-                else {
-                    return scope.undeclared_class(&range, RustType::Bool);
-                };
-                Ok((
-                    scope.converted(called, RustType::Bool, range.start())?,
+                    arguments,
                     RustType::Bool,
-                ))
+                )?;
+                let test = defined.unwrap_or_else(|| {
+                    let needle = expr::boxed((needle.clone(), needle_ty));
+                    quote!(rt::object::contains(Value::from(#handle.clone()), &#needle)?)
+                });
+                Ok((test, RustType::Bool))
             },
         )?;
-        sequence.bind("needle", needle_code);
-        sequence.bind("haystack", haystack_code);
-        Ok(sequence.block(value))
+        Ok(sequence.value(test))
+    }
+
+    // Call the method `dunder` of an object of the class `concrete` and convert
+    // its result to `ty`, or return `None` for a class without the method.
+    fn method_result(
+        &mut self,
+        range: TextRange,
+        dunder: Dunder,
+        concrete: usize,
+        handle: &TokenStream,
+        arguments: Vec<Typed>,
+        ty: RustType,
+    ) -> Result<Option<TokenStream>> {
+        if self.classes.defined(concrete, dunder).is_none() {
+            return Ok(None);
+        }
+        let result = match self.method_call(range, dunder, concrete, handle, arguments)? {
+            Some(called) => self.converted(called, ty, range.start())?,
+            None => self.undeclared_class(&range, ty)?.0,
+        };
+        Ok(Some(result))
     }
 
     // The class of the object that `sub` indexes, or `None` when the container

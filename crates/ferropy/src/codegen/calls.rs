@@ -464,10 +464,6 @@ impl Emitter<'_, '_> {
         }
         let range = node.range();
         Ok(Some(match (name, rest) {
-            ("len", []) => {
-                let value = self.value_operand(arg)?;
-                self.object_len(range, value)?
-            }
             ("abs", []) => {
                 let value = self.value_operand(arg)?;
                 self.object_unary(range, Dunder::Abs, "abs()", value, inferred)?
@@ -609,19 +605,7 @@ impl Emitter<'_, '_> {
             return Ok(called);
         }
         let result = match (name, args) {
-            ("len", [arg]) => {
-                self.check_unknown_object(arg, Dunder::Len)?;
-                let (value, ty) = self.borrowed_operand(arg)?;
-                let code = match ty {
-                    RustType::String => quote!(rt::strings::length(&#value)),
-                    RustType::Bytes | List | Dict | Tuple | RustType::Set | RustType::FrozenSet => {
-                        quote!(#value.length())
-                    }
-                    RustType::Value | RustType::Union(_) => quote!(#value.length()?),
-                    _ => bail!("{}: unsupported len argument", self.location(arg.start())),
-                };
-                (code, RustType::Int)
-            }
+            ("len", [arg]) => (self.length(node.range(), arg)?, RustType::Int),
             ("isinstance", [value, Operand::Expr(classes)]) => {
                 let value = self.tagged_operand(value)?;
                 let (classes, guard) = self.classes(classes)?;
