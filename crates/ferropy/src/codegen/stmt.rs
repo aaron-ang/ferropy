@@ -89,9 +89,13 @@ impl Emitter<'_, '_> {
         }
         self.independent_rejections(stmt);
         // A def's defaults assign no names, and its body binds its own. A
-        // rejected nested def leaves its name without a function to call.
+        // rejected nested def or class leaves its name without storage.
         if let Stmt::ClassDef(class) = stmt {
-            self.bound.insert(class.name.to_string());
+            if self.returns.is_some() {
+                self.poison(&class.name);
+            } else {
+                self.bound.insert(class.name.to_string());
+            }
             return Ok(());
         }
         // A rejected decorated def also has no function, and its name is

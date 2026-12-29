@@ -2,6 +2,27 @@ use indoc::indoc;
 
 use crate::report;
 
+// The checks that follow the rejected class read its name.
+#[test]
+fn reads_of_a_class_defined_in_a_function() {
+    let errors = report(indoc! {"
+        def outer() -> int:
+            class Local:
+                size = 3
+
+                def val(self) -> int:
+                    return 3
+
+            make = Local
+            kinds = [Local]
+            return make().val() + Local().val() + Local.size + len(kinds)
+
+
+        print(outer())
+    "});
+    insta::assert_snapshot!(errors, @"input.py:2:11: error[unsupported-syntax] class defined in a function is not supported yet");
+}
+
 #[test]
 fn class_statements() {
     let errors = report(indoc! {"
