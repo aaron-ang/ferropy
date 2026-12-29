@@ -188,6 +188,98 @@ fn rejected_statements_poison_their_names() {
     insta::assert_snapshot!(errors, @"input.py:2:8: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported");
 }
 
+fn report_on(program: impl Into<Program>, release: &str) -> String {
+    support::errors(&support::rejection(
+        program,
+        &["--output-format", "concise", "--python-version", release],
+    ))
+}
+
+#[test]
+fn lazy_imports_are_rejected_without_second_errors() {
+    let errors = report_on(
+        [
+            (
+                "input.py",
+                indoc! {"
+                    lazy import util
+                    lazy from util import f
+                    print(util.g())
+                    print(f())
+                "},
+            ),
+            (
+                "util.py",
+                indoc! {"
+                    def f() -> int:
+                        return 1
+
+
+                    def g() -> int:
+                        return 2
+                "},
+            ),
+        ],
+        "3.15",
+    );
+    insta::assert_snapshot!(errors, @"
+    input.py:1:1: error[unsupported-syntax] `lazy import` statement is not supported yet
+    input.py:2:1: error[unsupported-syntax] `lazy from` import statement is not supported yet
+    ");
+}
+
+#[test]
+fn lazy_modules_binding_is_rejected_from_315() {
+    let program = [
+        (
+            "input.py",
+            indoc! {"
+                def listed() -> None:
+                    global __lazy_modules__
+                    __lazy_modules__ = ['util']
+
+                __lazy_modules__ = ['util']
+                if len('a') == 1:
+                    __lazy_modules__ = []
+                import util
+                print(util.f())
+            "},
+        ),
+        ("util.py", "def f() -> int:\n    return 1\n"),
+    ];
+    insta::assert_snapshot!(report_on(program, "3.15"), @"
+    input.py:3:5: error[unsupported-syntax] `__lazy_modules__` is not supported yet
+    input.py:5:1: error[unsupported-syntax] `__lazy_modules__` is not supported yet
+    input.py:7:5: error[unsupported-syntax] `__lazy_modules__` is not supported yet
+    ");
+}
+
+#[test]
+fn lazy_modules_binding_is_a_variable_before_315() {
+    let dir = support::tempdir();
+    Program::from([
+        (
+            "input.py",
+            indoc! {"
+                __lazy_modules__ = ['util']
+                import util
+                print(util.f())
+            "},
+        ),
+        ("util.py", "def f() -> int:\n    return 1\n"),
+    ])
+    .write(dir.path());
+    let output = support::ferropy(dir.path())
+        .args(["check", "--python-version", "3.14", "input.py"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn unused_function_reports_annotations_not_reads() {
     let errors = report(indoc! {"

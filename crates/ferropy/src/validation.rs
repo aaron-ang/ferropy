@@ -133,6 +133,7 @@ fn validate_module(
         ty_errors,
         holders: HashSet::new(),
     };
+    validator.lazy_modules(parsed);
     validator.visit_body(parsed.suite());
     validator.unproven(None, parsed.suite());
     validator.check_rebound();
@@ -492,7 +493,8 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             // program does not include.
             Stmt::Import(import) => {
                 for alias in &import.names {
-                    if self.import(Some(&alias.name), 0, alias.range()) {
+                    let rejected = self.import(Some(&alias.name), 0, alias.range());
+                    if rejected || import.is_lazy {
                         let name = alias.asname.as_ref().unwrap_or(&alias.name);
                         self.tainted.insert(name.range());
                     }
