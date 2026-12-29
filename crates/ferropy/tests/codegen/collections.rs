@@ -721,6 +721,29 @@ fn nan_identity() {
 }
 
 #[test]
+fn nan_identity_of_parsed_and_summed_floats() {
+    differential::compare(indoc! {"
+        inf = float('inf')
+
+        def show(name: str, x: float) -> None:
+            print(name, x in [x], [x] == [x], [x].count(x), (x, 1) == (x, 1), x in {x: 1}, x in {x})
+
+        def empty(x: float, none: list[float]) -> None:
+            print(x in [sum(none, x)])
+
+        show('parse', float('nan'))
+        show('bytes', float(b'nan'))
+        show('sum', sum([inf, -inf]))
+        show('sum start', sum([inf, -inf], 0.0))
+        show('sub', inf - inf)
+        empty(float('nan'), [])
+        a = float('nan')
+        b = float('nan')
+        print(a in [b], [a] == [b])
+    "});
+}
+
+#[test]
 fn ordering() {
     differential::compare(indoc! {r#"
         def f(tag: str, xs: list[int]) -> list[int]:
