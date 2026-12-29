@@ -50,6 +50,23 @@ pub(super) struct Pass {
     pub(super) fallible: bool,
 }
 
+impl Kind<'_> {
+    // The iterable in the variable `name`, for a pass that a call starts. A
+    // pass releases an object once `__iter__` has run, but a call keeps its
+    // arguments, so the pass takes a handle of its own.
+    pub(super) fn handle(self, name: &Ident) -> TokenStream {
+        if let Kind::Typed(
+            RustType::Object(_) | RustType::Union(_) | RustType::Value | RustType::Iterable,
+            _,
+        ) = self
+        {
+            quote!(#name.clone())
+        } else {
+            quote!(#name)
+        }
+    }
+}
+
 impl Iterated<'_> {
     // The value for a variable to hold until the pass starts.
     pub(super) fn held(&self) -> TokenStream {
@@ -232,7 +249,12 @@ impl<'db> Emitter<'_, 'db> {
         stored: bool,
     ) -> Result<(TokenStream, TokenStream)> {
         let Iterated { value, kind } = self.owned(iterable, stored)?;
-        let source = self.source(kind, quote!(#name), Some(self.python_type(iterable)))?;
+        let place = if stored {
+            kind.handle(name)
+        } else {
+            quote!(#name)
+        };
+        let source = self.source(kind, place, Some(self.python_type(iterable)))?;
         Ok((value, source))
     }
 

@@ -312,7 +312,7 @@ impl Emitter<'_, '_> {
 
 // Push the pass over each item of a starred argument, which is a value.
 fn value_passes(items: &Ident) -> TokenStream {
-    quote!(for item in #items {
-        passes.push(rt::Source::from_value(item)?.pass()?);
+    quote!(for item in &#items {
+        passes.push(rt::Source::from_value(item.clone())?.pass()?);
     })
 }

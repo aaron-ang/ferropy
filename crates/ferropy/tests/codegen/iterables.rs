@@ -387,6 +387,11 @@ fn unions_of_iterables_iterate() {
 }
 
 #[test]
+fn a_call_keeps_the_iterable_that_it_reads() {
+    differential::compare(include_str!("../fixtures/iterable_argument_lifetime.py"));
+}
+
+#[test]
 fn unpacking_a_pass_checks_its_length() {
     differential::compare_error("a, b = range(3)\n");
     differential::compare_error("a, b = (i for i in range(1))\n");

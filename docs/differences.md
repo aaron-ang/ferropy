@@ -31,12 +31,13 @@ converted to text, that text can leave out keys that the dict still holds.
 ## When `__del__` runs
 
 Native code runs `__del__` when the last reference to an object goes away. It
-can drop a local variable's reference after the variable's last use, before
-CPython would, and keep a value that an expression only passes along until the
-end of the statement, after CPython would. Objects that refer to each other in
-a cycle are never freed, and objects that global variables still hold when the
-program ends do not run `__del__`. An exception does not keep alive the one
-that was being handled when it was raised, except as its `__cause__`.
+can drop a local variable's reference after the variable's last use, and an
+iterator once it ends, before CPython would. It can keep a value that an
+expression only passes along until the end of the statement, after CPython
+would. Objects that refer to each other in a cycle are never freed, and objects
+that global variables still hold when the program ends do not run `__del__`. An
+exception does not keep alive the one that was being handled when it was
+raised, except as its `__cause__`.
 
 ## Comparing keys that have the same hash
 

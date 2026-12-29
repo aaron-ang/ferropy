@@ -406,7 +406,8 @@ impl<'db> Emitter<'_, 'db> {
     ) -> Result<(TokenStream, TokenStream, Option<Vec<Type<'db>>>)> {
         let iterated = self.iterated(iterable)?;
         let types = self.ordered_types(call, iterable, name, keyed, iterated.kind);
-        let Some(pass) = self.pass(iterated.kind, quote!(values))? else {
+        let place = iterated.kind.handle(&format_ident!("values"));
+        let Some(pass) = self.pass(iterated.kind, place)? else {
             return Err(Unsupported::planned(
                 iterable,
                 format!("`{name}` over `{}`", self.python_type(iterable)),
