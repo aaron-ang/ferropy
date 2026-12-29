@@ -7,6 +7,7 @@
 //! [`Generator`], is a future that the generator polls once per item, so rustc
 //! builds the state machine that keeps its variables.
 
+mod coroutine;
 mod suspended;
 
 use std::{
@@ -15,8 +16,8 @@ use std::{
     rc::Rc,
 };
 
-pub use self::suspended::Yields;
-use self::suspended::{Resume, Stop, Suspended};
+use self::suspended::{Kind, Resume, Stop, Suspended};
+pub use self::{coroutine::Coroutine, suspended::Yields};
 use crate::{AnyObject, Exception, ExceptionKind, Result, Value, object::iterate, raise};
 
 /// The items that one step of a generator expression yields.
@@ -24,14 +25,16 @@ pub type Items = Box<dyn Iterator<Item = Result<Value>>>;
 
 /// Run one step of a generator expression, yielding its error as the last item.
 pub fn generate(step: impl FnOnce() -> Result<Items>) -> Items {
-    step().unwrap_or_else(|error| Box::new(iter::once(Err(leaked(error)))))
+    step().unwrap_or_else(|error| Box::new(iter::once(Err(leaked(error, Kind::Generator)))))
 }
 
-// The error that a generator raises when its body lets `StopIteration` out:
-// Python turns it into `RuntimeError`, which keeps the original as its cause.
-fn leaked(error: Exception) -> Exception {
+// The error that a generator or coroutine raises when its body lets
+// `StopIteration` out: Python turns it into `RuntimeError`, which keeps the
+// original as its cause.
+fn leaked(error: Exception, kind: Kind) -> Exception {
     if error.is(ExceptionKind::StopIteration) {
-        raise!(RuntimeError, "generator raised StopIteration").caused_by(Some(error))
+        let kind = kind.name();
+        raise!(RuntimeError, "{kind} raised StopIteration").caused_by(Some(error))
     } else {
         error
     }
@@ -94,7 +97,7 @@ impl Generator {
     where
         F: Future<Output = Result<()>> + 'static,
     {
-        Self::from(State::Body(Suspended::new(body)))
+        Self::from(State::Body(Suspended::new(Kind::Generator, body)))
     }
 
     /// A generator that yields what `step` gives each time, until it gives
@@ -110,7 +113,7 @@ impl Generator {
     where
         F: Future<Output = Result<Value>> + 'static,
     {
-        Self::from(State::Body(Suspended::new(body)))
+        Self::from(State::Body(Suspended::new(Kind::Generator, body)))
     }
 
     /// A generator that steps the iterator object `iterator`. Neither an error
