@@ -144,7 +144,7 @@ impl Validator<'_, '_> {
             }
             if let (Access::Get, Some(result)) = (access, result)
                 && let Some(returned) = self.return_type(method)
-                && result.join(returned) != result
+                && !operators::accepts(result, returned)
                 && !general.is_some_and(|general| self.returns_anything(general))
             {
                 return Some(format!(

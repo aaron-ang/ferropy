@@ -23,6 +23,11 @@ fn unions_of_containers_have_items_of_unrelated_classes() {
 }
 
 #[test]
+fn objects_can_return_a_bool_for_an_int_item() {
+    differential::compare(include_str!("../fixtures/bool_items.py"));
+}
+
+#[test]
 fn rejects_items_that_a_union_does_not_support() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         class Bag:
