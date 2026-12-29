@@ -154,7 +154,7 @@ impl Value {
             Self::Set(_) => Class::Set,
             Self::FrozenSet(_) => Class::FrozenSet,
             Self::Object(object) => class_of(object),
-            Self::Function(_) => Class::Function,
+            Self::Function(function) => function.class_of(),
             Self::Class(_) => Class::Type,
         }
     }

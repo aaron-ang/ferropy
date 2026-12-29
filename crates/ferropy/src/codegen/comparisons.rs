@@ -13,7 +13,9 @@ use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
     pub(super) fn comparison(&mut self, cmp: &ExprCompare) -> Result<TokenStream> {
-        self.only_inspects(&cmp.operands);
+        if self.compares_unseen(cmp) {
+            self.only_inspects(&cmp.operands);
+        }
         let first = Operand::Expr(&cmp.operands[0]);
         if cmp.ops.len() == 1 {
             return self.compared(cmp, 0, &first, &Operand::Expr(&cmp.operands[1]));
@@ -23,6 +25,44 @@ impl Emitter<'_, '_> {
         let (first, evaluate) = self.held(0, &cmp.operands[0])?;
         let tests = self.chain(cmp, 0, &first)?;
         Ok(evaluate.value(tests))
+    }
+
+    // Report whether no code of the program receives an operand, as its
+    // `__eq__` or `__contains__` would.
+    fn compares_unseen(&self, cmp: &ExprCompare) -> bool {
+        cmp.ops
+            .iter()
+            .all(|op| matches!(op, CmpOp::Is | CmpOp::IsNot))
+            || ![Dunder::Eq, Dunder::Ne, Dunder::Contains]
+                .into_iter()
+                .any(|dunder| self.program_defines(dunder))
+            || cmp
+                .operands
+                .iter()
+                .all(|operand| self.holds_no_object(operand))
+    }
+
+    // Report whether `expr` is a class or a scalar, or a display of those.
+    fn holds_no_object(&self, expr: &Expr) -> bool {
+        let items = match expr {
+            Expr::Tuple(tuple) => &tuple.elts,
+            Expr::List(list) => &list.elts,
+            Expr::Set(set) => &set.elts,
+            _ => {
+                return matches!(
+                    self.ty(expr),
+                    Ok(RustType::Class
+                        | RustType::None
+                        | RustType::Bool
+                        | RustType::Int
+                        | RustType::F64
+                        | RustType::Complex
+                        | RustType::String
+                        | RustType::Bytes)
+                );
+            }
+        };
+        items.iter().all(|item| self.holds_no_object(item))
     }
 
     // Emit the comparisons of a chain from the one at `index`, whose left

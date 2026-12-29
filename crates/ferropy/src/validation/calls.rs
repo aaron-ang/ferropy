@@ -270,7 +270,13 @@ impl<'a> Validator<'a, '_> {
     }
 
     fn check_type_call(&mut self, call: &ExprCall) {
-        if analysis::builtin(self.model, &call.func, "type") && call.arguments.len() > 1 {
+        let names_type = self
+            .program
+            .builtin_source(self.module, &call.func)
+            .is_some_and(|(module, class)| {
+                analysis::builtin(&self.program.modules[module].model, class, "type")
+            });
+        if names_type && call.arguments.len() > 1 {
             let construct = Unsupported::new("creating a class with `type`", false);
             self.unsupported(call.range(), &construct);
         }

@@ -61,11 +61,19 @@ impl Class {
                 Value::Object(object::plain())
             }
             Self::Type => {
+                if let [Value::Str(_), Value::Tuple(_), Value::Dict(_)] =
+                    arguments.positional().as_slice()
+                {
+                    return Err(raise!(
+                        NotImplementedError,
+                        "creating a class with `type` is not supported"
+                    ));
+                }
                 let [value] =
                     function::exact(name, ["object"], function::unnamed(name, arguments)?)?;
                 value.class_of().into()
             }
-            Self::Function => {
+            Self::Function | Self::BuiltinFunction => {
                 return Err(raise!(TypeError, "cannot create '{name}' instances"));
             }
             Self::Bool => optional(arguments)?
@@ -276,18 +284,16 @@ fn string(value: Option<Value>, encoding: Option<Value>, errors: Option<Value>) 
     }
 }
 
+// Unlike `str`, `bytes` has no default encoding.
 fn bytes(value: Option<Value>, encoding: Option<Value>, errors: Option<Value>) -> Result<PyBytes> {
     let codec = Codec::named(encoding, errors)?;
     match (value, codec) {
         (None, None) => Ok(PyBytes::default()),
         (Some(value), None) => PyBytes::from_value(value),
-        (Some(Value::Str(text)), Some(codec)) => {
+        (Some(Value::Str(text)), Some(codec)) if codec.encoding.is_some() => {
             codec.convert(|encoding, errors| PyBytes::encode(&text, encoding, errors))
         }
-        (_, Some(_)) => Err(raise!(
-            TypeError,
-            "encoding or errors without a string argument"
-        )),
+        (_, Some(_)) => Err(raise!(TypeError, "`bytes` needs a string with an encoding")),
     }
 }
 

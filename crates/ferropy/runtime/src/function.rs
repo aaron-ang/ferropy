@@ -195,6 +195,15 @@ impl Function {
         }
     }
 
+    /// The class of the function, as `type` gives it.
+    pub(crate) fn class_of(&self) -> Class {
+        match self.object().origin {
+            Origin::Python => Class::Function,
+            Origin::Builtin => Class::BuiltinFunction,
+            Origin::Class(_) => Class::Type,
+        }
+    }
+
     /// The text of the function.
     #[must_use]
     pub fn repr(&self) -> String {

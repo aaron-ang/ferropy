@@ -296,6 +296,11 @@ fn raise_reads_held_classes_before_it_calls_them() {
 }
 
 #[test]
+fn comparisons_give_classes_to_methods_that_call_them() {
+    differential::compare(include_str!("../fixtures/class_value_comparisons.py"));
+}
+
+#[test]
 fn a_held_type_gives_classes_to_call() {
     differential::compare(include_str!("../fixtures/class_value_types.py"));
 }

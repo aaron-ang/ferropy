@@ -45,7 +45,7 @@ fn int(value: i64) -> Value {
 }
 
 fn function() -> Value {
-    Value::Function(Function::builtin("f", |_| Ok(Value::None)))
+    Value::Function(Function::new("f", |_| Ok(Value::None)))
 }
 
 #[test]
@@ -62,6 +62,10 @@ fn builtin_classes_have_names_modules_and_reprs() {
     assert_eq!(Class::Object.repr(), "<class 'object'>");
     assert_eq!(Class::Type.repr(), "<class 'type'>");
     assert_eq!(Class::Function.repr(), "<class 'function'>");
+    assert_eq!(
+        Class::BuiltinFunction.repr(),
+        "<class 'builtin_function_or_method'>"
+    );
 }
 
 #[test]
@@ -467,6 +471,23 @@ fn a_held_exception_class_checks_what_it_takes() {
         "NotImplementedError: creating `FileNotFoundError` with several arguments"
     );
     assert!(call(ExceptionKind::UnicodeDecodeError, &mut []).starts_with("TypeError"));
+}
+
+#[test]
+fn a_held_type_refuses_to_create_a_class() {
+    let call = |arguments: &mut [Value]| Class::Type.call(arguments).unwrap_err();
+    let (bases, body) = (PyTuple::new(Vec::new()), PyDict::new());
+    assert_eq!(
+        call(&mut [text("A"), bases.into(), body.into()]),
+        raise!(
+            NotImplementedError,
+            "creating a class with `type` is not supported"
+        )
+    );
+    assert_eq!(
+        call(&mut [int(1), int(2), int(3)]).kind(),
+        ExceptionKind::TypeError
+    );
 }
 
 #[test]

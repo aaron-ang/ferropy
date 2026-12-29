@@ -20,8 +20,10 @@ pub enum Class {
     Object,
     /// `type`, the class of classes.
     Type,
-    /// `function`, the class of functions.
+    /// `function`, the class of functions written in Python.
     Function,
+    /// `builtin_function_or_method`, the class of builtins such as `abs`.
+    BuiltinFunction,
     /// `bool`.
     Bool,
     /// `int`, which `bool` subclasses.
@@ -77,6 +79,7 @@ impl Class {
             Self::Object => "object",
             Self::Type => "type",
             Self::Function => "function",
+            Self::BuiltinFunction => "builtin_function_or_method",
             Self::Bool => "bool",
             Self::Int => "int",
             Self::Float => "float",
