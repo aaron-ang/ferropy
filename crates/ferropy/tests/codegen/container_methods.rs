@@ -959,3 +959,51 @@ fn dict_evaluates_its_arguments_before_it_iterates_the_source() {
         print(dict(K(), b=iterable), dict.fromkeys(K(), keys), dict.fromkeys(K(), value))
     "});
 }
+
+#[test]
+fn augmented_assignment_restarts_a_custom_iterator() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+        class It:
+            def __init__(self) -> None:
+                self.n = 0
+
+            def __iter__(self) -> 'It':
+                print('iter')
+                self.n = 0
+                return self
+
+            def __next__(self) -> int:
+                self.n += 1
+                if self.n > 2:
+                    raise StopIteration
+                return self.n
+
+        def grow(it: Iterator[int]) -> None:
+            xs = [0]
+            next(it)
+            xs += it
+            xs.extend(it)
+            ys = [[0]]
+            ys[0] += it
+            print(xs, ys)
+
+        class Pairs:
+            def __iter__(self) -> 'Pairs':
+                print('iter')
+                return self
+
+            def __next__(self) -> tuple[int, int]:
+                raise StopIteration
+
+        def merge(it: Iterator[tuple[int, int]]) -> None:
+            d = {1: 2}
+            d |= it
+            d.update(it)
+            print(d, dict(it))
+
+        grow(It())
+        merge(Pairs())
+    "});
+}

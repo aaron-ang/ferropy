@@ -826,7 +826,8 @@ impl Emitter<'_, '_> {
             }
             Operator::Add if l == List => {
                 let python = Some(self.python_type(operands[1]));
-                let source = sets::typed_source((b, r), operands[1].range(), python)?;
+                let value = started((b, r), self.shared.next_method);
+                let source = sets::typed_source(value, operands[1].range(), python)?;
                 quote!(list.extend(#source)?;)
             }
             Operator::Mult if l == List && is_count(r) => {
