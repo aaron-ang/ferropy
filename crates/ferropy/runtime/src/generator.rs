@@ -9,10 +9,14 @@
 
 mod suspended;
 
-use std::{cell::RefCell, iter, mem, rc::Rc};
+use std::{
+    cell::{RefCell, RefMut},
+    iter, mem,
+    rc::Rc,
+};
 
-use self::suspended::Suspended;
 pub use self::suspended::Yields;
+use self::suspended::{Resume, Stop, Suspended};
 use crate::{AnyObject, Exception, ExceptionKind, Result, Value, object::iterate, raise};
 
 /// The items that one step of a generator expression yields.
@@ -60,6 +64,8 @@ enum State {
     // A builtin such as `zip`, which asks its iterables for an item each time.
     Lazy(Step),
     Finished,
+    // An iterator that is no generator and has no items left.
+    Exhausted,
 }
 
 /// A generator that the program stores, returns or passes: a generator
@@ -83,7 +89,7 @@ impl Generator {
     }
 
     /// A generator that runs `body`, which starts when a handle asks for the
-    /// first item.
+    /// first item and returns `None`.
     pub fn suspended<F>(body: impl FnOnce(Yields) -> F) -> Self
     where
         F: Future<Output = Result<()>> + 'static,
@@ -96,6 +102,15 @@ impl Generator {
     /// the same step again, as `CPython` asks an iterable again after it raised.
     pub fn lazy(step: impl Fn() -> Option<Result<Value>> + 'static) -> Self {
         Self::from(State::Lazy(Rc::new(step)))
+    }
+
+    /// A generator that runs `body` in the same way, for a function that
+    /// returns a value.
+    pub fn returning<F>(body: impl FnOnce(Yields) -> F) -> Self
+    where
+        F: Future<Output = Result<Value>> + 'static,
+    {
+        Self::from(State::Body(Suspended::new(body)))
     }
 
     /// A generator that steps the iterator object `iterator`. Neither an error
@@ -134,13 +149,13 @@ impl Generator {
     ///
     /// # Errors
     ///
-    /// Raises `StopIteration` at the end, what the generator raises, and
-    /// `ValueError` if the generator is running.
+    /// Raises `StopIteration` at the end, with what the generator returns,
+    /// what the generator raises, and `ValueError` if the generator is running.
     pub fn next_item(&self) -> Result<Value> {
         if let Some(iterator) = self.iterator()? {
             return iterator.next_item();
         }
-        self.next_or_else(|| Err(Exception::new(ExceptionKind::StopIteration, "")))
+        item(self.step(Resume::Next)?)
     }
 
     /// Take the next item, or `default` at the end, as `next` with a default
@@ -151,46 +166,106 @@ impl Generator {
     /// Raises what the generator raises, and `ValueError` if the generator is
     /// running.
     pub fn next_or(&self, default: Value) -> Result<Value> {
-        self.next_or_else(|| Ok(default))
+        self.clone().next().unwrap_or(Ok(default))
     }
 
-    fn next_or_else(&self, end: impl FnOnce() -> Result<Value>) -> Result<Value> {
-        // The item is taken from a handle, so no borrow of the state is held
-        // while the generator runs.
-        match self.clone().next() {
-            Some(item) => item,
-            None => end(),
+    /// Resume the generator, whose `yield` gives `value`, and take the next
+    /// item.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Generator::next_item`] raises, and `TypeError` if `value`
+    /// is not `None` and the generator has not started.
+    pub fn send(&self, value: Value) -> Result<Value> {
+        item(self.step(Resume::Send(value))?)
+    }
+
+    /// Raise `exception` where the generator stopped, and take the next item.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Generator::next_item`] raises, and `exception` if the
+    /// generator does not handle it, has not started or has finished.
+    pub fn throw(&self, exception: Exception) -> Result<Value> {
+        item(self.step(Resume::Throw(exception))?)
+    }
+
+    fn step(&self, resume: Resume) -> Result<Stop> {
+        let mut state = self.0.try_borrow_mut().map_err(|_| executing())?;
+        let State::Body(body) = &mut *state else {
+            drop(state);
+            return self.step_iterator(resume);
+        };
+        let step = match resume {
+            Resume::Throw(exception) if !body.is_started() => {
+                finish(state);
+                return Err(exception);
+            }
+            resume => body.step(resume),
+        };
+        if !body.is_open() {
+            finish(state);
+        }
+        step
+    }
+
+    // Resume what is no generator of the program, or has finished.
+    fn step_iterator(&self, resume: Resume) -> Result<Stop> {
+        match resume {
+            Resume::Next | Resume::Send(Value::None) => match self.clone().next() {
+                Some(item) => item.map(Stop::Yielded),
+                None => Ok(Stop::Returned(Value::None)),
+            },
+            Resume::Send(_) if self.is_finished() => Ok(Stop::Returned(Value::None)),
+            Resume::Send(_) => Err(raise!(AttributeError, "the iterator has no method `send`")),
+            Resume::Throw(exception) => Err(exception),
         }
     }
 
+    // Whether this is a generator of the program that has finished.
+    fn is_finished(&self) -> bool {
+        matches!(&*self.0.borrow(), State::Finished)
+    }
+
     /// Finish the generator, running the `finally` clauses around the `yield`
-    /// where it stopped.
+    /// where it stopped, and give what it returns there.
     ///
     /// # Errors
     ///
     /// Raises what those clauses raise, or `RuntimeError` if the generator
     /// yields again. Raises `ValueError` if the generator is running.
-    fn close(&self) -> Result<()> {
+    pub fn close(&self) -> Result<Value> {
         let mut state = self.0.try_borrow_mut().map_err(|_| executing())?;
-        let result = match &mut *state {
-            State::Body(body) => {
-                let result = body.close();
-                if body.is_open() {
-                    return result;
-                }
-                result
-            }
-            State::Items(_)
-            | State::Container(_)
-            | State::Stepping(_)
-            | State::Lazy(_)
-            | State::Finished => Ok(()),
+        let State::Body(body) = &mut *state else {
+            // An iterator that is no generator stays open.
+            return Ok(Value::None);
         };
-        let finished = mem::replace(&mut *state, State::Finished);
-        // Dropping what the generator holds can run code that asks for it.
-        drop(state);
-        drop(finished);
+        let result = body.close();
+        if !body.is_started() || !body.is_open() {
+            finish(state);
+        }
         result
+    }
+}
+
+// Dropping what a generator holds can run code that asks for the generator, so
+// the borrow of its state ends first.
+fn finish(mut state: RefMut<State>) {
+    let end = match &*state {
+        State::Body(_) => State::Finished,
+        _ => State::Exhausted,
+    };
+    let finished = mem::replace(&mut *state, end);
+    drop(state);
+    drop(finished);
+}
+
+// The item of a step, or the `StopIteration` that ends the generator.
+fn item(stop: Stop) -> Result<Value> {
+    match stop {
+        Stop::Yielded(item) => Ok(item),
+        Stop::Returned(Value::None) => Err(Exception::new(ExceptionKind::StopIteration, "")),
+        Stop::Returned(value) => Err(Exception::raised(ExceptionKind::StopIteration, [value])),
     }
 }
 
@@ -226,12 +301,10 @@ impl Iterator for Generator {
                 drop(state);
                 return step();
             }
-            State::Finished => return None,
+            State::Finished | State::Exhausted => return None,
         };
         if !matches!(item, Some(Ok(_))) {
-            let finished = mem::replace(&mut *state, State::Finished);
-            drop(state);
-            drop(finished);
+            finish(state);
         }
         item
     }

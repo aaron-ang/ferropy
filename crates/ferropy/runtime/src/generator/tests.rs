@@ -191,9 +191,9 @@ fn closing_a_generator_that_has_not_started_runs_nothing() {
 
 #[test]
 fn closing_a_generator_that_yields_again_raises() {
-    let mut generator = Generator::suspended(|yields| async move {
+    let mut generator = Generator::returning(|yields| async move {
         let _ = yields.item(int(1)).await;
-        yields.item(int(2)).await
+        yields.sent(int(2)).await
     });
     assert!(generator.next().is_some());
     let error = generator.close().unwrap_err();
@@ -210,7 +210,7 @@ fn closing_closes_the_generator_that_the_body_delegates_to() {
     let inner = Generator::suspended(|yields| async move { logged(&yields, &seen).await });
     let mut kept = inner.clone();
     let mut outer =
-        Generator::suspended(|yields| async move { yields.all(Iterable::from(inner)).await });
+        Generator::returning(|yields| async move { yields.all(Iterable::from(inner)).await });
     assert!(outer.next().is_some());
     outer.close().expect("both bodies let the exception out");
     assert_eq!(*log.borrow(), [ExceptionKind::GeneratorExit]);
@@ -404,4 +404,148 @@ fn a_lazy_generator_asks_its_step_again_after_an_error_or_the_end() {
     assert!(generator.next().is_none());
     assert!(is_int(generator.next(), 3));
     assert_eq!(calls.get(), 3);
+}
+
+// Yield what the consumer sent last, starting with 0, until it sends `None`,
+// and return the number of values.
+fn echo() -> Generator {
+    Generator::returning(|yields| async move {
+        let mut last = int(0);
+        let mut count = 0;
+        loop {
+            match yields.sent(last).await {
+                Ok(Value::None) => return Ok(int(count)),
+                Ok(value) => last = value,
+                Err(error) if error.is(ExceptionKind::ValueError) => last = int(-1),
+                Err(error) => return Err(error),
+            }
+            count += 1;
+        }
+    })
+}
+
+fn stop_value(result: Result<Value>) -> Value {
+    let error = result.expect_err("the generator ends").shared();
+    assert!(error.is(ExceptionKind::StopIteration));
+    error.raisable().expect("an object").kept()
+}
+
+#[test]
+fn send_gives_the_value_of_the_yield() {
+    let generator = echo();
+    assert!(is_int(Some(generator.next_item()), 0));
+    assert!(is_int(Some(generator.send(int(5))), 5));
+    assert!(matches!(stop_value(generator.next_item()), Value::Int(n) if n == 1.into()));
+    // Only the first `StopIteration` has the value.
+    assert!(matches!(stop_value(generator.next_item()), Value::None));
+    assert!(matches!(stop_value(generator.send(int(1))), Value::None));
+}
+
+#[test]
+fn a_generator_that_has_not_started_takes_only_none() {
+    let generator = echo();
+    let error = generator.send(int(5)).unwrap_err();
+    assert!(error.is(ExceptionKind::TypeError));
+    assert!(is_int(Some(generator.send(Value::None)), 0));
+}
+
+#[test]
+fn throw_raises_at_the_yield() {
+    let generator = echo();
+    assert!(is_int(Some(generator.next_item()), 0));
+    assert!(is_int(Some(generator.throw(raise!(ValueError, "x"))), -1));
+    let error = generator.throw(raise!(KeyError, "'k'")).unwrap_err();
+    assert_eq!(error, raise!(KeyError, "'k'"));
+    assert!(matches!(stop_value(generator.next_item()), Value::None));
+}
+
+#[test]
+fn throw_finishes_a_generator_that_has_not_started() {
+    let generator = echo();
+    let error = generator.throw(raise!(ValueError, "x")).unwrap_err();
+    assert_eq!(error, raise!(ValueError, "x"));
+    assert!(generator.clone().next().is_none());
+}
+
+#[test]
+fn close_gives_what_the_body_returns() {
+    let generator = Generator::returning(|yields| async move {
+        Ok(match yields.sent(int(1)).await {
+            Ok(value) => value,
+            Err(_) => int(7),
+        })
+    });
+    assert!(generator.next_item().is_ok());
+    assert!(is_int(Some(generator.close()), 7));
+    assert!(matches!(generator.close(), Ok(Value::None)));
+}
+
+#[test]
+fn delegation_forwards_to_a_generator_and_returns_its_value() {
+    let outer = Generator::returning(|yields| async move {
+        let count = yields.all(Iterable::from(echo())).await?;
+        yields.sent(count).await
+    });
+    assert!(is_int(Some(outer.next_item()), 0));
+    assert!(is_int(Some(outer.send(int(5))), 5));
+    assert!(is_int(Some(outer.throw(raise!(ValueError, "x"))), -1));
+    assert!(is_int(Some(outer.next_item()), 2));
+}
+
+#[test]
+fn delegation_to_an_iterator_raises_what_it_cannot_forward() {
+    let items = Generator::new((0..3).map(|n| Ok(int(n))));
+    let kept = items.clone();
+    let outer = Generator::returning(|yields| async move {
+        let error = yields.all(Iterable::from(items)).await.unwrap_err();
+        assert!(error.is(ExceptionKind::AttributeError));
+        Ok(Value::None)
+    });
+    assert!(outer.next_item().is_ok());
+    assert!(matches!(stop_value(outer.send(int(5))), Value::None));
+    assert!(is_int(Some(kept.next_item()), 1));
+}
+
+#[test]
+fn closing_leaves_an_iterator_open() {
+    let items = Generator::new((0..3).map(|n| Ok(int(n))));
+    let kept = items.clone();
+    let outer =
+        Generator::returning(|yields| async move { yields.all(Iterable::from(items)).await });
+    assert!(outer.next_item().is_ok());
+    outer.close().expect("the body lets the exception out");
+    assert!(is_int(Some(kept.next_item()), 1));
+}
+
+#[test]
+fn closing_an_unstarted_generator_releases_its_state_first() {
+    struct Reads(Rc<RefCell<Option<Generator>>>, Rc<Cell<bool>>);
+    impl Drop for Reads {
+        fn drop(&mut self) {
+            let mut generator = self.0.borrow().clone().expect("a generator");
+            self.1.set(generator.next().is_none());
+        }
+    }
+    let shared = Rc::<RefCell<Option<Generator>>>::default();
+    let finished = Rc::<Cell<bool>>::default();
+    let reads = Reads(shared.clone(), finished.clone());
+    let generator = Generator::suspended(move |yields| async move {
+        let _reads = &reads;
+        yields.item(int(1)).await
+    });
+    *shared.borrow_mut() = Some(generator.clone());
+    generator.close().expect("closes");
+    assert!(finished.get());
+    shared.borrow_mut().take();
+}
+
+#[test]
+fn an_exhausted_iterator_takes_no_value() {
+    let items = Generator::new(iter::once(Ok(int(1))));
+    let delegate = Iterable::from(items.clone());
+    let outer = Generator::returning(move |yields| async move { yields.all(delegate).await });
+    assert!(is_int(Some(outer.next_item()), 1));
+    assert!(items.clone().next().is_none());
+    let error = outer.send(int(2)).unwrap_err();
+    assert!(error.is(ExceptionKind::AttributeError));
 }
