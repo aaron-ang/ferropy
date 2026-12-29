@@ -616,6 +616,19 @@ fn rejects_delegation_to_objects_that_the_runtime_cannot_forward_to() {
                 yield 1
 
 
+        class Restarts:
+            def __iter__(self) -> Closable:
+                return Closable()
+
+            def __next__(self) -> int:
+                raise StopIteration
+
+
+        class Source:
+            def __iter__(self) -> Restarts:
+                return Restarts()
+
+
         class Makes:
             @staticmethod
             def fixed() -> Iterator[int]:
@@ -657,20 +670,25 @@ fn rejects_delegation_to_objects_that_the_runtime_cannot_forward_to() {
             yield from value
 
 
+        def restarts(source: Source) -> Iterator[int]:
+            yield from iter(source)
+
+
         def calls(makes: Makes, items: Iterator[int]) -> Iterator[int]:
             yield from makes.fixed()
             yield from makes.items()
             yield from items
     "}), @"
-    input.py:46:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
-    input.py:50:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
-    input.py:51:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
-    input.py:52:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
-    input.py:56:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
-    input.py:60:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:59:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:63:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
     input.py:64:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
     input.py:65:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
-    input.py:66:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:69:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:73:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:77:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:81:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:82:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:83:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
     ");
 }
 

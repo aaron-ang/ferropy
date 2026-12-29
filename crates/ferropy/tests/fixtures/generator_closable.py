@@ -85,3 +85,23 @@ for item in either(False):
 for item in walk(2):
     print(item)
 print(list(backwards({5: 6, 7: 8})))
+
+
+class Restarts:
+    def __iter__(self) -> Iterator[int]:
+        return self
+
+    def __next__(self) -> int:
+        raise StopIteration
+
+
+class Starts:
+    def __iter__(self) -> Restarts:
+        return Restarts()
+
+
+def from_starts(source: Starts) -> Iterator[int]:
+    yield from source
+
+
+print(list(from_starts(Starts())))

@@ -1,6 +1,6 @@
 //! Check generators and the variables that hold them.
 
-use std::mem;
+use std::{collections::HashSet, mem};
 
 use ruff_python_ast::{
     Expr, ExprAttribute, ExprCall, ExprGenerator, ExprName, StmtAnnAssign, StmtFunctionDef,
@@ -192,7 +192,7 @@ impl<'a> Validator<'a, '_> {
     // Check the iterable that a `yield from` delegates to.
     pub(super) fn visit_delegate(&mut self, value: &'a Expr) {
         self.check_iterated(value);
-        if let Some(class) = self.forwarding(value) {
+        if let Some(class) = self.forwarding(value, false) {
             let construct = format!(
                 "`yield from` over a value that may be an object of `{}`, which has `send`, `throw` or `close`",
                 self.classes.entries[class].statement.name
@@ -207,8 +207,9 @@ impl<'a> Validator<'a, '_> {
 
     // Find a class of the program whose objects `value` may give as iterators
     // and that has a method to which `yield from` forwards what the consumer
-    // sends. The runtime forwards only to generators.
-    fn forwarding(&self, value: &Expr) -> Option<usize> {
+    // sends. The runtime forwards only to generators. `restarts` tells that `iter`
+    // made the iterator, whose own `__iter__` then runs too.
+    fn forwarding(&self, value: &Expr, restarts: bool) -> Option<usize> {
         if let Expr::Call(call) = value {
             // The iterators of these builtins have none of the methods.
             let plain = ["enumerate", "zip", "map", "filter"]
@@ -220,7 +221,7 @@ impl<'a> Validator<'a, '_> {
             if let [iterable] = call.arguments.args.as_ref()
                 && analysis::builtin(self.model, &call.func, "iter")
             {
-                return self.forwarding(iterable);
+                return self.forwarding(iterable, true);
             }
             if let [source] = call.arguments.args.as_ref()
                 && analysis::builtin(self.model, &call.func, "reversed")
@@ -229,7 +230,9 @@ impl<'a> Validator<'a, '_> {
                 return None;
             }
         }
-        self.forwarding_type(value.inferred_type(self.model)?)
+        let ty = value.inferred_type(self.model)?;
+        let mut parts = rust_type::elements(self.model.db(), ty).into_iter();
+        parts.find_map(|part| self.forwarding_part(part, restarts))
     }
 
     // Report whether `source` is a range, a dict view or a built-in container,
@@ -249,12 +252,7 @@ impl<'a> Validator<'a, '_> {
             })
     }
 
-    fn forwarding_type(&self, ty: Type) -> Option<usize> {
-        let mut parts = rust_type::elements(self.model.db(), ty).into_iter();
-        parts.find_map(|part| self.forwarding_part(part))
-    }
-
-    fn forwarding_part(&self, ty: Type) -> Option<usize> {
+    fn forwarding_part(&self, ty: Type, restarts: bool) -> Option<usize> {
         let forwards = |class: usize| {
             self.classes.defined(class, Dunder::Next).is_some()
                 && ["send", "throw", "close"]
@@ -264,18 +262,28 @@ impl<'a> Validator<'a, '_> {
         let any = || (0..self.classes.entries.len()).find(|&class| forwards(class));
         match self.rust_type(ty).ok()? {
             found @ (RustType::Object(_) | RustType::Union(_)) => {
-                let concrete = self.program.classes.concrete(found.receivers()?);
-                concrete
-                    .into_iter()
-                    .filter_map(|concrete| self.classes.defined(concrete, Dunder::Iter))
-                    .filter(|(_, iter)| !analysis::yields(iter))
-                    .find_map(|(owner, iter)| match self.iterator_class(owner, iter) {
-                        Some(iterator) => {
-                            let mut family = self.program.classes.family(iterator);
-                            family.find(|&class| forwards(class))
-                        }
-                        None => any(),
-                    })
+                let classes = &self.program.classes;
+                let mut pending: Vec<_> =
+                    classes.concrete(found.receivers()?).into_iter().collect();
+                let mut seen = HashSet::new();
+                while let Some(class) = pending.pop() {
+                    let Some((owner, iter)) = self.classes.defined(class, Dunder::Iter) else {
+                        continue;
+                    };
+                    if !seen.insert(class) || analysis::yields(iter) {
+                        continue;
+                    }
+                    let Some(iterator) = self.iterator_class(owner, iter) else {
+                        return any();
+                    };
+                    if let Some(found) = classes.family(iterator).find(|&class| forwards(class)) {
+                        return Some(found);
+                    }
+                    if restarts {
+                        pending.extend(classes.family(iterator));
+                    }
+                }
+                None
             }
             RustType::Generator if self.is_generator(ty) => None,
             // A type variable is a tagged value.
