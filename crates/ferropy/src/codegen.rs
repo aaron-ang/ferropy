@@ -43,7 +43,7 @@ mod sets;
 mod state;
 mod stmt;
 mod stored;
-mod strings;
+pub(crate) mod strings;
 mod unpacking;
 mod unwind;
 

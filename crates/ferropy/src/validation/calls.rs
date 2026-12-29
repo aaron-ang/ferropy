@@ -9,7 +9,7 @@ use super::Validator;
 use super::function_values::simple_parameters;
 use crate::{
     analysis::{self, aliases::InferredType, exceptions, narrowing},
-    codegen::{arguments, bytes, containers},
+    codegen::{arguments, bytes, containers, strings},
     program::FunctionRead,
     rust_type::RustType,
     syntax::{self, Unsupported},
@@ -74,6 +74,7 @@ impl<'a> Validator<'a, '_> {
                     );
                 if !qualifier
                     && !bytes::class_method(self.model, callee)
+                    && !strings::class_method(self.model, callee)
                     && !containers::dict_class_method(self.model, callee)
                 {
                     self.visit_expr(&attr.value);

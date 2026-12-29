@@ -118,6 +118,9 @@ CPython only on such code points. Python 3.11 is Unicode 14.0 and 3.15 is
 Unicode 17.0. The runtime's data assigns code points that 3.15 leaves
 unassigned.
 
+A string cannot hold a lone surrogate. Where CPython returns one, as `chr` or a
+`str.translate` table can, native code raises `ValueError` instead.
+
 ## Exceptions with several built-in base classes
 
 A class that inherits from several built-in exceptions finds `__init__` and

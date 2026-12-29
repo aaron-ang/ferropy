@@ -62,6 +62,9 @@ impl Emitter<'_, '_> {
             if bytes::class_method(&self.model, &call.func) {
                 return self.bytes_class_method(attr, args);
             }
+            if strings::class_method(&self.model, &call.func) {
+                return self.str_maketrans(call);
+            }
             if bytes::method(self.ty(attr.value.as_ref())?, &attr.attr) {
                 return self.bytes_method(call, attr);
             }
@@ -263,7 +266,7 @@ impl Emitter<'_, '_> {
     // The strict gate reports keyword arguments to callees other than the
     // program's own functions, `print` statements and the builtins that
     // accept them.
-    fn check_no_keywords(&self, call: &ExprCall) -> Result<()> {
+    pub(super) fn check_no_keywords(&self, call: &ExprCall) -> Result<()> {
         if call.arguments.keywords.is_empty() {
             Ok(())
         } else {

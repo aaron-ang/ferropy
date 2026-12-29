@@ -6,10 +6,12 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
+use ty_python_semantic::SemanticModel;
 
 use super::arguments::{self, Arguments, unsupported};
 use super::expr::{self, Typed};
 use super::{Emitter, operands::Operand};
+use crate::analysis;
 use crate::rust_type::RustType;
 
 /// Report whether [`Emitter::str_method_of`] emits method `name` of a value of
@@ -60,11 +62,53 @@ pub(super) fn method(receiver: RustType, name: &str) -> bool {
                 | "isspace"
                 | "isprintable"
                 | "isidentifier"
+                | "translate"
         )
 }
 
+/// Report whether `callee` is `str.maketrans`, which `str` itself provides.
+pub(crate) fn class_method(model: &SemanticModel, callee: &Expr) -> bool {
+    callee.as_attribute_expr().is_some_and(|attr| {
+        attr.attr.as_str() == "maketrans"
+            && analysis::builtin_class(model, &attr.value) == Some("Str")
+    })
+}
+
 impl Emitter<'_, '_> {
-    // Emit a call of a method of `str`.
+    // Emit `str.maketrans` with one dict, or with two or three strings.
+    pub(super) fn str_maketrans(&mut self, call: &ExprCall) -> Result<Typed> {
+        self.check_no_keywords(call)?;
+        let operands = call
+            .arguments
+            .args
+            .iter()
+            .map(Operand::Expr)
+            .collect::<Vec<_>>();
+        let code = match operands.as_slice() {
+            [table] => {
+                let (table, ty) = self.borrowed_operand(table)?;
+                if ty != RustType::Dict {
+                    return Err(unsupported(call, "`str.maketrans` of this argument".into()));
+                }
+                quote!(rt::strings::maketrans_dict(&#table)?)
+            }
+            [from, to] | [from, to, _] => {
+                let from = self.text_operand(from)?;
+                let to = self.text_operand(to)?;
+                let delete = self.optional_text(operands.get(2))?;
+                quote!(rt::strings::maketrans_strings(#from, #to, #delete)?)
+            }
+            _ => {
+                return Err(unsupported(
+                    call,
+                    "`str.maketrans` with these arguments".into(),
+                ));
+            }
+        };
+        Ok((code, RustType::Dict))
+    }
+
+    // Emit a method of `str`.
     pub(super) fn str_method(&mut self, call: &ExprCall, attr: &ExprAttribute) -> Result<Typed> {
         let receiver = self.borrowed(&attr.value)?;
         let args = call.arguments.args.iter().map(Operand::Expr).collect();
@@ -234,6 +278,16 @@ impl Emitter<'_, '_> {
                 let limit = self.count_operand(arguments.get(2), -1)?;
                 (
                     quote!(rt::strings::replace(&#value, #old, #new, #limit)?),
+                    RustType::String,
+                )
+            }
+            ("translate", Some(table)) => {
+                let (table, ty) = self.borrowed_operand(table)?;
+                if ty != RustType::Dict {
+                    return Ok(None);
+                }
+                (
+                    quote!(rt::strings::translate(&#value, &#table)?),
                     RustType::String,
                 )
             }

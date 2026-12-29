@@ -325,3 +325,65 @@ fn str_case_on_receivers() {
         print(make().isalpha(), 'x'.upper(), '42'.isdigit())
     "});
 }
+
+#[test]
+fn str_maketrans_forms() {
+    differential::compare(indoc! {r"
+        print(str.maketrans('ab', 'xy'), str.maketrans('abc', 'xyz', 'é'))
+        print(str.maketrans({'a': 'AA', 98: None, 'c': 0x1F600}))
+        print(str.maketrans({}), str.maketrans('', ''), str.maketrans('', '', ''))
+        print(str.maketrans({'é': 'e'}) == str.maketrans({233: 101}))
+    "});
+}
+
+#[test]
+fn str_translate_tables() {
+    differential::compare(indoc! {r"
+        table = str.maketrans('aé', 'Ax', 'ß')
+        text = 'aéßbé€😀a'
+        print(text.translate(table), 'abc'.translate(table), ''.translate(table))
+        print('xyz'.translate({120: 'X', 'y': 'no'}), 'xyz'.translate({}))
+        print('abc'.translate({97: None, 98: 'BB', 99: 0x1F600}))
+        print('aé€'.translate({0xE9: 'é!', 0x20AC: None}))
+    "});
+}
+
+#[test]
+fn str_translate_receivers_and_arguments() {
+    differential::compare(indoc! {r"
+        class Text:
+            def __init__(self, value: str) -> None:
+                self.value = value
+
+        def make() -> str:
+            return 'hello'
+
+        def table() -> dict[int, str]:
+            return {104: 'H'}
+
+        holder = Text('hi')
+        print(holder.value.translate(str.maketrans('i', 'I')), make().translate(table()))
+        print('hello'.translate({108: None}), make().translate({}))
+    "});
+}
+
+#[test]
+fn str_translate_value_errors() {
+    differential::compare_error(indoc! {r"
+        print('a'.translate({97: 0x110000}))
+    "});
+}
+
+#[test]
+fn str_maketrans_length_errors() {
+    differential::compare_error(indoc! {r"
+        print(str.maketrans('ab', 'x'))
+    "});
+}
+
+#[test]
+fn str_maketrans_key_errors() {
+    differential::compare_error(indoc! {r"
+        print(str.maketrans({'ab': 'x'}))
+    "});
+}

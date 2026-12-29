@@ -12,6 +12,7 @@ mod classify;
 mod pad;
 mod search;
 mod split;
+mod translate;
 
 pub use case::{capitalize, casefold, islower, istitle, isupper, lower, swapcase, title, upper};
 pub use classify::{
@@ -23,6 +24,7 @@ pub use split::{
     join, lstrip, partition, removeprefix, removesuffix, replace, rpartition, rsplit, rstrip,
     split, splitlines, strip,
 };
+pub use translate::{maketrans_dict, maketrans_strings, translate};
 
 /// Count code points, including combining marks.
 #[must_use]
