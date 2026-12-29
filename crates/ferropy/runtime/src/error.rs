@@ -21,6 +21,12 @@ macro_rules! kinds {
         impl ExceptionKind {
             const ALL: &[Self] = &[$(Self::$kind),+];
 
+            // The exception whose class `class` is, unless it is a class of
+            // the program.
+            pub(crate) fn named(class: &'static Description) -> Option<Self> {
+                Self::ALL.iter().copied().find(|kind| ptr::eq(kind.class(), class))
+            }
+
             /// The class's description, which a class that derives from it
             /// lists among its bases.
             #[must_use]
@@ -31,6 +37,7 @@ macro_rules! kinds {
                             name: stringify!($kind),
                             module: "builtins",
                             bases: &[$(ExceptionKind::$base.class()),*],
+                            construct: None,
                         };
                         &CLASS
                     })+

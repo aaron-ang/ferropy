@@ -9,6 +9,7 @@ static NODE: Description = Description {
     name: "Node",
     module: "chain",
     bases: &[],
+    construct: None,
 };
 
 #[derive(Default)]
@@ -30,6 +31,7 @@ static LOUD: Description = Description {
     name: "Loud",
     module: "chain",
     bases: &[],
+    construct: None,
 };
 
 thread_local! {
@@ -232,6 +234,7 @@ static LEAF: Description = Description {
     name: "Leaf",
     module: "chain",
     bases: &[&NODE],
+    construct: None,
 };
 
 #[derive(Default)]
@@ -257,6 +260,7 @@ static WORD: Description = Description {
     name: "Word",
     module: "chain",
     bases: &[],
+    construct: None,
 };
 
 struct Word {
@@ -287,6 +291,7 @@ static TAG: Description = Description {
     name: "Tag",
     module: "chain",
     bases: &[],
+    construct: None,
 };
 
 // Equals the integer it holds, raises for 0 and hashes like 1. Comparing it

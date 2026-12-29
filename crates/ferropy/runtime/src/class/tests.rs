@@ -1,13 +1,14 @@
 use super::Class;
 use crate::{
-    Description, ExceptionKind, Function, Instance, Object, Order, PyDict, PyInt, PyList, PySet,
-    PyTuple, Python, Value, compare, raise,
+    Description, ExceptionKind, Function, Instance, Object, Order, PyBytes, PyDict, PyInt, PyList,
+    PySet, PyTuple, Python, Value, compare, raise,
 };
 
 static A: Description = Description {
     name: "A",
     module: "__main__",
     bases: &[],
+    construct: None,
 };
 
 // Same name as `A`, but a different class.
@@ -15,18 +16,21 @@ static B: Description = Description {
     name: "A",
     module: "__main__",
     bases: &[],
+    construct: None,
 };
 
 static SUB: Description = Description {
     name: "Sub",
     module: "__main__",
     bases: &[&A],
+    construct: None,
 };
 
 static POINT: Description = Description {
     name: "Point",
     module: "__main__",
     bases: &[],
+    construct: None,
 };
 
 #[derive(Default)]
@@ -265,4 +269,133 @@ fn classes_hash_by_identity_and_key_dicts_and_sets() {
     assert_eq!(set.len(), 2);
     assert!(set.contains(&Value::from(Class::Int)).unwrap());
     assert!(!set.contains(&Value::from(Class::Program(&A))).unwrap());
+}
+
+fn call(class: Class, arguments: &mut [Value]) -> String {
+    match class.call(arguments) {
+        Ok(value) => value.repr().unwrap(),
+        Err(error) => error.to_string(),
+    }
+}
+
+fn text(value: &str) -> Value {
+    Value::Str(value.to_owned())
+}
+
+#[test]
+fn builtin_classes_convert_their_argument() {
+    let int = |n: i64| Value::Int(n.into());
+    assert_eq!(call(Class::Int, &mut [text(" 12 ")]), "12");
+    assert_eq!(call(Class::Int, &mut [text("ff"), int(16)]), "255");
+    assert_eq!(call(Class::Int, &mut [Value::Float(2.9)]), "2");
+    assert_eq!(call(Class::Float, &mut [Value::Bool(true)]), "1.0");
+    assert_eq!(call(Class::Bool, &mut [text("")]), "False");
+    assert_eq!(call(Class::Complex, &mut [int(1), int(2)]), "(1+2j)");
+    assert_eq!(call(Class::Str, &mut [int(3)]), "'3'");
+    assert_eq!(call(Class::Bytes, &mut [int(2)]), "b'\\x00\\x00'");
+    assert_eq!(call(Class::List, &mut [text("ab")]), "['a', 'b']");
+    assert_eq!(call(Class::Type, &mut [int(1)]), "<class 'int'>");
+    assert_eq!(call(Class::NoneType, &mut []), "None");
+}
+
+#[test]
+fn builtin_classes_without_arguments_are_empty() {
+    let empty = [
+        (Class::Int, "0"),
+        (Class::Float, "0.0"),
+        (Class::Bool, "False"),
+        (Class::Complex, "0j"),
+        (Class::Str, "''"),
+        (Class::Bytes, "b''"),
+        (Class::List, "[]"),
+        (Class::Tuple, "()"),
+        (Class::Dict, "{}"),
+        (Class::Set, "set()"),
+        (Class::FrozenSet, "frozenset()"),
+    ];
+    for (class, expected) in empty {
+        assert_eq!(call(class, &mut []), expected);
+    }
+}
+
+#[test]
+fn dict_takes_pairs_and_keywords() {
+    let pair = |key: &str, value: i64| {
+        Value::Tuple(PyTuple::new(vec![text(key), Value::Int(value.into())]))
+    };
+    let pairs = Value::List(PyList::new(vec![pair("a", 1), pair("b", 2)]));
+    let made = Class::Dict
+        .call_named(&mut [pairs, Value::None], &["b"])
+        .unwrap();
+    assert_eq!(made.repr().unwrap(), "{'a': 1, 'b': None}");
+    let short = Value::List(PyList::new(vec![text("a")]));
+    assert_eq!(
+        call(Class::Dict, &mut [short]),
+        "ValueError: dictionary update sequence element #0 has length 1; 2 is required"
+    );
+}
+
+#[test]
+fn names_of_codecs_reach_str_and_bytes() {
+    let bytes = Value::Bytes(PyBytes::new(b"\xe9"));
+    let mut arguments = [bytes, text("Latin-1")];
+    assert_eq!(
+        Class::Str
+            .call_named(&mut arguments, &["encoding"])
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "'\u{e9}'"
+    );
+    assert_eq!(
+        call(Class::Bytes, &mut [text("a"), text("rot13")]),
+        "LookupError: unknown encoding: rot13"
+    );
+}
+
+#[test]
+fn wrong_arguments_raise_a_type_error() {
+    let mut classes = [
+        call(Class::Int, &mut [Value::None]),
+        call(Class::Float, &mut [Value::None]),
+        call(Class::List, &mut [Value::None]),
+        call(Class::Bool, &mut [Value::None, Value::None]),
+        call(Class::Function, &mut []),
+        call(Class::Program(&A), &mut []),
+    ];
+    classes.sort();
+    for error in classes {
+        assert!(error.starts_with("TypeError: "), "{error}");
+    }
+}
+
+#[test]
+fn a_builtin_exception_keeps_its_arguments() {
+    let class = Class::Program(ExceptionKind::ValueError.class());
+    assert_eq!(
+        call(class, &mut [text("x"), Value::None]),
+        "ValueError('x', None)"
+    );
+}
+
+#[test]
+fn a_function_that_calls_a_class_is_the_class() {
+    let function = Function::from(Class::Int);
+    assert_eq!(function, Function::from(Class::Int));
+    assert_ne!(function, Function::from(Class::Str));
+    assert_ne!(function, Function::builtin("int", |_| Ok(Value::None)));
+    assert_eq!(function.repr(), "<class 'int'>");
+    assert_eq!(
+        function.call(&mut [text("7")]).unwrap().repr().unwrap(),
+        "7"
+    );
+    assert!(matches!(Value::from(function), Value::Class(Class::Int)));
+}
+
+#[test]
+fn object_makes_an_object_of_its_own() {
+    let made = Class::Object.call(&mut []).unwrap();
+    assert_eq!(made.class_of(), Class::Object);
+    assert!(made.is(&made.clone()));
+    assert!(!made.is(&Class::Object.call(&mut []).unwrap()));
 }

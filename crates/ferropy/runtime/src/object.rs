@@ -22,12 +22,15 @@ use std::{
 use num_traits::Zero;
 
 use crate::{
-    Exception, ExceptionKind, Generator, Global, Order, PyInt, PyNumber, Raisable, Result, Value,
-    compare, eprintln, error, function, hash, key::Refusal, raise, repr, value,
+    Class, Exception, ExceptionKind, Generator, Global, Order, PyDict, PyInt, PyNumber, Raisable,
+    Result, Value, compare, eprintln, error,
+    function::{self, Passed},
+    hash,
+    key::Refusal,
+    raise, repr, value,
 };
 
 /// What the runtime knows about a class of the program.
-#[derive(PartialEq, Eq)]
 pub struct Description {
     /// The class's name.
     pub name: &'static str,
@@ -35,7 +38,13 @@ pub struct Description {
     pub module: &'static str,
     /// The rest of its method resolution order, without `object`.
     pub bases: &'static [&'static Description],
+    /// Make an instance from the arguments of a call that does not name the
+    /// class. A program sets it for the classes that it reads as values.
+    pub construct: Option<Construct>,
 }
+
+/// A function that makes an instance of a class of the program.
+pub type Construct = fn(Passed<'_>) -> Result<Value>;
 
 impl Description {
     /// Report whether instances of the class are instances of `other`.
@@ -44,6 +53,15 @@ impl Description {
         ptr::eq(self, other) || self.bases.iter().any(|base| ptr::eq(*base, other))
     }
 }
+
+// Two classes of the program can have the same name.
+impl PartialEq for Description {
+    fn eq(&self, other: &Self) -> bool {
+        ptr::eq(self, other)
+    }
+}
+
+impl Eq for Description {}
 
 impl fmt::Debug for Description {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -209,6 +227,19 @@ pub trait Instance: Sized + 'static {
         Ok(None)
     }
 
+    /// Add the entries of an object with a `keys` method to `dict`, and report
+    /// whether the class has one. Only a class that a held `dict` can read
+    /// needs this.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `keys` and `__getitem__` raise, and a type error for an
+    /// unhashable key.
+    fn merge(object: &Object<Self>, dict: &PyDict) -> Result<bool> {
+        let _ = (object, dict);
+        Ok(false)
+    }
+
     /// Test the truth of an object of the class, with its `__bool__`, or else
     /// its `__len__`, and otherwise true.
     ///
@@ -241,6 +272,28 @@ pub trait Instance: Sized + 'static {
         Ok(None)
     }
 
+    /// Call the class's `__int__`, which `None` answers for a class without
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__int__` raises.
+    fn int(object: &Object<Self>) -> Result<Option<PyInt>> {
+        let _ = object;
+        Ok(None)
+    }
+
+    /// Call the class's `__float__`, which `None` answers for a class without
+    /// one. The result is checked as [`float_result`] checks it.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__float__` raises, and the error of [`float_result`].
+    fn float(object: &Object<Self>) -> Result<Option<PyNumber>> {
+        let _ = object;
+        Ok(None)
+    }
+
     /// Call the class's `__hash__`. A class without one answers `None`, and its
     /// objects hash by identity.
     ///
@@ -251,6 +304,47 @@ pub trait Instance: Sized + 'static {
     fn hash(object: &Object<Self>) -> Result<Option<PyInt>> {
         let _ = object;
         Ok(None)
+    }
+}
+
+// The class of the objects that `object()` makes.
+struct Plain;
+
+impl Instance for Plain {
+    const CLASS: &'static Description = {
+        static CLASS: Description = Description {
+            name: "object",
+            module: "builtins",
+            bases: &[],
+            construct: None,
+        };
+        &CLASS
+    };
+}
+
+/// The error for reading a dict from an object whose class sets `keys` in
+/// another way than as a method.
+#[must_use]
+pub fn unsupported_keys(class: &Description) -> Exception {
+    raise!(
+        NotImplementedError,
+        "a dict from a '{}' object, whose `keys` is not a method, is not supported",
+        class.name
+    )
+}
+
+/// Make an object that has only an identity, as `object()` does.
+pub(crate) fn plain() -> AnyObject {
+    AnyObject::new(Plain)
+}
+
+/// The class of an object.
+pub(crate) fn class_of(object: &AnyObject) -> Class {
+    let class = object.class();
+    if ptr::eq(class, Plain::CLASS) {
+        Class::Object
+    } else {
+        Class::Program(class)
     }
 }
 
@@ -402,11 +496,14 @@ trait Erased: Any {
     fn truth(self: Rc<Self>) -> Result<bool>;
     fn length(self: Rc<Self>) -> Result<Option<PyInt>>;
     fn index(self: Rc<Self>) -> Result<Option<PyInt>>;
+    fn int(self: Rc<Self>) -> Result<Option<PyInt>>;
+    fn float(self: Rc<Self>) -> Result<Option<PyNumber>>;
     fn iterate(self: Rc<Self>) -> Result<Option<Generator>>;
     fn next_item(self: Rc<Self>) -> Result<Option<Value>>;
     fn subscriptable(&self) -> bool;
     fn reversed(self: Rc<Self>) -> Result<Option<Generator>>;
     fn item(self: Rc<Self>, index: PyInt) -> Result<Option<Value>>;
+    fn merge(self: Rc<Self>, dict: &PyDict) -> Result<bool>;
 }
 
 impl<T: Instance> Erased for Body<T> {
@@ -474,8 +571,20 @@ impl<T: Instance> Erased for Body<T> {
         T::index(&Object(self))
     }
 
+    fn int(self: Rc<Self>) -> Result<Option<PyInt>> {
+        T::int(&Object(self))
+    }
+
+    fn float(self: Rc<Self>) -> Result<Option<PyNumber>> {
+        T::float(&Object(self))
+    }
+
     fn iterate(self: Rc<Self>) -> Result<Option<Generator>> {
         T::iter(&Object(self))
+    }
+
+    fn merge(self: Rc<Self>, dict: &PyDict) -> Result<bool> {
+        T::merge(&Object(self), dict)
     }
 
     fn next_item(self: Rc<Self>) -> Result<Option<Value>> {
@@ -554,6 +663,14 @@ impl AnyObject {
         Rc::clone(&self.0).index()
     }
 
+    pub(crate) fn int(&self) -> Result<Option<PyInt>> {
+        Rc::clone(&self.0).int()
+    }
+
+    pub(crate) fn float(&self) -> Result<Option<PyNumber>> {
+        Rc::clone(&self.0).float()
+    }
+
     // Call the class's `__iter__`, or return `None` for a class without one.
     pub(crate) fn iterate(&self) -> Result<Option<Generator>> {
         Rc::clone(&self.0).iterate()
@@ -572,6 +689,12 @@ impl AnyObject {
     // Call the class's `__getitem__` with `index`, or return `None` for a class without one.
     pub(crate) fn item(&self, index: PyInt) -> Result<Option<Value>> {
         Rc::clone(&self.0).item(index)
+    }
+
+    // Add the entries of an object with a `keys` method to `dict`, and report
+    // whether the class has one.
+    pub(crate) fn merge(&self, dict: &PyDict) -> Result<bool> {
+        Rc::clone(&self.0).merge(dict)
     }
 
     // Call the class's `__next__`. A class without one raises `TypeError`.

@@ -8,6 +8,8 @@ use std::{
 
 use crate::Description;
 
+mod call;
+
 /// A Python class that a value can hold. Two classes are equal only if they
 /// are the same class: two program classes with the same name are different.
 #[derive(Debug, Clone, Copy)]

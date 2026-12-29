@@ -2,7 +2,7 @@
 
 use std::{array, mem};
 
-use crate::object::{no_index, no_item, no_length, object_items};
+use crate::object::{class_of, no_index, no_item, no_length, object_items};
 use crate::{
     AnyObject, Class, Complex64, Exception, Function, Handle, Iterable, PyBytes, PyDict,
     PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, compare, error,
@@ -63,8 +63,17 @@ conversion!(PyBytes, Bytes);
 conversion!(PyList, List);
 conversion!(PyDict, Dict);
 conversion!(PyTuple, Tuple);
-conversion!(Function, Function);
 conversion!(Class, Class);
+
+// A function that calls a class is that class.
+impl From<Function> for Value {
+    fn from(function: Function) -> Self {
+        match function.class() {
+            Some(class) => Self::Class(class),
+            None => Self::Function(function),
+        }
+    }
+}
 
 impl From<()> for Value {
     fn from((): ()) -> Self {
@@ -144,7 +153,7 @@ impl Value {
             Self::Tuple(_) => Class::Tuple,
             Self::Set(_) => Class::Set,
             Self::FrozenSet(_) => Class::FrozenSet,
-            Self::Object(object) => Class::Program(object.class()),
+            Self::Object(object) => class_of(object),
             Self::Function(_) => Class::Function,
             Self::Class(_) => Class::Type,
         }
@@ -323,13 +332,18 @@ impl Value {
         "frozenset",
         FrozenSet
     );
-    unbox!(
-        /// Unbox a function.
-        function,
-        Function,
-        "a function",
-        Function
-    );
+    /// Unbox a function. A class becomes the function that calls it.
+    ///
+    /// # Errors
+    /// Raises a type error for any other kind.
+    pub fn function(self) -> Result<Function> {
+        match self {
+            Self::Function(function) => Ok(function),
+            Self::Class(class) => Ok(class.into()),
+            other => Err(other.mismatch("a function")),
+        }
+    }
+
     unbox!(
         /// Unbox a class.
         class,
