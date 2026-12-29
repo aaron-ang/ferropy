@@ -921,7 +921,7 @@ fn dict_rejects_a_union_of_a_mapping_and_an_iterable() {
             return Keys() if n else Pairs()
 
         print(dict(pick(1)))
-    "}), @"input.py:17:12: error[unsupported-syntax] a dict built from an object whose class or subclass sets `keys` in another way is not supported");
+    "}), @"input.py:17:12: error[unsupported-syntax] reading entries from an object whose class or subclass sets `keys` in another way is not supported");
 }
 
 #[test]
@@ -939,7 +939,7 @@ fn dict_rejects_an_object_with_another_kind_of_keys() {
                 raise StopIteration
 
         print(dict(Pairs()))
-    "}), @"input.py:12:12: error[unsupported-syntax] a dict built from an object whose class or subclass sets `keys` in another way is not supported");
+    "}), @"input.py:12:12: error[unsupported-syntax] reading entries from an object whose class or subclass sets `keys` in another way is not supported");
 }
 
 #[test]
@@ -955,7 +955,7 @@ fn dict_rejects_a_value_that_can_be_an_object_with_keys() {
             return dict(pairs)
 
         print(build([('a', 1)]))
-    "}), @"input.py:8:17: error[unsupported-syntax] a dict built from a value that can be an object with `keys` is not supported");
+    "}), @"input.py:8:17: error[unsupported-syntax] reading entries from a value that can be an object with `keys` is not supported");
 }
 
 #[test]

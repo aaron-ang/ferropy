@@ -730,8 +730,7 @@ impl Emitter<'_, '_> {
                 names.push(quote!(rest.keyword(#name, #id)?;));
             } else {
                 statements.append(&mut names);
-                let mapping = self.string_mapping(&keyword.value)?;
-                statements.push(quote!(rest.unpack(&#mapping)?;));
+                statements.push(self.string_mapping(&keyword.value)?);
             }
         }
         statements.append(&mut names);

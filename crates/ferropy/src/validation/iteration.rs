@@ -217,7 +217,8 @@ impl<'a> Validator<'a, '_> {
             || consumer && receiver.is_some_and(RustType::is_set)
     }
 
-    // Check a value whose entries `dict`, `dict.update` or `|=` adds to a dict.
+    // Check a value whose entries `dict`, `dict.update` or `|=` adds to a dict,
+    // or `**` passes to a call.
     // An object with a `keys` method is a mapping, and any other gives pairs.
     // The emitter picks one of the two for the type of the value.
     pub(super) fn check_entries(&mut self, value: &Expr) {
@@ -234,7 +235,7 @@ impl<'a> Validator<'a, '_> {
                 if first.is_some() && mappings.all(|mapping| mapping == first) {
                     return;
                 }
-                "a dict built from an object whose class or subclass sets `keys` in another way"
+                "reading entries from an object whose class or subclass sets `keys` in another way"
             }
             Some(RustType::Value | RustType::Iterable) => {
                 let pairs = (0..self.classes.entries.len())
@@ -242,7 +243,7 @@ impl<'a> Validator<'a, '_> {
                 if pairs {
                     return;
                 }
-                "a dict built from a value that can be an object with `keys`"
+                "reading entries from a value that can be an object with `keys`"
             }
             _ => return,
         };

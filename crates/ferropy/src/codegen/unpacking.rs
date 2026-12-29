@@ -199,37 +199,32 @@ impl Emitter<'_, '_> {
                 return Ok(merged.collect());
             }
             Step::Unpack(mapping) => {
-                let code = self.string_mapping(mapping)?;
+                let merge = self.string_mapping(mapping)?;
                 // ty checks the values of `P.kwargs` one by one.
                 let forwarded = mapping
                     .inferred_type(&self.model)
                     .is_some_and(|ty| rust_type::is_param_spec_attribute(self.model.db(), ty));
-                if !forwarded {
+                if !forwarded && self.ty(mapping)? == RustType::Dict {
                     items.keyword(self.mutable_item_type(mapping, RustType::Dict)?);
                 }
-                quote!(rest.unpack(&#code)?;)
+                merge
             }
         };
         Ok(vec![statement])
     }
 
-    // Borrow the dict that `**` unpacks. CPython checks its keys only once the
-    // call runs.
+    // Merge the mapping that `**` unpacks into `rest`. CPython checks its keys
+    // only once the call runs.
     pub(super) fn string_mapping(&mut self, mapping: &Expr) -> Result<TokenStream> {
-        let (code, ty) = self.borrowed(mapping)?;
-        if ty != RustType::Dict {
-            bail!(
-                "{}: `**` mapping is not a dict",
-                self.location(mapping.start())
-            );
-        }
-        if !matches!(self.dict_key_type(mapping), Ok(RustType::String)) {
-            return Err(Unsupported::operation(
+        if self.ty(mapping)? == RustType::Dict
+            && !matches!(self.dict_key_type(mapping), Ok(RustType::String))
+        {
+            return Err(Unsupported::error(
                 mapping,
                 "`**` unpacking a mapping whose keys are not proven to be `str`",
             ));
         }
-        Ok(code)
+        self.merge_mapping(mapping)
     }
 
     // The type of the items that a starred argument passes, or `None` for a

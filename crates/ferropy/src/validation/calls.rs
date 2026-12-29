@@ -100,6 +100,24 @@ impl<'a> Validator<'a, '_> {
         .any(|name| analysis::builtin(self.model, &call.func, name))
     }
 
+    // Check the mappings that a call unpacks, or that a dict takes the entries
+    // of. `forwards` tells whether the callee takes `**` as an own function.
+    fn check_merged_entries(&mut self, call: &'a ExprCall, forwards: bool) {
+        let merges = self.takes_keywords(call);
+        if merges {
+            for value in &call.arguments.args {
+                self.check_entries(value);
+            }
+        }
+        if merges || forwards {
+            for keyword in &call.arguments.keywords {
+                if keyword.arg.is_none() {
+                    self.check_entries(&keyword.value);
+                }
+            }
+        }
+    }
+
     // Visit a call's arguments. The emitter passes keyword arguments and
     // `**` mappings to the program's own functions and to the functions that
     // a variable, a container or a class holds, and `print`'s `sep`, `end` and
@@ -145,14 +163,7 @@ impl<'a> Validator<'a, '_> {
         // consuming its items in the call, and so do the lazy builtins, which
         // keep it.
         let takes = self.takes_lazily(call);
-        if self.takes_keywords(call) {
-            let mappings = call.arguments.keywords.iter();
-            let mappings = mappings.filter(|keyword| keyword.arg.is_none());
-            let mappings = mappings.map(|keyword| &keyword.value);
-            for value in call.arguments.args.iter().chain(mappings) {
-                self.check_entries(value);
-            }
-        }
+        self.check_merged_entries(call, forwards);
         let ordering = ["min", "max", "sorted"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
