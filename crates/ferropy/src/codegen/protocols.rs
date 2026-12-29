@@ -425,6 +425,11 @@ impl Emitter<'_, '_> {
         else {
             return None;
         };
+        self.member_objects(expr)
+    }
+
+    // The classes of the objects among the members of the union type of `expr`.
+    pub(super) fn member_objects(&self, expr: &Expr) -> Option<Receivers> {
         let members = rust_type::elements(self.model.db(), expr.inferred_type(&self.model)?);
         let classes: Vec<_> = members
             .into_iter()

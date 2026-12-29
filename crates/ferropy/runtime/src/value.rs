@@ -2,7 +2,7 @@
 
 use std::{array, mem};
 
-use crate::object::{no_index, no_length, object_items};
+use crate::object::{no_index, no_item, no_length, object_items};
 use crate::{
     AnyObject, Complex64, Description, Exception, Function, Handle, Iterable, PyBytes, PyDict,
     PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, compare, error,
@@ -490,6 +490,49 @@ impl Value {
                 None => no_length(object.class().name),
             },
             other => no_length(other.type_name()),
+        }
+    }
+
+    /// Read an item of a string or container, as `[]` does. The generated code
+    /// calls the methods of an object itself.
+    ///
+    /// # Errors
+    /// Raises an index or key error for an item that does not exist, what the
+    /// conversion of an index raises, and a type error for any other kind.
+    pub fn item(&self, key: Self) -> Result<Self> {
+        match self {
+            Self::Str(value) => strings::index(value, &key.index()?).map(Self::from),
+            Self::Bytes(value) => value.get(&key.index()?).map(Self::from),
+            Self::List(list) => list.get(&key.index()?),
+            Self::Tuple(tuple) => tuple.get(&key.index()?),
+            Self::Dict(dict) => dict.get(key),
+            other => no_item(other.type_name(), "item access"),
+        }
+    }
+
+    /// Store an item of a list or dict, as `[]=` does.
+    ///
+    /// # Errors
+    /// Raises an index error outside a list, what the conversion of an index
+    /// raises, and a type error for an unhashable key and for any other kind.
+    pub fn set_item(&self, key: Self, value: Self) -> Result<()> {
+        match self {
+            Self::List(list) => list.set(&key.index()?, value),
+            Self::Dict(dict) => dict.set(key, value),
+            other => no_item(other.type_name(), "item assignment"),
+        }
+    }
+
+    /// Delete an item of a list or dict, as `del` does.
+    ///
+    /// # Errors
+    /// Raises an index or key error for an item that does not exist, and what
+    /// [`set_item`](Self::set_item) raises for a key or another kind.
+    pub fn delete_item(&self, key: Self) -> Result<()> {
+        match self {
+            Self::List(list) => list.delete(&key.index()?),
+            Self::Dict(dict) => dict.delete(key),
+            other => no_item(other.type_name(), "item deletion"),
         }
     }
 

@@ -27,6 +27,9 @@ use crate::{
 enum Kind {
     // An item of an object, which the variable `target` holds.
     Object(Receivers),
+    // An item of a value of several types, which the variable `target` holds
+    // and which can be an object of these classes.
+    Tagged(Option<Receivers>),
     // An item of a built-in container.
     Builtin(RustType),
     // A slice of a built-in container.
@@ -59,7 +62,7 @@ impl Emitter<'_, '_> {
     pub(super) fn assign_item(&mut self, sub: &ExprSubscript, value: &Expr) -> Result<()> {
         let (value, ty) = self.expr(value)?;
         let mut sequence = Sequence::default();
-        let value = if self.item_class(sub).is_some() {
+        let value = if self.holds_target(sub)? {
             (sequence.bind("value", value), ty)
         } else {
             let value = expr::boxed((value, ty));
@@ -78,7 +81,7 @@ impl Emitter<'_, '_> {
         let mut sequence = Sequence::default();
         // The names of an object and its key can hide the value's.
         let value = match place.kind {
-            Kind::Object(_) => sequence.bind("value", value),
+            Kind::Object(_) | Kind::Tagged(_) => sequence.bind("value", value),
             Kind::Builtin(_) | Kind::Slice(_) => value,
         };
         let update = self.set(sub, &place, (value, ty))?;
@@ -92,13 +95,18 @@ impl Emitter<'_, '_> {
         let place = self.place(sub)?;
         let (container, (key, _)) = (&place.container, &place.key);
         let update = match place.kind {
-            Kind::Object(receivers) => self.object_update(
-                sub.range(),
-                receivers,
-                Dunder::DelItem,
-                "item deletion",
-                slice::from_ref(&place.key),
-            )?,
+            Kind::Object(receivers) => self.object_delete(sub, receivers, &place.key)?,
+            Kind::Tagged(objects) => {
+                let key = expr::boxed(place.key.clone());
+                let update = quote!(#container.delete_item(#key)?;);
+                match objects {
+                    Some(objects) => {
+                        let call = self.object_delete(sub, objects, &place.key)?;
+                        by_kind(container, &call, &update)
+                    }
+                    None => update,
+                }
+            }
             Kind::Slice(ty) => {
                 self.check_slice_target(sub, ty, "deleting")?;
                 quote!(#container.delete_slice(#key);)
@@ -124,7 +132,7 @@ impl Emitter<'_, '_> {
         let (mut place, write) = self.updated_place(sub)?;
         let inferred = match place.kind {
             Kind::Slice(_) => RustType::List,
-            Kind::Object(_) | Kind::Builtin(_) => self.ty(assign.target.as_ref())?,
+            _ => self.ty(assign.target.as_ref())?,
         };
         let mut left = self.get(sub, &place, inferred, Consumption::Typed)?;
         if matches!(place.kind, Kind::Slice(_)) {
@@ -132,7 +140,7 @@ impl Emitter<'_, '_> {
         }
         let right = self.augmented_right(&assign.value, assign.op, left.1)?;
         let mut value = self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
-        if !matches!(place.kind, Kind::Object(_)) {
+        if !matches!(place.kind, Kind::Object(_) | Kind::Tagged(_)) {
             value = (expr::boxed(value), RustType::Value);
         }
         let value = (place.sequence.bind("value", value.0), value.1);
@@ -148,11 +156,18 @@ impl Emitter<'_, '_> {
         self.ty(sub.value.as_ref()).ok()?.receivers()
     }
 
+    // Report whether variables hold the container and the key of `sub`, because
+    // the container can be an object.
+    fn holds_target(&self, sub: &ExprSubscript) -> Result<bool> {
+        let ty = self.ty(sub.value.as_ref())?;
+        Ok(ty == RustType::Value || ty.receivers().is_some())
+    }
+
     // Evaluate the container, then the key, as Python does.
     fn place(&mut self, sub: &ExprSubscript) -> Result<Place> {
         let slice = sub.slice.as_slice_expr();
-        if slice.is_none() && self.item_class(sub).is_some() {
-            return self.object_place(sub);
+        if slice.is_none() && self.holds_target(sub)? {
+            return self.held_place(sub);
         }
         let (container, ty) = self.borrowed(&sub.value)?;
         let (kind, key) = if let Some(slice) = slice {
@@ -179,16 +194,22 @@ impl Emitter<'_, '_> {
         })
     }
 
-    fn object_place(&mut self, sub: &ExprSubscript) -> Result<Place> {
+    fn held_place(&mut self, sub: &ExprSubscript) -> Result<Place> {
         let mut sequence = Sequence::default();
-        let (container, receivers) = self.object_receivers(&sub.value)?;
+        let (container, kind) = if self.item_class(sub).is_some() {
+            let (container, receivers) = self.object_receivers(&sub.value)?;
+            (quote!(#container.clone()), Kind::Object(receivers))
+        } else {
+            let objects = self.member_objects(&sub.value);
+            (self.boxed(&sub.value)?, Kind::Tagged(objects))
+        };
         let (key, ty) = self.expr(&sub.slice)?;
-        let container = sequence.bind("target", quote!(#container.clone()));
+        let container = sequence.bind("target", container);
         let key = (sequence.bind("key", key), ty);
         Ok(Place {
             sequence,
             container,
-            kind: Kind::Object(receivers),
+            kind,
             key,
         })
     }
@@ -196,8 +217,8 @@ impl Emitter<'_, '_> {
     // Evaluate a container and a key that the code reads, then writes. Returns
     // the place with the key to read, and the key to write.
     fn updated_place(&mut self, sub: &ExprSubscript) -> Result<(Place, Typed)> {
-        if self.item_class(sub).is_some() {
-            let mut place = self.object_place(sub)?;
+        if !sub.slice.is_slice_expr() && self.holds_target(sub)? {
+            let mut place = self.held_place(sub)?;
             let (key, ty) = place.key.clone();
             place.key = (quote!(#key.clone()), ty);
             return Ok((place, (key, ty)));
@@ -265,6 +286,16 @@ impl Emitter<'_, '_> {
             Kind::Object(receivers) => {
                 self.object_get(sub.range(), receivers, &place.key, inferred)
             }
+            Kind::Tagged(objects) => {
+                let key = expr::boxed(place.key.clone());
+                let mut code = quote!(#container.item(#key)?);
+                if let Some(objects) = objects {
+                    let item = self.object_get(sub.range(), objects, &place.key, inferred)?;
+                    code = by_kind(container, &expr::boxed(item), &code);
+                }
+                let available = self.union_item_type(&sub.value)?.unwrap_or(inferred);
+                consumption.project(sub, code, inferred, available)
+            }
             Kind::Slice(RustType::String) => {
                 Ok((quote!(rt::strings::slice(&#container, #key)), inferred))
             }
@@ -293,13 +324,19 @@ impl Emitter<'_, '_> {
     fn set(&mut self, sub: &ExprSubscript, place: &Place, value: Typed) -> Result<TokenStream> {
         let (container, (key, _)) = (&place.container, &place.key);
         Ok(match place.kind {
-            Kind::Object(receivers) => self.object_update(
-                sub.range(),
-                receivers,
-                Dunder::SetItem,
-                "item assignment",
-                &[place.key.clone(), value],
-            )?,
+            Kind::Object(receivers) => self.object_set(sub, receivers, &place.key, value)?,
+            Kind::Tagged(objects) => {
+                let key = expr::boxed(place.key.clone());
+                let boxed = expr::boxed(value.clone());
+                let update = quote!(#container.set_item(#key, #boxed)?;);
+                match objects {
+                    Some(objects) => {
+                        let call = self.object_set(sub, objects, &place.key, value)?;
+                        by_kind(container, &call, &update)
+                    }
+                    None => update,
+                }
+            }
             Kind::Slice(ty) => {
                 self.check_slice_target(sub, ty, "assigning to")?;
                 let value = expr::boxed(value);
@@ -364,6 +401,37 @@ impl Emitter<'_, '_> {
         )
     }
 
+    fn object_set(
+        &mut self,
+        sub: &ExprSubscript,
+        receivers: Receivers,
+        key: &Typed,
+        value: Typed,
+    ) -> Result<TokenStream> {
+        self.object_update(
+            sub.range(),
+            receivers,
+            Dunder::SetItem,
+            "item assignment",
+            &[key.clone(), value],
+        )
+    }
+
+    fn object_delete(
+        &mut self,
+        sub: &ExprSubscript,
+        receivers: Receivers,
+        key: &Typed,
+    ) -> Result<TokenStream> {
+        self.object_update(
+            sub.range(),
+            receivers,
+            Dunder::DelItem,
+            "item deletion",
+            slice::from_ref(key),
+        )
+    }
+
     // The statement that calls the class's `dunder` on the object bound to
     // `target`, with `arguments`. Python ignores its result. A class without
     // the method raises `TypeError`.
@@ -394,5 +462,13 @@ impl Emitter<'_, '_> {
             },
         )?;
         Ok(update)
+    }
+}
+
+// Run `object` if the value that the variable `target` holds is an object, and
+// `builtin` if it is not.
+fn by_kind(target: &TokenStream, object: &TokenStream, builtin: &TokenStream) -> TokenStream {
+    quote! {
+        if let Value::Object(_) = &#target { #object } else { #builtin }
     }
 }

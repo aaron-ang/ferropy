@@ -175,16 +175,21 @@ impl Tests<'_, '_, '_> {
         let Some(container) = item.value.inferred_type(model) else {
             return false;
         };
-        let held = [(KnownClass::List, 0), (KnownClass::Dict, 1)]
+        let read = item.inferred_type(model);
+        rust_type::elements(db, container)
             .into_iter()
-            .find_map(|(class, position)| {
-                let specialization = rust_type::specialization(db, &environment, container, class)?;
-                specialization.types(db).get(position).copied()
-            });
-        held.is_some_and(|held| {
-            item.inferred_type(model)
-                .is_none_or(|read| !held.is_assignable_to(db, &environment, read))
-        })
+            .any(|container| {
+                [(KnownClass::List, 0), (KnownClass::Dict, 1)]
+                    .into_iter()
+                    .filter_map(|(class, position)| {
+                        let specialization =
+                            rust_type::specialization(db, &environment, container, class)?;
+                        specialization.types(db).get(position).copied()
+                    })
+                    .any(|held| {
+                        read.is_none_or(|read| !held.is_assignable_to(db, &environment, read))
+                    })
+            })
     }
 
     // Report whether the type of `expr` can come from the last assignment to

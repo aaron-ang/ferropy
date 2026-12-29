@@ -37,7 +37,7 @@ impl<'a> Validator<'a, '_> {
             }
             Expr::Attribute(attr) if self.object_attribute(attr, false) => {}
             Expr::Subscript(sub) => {
-                self.check_union(&sub.value);
+                self.check_container(sub);
                 self.visit_expr(&sub.value);
                 match sub.slice.as_ref() {
                     Expr::Slice(slice) => {

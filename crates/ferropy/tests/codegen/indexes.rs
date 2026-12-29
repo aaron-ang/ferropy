@@ -13,6 +13,101 @@ fn a_union_of_an_integer_and_an_object_converts_either_as_an_index() {
 }
 
 #[test]
+fn unions_of_containers_and_objects_have_items() {
+    differential::compare(include_str!("../fixtures/union_items.py"));
+}
+
+#[test]
+fn rejects_items_that_a_union_does_not_support() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Bag:
+            def __getitem__(self, key: str) -> int:
+                return 1
+
+
+        def narrowed(x: list[int | str] | dict[int, int | str]) -> str:
+            return x[0] if isinstance(x[0], str) else ''
+
+
+        def sliced(x: str | list[int], y: list[int] | Bag) -> None:
+            print(x[0:1], y[0:1])  # type: ignore
+
+
+        def mistyped(x: list[int] | Bag, key: int) -> None:
+            print(x[key])  # type: ignore
+
+
+        def optional(x: list[int] | None) -> None:
+            x[0] = 1  # type: ignore
+
+
+        print(narrowed([1]), sliced('', [1]), mistyped([1], 0), optional([1]))
+    "}), @"
+    input.py:7:12: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    input.py:11:11: error[unsupported-union] `x` has union type str | list[int] where it needs one type
+    input.py:11:19: error[unsupported-syntax] slicing an object is not supported
+    input.py:15:11: error[unsupported-syntax] `[]` that can call `Bag.__getitem__` with a type that it does not accept is not supported
+    input.py:19:5: error[unsupported-union] `x` has union type list[int] | None where it needs one type
+    ");
+}
+
+#[test]
+fn cleanup_reads_an_item_that_the_try_statement_stores_in_a_union() {
+    differential::compare(indoc! {"
+        def f(x: list[int] | dict[int, int], n: int) -> None:
+            try:
+                x[0] = n
+            finally:
+                print(x[0])
+
+
+        f([1], 2)
+        f({}, 3)
+    "});
+}
+
+#[test]
+fn rejects_stale_tests_of_the_items_of_a_union() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def change(x: list[int] | dict[int, int]) -> None:
+            x[0] = 1
+
+
+        def clear(x: list[bool] | dict[int, bool]) -> None:
+            x[0] = False
+
+
+        def tested(x: list[bool] | dict[int, bool]) -> int:
+            if x[0]:
+                clear(x)
+                if x[0]:
+                    return 1
+                return 2
+            return 3
+
+
+        def joined(flag: bool) -> int:
+            x: list[int] | dict[int, int]
+            if flag:
+                x = [5]
+                x[0] = 0
+            else:
+                x = {}
+                x[0] = 0
+            change(x)
+            if x[0] == 0:
+                return 1
+            return 2
+
+
+        print(tested([True]), joined(True))
+    "}), @"
+    input.py:12:12: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:27:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    ");
+}
+
+#[test]
 fn objects_as_indexes_raise_what_their_index_method_raises() {
     differential::compare_error(include_str!("../fixtures/indexes_raises.py"));
 }
