@@ -44,11 +44,15 @@ impl<'a> Passed<'a> {
         Self { values, names }
     }
 
+    /// The positional arguments.
+    pub(crate) fn leading(&self) -> &[Value] {
+        &self.values[..self.values.len() - self.names.len()]
+    }
+
     /// Copy the positional arguments.
     #[must_use]
     pub fn positional(&self) -> Vec<Value> {
-        let count = self.values.len() - self.names.len();
-        self.values[..count].to_vec()
+        self.leading().to_vec()
     }
 
     // The names of the keyword arguments.

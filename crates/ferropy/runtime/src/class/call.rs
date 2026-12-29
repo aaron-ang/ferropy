@@ -61,9 +61,7 @@ impl Class {
                 Value::Object(object::plain())
             }
             Self::Type => {
-                if let [Value::Str(_), Value::Tuple(_), Value::Dict(_)] =
-                    arguments.positional().as_slice()
-                {
+                if let [Value::Str(_), Value::Tuple(_), Value::Dict(_)] = arguments.leading() {
                     return Err(raise!(
                         NotImplementedError,
                         "creating a class with `type` is not supported"
@@ -246,10 +244,18 @@ struct Codec {
 }
 
 impl Codec {
-    // Check the type of both names. Return `None` where there are none.
+    // Check that each name is text without a null character. Return `None`
+    // where there are none.
     fn named(encoding: Option<Value>, errors: Option<Value>) -> Result<Option<Self>> {
-        let encoding = encoding.map(Value::string).transpose()?;
-        let errors = errors.map(Value::string).transpose()?;
+        let name = |name: Value| {
+            let name = name.string()?;
+            if name.contains('\0') {
+                return Err(raise!(ValueError, "embedded null character"));
+            }
+            Ok(name)
+        };
+        let encoding = encoding.map(name).transpose()?;
+        let errors = errors.map(name).transpose()?;
         Ok((encoding.is_some() || errors.is_some()).then_some(Self { encoding, errors }))
     }
 

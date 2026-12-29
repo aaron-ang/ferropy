@@ -27,15 +27,23 @@ impl Emitter<'_, '_> {
         Ok(evaluate.value(tests))
     }
 
-    // Report whether no code of the program receives an operand, as its
-    // `__eq__` or `__contains__` would.
+    // Report whether no code of the program receives an operand, as a method
+    // that a comparison calls would.
     fn compares_unseen(&self, cmp: &ExprCompare) -> bool {
-        cmp.ops
+        let methods = |op: &CmpOp| -> &[Dunder] {
+            match op {
+                CmpOp::Is | CmpOp::IsNot => &[],
+                CmpOp::Eq => &[Dunder::Eq],
+                CmpOp::NotEq => &[Dunder::Ne, Dunder::Eq],
+                CmpOp::Lt | CmpOp::Gt => &[Dunder::Lt, Dunder::Gt],
+                CmpOp::LtE | CmpOp::GtE => &[Dunder::Le, Dunder::Ge],
+                CmpOp::In | CmpOp::NotIn => &[Dunder::Contains, Dunder::Eq],
+            }
+        };
+        !cmp.ops
             .iter()
-            .all(|op| matches!(op, CmpOp::Is | CmpOp::IsNot))
-            || ![Dunder::Eq, Dunder::Ne, Dunder::Contains]
-                .into_iter()
-                .any(|dunder| self.program_defines(dunder))
+            .flat_map(methods)
+            .any(|&dunder| self.program_defines(dunder))
             || cmp
                 .operands
                 .iter()

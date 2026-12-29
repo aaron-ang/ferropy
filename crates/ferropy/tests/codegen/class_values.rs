@@ -300,6 +300,46 @@ fn comparisons_give_classes_to_methods_that_call_them() {
     differential::compare(include_str!("../fixtures/class_value_comparisons.py"));
 }
 
+// The program has no other method that a comparison calls, which would hide
+// a missing constructor.
+#[test]
+fn ordering_gives_classes_to_methods_that_call_them() {
+    differential::compare(indoc! {r"
+        class A:
+            pass
+
+
+        class Less:
+            def __lt__(self, k: type[A]) -> bool:
+                return isinstance(k(), A)
+
+
+        print(Less() < A, A > Less())
+    "});
+}
+
+// A class whose `__init__` takes a generator has no constructor from values.
+#[test]
+fn membership_ignores_ordering_methods() {
+    differential::compare(indoc! {r"
+        from collections.abc import Iterator
+
+
+        class Reader:
+            def __init__(self, lines: Iterator[str]) -> None:
+                self.first = next(lines)
+
+
+        class Less:
+            def __lt__(self, other: object) -> bool:
+                return True
+
+
+        kinds: list[type] = [Less]
+        print(Reader in kinds, Less in kinds, Less() < Less())
+    "});
+}
+
 #[test]
 fn classes_hold_exception_classes() {
     differential::compare(include_str!(
