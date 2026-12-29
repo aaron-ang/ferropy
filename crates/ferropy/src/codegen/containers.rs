@@ -17,7 +17,7 @@ use crate::{
         ownership::Operations,
     },
     rust_type::{
-        Class,
+        Receivers,
         RustType::{self, Dict, List},
     },
 };
@@ -153,15 +153,14 @@ impl Emitter<'_, '_> {
         Ok((quote!({ #code receiver }), Dict))
     }
 
-    // The class of an object that `dict` reads as a mapping, or `None` for a
+    // The classes of the objects that `dict` reads as mappings, or `None` for a
     // value that gives its entries another way.
-    fn mapping_class(&self, ty: RustType) -> Option<&'static Class> {
-        match ty {
-            RustType::Object(class) if self.classes.mapping(class.index) == Some(true) => {
-                Some(class)
-            }
-            _ => None,
-        }
+    fn mapping_receivers(&self, ty: RustType) -> Option<Receivers> {
+        ty.receivers().filter(|&receivers| {
+            let classes = self.program.classes.concrete(receivers);
+            let mut classes = classes.into_iter();
+            classes.all(|class| self.classes.mapping(class) == Some(true))
+        })
     }
 
     // Emit the keys of the object bound to `target` and the function that gives
@@ -169,12 +168,12 @@ impl Emitter<'_, '_> {
     fn mapping_entries(
         &mut self,
         range: TextRange,
-        class: &'static Class,
+        receivers: Receivers,
     ) -> Result<(TokenStream, TokenStream)> {
         let (keys, _) = self.dispatch(
             range.start(),
             &quote!(target),
-            class,
+            receivers,
             |scope, concrete, handle| {
                 let signature = match scope.classes.lookup(concrete, "keys") {
                     Lookup::Function { owner, .. } => {
@@ -192,7 +191,7 @@ impl Emitter<'_, '_> {
             },
         )?;
         let key = (quote!(key), RustType::Value);
-        let item = expr::boxed(self.object_get(range, class, &key, RustType::Value)?);
+        let item = expr::boxed(self.object_get(range, receivers, &key, RustType::Value)?);
         Ok((keys, quote!(|key| Ok(#item))))
     }
 
@@ -207,8 +206,8 @@ impl Emitter<'_, '_> {
         let target = Operations::owned(target);
         let code = if r == Dict {
             quote!({ let (dict, other) = (#target, &#b); dict.update(other)?; dict })
-        } else if let Some(class) = self.mapping_class(r) {
-            let (keys, item) = self.mapping_entries(right.range(), class)?;
+        } else if let Some(receivers) = self.mapping_receivers(r) {
+            let (keys, item) = self.mapping_entries(right.range(), receivers)?;
             quote!({ let (dict, target) = (#target, #b); dict.update_mapping(#keys, #item)?; dict })
         } else {
             let python = Some(self.python_type(right));
@@ -289,10 +288,10 @@ impl Emitter<'_, '_> {
                 let (other, _) = self.expr(arg)?;
                 code.extend(quote!(let other = #other;));
                 apply.extend(quote!(receiver.update(&other)?;));
-            } else if self.mapping_class(ty).is_some() {
-                let (object, class) = self.object(arg)?;
+            } else if self.mapping_receivers(ty).is_some() {
+                let (object, receivers) = self.object_receivers(arg)?;
                 code.extend(quote!(let target = #object.clone();));
-                let (keys, item) = self.mapping_entries(arg.range(), class)?;
+                let (keys, item) = self.mapping_entries(arg.range(), receivers)?;
                 apply.extend(quote!(receiver.update_mapping(#keys, #item)?;));
             } else {
                 let (value, source) =
@@ -342,9 +341,9 @@ impl Emitter<'_, '_> {
             }
             let mapping = &run[0].value;
             let ty = self.ty(mapping)?;
-            if self.mapping_class(ty).is_some() {
-                let (object, class) = self.object(mapping)?;
-                let (keys, item) = self.mapping_entries(mapping.range(), class)?;
+            if self.mapping_receivers(ty).is_some() {
+                let (object, receivers) = self.object_receivers(mapping)?;
+                let (keys, item) = self.mapping_entries(mapping.range(), receivers)?;
                 merges.extend(quote!({
                     let target = #object.clone();
                     rest.unpack_object(#keys, #item)?;
