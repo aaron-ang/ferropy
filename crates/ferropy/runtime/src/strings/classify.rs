@@ -1,10 +1,12 @@
 //! Methods that test what kind of characters a string holds. Each is false
 //! for an empty string, except `isascii` and `isprintable`.
 
-use icu_properties::{CodePointMapData, props::NumericType};
-use unicode_general_category::{self, GeneralCategory as Category};
+use icu_properties::{
+    CodePointMapData, CodePointSetData,
+    props::{GeneralCategoryGroup, NumericType, XidContinue, XidStart},
+};
 
-use super::{is_printable, is_space};
+use super::{in_category, is_printable, is_space};
 
 /// Report whether every character is a letter, as `str.isalpha` does.
 #[must_use]
@@ -15,9 +17,7 @@ pub fn isalpha(value: &str) -> bool {
 /// Report whether every character is a decimal digit, as `str.isdecimal` does.
 #[must_use]
 pub fn isdecimal(value: &str) -> bool {
-    all_nonempty(value, |c| {
-        unicode_general_category::get_general_category(c) == Category::DecimalNumber
-    })
+    all_nonempty(value, |c| numeric_type(c) == NumericType::Decimal)
 }
 
 /// Report whether every character is a digit, as `str.isdigit` does.
@@ -67,8 +67,8 @@ pub fn isidentifier(value: &str) -> bool {
     let mut chars = value.chars();
     chars
         .next()
-        .is_some_and(|c| c == '_' || unicode_ident::is_xid_start(c))
-        && chars.all(unicode_ident::is_xid_continue)
+        .is_some_and(|c| c == '_' || CodePointSetData::new::<XidStart>().contains(c))
+        && chars.all(|c| CodePointSetData::new::<XidContinue>().contains(c))
 }
 
 fn all_nonempty(value: &str, test: impl Fn(char) -> bool) -> bool {
@@ -76,13 +76,7 @@ fn all_nonempty(value: &str, test: impl Fn(char) -> bool) -> bool {
 }
 
 fn is_letter(c: char) -> bool {
-    use Category::{
-        LowercaseLetter, ModifierLetter, OtherLetter, TitlecaseLetter, UppercaseLetter,
-    };
-    matches!(
-        unicode_general_category::get_general_category(c),
-        UppercaseLetter | LowercaseLetter | TitlecaseLetter | ModifierLetter | OtherLetter
-    )
+    in_category(c, GeneralCategoryGroup::Letter)
 }
 
 fn is_numeric(c: char) -> bool {

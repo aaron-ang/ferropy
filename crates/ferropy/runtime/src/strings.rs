@@ -2,8 +2,11 @@
 
 use std::iter;
 
+use icu_properties::{
+    CodePointMapData,
+    props::{GeneralCategory, GeneralCategoryGroup},
+};
 use num_bigint::BigInt;
-use unicode_general_category::{self, GeneralCategory};
 
 use crate::{Exception, ExceptionKind, PyInt, Result, Slice, Value, format::MEMORY, raise, repeat};
 
@@ -123,28 +126,21 @@ fn is_space(c: char) -> bool {
 
 // CPython treats separators and other characters as unprintable, except the ASCII space.
 fn is_printable(c: char) -> bool {
-    use GeneralCategory::{
-        Control, Format, LineSeparator, ParagraphSeparator, PrivateUse, SpaceSeparator, Surrogate,
-        Unassigned,
-    };
     c == ' '
-        || !matches!(
-            unicode_general_category::get_general_category(c),
-            Control
-                | Format
-                | Surrogate
-                | PrivateUse
-                | Unassigned
-                | LineSeparator
-                | ParagraphSeparator
-                | SpaceSeparator
+        || !in_category(
+            c,
+            GeneralCategoryGroup::Separator.union(GeneralCategoryGroup::Other),
         )
+}
+
+pub(crate) fn in_category(c: char, group: GeneralCategoryGroup) -> bool {
+    group.contains(CodePointMapData::<GeneralCategory>::new().get(c))
 }
 
 /// Quote a string as Python's `repr` does.
 ///
-/// Printability follows the Unicode data of `unicode-general-category` on
-/// every release. Each `CPython` release uses its own Unicode version, so it
+/// Printability follows the Unicode data of `icu_properties` on every
+/// release. Each `CPython` release uses its own Unicode version, so it
 /// can print a code point differently when the code point's category differs
 /// between the two versions.
 #[must_use]

@@ -109,14 +109,11 @@ one outside the range of a C `int`.
 
 ## Unicode data
 
-Native code takes the character categories, case mappings, numeric types and
-identifier rules from the Rust crates it links, on every release. CPython
-releases each use their own Unicode version, so a code point added or changed
-after that version can give a different answer from CPython. The case,
-classification and `repr` methods follow the same data, so they differ from
-CPython only on such code points. Python 3.11 is Unicode 14.0 and 3.15 is
-Unicode 17.0. The runtime's data assigns code points that 3.15 leaves
-unassigned.
+Native code follows Unicode 18 on every release. Each CPython release has its
+own, older version, from Unicode 14 in 3.11 to Unicode 17 in 3.15. The case and
+classification methods of `str`, and `repr`, differ from CPython only for code
+points that a version in between added or changed. Most of them are letters that
+CPython does not know yet.
 
 A string cannot hold a lone surrogate. Where CPython returns one, as `chr` or a
 `str.translate` table can, native code raises `ValueError` instead.

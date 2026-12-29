@@ -8,9 +8,11 @@
 
 use std::{fmt::Write, iter, str};
 
-use unicode_general_category::{self, GeneralCategory};
+use icu_properties::props::GeneralCategoryGroup;
 
-use crate::{Complex64, Exception, ExceptionKind, PyInt, PyNumber, Python, Result, float, raise};
+use crate::{
+    Complex64, Exception, ExceptionKind, PyInt, PyNumber, Python, Result, float, raise, strings,
+};
 
 /// Format an `int` as `format(value, spec)` does.
 ///
@@ -269,9 +271,7 @@ pub(crate) fn decimal(c: char) -> Option<u64> {
     if let Some(digit) = c.to_digit(10) {
         return Some(u64::from(digit));
     }
-    let is_decimal = |c: char| {
-        unicode_general_category::get_general_category(c) == GeneralCategory::DecimalNumber
-    };
+    let is_decimal = |c| strings::in_category(c, GeneralCategoryGroup::DecimalNumber);
     if c.is_ascii() || !is_decimal(c) {
         return None;
     }

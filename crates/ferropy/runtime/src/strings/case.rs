@@ -6,9 +6,10 @@ use icu_casemap::{CaseMapper, options::TitlecaseOptions};
 use icu_locale_core::LanguageIdentifier;
 use icu_properties::{
     CodePointSetData,
-    props::{CaseIgnorable, Cased},
+    props::{CaseIgnorable, Cased, GeneralCategoryGroup},
 };
-use unicode_general_category::{self, GeneralCategory};
+
+use super::in_category;
 
 /// Uppercase every character, as `str.upper` does.
 #[must_use]
@@ -133,7 +134,7 @@ fn is_upper(c: char) -> bool {
 }
 
 fn is_title(c: char) -> bool {
-    unicode_general_category::get_general_category(c) == GeneralCategory::TitlecaseLetter
+    in_category(c, GeneralCategoryGroup::TitlecaseLetter)
 }
 
 // Titlecase `c` with its full mapping, as CPython's `str.title` does.
