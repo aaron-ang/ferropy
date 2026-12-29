@@ -7,7 +7,7 @@ use quote::quote;
 use ruff_python_ast::Keyword;
 use ruff_text_size::Ranged;
 
-use super::{Emitter, Unsupported, operands::Operand, sequence::Sequence};
+use super::{Emitter, operands::Operand, sequence::Sequence};
 use crate::rust_type::RustType;
 
 /// The parameters that a call can name of `bytes`, for `None`, or of a method
@@ -145,8 +145,4 @@ impl Emitter<'_, '_> {
             None => Ok(quote!(&PyInt::from(#default))),
         }
     }
-}
-
-pub(super) fn unsupported(node: &impl Ranged, construct: String) -> anyhow::Error {
-    Unsupported::operation(node, construct)
 }

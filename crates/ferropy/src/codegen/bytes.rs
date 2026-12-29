@@ -7,9 +7,9 @@ use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
 
-use super::arguments::{Arguments, parameters, unsupported};
+use super::arguments::{Arguments, parameters};
 use super::expr::{self, Typed};
-use super::{Emitter, operands::Operand};
+use super::{Emitter, Unsupported, operands::Operand};
 use crate::analysis;
 use crate::rust_type::RustType;
 
@@ -40,7 +40,7 @@ impl Emitter<'_, '_> {
                 if !matches!(ty, RustType::String | RustType::Bytes) {
                     let python = self.python_type(&args[0]);
                     let construct = format!("`bytes.fromhex` of `{python}`");
-                    return Err(unsupported(&args[0], construct));
+                    return Err(Unsupported::operation(&args[0], construct));
                 }
                 quote!(PyBytes::from_hex(&#text)?)
             }
@@ -147,7 +147,7 @@ impl Emitter<'_, '_> {
             } else {
                 format!("method `{name}` of `{python}` with these arguments")
             };
-            return Err(unsupported(node, construct));
+            return Err(Unsupported::operation(node, construct));
         };
         Ok((arguments.setup.block(code), ty))
     }
@@ -328,7 +328,7 @@ fn encoding(node: &impl Ranged, operand: Option<&Operand>) -> Result<TokenStream
         "utf_8" | "utf8" | "u8" | "utf" => "Utf8",
         "ascii" | "us_ascii" | "646" => "Ascii",
         "latin_1" | "latin1" | "latin" | "l1" | "iso_8859_1" | "iso8859_1" | "8859" => "Latin1",
-        _ => return Err(unsupported(node, format!("encoding `{name}`"))),
+        _ => return Err(Unsupported::operation(node, format!("encoding `{name}`"))),
     };
     let encoding = format_ident!("{encoding}");
     Ok(quote!(rt::Encoding::#encoding))
@@ -341,7 +341,12 @@ fn errors(node: &impl Ranged, operand: Option<&Operand>) -> Result<TokenStream> 
         Some("replace") => "Replace",
         Some("backslashreplace") => "BackslashReplace",
         Some("xmlcharrefreplace") => "XmlCharRefReplace",
-        Some(name) => return Err(unsupported(node, format!("error handler `{name}`"))),
+        Some(name) => {
+            return Err(Unsupported::operation(
+                node,
+                format!("error handler `{name}`"),
+            ));
+        }
     };
     let errors = format_ident!("{errors}");
     Ok(quote!(rt::Errors::#errors))
@@ -355,7 +360,7 @@ fn literal<'e>(
     match operand {
         None => Ok(None),
         Some(Operand::Expr(Expr::StringLiteral(literal))) => Ok(Some(literal.value.to_str())),
-        Some(_) => Err(unsupported(
+        Some(_) => Err(Unsupported::operation(
             node,
             format!("an `{parameter}` argument that is not a string literal"),
         )),

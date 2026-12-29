@@ -8,9 +8,9 @@ use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
 
-use super::arguments::{Arguments, unsupported};
+use super::arguments::Arguments;
 use super::expr::{self, Typed};
-use super::{Emitter, operands::Operand};
+use super::{Emitter, Unsupported, operands::Operand, sequence::Sequence};
 use crate::analysis;
 use crate::rust_type::RustType;
 
@@ -91,7 +91,7 @@ impl Emitter<'_, '_> {
                     RustType::Value => self.converted((table, ty), RustType::Dict, at)?,
                     _ => {
                         let construct = "`str.maketrans` of this argument";
-                        return Err(unsupported(node, construct.into()));
+                        return Err(Unsupported::operation(node, construct));
                     }
                 };
                 quote!(rt::strings::maketrans_dict(&#table)?)
@@ -103,9 +103,9 @@ impl Emitter<'_, '_> {
                 quote!(rt::strings::maketrans_strings(#from, #to, #delete)?)
             }
             _ => {
-                return Err(unsupported(
+                return Err(Unsupported::operation(
                     node,
-                    "`str.maketrans` with these arguments".into(),
+                    "`str.maketrans` with these arguments",
                 ));
             }
         };
@@ -168,7 +168,7 @@ impl Emitter<'_, '_> {
             } else {
                 format!("method `{name}` of `{python}` with these arguments")
             };
-            return Err(unsupported(node, construct));
+            return Err(Unsupported::operation(node, construct));
         };
         Ok((arguments.setup.block(code), ty))
     }
@@ -307,10 +307,14 @@ impl Emitter<'_, '_> {
                 let (table, ty) = self.borrowed_operand(table)?;
                 let code = match ty {
                     RustType::Dict => quote!(rt::strings::translate(&#value, &#table)?),
-                    RustType::List | RustType::Tuple => quote!({
-                        let (text, table) = (&#value, &#table);
-                        rt::strings::translate_with(text, |key| table.get(&key))?
-                    }),
+                    RustType::List | RustType::Tuple => {
+                        let mut sequence = Sequence::default();
+                        let text = sequence.bind("text", quote!(&#value));
+                        let table = sequence.bind("table", quote!(&#table));
+                        sequence.block(
+                            quote!(rt::strings::translate_with(#text, |key| #table.get(&key))?),
+                        )
+                    }
                     _ => {
                         let Some(receivers) = ty.receivers() else {
                             return Ok(None);
@@ -318,10 +322,10 @@ impl Emitter<'_, '_> {
                         let key = (quote!(key), RustType::Int);
                         let item = self.object_get(range, receivers, &key, RustType::Value)?;
                         let item = expr::boxed(item);
-                        quote!({
-                            let (text, target) = (&#value, #table.clone());
-                            rt::strings::translate_with(text, |key| Ok(#item))?
-                        })
+                        let mut sequence = Sequence::default();
+                        let text = sequence.bind("text", quote!(&#value));
+                        sequence.bind("target", quote!(#table.clone()));
+                        sequence.block(quote!(rt::strings::translate_with(#text, |key| Ok(#item))?))
                     }
                 };
                 (code, RustType::String)
