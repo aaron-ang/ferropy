@@ -913,6 +913,19 @@ pub fn no_item<T>(class: &str, operation: &str) -> Result<T> {
     ))
 }
 
+/// The `TypeError` for an implicit call of a method whose parameters do not take
+/// the arguments of that call.
+///
+/// # Errors
+///
+/// Always returns the `TypeError`, for the caller to propagate.
+pub fn refused<T>(class: &str, method: &str) -> Result<T> {
+    Err(raise!(
+        TypeError,
+        "{class}.{method}() does not take the arguments of this call"
+    ))
+}
+
 /// Iterate over the items that `next` gives, as the iterator of a loop over an
 /// object. `StopIteration` from `next` ends them, and other errors pass
 /// through.

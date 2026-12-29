@@ -204,9 +204,18 @@ impl Emitter<'_, '_> {
                 let Some(signature) = signature else {
                     return scope.undeclared_class(&range, List);
                 };
+                if signature.needs_arguments() {
+                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    return Ok((quote!(rt::object::refused(#name, "keys")?), List));
+                }
                 let keys =
                     scope.accessor(range.start(), signature, &handle, concrete, Vec::new())?;
-                let source = scope.source_of(keys, range, None)?;
+                // A call of `dict` through a value finds out at run time that
+                // the keys are not iterable.
+                let source = match scope.source_of(keys.clone(), range, None) {
+                    Ok(source) => source,
+                    Err(_) => scope.source_of((expr::boxed(keys), RustType::Value), range, None)?,
+                };
                 Ok((quote!(#source.into_list()?), List))
             },
         )?;

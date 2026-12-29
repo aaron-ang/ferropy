@@ -482,6 +482,13 @@ fn aliases_of_built_in_classes_take_keywords_and_unpacked_arguments() {
     "#});
 }
 
+#[test]
+fn a_held_dict_calls_only_the_keys_methods_of_its_argument() {
+    differential::compare(include_str!(
+        "../fixtures/class_value_mapping_signatures.py"
+    ));
+}
+
 support::per_release!(a_held_dict_refuses_keys_that_are_not_a_method);
 
 fn a_held_dict_refuses_keys_that_are_not_a_method(python: &str) {

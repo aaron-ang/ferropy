@@ -33,6 +33,7 @@ use super::{
     module::{self, identifiers, runtime_imports},
     operands::Operand,
     projection::Consumption,
+    state::Kind,
     stmt::{self, Source},
     stored,
 };
@@ -1831,7 +1832,11 @@ impl Emitter<'_, '_> {
         let object = (object, self.program.classes.exact(class));
         // A call that gives no argument for a parameter passes its default.
         for index in values.len() + 1..sig.params.len() {
-            values.push(self.fallback(&sig, index, at)?);
+            values.push(match sig.kind(index) {
+                Some(Kind::Variadic) => (quote!(PyTuple::new(Vec::new())), RustType::Tuple),
+                Some(Kind::Keywords) => (quote!(PyDict::new()), RustType::Dict),
+                _ => self.fallback(&sig, index, at)?,
+            });
         }
         let arguments: Vec<_> = iter::once(object)
             .chain(values)

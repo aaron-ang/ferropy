@@ -161,6 +161,21 @@ impl Coroutine {
     }
 }
 
+impl Signature {
+    // How a call passes the parameter at `index`, or `None` for a capture.
+    pub(super) fn kind(&self, index: usize) -> Option<Kind> {
+        self.names[index].as_ref().map(|&(_, kind)| kind)
+    }
+
+    // Report whether a call of the method on its object alone lacks an argument.
+    pub(super) fn needs_arguments(&self) -> bool {
+        (1..self.params.len()).any(|index| {
+            self.defaults[index].is_none()
+                && !matches!(self.kind(index), Some(Kind::Variadic | Kind::Keywords))
+        })
+    }
+}
+
 // How a call can pass a parameter.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
