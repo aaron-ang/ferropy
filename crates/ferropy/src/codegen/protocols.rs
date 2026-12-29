@@ -255,7 +255,7 @@ impl Emitter<'_, '_> {
         let key = stmt::ungroup(key);
         let inferred = self.ty(assign.target.as_ref())?;
         let left = self.object_get(range, class, &(quote!(key.clone()), key_ty), inferred)?;
-        let right = self.expr(&assign.value)?;
+        let right = self.augmented_right(&assign.value, assign.op, left.1)?;
         let (value, ty) =
             self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
         let value = stmt::ungroup(value);
@@ -272,7 +272,7 @@ impl Emitter<'_, '_> {
 
     // Call the class's `__getitem__` on the object bound to `target`, with the
     // key. A class without one raises `TypeError`.
-    fn object_get(
+    pub(super) fn object_get(
         &mut self,
         range: TextRange,
         class: &'static Class,

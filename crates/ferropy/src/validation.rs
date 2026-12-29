@@ -29,8 +29,8 @@ use std::{collections::HashSet, ptr, slice};
 use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprContext, ExprList, ExprStarred,
-    ExprTuple, InterpolatedStringElement, Keyword, MatchCase, Parameter, Parameters, Pattern, Stmt,
-    StmtFunctionDef, StmtReturn, StmtWith,
+    ExprTuple, InterpolatedStringElement, Keyword, MatchCase, Operator, Parameter, Parameters,
+    Pattern, Stmt, StmtAugAssign, StmtFunctionDef, StmtReturn, StmtWith,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -135,6 +135,7 @@ fn validate_module(
         ty_errors,
         holders: HashSet::new(),
     };
+    validator.lazy_modules(parsed);
     validator.visit_body(parsed.suite());
     validator.unproven(None, parsed.suite());
     validator.check_rebound();
@@ -204,6 +205,29 @@ struct Validator<'a, 'db> {
 }
 
 impl<'a, 'db> Validator<'a, 'db> {
+    fn visit_augmented(&mut self, stmt: &'a Stmt, assign: &'a StmtAugAssign) {
+        self.check_augmented(assign);
+        let target = self.operand_type(&assign.target);
+        if !matches!(
+            (assign.op, target),
+            (Operator::Add, Some(RustType::List)) | (Operator::BitOr, Some(RustType::Dict))
+        ) {
+            return visitor::walk_stmt(self, stmt);
+        }
+        // A list takes the items of any iterable on `+=`, as `extend` does, and
+        // a dict takes the pairs of an iterable on `|=`, as `update` does.
+        if assign.op == Operator::BitOr {
+            self.check_entries(&assign.value);
+        }
+        self.visit_expr(&assign.target);
+        self.holders.insert(assign.value.range());
+        match assign.value.as_ref() {
+            Expr::Generator(generator) => self.visit_consumed(&assign.value, generator),
+            value if self.visit_iterable_source(value) => {}
+            value => self.visit_expr(value),
+        }
+    }
+
     fn class_scope(&self) -> ClassScope<'a> {
         self.program.classes.scope(self.class)
     }
@@ -471,7 +495,8 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             // program does not include.
             Stmt::Import(import) => {
                 for alias in &import.names {
-                    if self.import(Some(&alias.name), 0, alias.range()) {
+                    let rejected = self.import(Some(&alias.name), 0, alias.range());
+                    if rejected || import.is_lazy {
                         let name = alias.asname.as_ref().unwrap_or(&alias.name);
                         self.tainted.insert(name.range());
                     }
@@ -499,10 +524,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 value: Some(value), ..
             }) => self.visit_returned(value),
             Stmt::Expr(s) => self.visit_expression_statement(&s.value),
-            Stmt::AugAssign(assign) => {
-                self.check_augmented(assign);
-                visitor::walk_stmt(self, stmt);
-            }
+            Stmt::AugAssign(assign) => self.visit_augmented(stmt, assign),
             _ => visitor::walk_stmt(self, stmt),
         }
     }

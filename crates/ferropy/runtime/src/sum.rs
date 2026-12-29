@@ -1,6 +1,6 @@
 //! The `sum` builtin, which adds the items of a source to a start value.
 
-use crate::{Complex64, Op, PyList, PyTuple, Python, Result, Source, Value, raise};
+use crate::{Complex64, Op, PyList, PyTuple, Python, Result, Source, Value, identity, raise};
 
 // The outcome of a stage that adds items to a total of its own kind.
 enum Step {
@@ -121,7 +121,7 @@ fn concatenate_lists(
             Some(list) => list,
             None => PyList::from_source(Source::from(start.clone()))?,
         };
-        list.extend(Value::List(other.clone()))?;
+        list.extend(Source::from(other.clone()))?;
         total = Some(list);
     }
     Ok(total.map_or(Value::List(start), Value::List))
@@ -188,7 +188,11 @@ fn add_numbers(
     for item in items {
         total = add(total, item?, python)?;
     }
-    Ok(total)
+    // CPython returns a new float even when no item was added.
+    Ok(match total {
+        Value::Float(f) => Value::Float(identity::fresh(f)),
+        other => other,
+    })
 }
 
 // Add integers and booleans while the total fits a machine word. CPython
@@ -222,10 +226,13 @@ fn float_stage(
         if let Value::Float(x) = item {
             sum.add(x);
         } else if !sum.add_integer(&item, python)? {
-            return Ok(Step::Other(Value::Float(sum.finish()), item));
+            return Ok(Step::Other(
+                Value::Float(identity::fresh(sum.finish())),
+                item,
+            ));
         }
     }
-    Ok(Step::Done(Value::Float(sum.finish())))
+    Ok(Step::Done(Value::Float(identity::fresh(sum.finish()))))
 }
 
 // Add complex numbers with compensation, until another kind of item arrives.
@@ -245,13 +252,13 @@ fn complex_stage(
             real.add(x);
         } else if !real.add_integer(&item, python)? {
             let partial = Complex64::new(real.finish(), imag.finish());
-            return Ok(Step::Other(Value::Complex(partial), item));
+            return Ok(Step::Other(Value::Complex(identity::fresh(partial)), item));
         }
     }
-    Ok(Step::Done(Value::Complex(Complex64::new(
+    Ok(Step::Done(Value::Complex(identity::fresh(Complex64::new(
         real.finish(),
         imag.finish(),
-    ))))
+    )))))
 }
 
 // Add one item to a total with a binary `+`.

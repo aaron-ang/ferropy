@@ -821,9 +821,14 @@ impl Emitter<'_, '_> {
             return Ok((code, l));
         }
         let update = match op {
+            Operator::BitOr if l == Dict => {
+                return self.dict_augmented_union(operands[1], a, (b, r));
+            }
             Operator::Add if l == List => {
-                let values = boxed((b, r));
-                quote!(list.extend(#values)?;)
+                let python = Some(self.python_type(operands[1]));
+                let value = started((b, r), self.shared.next_method);
+                let source = sets::typed_source(value, operands[1].range(), python)?;
+                quote!(list.extend(#source)?;)
             }
             Operator::Mult if l == List && is_count(r) => {
                 let count = convert((b, r), RustType::Int).expect("a count converts to int");
@@ -889,6 +894,15 @@ impl Emitter<'_, '_> {
         (b, r): Typed,
     ) -> Result<Typed> {
         use Operator::{Add, Div, FloorDiv, Mod, Mult, Pow, Sub};
+        if (l, r, op) == (Dict, Dict, Operator::BitOr) {
+            let code = quote!({
+                let (left, right) = (&#a, &#b);
+                let merged = left.copy()?;
+                merged.update(right)?;
+                merged
+            });
+            return Ok((code, Dict));
+        }
         if (l, r, op) == (RustType::String, RustType::String, Add) {
             return Ok((quote!((#a + &#b)), RustType::String));
         }

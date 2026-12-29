@@ -643,8 +643,8 @@ fn rejects_too_many_targets_before_a_star() {
 fn rejects_unsupported_collections() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         xs = [1]
-        xs.reverse()
-    "}), @"input.py:2:1: error[unsupported-operation] method `reverse` of `list[int]` is not supported");
+        xs.__len__()
+    "}), @"input.py:2:1: error[unsupported-operation] method `__len__` of `list[int]` is not supported");
     insta::assert_snapshot!(differential::rejected(indoc! {"
         a, *b, *c = 1, 2, 3
         print(a, b, c)
@@ -717,6 +717,29 @@ fn nan_identity() {
         print([u] == [u], [u] == [inf - inf], [w] == [w], [-w] == [u])
         c = complex(inf, inf) * 0j
         print([c] == [c], [c] == [c + 0j], c in [c], [-c] == [-c])
+    "});
+}
+
+#[test]
+fn nan_identity_of_parsed_and_summed_floats() {
+    differential::compare(indoc! {"
+        inf = float('inf')
+
+        def show(name: str, x: float) -> None:
+            print(name, x in [x], [x] == [x], [x].count(x), (x, 1) == (x, 1), x in {x: 1}, x in {x})
+
+        def empty(x: float, none: list[float]) -> None:
+            print(x in [sum(none, x)])
+
+        show('parse', float('nan'))
+        show('bytes', float(b'nan'))
+        show('sum', sum([inf, -inf]))
+        show('sum start', sum([inf, -inf], 0.0))
+        show('sub', inf - inf)
+        empty(float('nan'), [])
+        a = float('nan')
+        b = float('nan')
+        print(a in [b], [a] == [b])
     "});
 }
 

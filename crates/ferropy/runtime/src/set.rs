@@ -227,6 +227,15 @@ impl Source {
         }
     }
 
+    // The keys of a set or dict, which differ from each other and keep their
+    // hashes. `None` answers for any other iterable.
+    pub(crate) fn hashed_keys(&self) -> Option<Vec<Key>> {
+        match self {
+            Self::Dict(dict) => Some(dict.hashed_keys()),
+            _ => self.table().map(|table| table.hashed_keys()),
+        }
+    }
+
     // The elements in order. The operand stays with the caller, because
     // dropping it can run `__del__`, which must not change the set until the
     // method has finished.
@@ -260,6 +269,18 @@ impl Source {
             Self::Generator(generator) => Box::new(generator),
             Self::Iter(values) => values,
         })
+    }
+
+    /// The items as a list, which for a list is the list itself.
+    ///
+    /// # Errors
+    ///
+    /// Raises what the iterable raises.
+    pub fn into_list(self) -> Result<PyList> {
+        match self {
+            Self::List(list) => Ok(list),
+            other => PyList::from_source(other),
+        }
     }
 
     /// Start a pass over the items, as [`Source::start`] does, but keep the

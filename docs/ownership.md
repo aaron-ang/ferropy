@@ -58,7 +58,7 @@ and nested containers can keep it alive.
 By default, end a read borrow before the next possible mutation or call that can
 expose the object. An exclusive borrow additionally requires proof that no other reference
 can access the object for the entire borrow. Independent Python parameters do
-not provide this proof. In particular, `extend_from(xs, xs)` must remain valid.
+not provide this proof. In particular, `xs.extend(xs)` must remain valid.
 
 Keep shared handles whenever uniqueness or a borrow lifetime is uncertain and
 the shared representation is correct. If no supported representation preserves

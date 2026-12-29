@@ -67,7 +67,9 @@ pub fn int_bytes(bytes: &PyBytes, base: &PyInt) -> Result<PyInt> {
 /// # Errors
 /// Raises `ValueError` for text that is not a number.
 pub fn float(text: &str) -> Result<f64> {
-    decimal(&canonical(text)).ok_or_else(|| raise!(ValueError, "could not convert string to float"))
+    decimal(&canonical(text))
+        .map(identity::fresh)
+        .ok_or_else(|| raise!(ValueError, "could not convert string to float"))
 }
 
 /// Parse `bytes` as `float(bytes)` does.

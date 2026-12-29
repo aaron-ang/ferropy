@@ -154,7 +154,7 @@ fn emitter_rejections_report_in_one_run() {
         n = 1
         xs = [1, 2]
         print('1'.isdigit())
-        xs.reverse()
+        xs.__setitem__(0, 1)
         y = divmod(7, 2)
         while len(xs) < 1:
             m = 1
@@ -163,7 +163,7 @@ fn emitter_rejections_report_in_one_run() {
     "});
     insta::assert_snapshot!(errors, @r#"
     input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
-    input.py:7:1: error[unsupported-operation] method `reverse` of `list[int]` is not supported
+    input.py:7:1: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
     input.py:8:5: error[unsupported-operation] builtin `divmod` is not supported yet
     input.py:12:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
     "#);
@@ -173,11 +173,103 @@ fn emitter_rejections_report_in_one_run() {
 fn rejected_statements_poison_their_names() {
     let errors = report(indoc! {"
         xs = [2, 1]
-        a, b = xs.reverse(), 1
+        a, b = xs.__setitem__(0, 1), 1
         print(a)
         print(b)
     "});
-    insta::assert_snapshot!(errors, @"input.py:2:8: error[unsupported-operation] method `reverse` of `list[int]` is not supported");
+    insta::assert_snapshot!(errors, @"input.py:2:8: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported");
+}
+
+fn report_on(program: impl Into<Program>, release: &str) -> String {
+    support::errors(&support::rejection(
+        program,
+        &["--output-format", "concise", "--python-version", release],
+    ))
+}
+
+#[test]
+fn lazy_imports_are_rejected_without_second_errors() {
+    let errors = report_on(
+        [
+            (
+                "input.py",
+                indoc! {"
+                    lazy import util
+                    lazy from util import f
+                    print(util.g())
+                    print(f())
+                "},
+            ),
+            (
+                "util.py",
+                indoc! {"
+                    def f() -> int:
+                        return 1
+
+
+                    def g() -> int:
+                        return 2
+                "},
+            ),
+        ],
+        "3.15",
+    );
+    insta::assert_snapshot!(errors, @"
+    input.py:1:1: error[unsupported-syntax] `lazy import` statement is not supported yet
+    input.py:2:1: error[unsupported-syntax] `lazy from` import statement is not supported yet
+    ");
+}
+
+#[test]
+fn lazy_modules_binding_is_rejected_from_315() {
+    let program = [
+        (
+            "input.py",
+            indoc! {"
+                def listed() -> None:
+                    global __lazy_modules__
+                    __lazy_modules__ = ['util']
+
+                __lazy_modules__ = ['util']
+                if len('a') == 1:
+                    __lazy_modules__ = []
+                import util
+                print(util.f())
+            "},
+        ),
+        ("util.py", "def f() -> int:\n    return 1\n"),
+    ];
+    insta::assert_snapshot!(report_on(program, "3.15"), @"
+    input.py:3:5: error[unsupported-syntax] `__lazy_modules__` is not supported yet
+    input.py:5:1: error[unsupported-syntax] `__lazy_modules__` is not supported yet
+    input.py:7:5: error[unsupported-syntax] `__lazy_modules__` is not supported yet
+    ");
+}
+
+#[test]
+fn lazy_modules_binding_is_a_variable_before_315() {
+    let dir = support::tempdir();
+    Program::from([
+        (
+            "input.py",
+            indoc! {"
+                __lazy_modules__ = ['util']
+                import util
+                print(util.f())
+            "},
+        ),
+        ("util.py", "def f() -> int:\n    return 1\n"),
+    ])
+    .write(dir.path());
+    let output = support::ferropy(dir.path())
+        .args(["check", "--python-version", "3.14", "input.py"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -346,6 +438,33 @@ fn comprehension_reported_as_construct() {
     "});
     insta::assert_snapshot!(errors, @"
     input.py:2:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    ");
+}
+
+#[test]
+fn unpacking_in_a_comprehension_is_rejected() {
+    let errors = report_on(
+        indoc! {"
+            def f(xs: list[list[int]]) -> None:
+                a = [*x for x in xs]
+                b = {*x for x in xs}
+                c = (*x for x in xs)
+                for y in (*x for x in xs):
+                    print(y)
+                print(sum((*x for x in xs)))
+                total: list[int] = []
+                total += (*x for x in xs)
+                print(a, b, total)
+        "},
+        "3.15",
+    );
+    insta::assert_snapshot!(errors, @"
+    input.py:2:9: error[unsupported-syntax] unpacking in a comprehension is not supported
+    input.py:3:9: error[unsupported-syntax] unpacking in a comprehension is not supported
+    input.py:4:9: error[unsupported-syntax] unpacking in a comprehension is not supported
+    input.py:5:14: error[unsupported-syntax] unpacking in a comprehension is not supported
+    input.py:7:15: error[unsupported-syntax] unpacking in a comprehension is not supported
+    input.py:9:14: error[unsupported-syntax] unpacking in a comprehension is not supported
     ");
 }
 

@@ -1,4 +1,4 @@
-//! The C API functions that pyo3-ffi does not bind. On Windows, they link
+//! The C API items that pyo3-ffi does not bind. On Windows, they link
 //! the DLL that `python_dll` names through `raw-dylib`, as pyo3-ffi does.
 
 #[cfg(Py_3_12)]
@@ -45,6 +45,8 @@ include!("dlls.rs");
 python_dlls! {
     libpython
     unsafe extern "C" {
+        #[cfg(Py_3_15)]
+        pub(crate) static mut PyLazyImport_Type: ffi::PyTypeObject;
         #[cfg(feature = "extension")]
         pub(crate) fn PyMethod_New(func: *mut ffi::PyObject, instance: *mut ffi::PyObject) -> *mut ffi::PyObject;
         #[cfg(all(Py_3_14, not(Py_GIL_DISABLED)))]

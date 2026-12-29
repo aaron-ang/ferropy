@@ -9,7 +9,7 @@ use ruff_text_size::Ranged;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{
-    Emitter, Signature, Unsupported, bytes, classes, imports, projection::Consumption,
+    Emitter, Signature, Unsupported, bytes, classes, containers, imports, projection::Consumption,
     scope::Access,
 };
 use crate::analysis::{self, dunder::Dunder, exceptions};
@@ -50,6 +50,11 @@ impl Emitter<'_, '_> {
                 let called = specialized(called, inferred)?;
                 return Ok(imports::guarded(guard, called));
             }
+            if containers::dict_class_method(&self.model, &call.func) {
+                self.check_no_keywords(call)?;
+                let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
+                return self.dict_from_keys(call, &args);
+            }
             if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
                 return self.sort(call, attr);
             }
@@ -58,6 +63,9 @@ impl Emitter<'_, '_> {
             }
             if bytes::method(self.ty(attr.value.as_ref())?, &attr.attr) {
                 return self.bytes_method(call, attr);
+            }
+            if attr.attr.as_str() == "update" && self.ty(attr.value.as_ref())? == Dict {
+                return self.dict_update(call, attr);
             }
             self.check_no_keywords(call)?;
             return self.method(attr, args, inferred, consumption);
@@ -85,6 +93,9 @@ impl Emitter<'_, '_> {
             }
             if name.id.as_str() == "sum" {
                 return self.sum(call);
+            }
+            if name.id.as_str() == "dict" {
+                return self.dict_constructor(call);
             }
             if matches!(
                 name.id.as_str(),
@@ -320,6 +331,9 @@ impl Emitter<'_, '_> {
             return Ok((quote!(#value.conjugate()), RustType::Number));
         }
         let (value, _) = self.borrowed_operand(receiver)?;
+        if let Some(called) = self.container_method(&value, ty, name, args)? {
+            return Ok(called);
+        }
         let (code, available) = match (ty, name, args) {
             (List, "append", [item]) => {
                 let item = self.boxed_operand(item)?;
@@ -398,14 +412,17 @@ impl Emitter<'_, '_> {
                     false,
                 ));
             }
-            _ => {
-                return Err(Unsupported::error(
-                    node,
-                    "unsupported-operation",
-                    format!("method `{name}` of `{python}`"),
-                    false,
-                ));
-            }
+            _ => match self.dict_item_method(receiver, &value, ty, name, args, inferred)? {
+                Some(found) => found,
+                None => {
+                    return Err(Unsupported::error(
+                        node,
+                        "unsupported-operation",
+                        format!("method `{name}` of `{python}`"),
+                        false,
+                    ));
+                }
+            },
         };
         consumption.project(node, code, inferred, available)
     }

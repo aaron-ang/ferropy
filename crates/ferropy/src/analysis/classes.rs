@@ -525,15 +525,33 @@ impl<'a, 'db> Classes<'a, 'db> {
                 },
             ] => Lookup::Value {
                 owner,
-                instance: self.sharing(class, name).any(|other| {
-                    self.entries[other].assignments.iter().any(|assignment| {
-                        assignment.name == name
-                            && !assignment.on_class
-                            && matches!(assignment.action, Action::Bind | Action::Augment)
-                    })
-                }),
+                instance: self.stored_on_instances(class, name),
             },
             _ => Lookup::Other,
+        }
+    }
+
+    // Report whether code assigns the attribute `name` of an instance of `class`.
+    fn stored_on_instances(&self, class: usize, name: &str) -> bool {
+        self.sharing(class, name).any(|other| {
+            self.entries[other].assignments.iter().any(|assignment| {
+                assignment.name == name
+                    && !assignment.on_class
+                    && matches!(assignment.action, Action::Bind | Action::Augment)
+            })
+        })
+    }
+
+    /// Report whether `dict` reads an object of `class` as a mapping, which it
+    /// does for one with a `keys` method, rather than as an iterable of pairs.
+    /// `None` answers for a `keys` that is anything but a method.
+    pub(crate) fn mapping(&self, class: usize) -> Option<bool> {
+        match self.lookup(class, "keys") {
+            Lookup::Function {
+                role: Role::Method, ..
+            } => Some(true),
+            Lookup::Instance if !self.stored_on_instances(class, "keys") => Some(false),
+            _ => None,
         }
     }
 

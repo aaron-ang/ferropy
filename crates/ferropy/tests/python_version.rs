@@ -270,7 +270,7 @@ fn rejections_print_without_a_readable_environment() {
                 "pyproject.toml",
                 "[project]\nname = \"x\"\nversion = \"0\"\nrequires-python = \">=3.12\"\n",
             ),
-            ("main.py", "[1].clear()\n"),
+            ("main.py", "[1].__len__()\n"),
         ][..],
     )
     .write(dir);
@@ -281,5 +281,5 @@ fn rejections_print_without_a_readable_environment() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    insta::assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"main.py:1:1: error[unsupported-operation] method `clear` of `list[int]` is not supported");
+    insta::assert_snapshot!(String::from_utf8_lossy(&output.stderr), @"main.py:1:1: error[unsupported-operation] method `__len__` of `list[int]` is not supported");
 }

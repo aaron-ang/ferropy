@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 
-use ruff_python_ast::{Alias, Expr, Stmt, StmtFunctionDef, StmtImportFrom};
+use ruff_db::parsed::ParsedModuleRef;
+use ruff_python_ast::{Alias, Expr, PythonVersion, Stmt, StmtFunctionDef, StmtImportFrom};
 use ruff_text_size::{Ranged, TextRange};
 
 use ty_python_semantic::{SemanticModel, types::Type};
@@ -16,15 +17,30 @@ use crate::{
 };
 
 impl<'a> Validator<'a, '_> {
+    // A module's `__lazy_modules__` makes the imports it lists lazy from
+    // Python 3.15.
+    pub(super) fn lazy_modules(&mut self, parsed: &ParsedModuleRef) {
+        let db = self.model.db();
+        if self.model.program_file().program(db).python_version(db) < PythonVersion::PY315 {
+            return;
+        }
+        for definition in analysis::global_definitions(self.model, "__lazy_modules__") {
+            let range = definition.kind(db).target_range(parsed);
+            self.unsupported(range, &Unsupported::new("`__lazy_modules__`", true));
+        }
+    }
+
     pub(super) fn visit_import_from(&mut self, import: &'a StmtImportFrom) {
         let range = import.module.as_ref().map_or(import.range(), Ranged::range);
-        if !Self::traceback_import(import)
+        if import.is_lazy {
+            // The gate rejects a lazy import, and the names it binds are
+            // unchecked, as those of a rejected import are.
+            self.import(import.module.as_deref(), import.level, range);
+            self.taint_names(&import.names);
+        } else if !Self::traceback_import(import)
             && self.import(import.module.as_deref(), import.level, range)
         {
-            for alias in &import.names {
-                let name = alias.asname.as_ref().unwrap_or(&alias.name);
-                self.tainted.insert(name.range());
-            }
+            self.taint_names(&import.names);
         } else {
             match self
                 .program
@@ -38,6 +54,13 @@ impl<'a> Validator<'a, '_> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn taint_names(&mut self, names: &[Alias]) {
+        for alias in names {
+            let name = alias.asname.as_ref().unwrap_or(&alias.name);
+            self.tainted.insert(name.range());
         }
     }
 

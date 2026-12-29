@@ -2,7 +2,7 @@ use std::convert;
 
 use ferropy_runtime::{
     Complex64, ExceptionKind, Order, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Slice,
-    Value, View, fresh, order,
+    Source, Value, View, fresh, order,
 };
 
 fn int(n: i64) -> Value {
@@ -613,10 +613,13 @@ fn slice_assignment_reads_its_values_first() {
 #[test]
 fn lists_extend_in_place() {
     let list = PyList::new(vec![int(1)]);
-    list.extend(Value::List(list.clone())).unwrap();
-    list.extend(Value::Str("ab".into())).unwrap();
+    list.extend(Source::from(list.clone())).unwrap();
+    list.extend(Source::from_value(Value::Str("ab".into())).unwrap())
+        .unwrap();
     assert_eq!(list.to_str().unwrap(), "[1, 1, 'a', 'b']");
-    let error = list.extend(int(1)).unwrap_err();
+    let Err(error) = Source::from_value(int(1)) else {
+        panic!("an int is not iterable");
+    };
     assert_eq!(
         (error.kind(), error.message().as_str()),
         (ExceptionKind::TypeError, "'int' object is not iterable")
@@ -804,4 +807,49 @@ fn ordering_continues_from_the_first_unequal_pair() {
             "'<' not supported between instances of 'list' and 'tuple'"
         )
     );
+}
+
+#[test]
+fn dict_update_pairs_stop_at_a_bad_item_and_keep_the_entries_before() {
+    let dict = PyDict::new();
+    let good = Value::Tuple(PyTuple::new(vec![int(1), int(2)]));
+    let long = Value::Tuple(PyTuple::new(vec![int(3), int(4), int(5)]));
+    let error = dict
+        .update_pairs(Source::values(vec![good.clone(), long]))
+        .unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::ValueError);
+    assert_eq!(dict.length().to_string(), "1");
+
+    let error = dict
+        .update_pairs(Source::values(vec![good, int(6)]))
+        .unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::TypeError);
+    assert_eq!(dict.length().to_string(), "1");
+}
+
+#[test]
+fn a_reversed_view_survives_popitem_and_an_insert_of_the_same_size() {
+    let dict =
+        PyDict::from_pairs(vec![(int(1), int(1)), (int(2), int(2)), (int(3), int(3))]).unwrap();
+    let mut reversed = dict.reversed(View::Keys);
+    assert!(reversed.next().is_some());
+    dict.popitem().unwrap();
+    dict.set(int(9), int(9)).unwrap();
+    // The documentation leaves the result open, so this only checks that
+    // the iteration does not panic. A consumer stops at the first error.
+    for item in reversed {
+        if item.is_err() {
+            break;
+        }
+    }
+}
+
+#[test]
+fn popitem_empties_a_large_dict() {
+    let entries = 200_000;
+    let dict = PyDict::from_pairs((0..entries).map(|n| (int(n), int(n))).collect()).unwrap();
+    for _ in 0..entries {
+        dict.popitem().unwrap();
+    }
+    assert!(dict.popitem().is_err());
 }

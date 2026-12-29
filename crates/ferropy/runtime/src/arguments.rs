@@ -3,7 +3,10 @@
 
 use std::collections::HashSet;
 
-use crate::{Exception, PyDict, PyTuple, Result, Value, function::Passed, raise, strings};
+use crate::{
+    Exception, PyDict, PyList, PyTuple, Result, Value, dict::key_of, function::Passed, key::Key,
+    raise, strings,
+};
 
 /// How a call can pass a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +64,10 @@ pub struct Arguments {
     positional: Vec<Value>,
     names: HashSet<String>,
     keywords: Vec<(String, Value)>,
+    // Every key so far, from the first `**` key that is not a string. The
+    // call raises for such a key when it starts, after merging the other
+    // arguments. Until then, an `__eq__` can match it with any other key.
+    merged: Option<PyDict>,
 }
 
 impl Arguments {
@@ -73,6 +80,7 @@ impl Arguments {
             positional: Vec::new(),
             names: HashSet::new(),
             keywords: Vec::new(),
+            merged: None,
         }
     }
 
@@ -95,7 +103,12 @@ impl Arguments {
 
     /// Call `code` with the arguments as a call passes them, the positional
     /// values and then the keyword values, in the order they were merged.
-    pub fn passed<T>(self, code: impl FnOnce(Passed<'_>) -> T) -> T {
+    ///
+    /// # Errors
+    /// Raises a type error when a `**` key is not a string, and what `code`
+    /// raises.
+    pub fn passed<T>(self, code: impl FnOnce(Passed<'_>) -> Result<T>) -> Result<T> {
+        self.check_names()?;
         let (names, keyword_values): (Vec<String>, Vec<Value>) = self.keywords.into_iter().unzip();
         let mut values: Vec<Value> = self.positional.into_iter().chain(keyword_values).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -136,29 +149,112 @@ impl Arguments {
     /// Merge the entries of a `**` mapping, in its order.
     ///
     /// # Errors
-    /// Raises a type error when a key is not a string or the call already
-    /// passed it.
+    /// Raises a type error when the call already passed a key, what an
+    /// `__eq__` raises, and a runtime error if one adds keys to the mapping
+    /// or removes them.
     pub fn unpack(&mut self, mapping: &PyDict) -> Result<()> {
-        for (key, value) in mapping.pairs() {
-            let Value::Str(name) = key else {
-                return Err(raise!(TypeError, "keywords must be strings"));
-            };
-            self.merge(&name)?;
-            self.keywords.push((name, value));
+        // Like CPython, use the hashes that the dict stores.
+        let length = mapping.len();
+        for (key, (name, value)) in mapping.hashed_keys().into_iter().zip(mapping.pairs()) {
+            if let Value::Str(name) = name {
+                self.merge(&name)?;
+                self.keywords.push((name, value));
+            } else {
+                self.merge_other(&key)?.store(key, value)?;
+            }
+            if mapping.len() != length {
+                return Err(raise!(RuntimeError, "dict mutated during update"));
+            }
         }
         Ok(())
     }
 
+    /// Merge the entries of a `**` object with a `keys` method. `item` calls
+    /// the object's `__getitem__` for each key of `keys`, which can change
+    /// meanwhile.
+    ///
+    /// # Errors
+    /// Raises what `item` or an `__eq__` raises, and a type error when the
+    /// call already passed a key.
+    pub fn unpack_object(
+        &mut self,
+        keys: PyList,
+        item: impl Fn(Value) -> Result<Value>,
+    ) -> Result<()> {
+        for key in keys {
+            if let Value::Str(name) = &key {
+                let name = name.clone();
+                self.merge(&name)?;
+                self.keywords.push((name, item(key)?));
+            } else {
+                // A repeated key raises before `__getitem__` runs for it.
+                let merged = self.merge_other(&key_of(key.clone())?)?;
+                let value = item(key.clone())?;
+                merged.set(key, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The keyword arguments, as `(name, value)` entries of a dict.
+    ///
+    /// # Errors
+    /// Raises a type error when a `**` key is not a string.
+    pub fn into_keywords(self) -> Result<impl Iterator<Item = (Value, Value)>> {
+        self.check_names()?;
+        Ok(self
+            .keywords
+            .into_iter()
+            .map(|(name, value)| (name.into(), value)))
+    }
+
     fn merge(&mut self, name: &str) -> Result<()> {
-        if self.names.insert(name.to_owned()) {
+        let added = match &self.merged {
+            None => self.names.insert(name.to_owned()),
+            Some(merged) => {
+                let key = key_of(Value::Str(name.to_owned()))?;
+                let added = !merged.has(&key)?;
+                if added {
+                    merged.store(key, Value::None)?;
+                }
+                added
+            }
+        };
+        if added {
             Ok(())
         } else {
-            Err(raise!(
-                TypeError,
-                "{} got multiple values for keyword argument '{name}'",
-                self.function
-            ))
+            Err(self.repeated(name))
         }
+    }
+
+    // Check a `**` key that is not a string. The caller adds it to the merged
+    // keys, since a `__getitem__` can run first.
+    fn merge_other(&mut self, key: &Key) -> Result<&PyDict> {
+        if self.merged.is_none() {
+            let names = self.names.drain();
+            let pairs = names.map(|name| (Value::Str(name), Value::None)).collect();
+            self.merged = Some(PyDict::from_pairs(pairs)?);
+        }
+        let merged = self.merged.as_ref().expect("the merged keys were just set");
+        if merged.has(key)? {
+            return Err(self.repeated(&key.value().to_str()?));
+        }
+        Ok(merged)
+    }
+
+    fn check_names(&self) -> Result<()> {
+        if self.merged.is_some() {
+            return Err(raise!(TypeError, "keywords must be strings"));
+        }
+        Ok(())
+    }
+
+    fn repeated(&self, name: &str) -> Exception {
+        raise!(
+            TypeError,
+            "{} got multiple values for keyword argument '{name}'",
+            self.function
+        )
     }
 
     /// Bind the arguments to the parameters of the function whose qualified
@@ -166,9 +262,9 @@ impl Arguments {
     /// passes an argument, the first `leading` of them by position.
     ///
     /// # Errors
-    /// Raises a type error, as `CPython` does, for too many positional
-    /// arguments, for a keyword that names no parameter or one the call
-    /// already passed, and for a missing argument.
+    /// Raises a type error, as `CPython` does, for a `**` key that is not a
+    /// string, too many positional arguments, for a keyword that names no
+    /// parameter or one the call already passed, and for a missing argument.
     pub fn bind(
         self,
         qualname: &str,
@@ -176,6 +272,7 @@ impl Arguments {
         given: &[bool],
         leading: usize,
     ) -> Result<Bound> {
+        self.check_names()?;
         let variadic = |kind| {
             parameters
                 .iter()

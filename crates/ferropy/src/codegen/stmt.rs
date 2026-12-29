@@ -10,7 +10,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 
-use super::{Emitter, Unsupported, classes, expr, projection::Consumption};
+use super::{Emitter, Unsupported, classes, expr, expr::Typed, projection::Consumption};
 use crate::analysis::{
     self,
     aliases::{self, TypeName},
@@ -291,7 +291,7 @@ impl Emitter<'_, '_> {
                         && self.append(name, &assign.target, &assign.value)? => {}
                 Expr::Name(name) => {
                     let left = self.expr(&assign.target)?;
-                    let right = self.expr(&assign.value)?;
+                    let right = self.augmented_right(&assign.value, assign.op, left.1)?;
                     let (value, ty) =
                         self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
                     self.assign(name, value, ty)?;
@@ -385,6 +385,23 @@ impl Emitter<'_, '_> {
 }
 
 impl Emitter<'_, '_> {
+    // The right operand of an augmented assignment. A list or dict takes the
+    // items of any iterable, which a `range` has no value for.
+    pub(super) fn augmented_right(
+        &mut self,
+        value: &Expr,
+        op: Operator,
+        left: RustType,
+    ) -> Result<Typed> {
+        if (op == Operator::Add && left == RustType::List)
+            || (op == Operator::BitOr && left == RustType::Dict)
+        {
+            self.iterable_value(value)
+        } else {
+            self.expr(value)
+        }
+    }
+
     fn assignment(&mut self, assign: &StmtAssign) -> Result<()> {
         let [target] = assign.targets.as_slice() else {
             return self.chained_assignment(&assign.targets, &assign.value);
@@ -874,7 +891,7 @@ impl Emitter<'_, '_> {
                 Operations::allocate(quote!(target.slice(slice))),
                 RustType::List,
             );
-            let right = self.expr(&assign.value)?;
+            let right = self.augmented_right(&assign.value, assign.op, left.1)?;
             let value = self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
             let value = expr::boxed(value);
             self.push(quote!({
@@ -912,7 +929,7 @@ impl Emitter<'_, '_> {
         let inferred = self.ty(assign.target.as_ref())?;
         let left =
             Consumption::Typed.project(sub, quote!(target.get(#read)?), inferred, available)?;
-        let right = self.expr(&assign.value)?;
+        let right = self.augmented_right(&assign.value, assign.op, left.1)?;
         let value = self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
         let value = expr::boxed(value);
         self.push(quote!({

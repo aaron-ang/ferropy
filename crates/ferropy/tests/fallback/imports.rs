@@ -5,7 +5,9 @@ use indoc::{formatdoc, indoc};
 
 use crate::support::{self, Program, per_release};
 
-use super::common::{assert_same, build, cpython, native, other_release, run, try_build, venv};
+use super::common::{
+    assert_same, build, build_natively, cpython, native, other_release, run, try_build, venv,
+};
 
 per_release!(free_threaded:
     imports_like_cpython,
@@ -26,6 +28,8 @@ per_release!(free_threaded:
 per_release!(default:
     rejects_unknown_includes,
 );
+
+per_release!(["3.15" python_3_15]: lazy_imports_like_cpython);
 
 fn imports_like_cpython(python: &str) {
     let dir = support::test_dir();
@@ -477,6 +481,66 @@ fn follows_a_local_type_checking_constant(python: &str) {
         ("loaded.py", "print(__name__)\n"),
     ];
     let binary = build(&dir, program, python);
+    let expected = cpython(python, &dir, "app.py", &[]);
+    assert_same(python, &run(&mut native(&binary)), &expected);
+}
+
+// A lazy import in a module that native functions read resolves on first
+// use, as `LOAD_GLOBAL` resolves it, and an unused one never loads.
+fn lazy_imports_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = [
+        (
+            "app.py",
+            indoc! {"
+                __lazy_modules__ = ['listed']
+                import listed
+                import lib
+                lazy import m
+                lazy from m2 import g
+                lazy import unused
+
+
+                def use() -> int:
+                    return m.f() + g() + lib.use()
+
+
+                def listed_value() -> int:
+                    return listed.value()
+
+
+                exec(\"print('dynamic')\")
+                print('start')
+                print(use(), listed_value())
+            "},
+        ),
+        (
+            "m.py",
+            "print('loading m')\n\n\ndef f() -> int:\n    return 7\n",
+        ),
+        (
+            "m2.py",
+            "print('loading m2')\n\n\ndef g() -> int:\n    return 5\n",
+        ),
+        ("unused.py", "print('loading unused')\n"),
+        (
+            "listed.py",
+            "print('loading listed')\n\n\ndef value() -> int:\n    return 3\n",
+        ),
+        (
+            "lib.py",
+            indoc! {"
+                lazy import m
+                lazy from m2 import g as h
+                print('lib loaded')
+
+
+                def use() -> int:
+                    return m.f() + h()
+            "},
+        ),
+    ];
+    let binary = build_natively(&dir, program, python, "6 of its 12");
     let expected = cpython(python, &dir, "app.py", &[]);
     assert_same(python, &run(&mut native(&binary)), &expected);
 }

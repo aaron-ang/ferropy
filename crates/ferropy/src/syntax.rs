@@ -39,6 +39,10 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::ImportFrom(import) if import.names.iter().any(|alias| &alias.name == "*") => {
             unsupported("`import *`", UNPLANNED)
         }
+        Stmt::Import(import) if import.is_lazy => unsupported("`lazy import` statement", PLANNED),
+        Stmt::ImportFrom(import) if import.is_lazy => {
+            unsupported("`lazy from` import statement", PLANNED)
+        }
         Stmt::Expr(s)
             if !matches!(
                 *s.value,
@@ -137,6 +141,13 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         }
         Expr::DictComp(comprehension) if comprehension.key.is_none() => {
             unsupported("dict unpacking in a comprehension", UNPLANNED)
+        }
+        Expr::ListComp(ExprListComp { elt, .. })
+        | Expr::SetComp(ExprSetComp { elt, .. })
+        | Expr::Generator(ExprGenerator { elt, .. })
+            if elt.is_starred_expr() =>
+        {
+            unsupported("unpacking in a comprehension", UNPLANNED)
         }
         Expr::Tuple(ExprTuple { elts, ctx, .. }) | Expr::List(ExprList { elts, ctx, .. })
             if ctx.is_store() =>

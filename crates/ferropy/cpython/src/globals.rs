@@ -10,9 +10,12 @@ use pyo3::{
     sync::{Interned, PyOnceLock},
     types::{
         PyAnyMethods as _, PyCFunction, PyDict, PyDictMethods as _, PyModule, PyModuleMethods as _,
+        PyString,
     },
 };
 
+#[cfg(Py_3_15)]
+use crate::capi;
 use crate::errors;
 
 /// One global name that native code reads.
@@ -53,13 +56,50 @@ impl Global {
     ) -> PyResult<Bound<'py, PyAny>> {
         let name = self.name.get(py);
         if let Some(value) = globals.get_item(name)? {
-            return Ok(value);
+            return resolve_lazy(globals, name, value);
         }
         if let Some(value) = builtins.get_item(name)? {
-            return Ok(value);
+            return resolve_lazy(builtins, name, value);
         }
         Err(name_error(py, name.as_any()))
     }
+}
+
+// Resolve a lazy import, as `LOAD_GLOBAL` does, and replace it in the
+// `namespace` that holds it, unless the import changed the name there. A
+// failed resolution raises and leaves the lazy object in place.
+#[cfg(Py_3_15)]
+fn resolve_lazy<'py>(
+    namespace: &Bound<'py, PyDict>,
+    name: &Bound<'py, PyString>,
+    value: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    // Importing `types` for its `LazyImportType` would call the program's
+    // `__import__`.
+    if value.get_type_ptr() != &raw mut capi::PyLazyImport_Type {
+        return Ok(value);
+    }
+    let resolved = value.call_method0("resolve")?;
+    if namespace
+        .get_item(name)?
+        .is_some_and(|current| current.is(&value))
+    {
+        namespace.set_item(name, &resolved)?;
+    }
+    Ok(resolved)
+}
+
+#[cfg(not(Py_3_15))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the lazy-import resolution on 3.15"
+)]
+fn resolve_lazy<'py>(
+    _: &Bound<'py, PyDict>,
+    _: &Bound<'py, PyString>,
+    value: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    Ok(value)
 }
 
 // `_PyEval_FormatExcCheckArg`: the message, with the name in `name` for

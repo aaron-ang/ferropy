@@ -13,7 +13,7 @@ use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
-    Exception, ExceptionKind, PyInt, PyTuple, Result, Value, compare,
+    Exception, ExceptionKind, PyInt, PyList, PyTuple, Result, Source, Value, compare,
     key::{self, Candidates, Key, Undecided},
     raise, value,
 };
@@ -179,7 +179,10 @@ impl Entries {
     // The position of the last entry before `position`, which is where a step
     // back from it starts too.
     fn previous(&self, position: usize) -> Option<(usize, usize)> {
-        let found = self.slots[..position].iter().rposition(Option::is_some)?;
+        // A position past the end can remain from before a `popitem`.
+        let found = self.slots[..position.min(self.slots.len())]
+            .iter()
+            .rposition(Option::is_some)?;
         Some((found, found))
     }
 
@@ -327,7 +330,7 @@ impl PyDict {
         self.store(key_of(key)?, value)
     }
 
-    fn store(&self, key: Key, value: Value) -> Result<()> {
+    pub(crate) fn store(&self, key: Key, value: Value) -> Result<()> {
         let mut entries = self.0.entries.borrow_mut();
         let spread = entries.hasher.hash_one(key.hash());
         match entries.find_spread(spread, &key) {
@@ -413,6 +416,158 @@ impl PyDict {
         let entry = self.0.entries.borrow_mut().remove(position);
         value::release(vec![entry.key.into_value(), entry.value]);
         Ok(())
+    }
+
+    /// Create a dict with the items of `keys` as its keys, all with `value`, as
+    /// `dict.fromkeys` does.
+    ///
+    /// # Errors
+    /// Raises what the iterable raises, and a type error for an unhashable key.
+    pub fn from_keys(keys: Source, value: &Value) -> Result<Self> {
+        let dict = Self::new();
+        if let Some(keys) = keys.hashed_keys() {
+            for key in keys {
+                dict.store(key, value.clone())?;
+            }
+            return Ok(dict);
+        }
+        for key in keys.start()? {
+            dict.set(key?, value.clone())?;
+        }
+        Ok(dict)
+    }
+
+    /// Insert or replace the entries given as `(key, value)` pairs from an
+    /// iterable, in order, as `dict.update` does for an iterable. A dict gives
+    /// its own entries.
+    ///
+    /// # Errors
+    /// Raises a value error for an item that is not a pair, a type error for an
+    /// item that is not iterable, and what the iterable and the keys raise. The
+    /// entries before a bad item stay.
+    pub fn update_pairs(&self, source: Source) -> Result<()> {
+        if let Source::Dict(other) = &source {
+            return self.update(other);
+        }
+        for (index, item) in source.start()?.enumerate() {
+            let items = Source::from_value(item?)?
+                .start()?
+                .collect::<Result<Vec<_>>>()?;
+            let [key, value]: [Value; 2] = items.try_into().map_err(|items: Vec<Value>| {
+                raise!(
+                    ValueError,
+                    "dictionary update sequence element #{index} has length {}; 2 is required",
+                    items.len()
+                )
+            })?;
+            self.set(key, value)?;
+        }
+        Ok(())
+    }
+
+    /// Insert or replace the entries of an object with a `keys` method, as
+    /// `dict.update` does. `item` calls the object's `__getitem__` for each key
+    /// of `keys`, which can change meanwhile.
+    ///
+    /// # Errors
+    /// Raises what `item` raises, and a type error for an unhashable
+    /// key. The entries before an error stay.
+    pub fn update_mapping(
+        &self,
+        keys: PyList,
+        item: impl Fn(Value) -> Result<Value>,
+    ) -> Result<()> {
+        for key in keys {
+            self.set(key.clone(), item(key)?)?;
+        }
+        Ok(())
+    }
+
+    /// Remove every entry, as `dict.clear` does. The removed entries drop after
+    /// the borrow ends, since their `__del__` can use the dict.
+    pub fn clear(&self) {
+        let removed = {
+            let mut entries = self.0.entries.borrow_mut();
+            if entries.len == 0 {
+                return;
+            }
+            let changes = entries.changes + 1;
+            let mut fresh = Entries::new();
+            fresh.changes = changes;
+            mem::replace(&mut *entries, fresh)
+        };
+        value::release(
+            removed
+                .slots
+                .into_iter()
+                .flatten()
+                .flat_map(|entry| [entry.key.into_value(), entry.value])
+                .collect(),
+        );
+    }
+
+    /// Copy the entries into a new dict, as `dict.copy` does.
+    ///
+    /// # Errors
+    /// Raises what [`update`](Self::update) raises.
+    pub fn copy(&self) -> Result<Self> {
+        let copy = Self::new();
+        copy.update(self)?;
+        Ok(copy)
+    }
+
+    /// Remove `key` and return its value, or return `default` when the key is
+    /// missing, as `dict.pop` does.
+    ///
+    /// # Errors
+    /// Raises a key error for a missing key without a default, and a type error
+    /// for an unhashable key in a dict that has entries.
+    pub fn pop(&self, key: Value, default: Option<Value>) -> Result<Value> {
+        // CPython does not hash the key of an empty dict.
+        if self.len() == 0 {
+            return default.ok_or_else(|| Exception::raised(ExceptionKind::KeyError, [key]));
+        }
+        let key = key_of(key)?;
+        let Some(position) = self.position(&key)? else {
+            return default.ok_or_else(|| missing(&key));
+        };
+        let Entry { key, value, .. } = self.0.entries.borrow_mut().remove(position);
+        value::release(vec![key.into_value()]);
+        Ok(value)
+    }
+
+    /// Remove the last entry and return it as a `(key, value)` tuple, as
+    /// `dict.popitem` does.
+    ///
+    /// # Errors
+    /// Raises a key error for an empty dict.
+    pub fn popitem(&self) -> Result<Value> {
+        let Entry { key, value, .. } = {
+            let mut entries = self.0.entries.borrow_mut();
+            let Some((position, _)) = entries.previous(entries.slots.len()) else {
+                return Err(raise!(KeyError, "popitem(): dictionary is empty"));
+            };
+            let entry = entries.remove(position);
+            // The entries after `position` are holes, so the tail goes at once
+            // and the next call does not scan them again.
+            entries.slots.truncate(position);
+            entry
+        };
+        Ok(Value::Tuple(PyTuple::new(vec![key.into_value(), value])))
+    }
+
+    /// Return the value of `key`, or insert `default` for it and return that,
+    /// as `dict.setdefault` does.
+    ///
+    /// # Errors
+    /// Raises a type error for an unhashable key, and what an `__eq__` raises.
+    pub fn setdefault(&self, key: Value, default: Value) -> Result<Value> {
+        let key = key_of(key)?;
+        if let Some(position) = self.position(&key)? {
+            return Ok(self.entries().entry(position).value.clone());
+        }
+        self.0.entries.borrow_mut().insert(key, default.clone());
+        Ok(default)
     }
 
     /// Report whether `key` is present, as Python's `in` does.
@@ -523,7 +678,9 @@ impl PyDict {
         f(entry.key.value(), &entry.value)
     }
 
-    pub(crate) fn pairs(&self) -> Vec<(Value, Value)> {
+    /// The entries as `(key, value)` pairs in order.
+    #[must_use]
+    pub fn pairs(&self) -> Vec<(Value, Value)> {
         self.entries()
             .iter()
             .map(|entry| (entry.key.value().clone(), entry.value.clone()))
@@ -621,7 +778,7 @@ impl Iterator for DictReverse {
     }
 }
 
-fn key_of(value: Value) -> Result<Key> {
+pub(crate) fn key_of(value: Value) -> Result<Key> {
     Key::stored(value, "a dict key")
 }
 
