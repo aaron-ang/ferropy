@@ -6,7 +6,7 @@ use std::{
     mem, ptr,
 };
 
-use crate::Description;
+use crate::{Description, ExceptionKind, Result, Value, raise};
 
 mod call;
 
@@ -122,6 +122,72 @@ impl Class {
             (_, Self::Object) | (Self::Bool, Self::Int) => true,
             _ => self == class,
         })
+    }
+
+    /// Report whether the class is a subclass of `classes`, a class or a
+    /// tuple of classes and such tuples, as `issubclass` does.
+    ///
+    /// # Errors
+    ///
+    /// Raises a type error on reaching any other value.
+    pub fn is_subclass_of(self, classes: &Value) -> Result<bool> {
+        match classes {
+            Value::Class(class) => Ok(self.is_subclass(&[*class])),
+            Value::Tuple(items) => {
+                for item in items.values() {
+                    if self.is_subclass_of(item)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            _ => Err(raise!(
+                TypeError,
+                "a class test needs a class or a tuple of classes"
+            )),
+        }
+    }
+
+    /// The exception classes that an `except` clause, or the method of an
+    /// exception group, matches for `classes`, a class or a tuple of classes.
+    ///
+    /// # Errors
+    ///
+    /// Raises a type error for a value that is not an exception class.
+    pub fn matched(classes: &Value) -> Result<Vec<&'static Description>> {
+        let class = |class: &Value| match class {
+            Value::Class(Self::Program(class))
+                if class.inherits(ExceptionKind::BaseException.class()) =>
+            {
+                Ok(*class)
+            }
+            _ => Err(raise!(
+                TypeError,
+                "catching a value that is not an exception class"
+            )),
+        };
+        match classes {
+            Value::Tuple(items) => items.values().iter().map(class).collect(),
+            other => Ok(vec![class(other)?]),
+        }
+    }
+
+    /// The exception classes that an `except*` clause matches for `classes`.
+    ///
+    /// # Errors
+    ///
+    /// Raises a type error for a value that is not an exception class, or
+    /// that is a class of exception groups.
+    pub fn matched_in_group(classes: &Value) -> Result<Vec<&'static Description>> {
+        let matched = Self::matched(classes)?;
+        let group = ExceptionKind::BaseExceptionGroup.class();
+        if matched.iter().any(|class| class.inherits(group)) {
+            return Err(raise!(
+                TypeError,
+                "catching an exception group with `except*`"
+            ));
+        }
+        Ok(matched)
     }
 }
 

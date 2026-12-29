@@ -441,6 +441,15 @@ impl Value {
         self.class_of().is_subclass(classes)
     }
 
+    /// Report whether the value is an instance of `classes`, a class or a
+    /// tuple of classes and such tuples, as `isinstance` does.
+    ///
+    /// # Errors
+    /// Raises a type error on reaching any other value.
+    pub fn is_instance_of(&self, classes: &Self) -> Result<bool> {
+        self.class_of().is_subclass_of(classes)
+    }
+
     /// Unbox `None`.
     ///
     /// # Errors

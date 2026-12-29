@@ -114,8 +114,7 @@ impl Class {
                 let Some(kind) = ExceptionKind::named(class) else {
                     return Err(raise!(TypeError, "cannot create '{name}' instances"));
                 };
-                let mut arguments = function::unnamed(name, arguments)?;
-                Exception::raised(kind, arguments.positional()).into()
+                Exception::called(kind, name, &arguments)?.into()
             }
         })
     }

@@ -44,10 +44,16 @@ impl<'a> Passed<'a> {
         Self { values, names }
     }
 
-    /// Take the positional arguments, leaving `None` in their place.
-    pub fn positional(&mut self) -> Vec<Value> {
+    /// Copy the positional arguments.
+    #[must_use]
+    pub fn positional(&self) -> Vec<Value> {
         let count = self.values.len() - self.names.len();
-        self.values[..count].iter_mut().map(mem::take).collect()
+        self.values[..count].to_vec()
+    }
+
+    // The names of the keyword arguments.
+    pub(crate) fn names(&self) -> &'a [&'a str] {
+        self.names
     }
 
     /// Report whether the call passes no arguments.

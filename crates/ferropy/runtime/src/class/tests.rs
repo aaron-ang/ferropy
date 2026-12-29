@@ -399,3 +399,91 @@ fn object_makes_an_object_of_its_own() {
     assert!(made.is(&made.clone()));
     assert!(!made.is(&Class::Object.call(&mut []).unwrap()));
 }
+
+fn exception(kind: ExceptionKind) -> Value {
+    Class::Program(kind.class()).into()
+}
+
+fn tuple(items: Vec<Value>) -> Value {
+    Value::Tuple(PyTuple::new(items))
+}
+
+#[test]
+fn class_tests_reach_into_nested_tuples() {
+    let classes = tuple(vec![
+        Class::Str.into(),
+        tuple(vec![Class::Program(&A).into()]),
+        Value::None,
+    ]);
+    assert_eq!(Class::Program(&SUB).is_subclass_of(&classes), Ok(true));
+    assert_eq!(text("a").is_instance_of(&classes), Ok(true));
+    assert_eq!(int(1).is_instance_of(&tuple(vec![])), Ok(false));
+    // Only a test that reaches the item that is not a class raises.
+    let error = raise!(
+        TypeError,
+        "a class test needs a class or a tuple of classes"
+    );
+    assert_eq!(int(1).is_instance_of(&classes), Err(error));
+}
+
+#[test]
+fn except_clauses_take_exception_classes_and_flat_tuples_of_them() {
+    let classes = tuple(vec![
+        exception(ExceptionKind::KeyError),
+        exception(ExceptionKind::OSError),
+    ]);
+    assert_eq!(Class::matched(&classes).unwrap().len(), 2);
+    for other in [
+        Class::Int.into(),
+        Class::Program(&A).into(),
+        Value::None,
+        tuple(vec![classes]),
+    ] {
+        assert!(Class::matched(&other).is_err());
+    }
+    let group = exception(ExceptionKind::ExceptionGroup);
+    assert!(Class::matched(&group).is_ok());
+    assert!(Class::matched_in_group(&group).is_err());
+    assert!(Class::matched_in_group(&exception(ExceptionKind::Exception)).is_ok());
+}
+
+#[test]
+fn a_held_exception_class_checks_what_it_takes() {
+    let call = |kind: ExceptionKind, arguments: &mut [Value]| {
+        call(Class::Program(kind.class()), arguments)
+    };
+    let errors = Value::List(PyList::new(vec![
+        Class::Program(ExceptionKind::KeyError.class())
+            .call(&mut [int(1)])
+            .unwrap(),
+    ]));
+    assert_eq!(
+        call(ExceptionKind::ExceptionGroup, &mut [text("m"), errors]),
+        "ExceptionGroup('m', [KeyError(1)])"
+    );
+    assert!(call(ExceptionKind::ExceptionGroup, &mut [text("m")]).starts_with("TypeError"));
+    assert_eq!(
+        call(ExceptionKind::FileNotFoundError, &mut [int(2), text("x")]),
+        "NotImplementedError: creating `FileNotFoundError` with several arguments"
+    );
+    assert!(call(ExceptionKind::UnicodeDecodeError, &mut []).starts_with("TypeError"));
+}
+
+#[test]
+fn a_held_exception_class_rejects_keywords() {
+    let call = |kind: ExceptionKind| {
+        let class = Class::Program(kind.class());
+        class.call_named(&mut [text("a")], &["name"]).unwrap_err()
+    };
+    assert_eq!(
+        call(ExceptionKind::NameError),
+        raise!(
+            NotImplementedError,
+            "creating `NameError` with the keyword argument 'name'"
+        )
+    );
+    assert_eq!(
+        call(ExceptionKind::ValueError),
+        raise!(TypeError, "ValueError() got an unexpected keyword argument")
+    );
+}
