@@ -198,3 +198,50 @@ fn class_methods_use_cls_in_comprehensions_lambdas_and_reassignments() {
         print(A.gen(), A.filtered(), A.lam(), A.reassign(A()))
     "#});
 }
+
+#[test]
+fn type_and_the_name_of_a_class() {
+    differential::compare(indoc! {r#"
+        class A:
+            pass
+
+
+        class B(A):
+            pass
+
+
+        def make() -> A:
+            print("made")
+            return A()
+
+
+        def kind(x: A) -> str:
+            return type(x).__name__
+
+
+        def held(c: type[A]) -> str:
+            return c.__name__
+
+
+        print(kind(B()), type(A()).__name__, A.__name__, held(B))
+        print(type(make()).__name__, type(3).__name__, type("s").__name__)
+        print(type(None).__name__, type([1]).__name__, type(1.5).__name__)
+    "#});
+}
+
+#[test]
+fn rejects_type_of_functions_and_three_argument_type() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def f(x: int) -> int:
+            return x
+
+
+        print(type(f).__name__)
+        print(type("A", (), {}).__name__)
+    "#}), @r#"
+    input.py:5:7: error[unsupported-type] `type(f)` has type <class 'FunctionType'>
+    input.py:5:7: error[unsupported-syntax] attribute access is not supported yet
+    input.py:6:7: error[unsupported-type] `type("A", (), {})` has type <class 'A'>
+    input.py:6:7: error[unsupported-syntax] attribute access is not supported yet
+    "#);
+}

@@ -1201,6 +1201,15 @@ impl<'a, 'db> Validator<'a, 'db> {
         if self.exception_attribute(attr, ty, called) {
             return true;
         }
+        // The name of any class is a `str` that the runtime gives.
+        if attr.attr.as_str() == "__name__"
+            && attr.ctx.is_load()
+            && !called
+            && matches!(self.rust_type(ty), Ok(RustType::Class))
+        {
+            self.visit_expr(&attr.value);
+            return true;
+        }
         let found = self.classes.of_type(self.model, ty, self.class);
         if found.is_empty() {
             return false;

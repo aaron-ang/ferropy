@@ -1029,6 +1029,10 @@ impl Emitter<'_, '_> {
         {
             return Ok(value);
         }
+        if attr.attr.as_str() == "__name__" && self.ty(attr.value.as_ref())? == RustType::Class {
+            let class = self.expected(&attr.value, RustType::Class)?;
+            return Ok((quote!(#class.name().to_owned()), RustType::String));
+        }
         if let Some(module) = self.program.module_of(self.module, &attr.value) {
             let guard = self.guard_module(&attr.value)?;
             let name = attr.attr.as_str();

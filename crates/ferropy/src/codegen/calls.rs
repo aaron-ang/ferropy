@@ -688,6 +688,10 @@ impl Emitter<'_, '_> {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.hash()?), RustType::Int)
             }
+            ("type", [arg]) => {
+                let value = self.tagged_operand(arg)?;
+                (quote!(#value.class_of()), RustType::Class)
+            }
             ("print", args) => {
                 let mut statements = TokenStream::new();
                 for (index, arg) in args.iter().enumerate() {
