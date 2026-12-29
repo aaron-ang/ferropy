@@ -3,7 +3,10 @@
 
 use std::collections::HashSet;
 
-use crate::{Exception, PyDict, PyList, PyTuple, Result, Value, function::Passed, raise, strings};
+use crate::{
+    Exception, PyDict, PyList, PyTuple, Result, Value, dict::key_of, function::Passed, key::Key,
+    raise, strings,
+};
 
 /// How a call can pass a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,10 +64,10 @@ pub struct Arguments {
     positional: Vec<Value>,
     names: HashSet<String>,
     keywords: Vec<(String, Value)>,
-    // The `**` keys that are not strings. CPython merges them with the other
-    // keywords and raises for them once the call starts, so they are kept
-    // until then. A repeated one raises at once, as a repeated name does.
-    others: Option<PyDict>,
+    // Every key so far, from the first `**` key that is not a string. The
+    // call raises for such a key when it starts, after merging the other
+    // arguments. Until then, an `__eq__` can match it with any other key.
+    merged: Option<PyDict>,
 }
 
 impl Arguments {
@@ -77,7 +80,7 @@ impl Arguments {
             positional: Vec::new(),
             names: HashSet::new(),
             keywords: Vec::new(),
-            others: None,
+            merged: None,
         }
     }
 
@@ -146,19 +149,21 @@ impl Arguments {
     /// Merge the entries of a `**` mapping, in its order.
     ///
     /// # Errors
-    /// Raises a type error when the call already passed a key.
+    /// Raises a type error when the call already passed a key, what an
+    /// `__eq__` raises, and a runtime error if one adds keys to the mapping
+    /// or removes them.
     pub fn unpack(&mut self, mapping: &PyDict) -> Result<()> {
         // Like CPython, use the hashes that the dict stores.
+        let length = mapping.len();
         for (key, (name, value)) in mapping.hashed_keys().into_iter().zip(mapping.pairs()) {
             if let Value::Str(name) = name {
                 self.merge(&name)?;
                 self.keywords.push((name, value));
             } else {
-                let others = self.others.get_or_insert_with(PyDict::new);
-                if others.has(&key)? {
-                    return Err(self.repeated(&name.to_str()?));
-                }
-                others.store(key, value)?;
+                self.merge_other(&key)?.store(key, value)?;
+            }
+            if mapping.len() != length {
+                return Err(raise!(RuntimeError, "dict mutated during update"));
             }
         }
         Ok(())
@@ -169,8 +174,8 @@ impl Arguments {
     /// meanwhile.
     ///
     /// # Errors
-    /// Raises what `item` raises, and a type error when the call already
-    /// passed a key.
+    /// Raises what `item` or an `__eq__` raises, and a type error when the
+    /// call already passed a key.
     pub fn unpack_object(
         &mut self,
         keys: PyList,
@@ -183,9 +188,9 @@ impl Arguments {
                 self.keywords.push((name, item(key)?));
             } else {
                 // A repeated key raises before `__getitem__` runs for it.
-                self.merge_other(&key)?;
+                let merged = self.merge_other(&key_of(key.clone())?)?;
                 let value = item(key.clone())?;
-                self.others().set(key, value)?;
+                merged.set(key, value)?;
             }
         }
         Ok(())
@@ -204,28 +209,41 @@ impl Arguments {
     }
 
     fn merge(&mut self, name: &str) -> Result<()> {
-        if self.names.insert(name.to_owned()) {
+        let added = match &self.merged {
+            None => self.names.insert(name.to_owned()),
+            Some(merged) => {
+                let key = key_of(Value::Str(name.to_owned()))?;
+                let added = !merged.has(&key)?;
+                if added {
+                    merged.store(key, Value::None)?;
+                }
+                added
+            }
+        };
+        if added {
             Ok(())
         } else {
             Err(self.repeated(name))
         }
     }
 
-    // Check a `**` key that is not a string. Its value is merged later,
-    // since a `__getitem__` can run first.
-    fn merge_other(&mut self, key: &Value) -> Result<()> {
-        if self.others().contains(key)? {
-            return Err(self.repeated(&key.to_str()?));
+    // Check a `**` key that is not a string. The caller adds it to the merged
+    // keys, since a `__getitem__` can run first.
+    fn merge_other(&mut self, key: &Key) -> Result<&PyDict> {
+        if self.merged.is_none() {
+            let names = self.names.drain();
+            let pairs = names.map(|name| (Value::Str(name), Value::None)).collect();
+            self.merged = Some(PyDict::from_pairs(pairs)?);
         }
-        Ok(())
-    }
-
-    fn others(&mut self) -> &PyDict {
-        self.others.get_or_insert_with(PyDict::new)
+        let merged = self.merged.as_ref().expect("the merged keys were just set");
+        if merged.has(key)? {
+            return Err(self.repeated(&key.value().to_str()?));
+        }
+        Ok(merged)
     }
 
     fn check_names(&self) -> Result<()> {
-        if self.others.is_some() {
+        if self.merged.is_some() {
             return Err(raise!(TypeError, "keywords must be strings"));
         }
         Ok(())

@@ -611,6 +611,84 @@ fn dict_reads_the_keys_of_an_object_one_at_a_time() {
 }
 
 #[test]
+fn unpacked_keys_compare_with_the_earlier_ones() {
+    differential::compare(indoc! {"
+        class Key:
+            def __init__(self, equal: bool, fail: bool) -> None:
+                self.equal = equal
+                self.fail = fail
+
+            def __hash__(self) -> int:
+                return hash('x')
+
+            def __eq__(self, other: object) -> bool:
+                if self.fail:
+                    raise ValueError('eq')
+                return self.equal
+
+
+        class Table:
+            def __init__(self, names: list[str | Key]) -> None:
+                self.names = names
+
+            def keys(self) -> list[str | Key]:
+                return self.names
+
+            def __getitem__(self, key: str | Key) -> int:
+                print('get', isinstance(key, str))
+                return 1
+
+
+        def attempt(key: Key, form: int) -> None:
+            try:
+                if form == 0:
+                    dict(**{'x': 1}, **{key: 2})  # ty: ignore
+                elif form == 1:
+                    dict(**{key: 2}, **{'x': 1})  # ty: ignore
+                elif form == 2:
+                    dict(x=1, **{key: 2})  # ty: ignore
+                elif form == 3:
+                    dict(**{key: 2}, x=1)  # ty: ignore
+                elif form == 4:
+                    dict(**Table(['x', key]))  # ty: ignore
+                elif form == 5:
+                    dict(**Table([key, 'x']))  # ty: ignore
+                else:
+                    dict(**{key: 2})  # ty: ignore
+            except ValueError:
+                print(form, 'ValueError')
+            except TypeError as error:
+                print(form, 'multiple values' in str(error))
+
+
+        for form in range(7):
+            attempt(Key(False, True), form)
+            attempt(Key(True, False), form)
+            attempt(Key(False, False), form)
+    "});
+}
+
+#[test]
+fn unpacking_a_dict_that_an_eq_changes_raises() {
+    differential::compare(indoc! {"
+        class Key:
+            def __hash__(self) -> int:
+                return hash('x')
+
+            def __eq__(self, other: object) -> bool:
+                source.clear()
+                return False
+
+
+        source: dict[str | Key, int] = {Key(): 1}
+        try:
+            dict(x=1, **source)  # ty: ignore
+        except RuntimeError:
+            print('RuntimeError')
+    "});
+}
+
+#[test]
 fn dict_setdefault_compares_each_key_once() {
     differential::compare(indoc! {"
         class Key:

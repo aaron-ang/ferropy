@@ -778,7 +778,7 @@ impl Iterator for DictReverse {
     }
 }
 
-fn key_of(value: Value) -> Result<Key> {
+pub(crate) fn key_of(value: Value) -> Result<Key> {
     Key::stored(value, "a dict key")
 }
 
