@@ -251,7 +251,11 @@ impl PyList {
     /// Remove every element, as `xs.clear()` does. The elements are released
     /// after the borrow ends, since their `__del__` can use the list.
     pub fn clear(&self) {
-        let removed = mem::take(&mut *self.0.borrow_mut());
+        // A list with storage keeps some, which `sort_with` sees as a change.
+        let mut values = self.0.borrow_mut();
+        let storage = usize::from(values.capacity() != 0);
+        let removed = mem::replace(&mut *values, Vec::with_capacity(storage));
+        drop(values);
         value::release(removed);
     }
 

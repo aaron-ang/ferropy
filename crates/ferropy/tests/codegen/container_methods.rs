@@ -894,3 +894,42 @@ fn list_extend_and_add_take_a_snapshot_of_a_list_argument() {
         print(xs)
     "});
 }
+
+#[test]
+fn list_sort_sees_a_key_that_clears_or_repeats_the_list() {
+    differential::compare(indoc! {"
+        xs = [3, 1, 2]
+
+        def clear_after_append(x: int) -> int:
+            xs.append(9)
+            xs.clear()
+            return x
+
+        try:
+            xs.sort(key=clear_after_append)
+        except ValueError:
+            print('clear modified')
+
+        ys = [3, 1, 2]
+
+        def repeat_after_append(x: int) -> int:
+            global ys
+            ys.append(9)
+            ys *= 0
+            return x
+
+        try:
+            ys.sort(key=repeat_after_append)
+        except ValueError:
+            print('repeat modified')
+
+        zs = [2, 1]
+
+        def clear_empty(x: int) -> int:
+            zs.clear()
+            return x
+
+        zs.sort(key=clear_empty)
+        print(zs)
+    "});
+}
