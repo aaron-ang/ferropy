@@ -943,8 +943,6 @@ impl<'a> Visitor<'a> for Raises<'_, '_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
-            // Closing the generator raises `GeneratorExit`.
-            Expr::Yield(_) | Expr::YieldFrom(_) => self.any = true,
             Expr::Set(set) => set.elts.iter().for_each(|key| self.hash(key)),
             Expr::Dict(dict) => dict.iter_keys().flatten().for_each(|key| self.hash(key)),
             Expr::Lambda(lambda) => {
