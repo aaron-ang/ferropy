@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, PythonVersion};
+use ruff_python_ast::{ExprRef, PythonVersion};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{SemanticModel, types::Type};
 
@@ -342,8 +342,8 @@ impl<'db> Emitter<'_, 'db> {
         self.model.program_file().program(db).python_version(db)
     }
 
-    pub(super) fn python_type(&self, expr: &Expr) -> String {
-        expr.inferred_type(&self.model).map_or_else(
+    pub(super) fn python_type<'e>(&self, expr: impl Into<ExprRef<'e>>) -> String {
+        expr.into().inferred_type(&self.model).map_or_else(
             || "unknown".to_owned(),
             |ty| {
                 ty.display(self.model.db(), &self.model.program_environment())

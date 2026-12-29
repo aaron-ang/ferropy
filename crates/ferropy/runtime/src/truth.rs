@@ -2,7 +2,7 @@ use num_traits::Zero;
 
 use crate::{
     AnyObject, Complex64, Exception, Function, Instance, Object, PyBytes, PyDict, PyFrozenSet,
-    PyInt, PyList, PyNumber, PySet, PyTuple, Result, Value,
+    PyInt, PyList, PyNumber, PySet, PyTuple, Result, Source, Value,
 };
 
 /// Python truth testing without consuming a value.
@@ -175,5 +175,38 @@ impl TryTruth for Value {
             Self::Object(object) => object.truth(),
             other => Ok(Truth::truth(other)),
         }
+    }
+}
+
+impl Source {
+    /// Report whether an item is true, as `any` does. Items after the first
+    /// true one are not read.
+    ///
+    /// # Errors
+    ///
+    /// Raises what iterating the items raises, and what the `__bool__` or
+    /// `__len__` of an item raises.
+    pub fn any(self) -> Result<bool> {
+        for item in self.start()? {
+            if item?.try_truth()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Report whether every item is true, as `all` does. Items after the
+    /// first false one are not read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::any`] does.
+    pub fn all(self) -> Result<bool> {
+        for item in self.start()? {
+            if !item?.try_truth()? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }

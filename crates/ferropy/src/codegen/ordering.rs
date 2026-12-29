@@ -664,8 +664,27 @@ impl<'db> Emitter<'_, 'db> {
                 KnownClass::Int.to_instance(db, &environment),
                 KnownClass::Float.to_instance(db, &environment),
             );
-            let reals = items.is_some_and(|items| {
+            // The key of `sum` adds what each value holds.
+            let numbers = if analysis::builtin(&self.model, key, "sum") {
+                let classes = [
+                    KnownClass::List,
+                    KnownClass::Tuple,
+                    KnownClass::Set,
+                    KnownClass::FrozenSet,
+                    KnownClass::Dict,
+                ];
+                items.and_then(|items| {
+                    items
+                        .into_iter()
+                        .map(|ty| arguments(db, &environment, ty, &classes, 0))
+                        .collect::<Option<Vec<_>>>()
+                        .map(|types| types.concat())
+                })
+            } else {
                 items
+            };
+            let reals = numbers.is_some_and(|numbers| {
+                numbers
                     .into_iter()
                     .all(|ty| ty.is_assignable_to(db, &environment, real))
             });

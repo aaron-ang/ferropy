@@ -114,9 +114,8 @@ fn misplaced(kind: &str) -> Unsupported {
     Unsupported::new(
         format!(
             "{kind} outside a `for` statement, a comprehension, an assignment to a name, a \
-             `return`, a `yield from`, an argument of the program's own function, `set()`, \
-             `frozenset()`, a set method, the iterable of `min()`, `max()` or `sorted()`, or an \
-             argument of `iter()` or `next()`"
+             `return`, a `yield from`, an argument of the program's own function, or the iterable \
+             that a builtin or a set method takes"
         ),
         PLANNED,
     )

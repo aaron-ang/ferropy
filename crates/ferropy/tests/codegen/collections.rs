@@ -189,6 +189,24 @@ fn tuples() {
 }
 
 #[test]
+fn concatenates_lists_and_tuples() {
+    differential::compare(indoc! {"
+        xs = [1, 2]
+        ys = ['a']
+        zs = xs + ys
+        print(zs, xs, ys)
+        print(xs + xs, len(xs + xs))
+        zs.append(9)
+        print(zs, xs, ys)
+        ts = (1, 'b')
+        us = ts + (2.5,)
+        print(us, ts, ts + ts, () + ())
+        print([] + [], [1] + [], [[1]] + [[2]])
+        print(([1] + [2]) == [1, 2], (1, 2) + (3,) == (1, 2, 3))
+    "});
+}
+
+#[test]
 fn unpacking_strings_and_dicts() {
     differential::compare(indoc! {"
         def keys(d: dict[str, int]) -> str:

@@ -41,6 +41,7 @@ mod slice;
 pub mod small_int;
 pub mod stdio;
 pub mod strings;
+mod sum;
 mod truth;
 mod tuple;
 mod value;

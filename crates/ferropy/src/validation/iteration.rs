@@ -144,13 +144,24 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
+    // Report whether a call iterates the positional argument at `index` where
+    // it is written. `sum` iterates its first argument only, because its start
+    // is not an iterable.
+    pub(super) fn consumes_argument(&self, call: &ExprCall, index: usize) -> bool {
+        if analysis::builtin(self.model, &call.func, "sum") {
+            return index == 0;
+        }
+        self.consumes_arguments(call)
+    }
+
     // Report whether a call iterates each positional argument where it is
-    // written: `set`, `frozenset` or a set method that takes iterables.
+    // written: `set`, `frozenset`, `list`, `tuple`, `any`, `all` or a set method
+    // that takes iterables.
     pub(super) fn consumes_arguments(&self, call: &ExprCall) -> bool {
         if !call.arguments.keywords.is_empty() {
             return false;
         }
-        if ["set", "frozenset", "bytes"]
+        if ["set", "frozenset", "list", "tuple", "any", "all", "bytes"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name))
         {

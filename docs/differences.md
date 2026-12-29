@@ -69,6 +69,12 @@ For `a, *rest = x`, Python does not specify how often it calls `__iter__`.
 CPython calls the `__iter__` of the iterator once more before it collects the
 rest. Native code collects every item in one pass.
 
+## Lengths that `list` and `tuple` ask for
+
+CPython calls the `__len__` or `__length_hint__` of an object that `list` or
+`tuple` reads, to reserve space, and raises its error. Python does not specify
+this, and native code does not call them.
+
 ## `list.index` before Python 3.14
 
 When `list.index` finds nothing, CPython 3.11 to 3.13 call the `__repr__` of

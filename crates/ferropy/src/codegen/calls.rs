@@ -83,6 +83,9 @@ impl Emitter<'_, '_> {
                 let args = args.iter().map(Operand::Expr).collect();
                 return self.bytes_constructor(call, args, &call.arguments.keywords);
             }
+            if name.id.as_str() == "sum" {
+                return self.sum(call);
+            }
             self.check_no_keywords(call)?;
             let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
             return self.builtin(call, name.id.as_str(), &args, inferred);
@@ -653,18 +656,9 @@ impl Emitter<'_, '_> {
                 };
                 (quote!(#n.round(#digits)?), RustType::Number)
             }
-            ("set", []) => (quote!(PySet::new()), RustType::Set),
-            ("set", [arg]) => {
-                let source = self.source_operand(arg)?;
-                (quote!(PySet::from_source(#source)?), RustType::Set)
-            }
-            ("frozenset", []) => (quote!(PyFrozenSet::default()), RustType::FrozenSet),
-            ("frozenset", [arg]) => {
-                let source = self.source_operand(arg)?;
-                (
-                    quote!(PyFrozenSet::from_source(#source)?),
-                    RustType::FrozenSet,
-                )
+            ("set" | "frozenset", _) => self.set_constructor(node, name, args)?,
+            ("list" | "tuple" | "any" | "all" | "sum", _) => {
+                self.iterable_builtin(node, name, args)?
             }
             ("hash", [arg]) => {
                 let value = self.tagged_operand(arg)?;

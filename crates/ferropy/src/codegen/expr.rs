@@ -263,7 +263,7 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
 // Report whether the emitter translates `left op right` for these operand
 // types. Strings and bytes only concatenate, and other operations need numbers.
 fn supports_binary(left: RustType, op: Operator, right: RustType) -> bool {
-    if left == right && matches!(left, RustType::String | RustType::Bytes) {
+    if left == right && matches!(left, RustType::String | RustType::Bytes | List | Tuple) {
         return op == Operator::Add;
     }
     syntax::arithmetic(op) && left.is_numeric() && right.is_numeric()
@@ -894,6 +894,12 @@ impl Emitter<'_, '_> {
         }
         if (l, r, op) == (RustType::Bytes, RustType::Bytes, Add) {
             return Ok((quote!(#a.concat(&#b)?), RustType::Bytes));
+        }
+        if (l, r, op) == (List, List, Add) {
+            return Ok((quote!(#a.concat(&#b)), List));
+        }
+        if (l, r, op) == (Tuple, Tuple, Add) {
+            return Ok((quote!(#a.concat(&#b)), Tuple));
         }
         if l.is_set()
             && r.is_set()
