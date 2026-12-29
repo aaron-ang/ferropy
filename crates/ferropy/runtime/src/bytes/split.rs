@@ -170,12 +170,13 @@ impl PyBytes {
     /// Raises a type error for an item that is not bytes, a memory error for
     /// a result that does not fit in memory, and an error that the source
     /// raises.
-    pub fn join(&self, mut source: Source) -> Result<Self> {
+    pub fn join(&self, source: Source) -> Result<Self> {
+        // Like CPython, read every item before checking the first.
+        let list = source.into_list()?;
         let mut out = Buffer::default();
-        for (index, item) in source.iterate().enumerate() {
-            let item = item?;
-            let Value::Bytes(item) = &item else {
-                return Err(not_bytes(&item));
+        for (index, item) in list.items().iter().enumerate() {
+            let Value::Bytes(item) = item else {
+                return Err(not_bytes(item));
             };
             if index > 0 {
                 out.extend(&self.0)?;

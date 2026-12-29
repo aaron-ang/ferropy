@@ -192,7 +192,7 @@ impl<'a> Validator<'a, '_> {
         };
         let receiver = self.receiver(attr);
         if attr.attr.as_str() == "join" {
-            return receiver == Some(RustType::Bytes);
+            return matches!(receiver, Some(RustType::Bytes | RustType::String));
         }
         let consumer = matches!(
             attr.attr.as_str(),

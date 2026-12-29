@@ -222,11 +222,12 @@ pub fn replace(value: &str, old: &str, new: &str, count: &PyInt) -> Result<Strin
 /// # Errors
 /// Raises a type error for an item that is not a string, and the errors that
 /// iterating `source` raises.
-pub fn join(separator: &str, mut source: Source) -> Result<String> {
+pub fn join(separator: &str, source: Source) -> Result<String> {
+    // Like CPython, read every item before checking the first.
+    let list = source.into_list()?;
     let mut out = String::new();
-    for (index, item) in source.iterate().enumerate() {
-        let item = item?;
-        let Value::Str(text) = &item else {
+    for (index, item) in list.items().iter().enumerate() {
+        let Value::Str(text) = item else {
             return Err(raise!(
                 TypeError,
                 "sequence item {index}: expected str instance, {} found",

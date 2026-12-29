@@ -1,4 +1,4 @@
-use ferropy_runtime::{ExceptionKind, PyInt, strings};
+use ferropy_runtime::{ExceptionKind, PyBytes, PyInt, Source, Value, strings};
 
 #[test]
 fn code_points_and_bounds() {
@@ -57,4 +57,18 @@ fn split_matches_cpython() {
 fn ascii_escapes_code_points_outside_ascii() {
     assert_eq!(strings::ascii("'abc'"), "'abc'");
     assert_eq!(strings::ascii("'é\u{2028}🦀'"), r"'\xe9\u2028\U0001f980'");
+}
+
+#[test]
+fn join_reads_every_item_before_it_checks_one() {
+    let source = || {
+        let late = strings::partition("", "").unwrap_err();
+        Source::fallible([Ok(Value::Int(1.into())), Err(late)])
+    };
+    let error = strings::join(",", source()).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::ValueError);
+    let error = PyBytes::default().join(source()).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::ValueError);
+    let error = strings::join(",", Source::values([Value::Int(1.into())])).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::TypeError);
 }

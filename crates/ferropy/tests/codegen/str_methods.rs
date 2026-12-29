@@ -163,6 +163,79 @@ fn str_join_and_affixes() {
 }
 
 #[test]
+fn str_join_takes_any_iterable() {
+    differential::compare(indoc! {r"
+        from collections.abc import Iterable, Iterator
+
+        def items() -> Iterator[str]:
+            print('start')
+            yield 'a'
+            print('next')
+            yield 'b'
+
+        def fail() -> Iterator[str]:
+            yield 'a'
+            raise ValueError('late')
+
+        def glue(parts: Iterable[str]) -> str:
+            return '/'.join(parts)
+
+        print(','.join(items()), ' '.join(str(i) for i in range(3)))
+        print('-'.join(map(str, [1, 2])), '+'.join({'k': 1}.keys()), '-'.join('xyz'))
+        print(glue(['a']), glue(x for x in 'ab'), glue(items()))
+        print('.'.join(reversed(['a', 'b'])), '.'.join(w for w in ['a', 'bb'] if len(w) > 1))
+        try:
+            print(','.join(fail()))
+        except ValueError:
+            print('late')
+    "});
+}
+
+#[test]
+fn str_methods_read_the_receiver_before_the_arguments_change_it() {
+    differential::compare(indoc! {r"
+        class Box:
+            def __init__(self) -> None:
+                self.text = 'abcabc'
+
+            def change(self) -> str:
+                self.text = 'zzz'
+                return 'c'
+
+            def limit(self) -> int:
+                self.text = 'yyy'
+                return 1
+
+        class Words:
+            def __init__(self, box: Box) -> None:
+                self.box = box
+                self.left = 2
+
+            def __iter__(self) -> 'Words':
+                self.box.text = 'iter'
+                return self
+
+            def __next__(self) -> str:
+                if self.left == 0:
+                    raise StopIteration
+                self.left -= 1
+                self.box.text = 'next'
+                return str(self.left)
+
+        box = Box()
+        print(box.text.find(box.change()), box.text)
+        box = Box()
+        print(box.text.replace(box.change(), box.text), box.text)
+        box = Box()
+        print(box.text.split(maxsplit=box.limit(), sep=box.change()), box.text)
+        box = Box()
+        print(box.text.join(box.change() for _ in range(3)))
+        box = Box()
+        print(box.text.join(Words(box)), box.text)
+    "});
+}
+
+#[test]
 fn str_replace_counts_and_empty_needles() {
     differential::compare(indoc! {r"
         print('aaaa'.replace('a', 'b'), 'aaaa'.replace('aa', 'b', 1), 'abc'.replace('', '-'))
