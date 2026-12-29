@@ -10,9 +10,9 @@ use std::{
 };
 
 use crate::{
-    Class, Result, Value,
+    AnyObject, Class, Result, Value,
     arguments::{self, Arguments},
-    compare, raise,
+    compare, object, raise,
 };
 
 /// A function that a variable or a container holds, or that a function
@@ -91,6 +91,8 @@ enum Origin {
     Bound { function: Function, object: Value },
     // A method that knows its class, which only identity tells apart.
     Method,
+    // An object with a `__call__`, which a value holds as the object itself.
+    Object { object: AnyObject },
 }
 
 impl Function {
@@ -232,11 +234,36 @@ impl Function {
         })))
     }
 
+    // The function that calls an object with its `__call__`, which is `call`,
+    // unbound.
+    pub(crate) fn called(object: AnyObject, call: Function) -> Self {
+        let code_object = object.clone();
+        Self(Some(Rc::new(Named {
+            name: "__call__",
+            origin: Origin::Object { object },
+            code: move |mut passed: Passed<'_>| {
+                call_with_object(&call, Value::Object(code_object.clone()), &mut passed)
+            },
+        })))
+    }
+
+    // The object that the function stands for, if it was made from one.
+    pub(crate) fn held_object(&self) -> Option<AnyObject> {
+        match &self.object().origin {
+            Origin::Object { object } => Some(object.clone()),
+            _ => None,
+        }
+    }
+
     /// The class that the function calls, if it was made from one.
     pub(crate) fn class(&self) -> Option<Class> {
         match &self.object().origin {
             Origin::Class(class) => Some(*class),
-            Origin::Python | Origin::Builtin | Origin::Bound { .. } | Origin::Method => None,
+            Origin::Python
+            | Origin::Builtin
+            | Origin::Bound { .. }
+            | Origin::Method
+            | Origin::Object { .. } => None,
         }
     }
 
@@ -247,6 +274,7 @@ impl Function {
             Origin::Builtin => Class::BuiltinFunction,
             Origin::Bound { .. } | Origin::Method => Class::Method,
             Origin::Class(_) => Class::Type,
+            Origin::Object { object } => object::class_of(object),
         }
     }
 
@@ -256,7 +284,9 @@ impl Function {
         match &self.object().origin {
             Origin::Class(class) => class.repr(),
             Origin::Bound { .. } | Origin::Method => format!("<bound method {}>", self.name()),
-            Origin::Python | Origin::Builtin => format!("<function {}>", self.name()),
+            Origin::Python | Origin::Builtin | Origin::Object { .. } => {
+                format!("<function {}>", self.name())
+            }
         }
     }
 }
@@ -291,6 +321,9 @@ impl PartialEq for Function {
         match (&left.origin, &right.origin) {
             (Origin::Builtin, Origin::Builtin) => left.name == right.name,
             (Origin::Class(first), Origin::Class(second)) => first == second,
+            (Origin::Object { object: first }, Origin::Object { object: second }) => {
+                first.id() == second.id()
+            }
             (
                 Origin::Bound {
                     function: first_function,
@@ -315,6 +348,7 @@ impl Hash for Function {
             Origin::Python | Origin::Method => Rc::as_ptr(object).cast::<()>().hash(state),
             Origin::Builtin => object.name.hash(state),
             Origin::Class(class) => class.hash(state),
+            Origin::Object { object } => object.id().hash(state),
             Origin::Bound {
                 function,
                 object: bound,

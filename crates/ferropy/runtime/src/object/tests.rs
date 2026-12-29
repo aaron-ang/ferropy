@@ -1,8 +1,9 @@
 use std::cell::RefCell;
 
-use super::{Attribute, Description, Finalizer, Instance, Object};
+use super::{Attribute, Description, Finalizer, Instance, Object, plain};
 use crate::{
-    Class, ExceptionKind, PyFrozenSet, PyInt, PyList, PySet, Result, TryTruth, Value, raise,
+    Class, ExceptionKind, Function, PyFrozenSet, PyInt, PyList, PySet, PyTuple, Result, TryTruth,
+    Value, function, raise,
 };
 
 static NODE: Description = Description {
@@ -355,4 +356,62 @@ fn deep_frozensets_compare_a_leaf_with_its_method_without_overflowing_the_stack(
     let one = nested(Value::from(PyInt::from(1)));
     assert!(nested(tag(1, &unused)).equals(&one).unwrap());
     assert!(!nested(tag(2, &unused)).equals(&one).unwrap());
+}
+
+static CALLER: Description = Description {
+    name: "Caller",
+    module: "calls",
+    bases: &[],
+    construct: None,
+};
+
+// A class whose `__call__` returns its object and its argument.
+struct Caller;
+
+impl Instance for Caller {
+    const CLASS: &'static Description = &CALLER;
+
+    fn callable(_: &Object<Self>) -> Option<Function> {
+        Some(Function::new("__call__", |arguments| {
+            let [me, n] = function::exact("__call__", ["self", "n"], arguments)?;
+            Ok(Value::from(PyTuple::new(vec![me, n])))
+        }))
+    }
+}
+
+#[test]
+fn an_object_with_call_calls_through_its_function_with_itself_first() {
+    let object = Object::new(Caller);
+    let result = Value::from(object.clone())
+        .function()
+        .unwrap()
+        .call(&mut [Value::from(PyInt::from(2))])
+        .unwrap();
+    let Value::Tuple(items) = result else {
+        panic!("the call returned a tuple");
+    };
+    assert!(items.values()[0].is(&Value::from(object)));
+    assert_eq!(items.values()[1].repr().unwrap(), "2");
+}
+
+#[test]
+fn a_function_of_an_object_is_the_object_again_and_compares_by_it() {
+    let object = Value::from(Object::new(Caller));
+    let function = object.clone().function().unwrap();
+    let tagged = Value::from(function.clone());
+    assert!(matches!(tagged, Value::Object(_)));
+    assert!(tagged.is(&object));
+    assert_eq!(function, object.clone().function().unwrap());
+    let other = Value::from(Object::new(Caller)).function().unwrap();
+    assert_ne!(function, other);
+}
+
+#[test]
+fn an_object_without_call_is_not_callable() {
+    let expected = raise!(TypeError, "expected a function, got object");
+    assert_eq!(Value::Object(plain()).function().unwrap_err(), expected);
+    assert_eq!(
+        Value::Int(PyInt::from(1)).function().unwrap_err(),
+        raise!(TypeError, "expected a function, got int")
+    );
 }
