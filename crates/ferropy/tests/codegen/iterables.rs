@@ -336,8 +336,7 @@ fn rejects_misplaced_iterables() {
         print(apply(repr, [1]))
     "}), @"
     input.py:5:11: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:6:11: error[unsupported-type] `enumerate(values)` has type enumerate[int]
-    input.py:6:21: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:6:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:7:5: error[unsupported-syntax] variable `held` that holds an `Iterable` value and another value is not supported
     input.py:11:22: error[unsupported-type] `Iterable[int] | None` has type Iterable[int] | None
     input.py:15:20: error[unsupported-type] `list[Iterable[int]]` has type list[Iterable[int]]

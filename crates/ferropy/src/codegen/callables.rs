@@ -192,7 +192,7 @@ impl Emitter<'_, '_> {
     // Call a builtin function, class or method with arguments that are
     // already evaluated, as a call of it does. A method takes its receiver
     // first.
-    fn builtin_value(
+    pub(super) fn builtin_value(
         &mut self,
         function: &Expr,
         args: Vec<Typed>,

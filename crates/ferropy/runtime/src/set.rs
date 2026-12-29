@@ -13,7 +13,8 @@ use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
-    Exception, ExceptionKind, Iterable, PyDict, PyInt, PyList, PyTuple, Result, Value, View,
+    Exception, ExceptionKind, Generator, Iterable, PyDict, PyInt, PyList, PyTuple, Result, Value,
+    View,
     compare::{self, Order},
     hash,
     key::{self, Candidates, Key, Undecided},
@@ -182,6 +183,9 @@ pub enum Source {
     Tuple(PyTuple),
     /// An iterable whose pass starts once a method reaches it.
     Iterable(Iterable),
+    /// A generator, which keeps its items when an error goes by, as an
+    /// iterator object does.
+    Generator(Generator),
     /// Any other iterable, consumed in order.
     Iter(Box<dyn Iterator<Item = Result<Value>>>),
 }
@@ -201,9 +205,12 @@ impl Source {
         match self {
             Self::Set(set) => Some(TableRef::Cell(set.0.borrow())),
             Self::FrozenSet(set) => Some(TableRef::Plain(&set.0.table)),
-            Self::Dict(_) | Self::List(_) | Self::Tuple(_) | Self::Iterable(_) | Self::Iter(_) => {
-                None
-            }
+            Self::Dict(_)
+            | Self::List(_)
+            | Self::Tuple(_)
+            | Self::Iterable(_)
+            | Self::Generator(_)
+            | Self::Iter(_) => None,
         }
     }
 
@@ -211,9 +218,12 @@ impl Source {
         match self {
             Self::Set(set) => Some(set.id()),
             Self::FrozenSet(set) => Some(set.id()),
-            Self::Dict(_) | Self::List(_) | Self::Tuple(_) | Self::Iterable(_) | Self::Iter(_) => {
-                None
-            }
+            Self::Dict(_)
+            | Self::List(_)
+            | Self::Tuple(_)
+            | Self::Iterable(_)
+            | Self::Generator(_)
+            | Self::Iter(_) => None,
         }
     }
 
@@ -228,6 +238,7 @@ impl Source {
             Self::List(list) => Box::new(list.clone().into_iter().map(Ok)),
             Self::Tuple(tuple) => Box::new(tuple.clone().into_iter().map(Ok)),
             Self::Iterable(iterable) => Box::new(iterable.iter()),
+            Self::Generator(generator) => Box::new(generator),
             Self::Iter(values) => Box::new(values),
         }
     }
@@ -246,7 +257,24 @@ impl Source {
             Self::List(list) => Box::new(list.into_iter().map(Ok)),
             Self::Tuple(tuple) => Box::new(tuple.into_iter().map(Ok)),
             Self::Iterable(iterable) => Box::new(iterable.start()?),
+            Self::Generator(generator) => Box::new(generator),
             Self::Iter(values) => values,
+        })
+    }
+
+    /// Start a pass over the items, as [`Source::start`] does, but keep the
+    /// items in a [`Generator`], which an error does not finish.
+    ///
+    /// # Errors
+    ///
+    /// Raises what an object's `__iter__` raises.
+    pub fn pass(self) -> Result<Generator> {
+        Ok(match self {
+            Self::Generator(generator) => generator,
+            Self::Iterable(iterable) => iterable.start()?,
+            Self::Set(set) => Generator::container(set.into_iter()),
+            Self::Dict(dict) => Generator::container(dict.view(View::Keys)),
+            other => Generator::new(other.start()?),
         })
     }
 
@@ -261,6 +289,12 @@ impl Source {
             .iterable()
             .map_err(|_| raise!(TypeError, "'{type_name}' object is not iterable"))?;
         Ok(iterable.into())
+    }
+}
+
+impl From<Generator> for Source {
+    fn from(generator: Generator) -> Self {
+        Self::Generator(generator)
     }
 }
 
@@ -331,7 +365,11 @@ impl Source {
             Self::Set(set) => set.has(key),
             Self::FrozenSet(set) => set.has(key),
             Self::Dict(dict) => dict.has(key),
-            Self::List(_) | Self::Tuple(_) | Self::Iterable(_) | Self::Iter(_) => {
+            Self::List(_)
+            | Self::Tuple(_)
+            | Self::Iterable(_)
+            | Self::Generator(_)
+            | Self::Iter(_) => {
                 unreachable!("only sets and dicts look up keys")
             }
         }
@@ -342,7 +380,7 @@ impl Source {
     fn iterates(&self) -> bool {
         matches!(
             self,
-            Self::List(_) | Self::Tuple(_) | Self::Iterable(_) | Self::Iter(_)
+            Self::List(_) | Self::Tuple(_) | Self::Iterable(_) | Self::Generator(_) | Self::Iter(_)
         )
     }
 

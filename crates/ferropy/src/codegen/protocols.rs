@@ -678,7 +678,7 @@ impl Emitter<'_, '_> {
 
     // Call the method `dunder` that objects of the class `concrete` run on the
     // object at `receiver`, or return `None` when its copy is not declared.
-    fn method_call(
+    pub(super) fn method_call(
         &mut self,
         range: TextRange,
         dunder: Dunder,

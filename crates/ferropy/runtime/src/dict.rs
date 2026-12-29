@@ -176,6 +176,13 @@ impl Entries {
         Some(position + rest.iter().position(Option::is_some)?)
     }
 
+    // The position of the last entry before `position`, which is where a step
+    // back from it starts too.
+    fn previous(&self, position: usize) -> Option<(usize, usize)> {
+        let found = self.slots[..position].iter().rposition(Option::is_some)?;
+        Some((found, found))
+    }
+
     fn iter(&self) -> impl Iterator<Item = &Entry> {
         self.slots.iter().flatten()
     }
@@ -416,6 +423,15 @@ impl PyDict {
         self.has(&key_of(key.clone())?)
     }
 
+    /// Iterate over a view of the dict in reverse order, as `reversed` does.
+    #[must_use]
+    pub fn reversed(&self, view: View) -> DictReverse {
+        DictReverse(DictIter {
+            position: self.entries().slots.len(),
+            ..self.view(view)
+        })
+    }
+
     /// Iterate over one view of the entries in insertion order.
     #[must_use]
     pub fn view(&self, view: View) -> DictIter {
@@ -555,10 +571,13 @@ pub struct DictIter {
     changes: u64,
 }
 
-impl Iterator for DictIter {
-    type Item = Result<Value>;
-
-    fn next(&mut self) -> Option<Result<Value>> {
+impl DictIter {
+    // Yield the entry that `find` gives for the position, along with the
+    // position after it.
+    fn step(
+        &mut self,
+        find: impl FnOnce(&Entries, usize) -> Option<(usize, usize)>,
+    ) -> Option<Result<Value>> {
         let entries = self.dict.as_ref()?.entries();
         if entries.changes != self.changes {
             return Some(Err(raise!(
@@ -566,18 +585,39 @@ impl Iterator for DictIter {
                 "dictionary keys changed during iteration"
             )));
         }
-        let Some(position) = entries.next(self.position) else {
+        let Some((found, position)) = find(&entries, self.position) else {
             drop(entries);
             self.dict = None;
             return None;
         };
-        self.position = position + 1;
-        let Entry { key, value, .. } = entries.entry(position);
+        self.position = position;
+        let Entry { key, value, .. } = entries.entry(found);
         Some(Ok(match self.view {
             View::Keys => key.value().clone(),
             View::Values => value.clone(),
             View::Items => Value::Tuple(PyTuple::new(vec![key.value().clone(), value.clone()])),
         }))
+    }
+}
+
+impl Iterator for DictIter {
+    type Item = Result<Value>;
+
+    fn next(&mut self) -> Option<Result<Value>> {
+        self.step(|entries, position| entries.next(position).map(|found| (found, found + 1)))
+    }
+}
+
+/// An iterator over a dict view from its last entry back, which detects
+/// changes to the keys as [`DictIter`] does.
+#[derive(Debug)]
+pub struct DictReverse(DictIter);
+
+impl Iterator for DictReverse {
+    type Item = Result<Value>;
+
+    fn next(&mut self) -> Option<Result<Value>> {
+        self.0.step(Entries::previous)
     }
 }
 

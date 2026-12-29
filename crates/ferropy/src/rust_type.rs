@@ -594,6 +594,7 @@ pub fn to_rust_type<'db>(
     if GENERATORS
         .into_iter()
         .any(|class| ty.known_specialization(db, environment, class).is_some())
+        || builtin_iterator(db, environment, ty)
     {
         return Ok(RustType::Generator);
     }
@@ -754,6 +755,33 @@ const GENERATORS: [KnownClass; 3] = [
     KnownClass::Iterator,
 ];
 
+// The builtin iterators that ty has no `KnownClass` for. Each is a generator
+// at run time, so ty's class of the same name in the builtins module decides.
+const BUILTIN_ITERATORS: [&str; 5] = ["enumerate", "zip", "map", "filter", "reversed"];
+
+// Report whether `ty` is an instance of one of the builtin iterators.
+fn builtin_iterator<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> bool {
+    if !matches!(aliases::expand(db, ty), Type::NominalInstance(_)) {
+        return false;
+    }
+    let Some(definition) = ty
+        .definition(db, environment)
+        .and_then(|found| found.definition())
+    else {
+        return false;
+    };
+    let module =
+        ty_module_resolver::file_to_module(db, definition.program_file(db).resolver_file(db));
+    module.is_some_and(|module| module.name(db).as_str() == "builtins")
+        && definition
+            .name(db)
+            .is_some_and(|name| BUILTIN_ITERATORS.contains(&name.as_str()))
+}
+
 // Report whether `ty` is a container, generator or iterable whose items may
 // be generators or iterables. `enclosing` holds the types being walked, so that a recursive
 // alias ends the walk.
@@ -772,6 +800,7 @@ fn holds_generator<'db>(
             .into_iter()
             .chain([KnownClass::Iterable])
             .any(|class| item.known_specialization(db, environment, class).is_some())
+            || builtin_iterator(db, environment, item)
             || holds_generator(db, environment, item, enclosing)
     });
     enclosing.pop();

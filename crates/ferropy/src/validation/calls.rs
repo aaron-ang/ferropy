@@ -102,9 +102,16 @@ impl<'a> Validator<'a, '_> {
         let decorated =
             matches!(call.func.as_ref(), Expr::Attribute(attr) if self.reads_decorated(attr));
         let forwards = own || passed || decorated;
-        // The emitter spreads starred arguments only into `print`, exceptions
-        // and the functions that forward them.
-        if !forwards && !raisable && !analysis::builtin(self.model, &call.func, "print") {
+        // The emitter spreads starred arguments only into `print`, `zip`, the
+        // iterables of `map`, exceptions and the functions that forward them.
+        let zip = analysis::builtin(self.model, &call.func, "zip");
+        let map = analysis::builtin(self.model, &call.func, "map");
+        if !forwards
+            && !raisable
+            && !zip
+            && !map
+            && !analysis::builtin(self.model, &call.func, "print")
+        {
             for arg in call
                 .arguments
                 .args
@@ -115,10 +122,19 @@ impl<'a> Validator<'a, '_> {
             }
         }
         // `iter` and `next` take a generator that a name holds, without
-        // consuming its items in the call.
-        let takes = ["iter", "next"]
-            .iter()
-            .any(|name| analysis::builtin(self.model, &call.func, name));
+        // consuming its items in the call, and so do the lazy builtins, which
+        // keep it.
+        let takes = [
+            "iter",
+            "next",
+            "enumerate",
+            "zip",
+            "map",
+            "filter",
+            "reversed",
+        ]
+        .iter()
+        .any(|name| analysis::builtin(self.model, &call.func, name));
         let ordering = ["min", "max", "sorted"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
@@ -126,7 +142,21 @@ impl<'a> Validator<'a, '_> {
             [iterable] if ordering => self.visit_ordered_iterable(iterable),
             _ if matches => {}
             args => {
+                let filter = analysis::builtin(self.model, &call.func, "filter");
+                // A builtin function takes one item of each iterable, and the
+                // emitter counts them, so it does not take starred ones.
+                if map && args.iter().any(Expr::is_starred_expr) && self.builtin_callee(&args[0]) {
+                    let construct = "a builtin function with starred iterables";
+                    self.unsupported(call.range(), &Unsupported::new(construct, false));
+                }
                 for (index, arg) in args.iter().enumerate() {
+                    if index == 0 && (map || filter) {
+                        if map && arg.is_starred_expr() {
+                            self.unsupported(arg.range(), &syntax::starred_argument());
+                        }
+                        self.visit_function_value(arg);
+                        continue;
+                    }
                     let consumes = self.consumes_argument(call, index);
                     if consumes || passed || takes {
                         self.holders.insert(arg.range());
@@ -138,7 +168,7 @@ impl<'a> Validator<'a, '_> {
                         _ if passed || raisable && self.function_value(arg) => {
                             self.visit_own_argument(arg);
                         }
-                        _ if consumes && self.visit_iterable_source(arg) => {}
+                        _ if (consumes || takes) && self.visit_iterable_source(arg) => {}
                         _ => self.visit_expr(arg),
                     }
                 }
@@ -148,12 +178,13 @@ impl<'a> Validator<'a, '_> {
         for keyword in &call.arguments.keywords {
             let accepted = match &keyword.arg {
                 Some(name) if print => matches!(name.as_str(), "sep" | "end" | "flush"),
-                Some(name) if builtin.contains(&name.as_str()) => true,
+                Some(name) if builtin.contains(&name.as_str()) => {
+                    self.visit_builtin_keyword(name, &keyword.value);
+                    continue;
+                }
                 _ => forwards,
             };
-            if accepted && builtin.contains(&"key") && keyword.arg.as_deref() == Some("key") {
-                self.visit_key(&keyword.value);
-            } else if accepted && (own || passed) && keyword.arg.is_some() {
+            if accepted && (own || passed) && keyword.arg.is_some() {
                 self.holders.insert(keyword.value.range());
                 self.visit_own_argument(&keyword.value);
             } else if accepted || raisable {
@@ -161,6 +192,30 @@ impl<'a> Validator<'a, '_> {
             } else {
                 self.visit_keyword(keyword);
             }
+        }
+    }
+
+    // Check a keyword argument that the emitter accepts for a builtin.
+    fn visit_builtin_keyword(&mut self, name: &str, value: &'a Expr) {
+        match name {
+            "key" => self.visit_key(value),
+            "iterable" => {
+                self.holders.insert(value.range());
+                if !self.visit_iterable_source(value) {
+                    self.visit_expr(value);
+                }
+            }
+            _ => self.visit_expr(value),
+        }
+    }
+
+    // Report whether `callee` names a builtin function, class or method, which
+    // the emitter calls as a call of it does.
+    fn builtin_callee(&self, callee: &Expr) -> bool {
+        match callee {
+            Expr::Name(name) => analysis::builtin(self.model, callee, &name.id),
+            Expr::Attribute(attr) => analysis::builtin_class(self.model, &attr.value).is_some(),
+            _ => false,
         }
     }
 
@@ -174,6 +229,10 @@ impl<'a> Validator<'a, '_> {
             &["reverse", "key"]
         } else if builtin("sum") {
             &["start"]
+        } else if builtin("enumerate") {
+            &["iterable", "start"]
+        } else if builtin("zip") || builtin("map") {
+            &["strict"]
         } else if builtin("bytes") {
             bytes::parameters(None, "bytes").unwrap_or_default()
         } else if let Expr::Attribute(attr) = callee {

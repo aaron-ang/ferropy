@@ -345,8 +345,7 @@ fn comprehension_reported_as_construct() {
             print(enumerate(i for i in range(n) if n))
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:2:11: error[unsupported-type] `enumerate(i for i in range(n) if n)` has type enumerate[int]
-    input.py:2:21: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:2:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     ");
 }
 

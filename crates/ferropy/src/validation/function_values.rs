@@ -19,10 +19,14 @@ impl<'a> Validator<'a, '_> {
     pub(super) fn function_value(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Lambda(_) => true,
-            Expr::Name(name) if analysis::builtin(self.model, expr, &name.id) => matches!(
-                expr.inferred_type(self.model),
-                Some(Type::FunctionLiteral(_) | Type::ClassLiteral(_))
-            ),
+            // ty types the generic containers as aliases, not classes.
+            Expr::Name(name) if analysis::builtin(self.model, expr, &name.id) => {
+                matches!(name.id.as_str(), "list" | "tuple" | "set" | "frozenset")
+                    || matches!(
+                        expr.inferred_type(self.model),
+                        Some(Type::FunctionLiteral(_) | Type::ClassLiteral(_))
+                    )
+            }
             Expr::Attribute(attr) if analysis::builtin_class(self.model, &attr.value).is_some() => {
                 true
             }

@@ -86,6 +86,12 @@ impl Emitter<'_, '_> {
             if name.id.as_str() == "sum" {
                 return self.sum(call);
             }
+            if matches!(
+                name.id.as_str(),
+                "enumerate" | "zip" | "map" | "filter" | "reversed"
+            ) {
+                return self.lazy_builtin(call, name.id.as_str());
+            }
             self.check_no_keywords(call)?;
             let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
             return self.builtin(call, name.id.as_str(), &args, inferred);
@@ -542,7 +548,10 @@ impl Emitter<'_, '_> {
                 false,
             )),
             ("iter", [arg]) => {
-                let value = self.value_operand(arg)?;
+                let value = match arg {
+                    Operand::Expr(expr) => self.iterable_value(expr)?,
+                    _ => self.value_operand(arg)?,
+                };
                 let Some(iterable) = expr::convert(value, RustType::Iterable) else {
                     bail!("{}: unsupported iter argument", self.location(arg.start()));
                 };
@@ -664,13 +673,16 @@ impl Emitter<'_, '_> {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.hash()?), RustType::Int)
             }
-            ("print", _) => {
-                return Err(Unsupported::error(
-                    node,
-                    "unsupported-operation",
-                    "`print` as a value",
-                    false,
-                ));
+            ("print", args) => {
+                let mut statements = TokenStream::new();
+                for (index, arg) in args.iter().enumerate() {
+                    if index > 0 {
+                        statements.extend(quote!(rt::print!(" ");));
+                    }
+                    let value = self.tagged_operand(arg)?;
+                    statements.extend(quote!(rt::print!("{}", #value.to_str()?);));
+                }
+                (quote!({ #statements rt::print!("\n"); }), RustType::None)
             }
             _ => {
                 return Err(Unsupported::error(

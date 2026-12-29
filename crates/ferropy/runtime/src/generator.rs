@@ -48,11 +48,17 @@ pub fn chained(items: impl Iterator<Item = Result<Value>> + 'static) -> Items {
     Box::new(items)
 }
 
+type Step = Rc<dyn Fn() -> Option<Result<Value>>>;
+
 enum State {
     Items(Items),
+    // The items of a set or dict, which raise again after a change of size.
+    Container(Items),
     Body(Suspended),
     // An iterator object, whose `__next__` gives the items.
     Stepping(AnyObject),
+    // A builtin such as `zip`, which asks its iterables for an item each time.
+    Lazy(Step),
     Finished,
 }
 
@@ -70,6 +76,12 @@ impl Generator {
         Self::from(State::Items(Box::new(items)))
     }
 
+    /// A generator that yields the `items` of a set or dict. An error does not
+    /// finish it, since each step after a change of size raises again.
+    pub(crate) fn container(items: impl Iterator<Item = Result<Value>> + 'static) -> Self {
+        Self::from(State::Container(Box::new(items)))
+    }
+
     /// A generator that runs `body`, which starts when a handle asks for the
     /// first item.
     pub fn suspended<F>(body: impl FnOnce(Yields) -> F) -> Self
@@ -77,6 +89,13 @@ impl Generator {
         F: Future<Output = Result<()>> + 'static,
     {
         Self::from(State::Body(Suspended::new(body)))
+    }
+
+    /// A generator that yields what `step` gives each time, until it gives
+    /// `None`. Neither an error nor the end finishes it, so the next pass asks
+    /// the same step again, as `CPython` asks an iterable again after it raised.
+    pub fn lazy(step: impl Fn() -> Option<Result<Value>> + 'static) -> Self {
+        Self::from(State::Lazy(Rc::new(step)))
     }
 
     /// A generator that steps the iterator object `iterator`. Neither an error
@@ -161,7 +180,11 @@ impl Generator {
                 }
                 result
             }
-            State::Items(_) | State::Stepping(_) | State::Finished => Ok(()),
+            State::Items(_)
+            | State::Container(_)
+            | State::Stepping(_)
+            | State::Lazy(_)
+            | State::Finished => Ok(()),
         };
         let finished = mem::replace(&mut *state, State::Finished);
         // Dropping what the generator holds can run code that asks for it.
@@ -186,12 +209,22 @@ impl Iterator for Generator {
         };
         let item = match &mut *state {
             State::Items(items) => items.next(),
+            State::Container(items) => match items.next() {
+                Some(item) => return Some(item),
+                None => None,
+            },
             State::Body(body) => body.next(),
             State::Stepping(iterator) => {
                 // The iterator's `__next__` can reach this generator again.
                 let iterator = iterator.clone();
                 drop(state);
                 return iterator.advance().transpose();
+            }
+            State::Lazy(step) => {
+                // The step asks other generators for their items, so no borrow is held.
+                let step = Rc::clone(step);
+                drop(state);
+                return step();
             }
             State::Finished => return None,
         };

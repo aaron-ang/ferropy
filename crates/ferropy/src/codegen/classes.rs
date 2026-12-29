@@ -126,6 +126,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let truth = truth(classes, shared, index)?;
         let conversion = conversion(classes, shared, index)?;
         let iteration = iteration(classes, shared, index);
+        let reversal = reversal(classes, shared, index);
         let finalize = finalizer.map(|sig| {
             let finalize = run(sig, shared, None);
             quote! {
@@ -169,6 +170,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
                 #truth
                 #conversion
                 #iteration
+                #reversal
             }
         });
         if let RustType::Object(class) = program.classes.object(index)
@@ -397,13 +399,7 @@ fn integer(
 // that is an object steps through its own `__next__`.
 fn iteration(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
     let iter = hook(classes, shared, index, Dunder::Iter).map(|sig| {
-        let call = run(sig, shared, None);
-        let iterator = if sig.returns == RustType::Generator {
-            quote!(#call.map(Some))
-        } else {
-            let object = expr::boxed((quote!(iterator), sig.returns));
-            quote!(#call.map(|iterator| Some(rt::object::stepping(#object))))
-        };
+        let iterator = iterator(sig, &run(sig, shared, None));
         quote! {
             fn iter(object: &rt::Object<Self>) -> rt::Result<Option<rt::Generator>> {
                 #iterator
@@ -420,6 +416,63 @@ fn iteration(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
         }
     });
     quote!(#iter #next)
+}
+
+// Emit the generator of an iterator method's call `call`, where a method that
+// returns an object steps through the object's own `__next__`.
+fn iterator(sig: &Signature, call: &TokenStream) -> TokenStream {
+    if sig.returns == RustType::Generator {
+        quote!(#call.map(Some))
+    } else {
+        let object = expr::boxed((quote!(iterator), sig.returns));
+        quote!(#call.map(|iterator| Some(rt::object::stepping(#object))))
+    }
+}
+
+// Emit the methods that `reversed` takes from an object of the class at
+// `index`: its `__reversed__`, and its `__getitem__`, which reads the items of
+// a sequence. A class with `__getitem__` is subscriptable.
+fn reversal(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
+    let reversed = hook(classes, shared, index, Dunder::Reversed).map(|sig| {
+        let iterator = iterator(sig, &run(sig, shared, None));
+        quote! {
+            fn reversed(object: &rt::Object<Self>) -> rt::Result<Option<rt::Generator>> {
+                #iterator
+            }
+        }
+    });
+    let subscript = hook(classes, shared, index, Dunder::GetItem);
+    let item = subscript.map(|sig| {
+        let key = sig
+            .params
+            .get(1)
+            .and_then(|&param| expr::convert((quote!(index), RustType::Int), param));
+        let body = if let Some(key) = key {
+            let call = run(sig, shared, Some(&format_ident!("key")));
+            let item = expr::boxed((quote!(#call?), sig.returns));
+            let bind = if sig.borrowed.get(1) == Some(&true) {
+                quote!(let key = &(#key);)
+            } else {
+                quote!(let key = #key;)
+            };
+            quote!(#bind Ok(Some(#item)))
+        } else {
+            // The gate rejects a `__getitem__` that takes another type.
+            let mismatch = expr::mismatch();
+            quote!(let _ = index; #mismatch)
+        };
+        quote! {
+            fn item(object: &rt::Object<Self>, index: PyInt) -> rt::Result<Option<Value>> {
+                #body
+            }
+        }
+    });
+    let subscriptable = subscript.map(|_| {
+        quote!(
+            const SUBSCRIPTABLE: bool = true;
+        )
+    });
+    quote!(#reversed #item #subscriptable)
 }
 
 // Emit the method that the runtime calls for an ordering operator on an object

@@ -387,3 +387,21 @@ fn next_or_passes_other_errors() {
         Err(error) if error.is(ExceptionKind::ValueError)
     ));
 }
+
+#[test]
+fn a_lazy_generator_asks_its_step_again_after_an_error_or_the_end() {
+    let calls = Rc::new(Cell::new(0));
+    let counter = calls.clone();
+    let mut generator = Generator::lazy(move || {
+        counter.set(counter.get() + 1);
+        match counter.get() {
+            1 => Some(Err(raise!(ValueError, "once"))),
+            2 => None,
+            n => Some(Ok(int(n))),
+        }
+    });
+    assert!(matches!(generator.next(), Some(Err(_))));
+    assert!(generator.next().is_none());
+    assert!(is_int(generator.next(), 3));
+    assert_eq!(calls.get(), 3);
+}

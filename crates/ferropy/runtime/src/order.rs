@@ -20,7 +20,7 @@ use crate::{Exception, PyList, PyNumber, Result, Value, identity, raise};
 /// # Errors
 /// Raises a type error for values that `<` does not order, and a value error
 /// when `values` is empty.
-pub fn min(values: impl IntoIterator<Item = Value>) -> Result<Value> {
+pub fn min(values: impl IntoIterator<Item = Result<Value>>) -> Result<Value> {
     first(values, Order::Lt)?.ok_or_else(|| empty("min"))
 }
 
@@ -29,7 +29,7 @@ pub fn min(values: impl IntoIterator<Item = Value>) -> Result<Value> {
 /// # Errors
 /// Raises a type error for values that `>` does not order, and a value error
 /// when `values` is empty.
-pub fn max(values: impl IntoIterator<Item = Value>) -> Result<Value> {
+pub fn max(values: impl IntoIterator<Item = Result<Value>>) -> Result<Value> {
     first(values, Order::Gt)?.ok_or_else(|| empty("max"))
 }
 
@@ -37,7 +37,7 @@ pub fn max(values: impl IntoIterator<Item = Value>) -> Result<Value> {
 ///
 /// # Errors
 /// Raises a type error for values that `<` does not order.
-pub fn min_or(values: impl IntoIterator<Item = Value>, default: Value) -> Result<Value> {
+pub fn min_or(values: impl IntoIterator<Item = Result<Value>>, default: Value) -> Result<Value> {
     Ok(first(values, Order::Lt)?.unwrap_or(default))
 }
 
@@ -45,15 +45,16 @@ pub fn min_or(values: impl IntoIterator<Item = Value>, default: Value) -> Result
 ///
 /// # Errors
 /// Raises a type error for values that `>` does not order.
-pub fn max_or(values: impl IntoIterator<Item = Value>, default: Value) -> Result<Value> {
+pub fn max_or(values: impl IntoIterator<Item = Result<Value>>, default: Value) -> Result<Value> {
     Ok(first(values, Order::Gt)?.unwrap_or(default))
 }
 
 // A later value replaces the best so far only when it orders strictly
 // `toward` it, so the first of equal values wins.
-fn first(values: impl IntoIterator<Item = Value>, toward: Order) -> Result<Option<Value>> {
+fn first(values: impl IntoIterator<Item = Result<Value>>, toward: Order) -> Result<Option<Value>> {
     let mut best = None;
     for value in values {
+        let value = value?;
         best = match best {
             Some(best) if !compare::order(&value, &best, toward)? => Some(best),
             _ => Some(value),
