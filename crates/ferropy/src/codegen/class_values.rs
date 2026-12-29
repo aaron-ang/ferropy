@@ -85,8 +85,10 @@ impl Emitter<'_, '_> {
     // Report whether `name` is the `cls` of the class method being emitted,
     // which means the class whose copy of the method this is.
     fn names_class_parameter(&self, name: &ExprName) -> bool {
-        self.class_parameter.as_deref() == Some(name.id.as_str())
-            && !self.locals.contains_key(name.id.as_str())
+        let parsed = &self.program.modules[self.module].parsed;
+        self.class_parameter.is_some_and(|parameter| {
+            analysis::names_parameter(&self.model, parsed, name, parameter)
+        })
     }
 
     // Report whether `expr` gives a class that only a run of the program

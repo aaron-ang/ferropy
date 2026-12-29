@@ -284,9 +284,9 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) defining: Option<usize>,
     // The class whose own statements are being emitted.
     pub(super) class_body: Option<usize>,
-    // The name of the class method's `cls` in the function being emitted. It
-    // has no Rust parameter: it reads as the class being emitted.
-    pub(super) class_parameter: Option<String>,
+    // Where the function being emitted names its `cls`, if it is a class
+    // method. It has no Rust parameter: it reads as the class being emitted.
+    pub(super) class_parameter: Option<TextRange>,
     // The expressions whose class value the code around them only compares,
     // tests or names, so that no call reaches the class through it.
     pub(super) uncalled: HashSet<TextRange>,

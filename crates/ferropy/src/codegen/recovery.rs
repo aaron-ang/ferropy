@@ -230,7 +230,7 @@ impl<'db> Emitter<'_, 'db> {
             class: self.class,
             defining: self.defining,
             class_body: self.class_body,
-            class_parameter: self.class_parameter.clone(),
+            class_parameter: self.class_parameter,
             uncalled: self.uncalled.clone(),
             functions: self.functions.clone(),
             nested: self.nested.clone(),

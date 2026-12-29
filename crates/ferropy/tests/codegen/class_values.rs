@@ -392,6 +392,84 @@ fn a_held_dict_reads_mappings_and_pairs() {
     differential::compare(include_str!("../fixtures/class_value_mappings.py"));
 }
 
+#[test]
+fn variables_named_cls_hide_the_class_of_the_method() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class A:
+            @classmethod
+            def build(cls, kinds: "list[type[A]]") -> "list[A]":
+                return [cls() for cls in kinds] + [cls()]
+
+            @classmethod
+            def call(cls, kinds: "list[type[A]]") -> "list[A]":
+                make: "Callable[[type[A]], A]" = lambda cls: cls()
+                return [make(kind) for kind in kinds] + [cls()]
+
+            @classmethod
+            def lazy(cls, kinds: "list[type[A]]") -> list[str]:
+                return list(cls.__name__ for cls in kinds) + [cls.__name__]
+
+
+        class B(A):
+            pass
+
+
+        print([type(a).__name__ for a in A.build([B]) + B.build([A])])
+        print([type(a).__name__ for a in A.call([B]) + B.call([A])])
+        print(A.lazy([B]), B.lazy([A]))
+    "#});
+}
+
+#[test]
+fn a_class_named_cls_is_not_the_class_of_a_method() {
+    differential::compare(indoc! {r"
+        class cls:
+            pass
+
+
+        class C:
+            @classmethod
+            def f(cls) -> str:
+                return cls.__name__
+
+            kind = cls
+
+
+        print(C.f(), C.kind is cls, isinstance(1, cls), isinstance(cls(), cls))
+        print([cls] == [C.kind])
+    "});
+}
+
+#[test]
+fn variables_and_classes_named_self_are_not_the_object() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class self:
+            pass
+
+
+        class A:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def names(self, others: "list[A]") -> list[int]:
+                return [self.n for self in others] + [self.n]
+
+            def picks(self, others: "list[A]") -> list[int]:
+                key: Callable[[A], int] = lambda self: self.n
+                return [key(o) for o in others] + [self.n]
+
+
+        print(A(1).names([A(2)]), A(1).picks([A(3)]))
+        print(isinstance(A(1), self), [self] == [self])
+    "#});
+}
+
 support::per_release!(a_held_dict_refuses_keys_that_are_not_a_method);
 
 fn a_held_dict_refuses_keys_that_are_not_a_method(python: &str) {

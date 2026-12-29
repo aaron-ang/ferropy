@@ -22,6 +22,7 @@ pub(crate) mod unwinding;
 
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
+use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::name::UnqualifiedName;
 use ruff_python_ast::{
@@ -31,7 +32,10 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::{
-    definition::Definition, place::ScopedPlaceId, semantic_index, symbol::Symbol,
+    definition::{Definition, DefinitionKind},
+    place::ScopedPlaceId,
+    semantic_index,
+    symbol::Symbol,
 };
 use ty_python_semantic::types::{SpecialFormType, Type, ide_support, list_members};
 use ty_python_semantic::{SemanticModel, TypeQualifiers};
@@ -369,6 +373,27 @@ pub(crate) fn names_function(model: &SemanticModel, name: &ExprName) -> bool {
             && definitions
                 .iter()
                 .all(|definition| definition.kind(db).is_function_def())
+    })
+}
+
+/// Report whether every binding that reaches `name` is the parameter whose name
+/// stands at `parameter`.
+pub(crate) fn names_parameter(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    name: &ExprName,
+    parameter: TextRange,
+) -> bool {
+    let db: &dyn ty_python_core::Db = model.db();
+    model.reaching_definitions(name).is_some_and(|reaching| {
+        let definitions = reaching.definitions();
+        !definitions.is_empty()
+            && definitions.iter().all(|definition| {
+                let kind = definition.kind(db);
+                definition.file(db) == model.file()
+                    && matches!(kind, DefinitionKind::Parameter(_))
+                    && kind.target_range(parsed) == parameter
+            })
     })
 }
 

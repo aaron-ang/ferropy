@@ -1228,10 +1228,12 @@ impl<'a, 'db> Validator<'a, 'db> {
         let names = |def: &StmtFunctionDef| {
             let first = def.parameters.iter().next();
             self.classes.role_of(class, def).1 == Role::Class
-                && first.is_some_and(|parameter| parameter.name().as_str() == name.id.as_str())
+                && first.is_some_and(|parameter| {
+                    let parameter = parameter.name().range();
+                    analysis::names_parameter(self.model, self.parsed, name, parameter)
+                })
         };
         self.enclosing.iter().any(|(def, _)| names(def))
-            && matches!(name.inferred_type(self.model), Some(Type::SubclassOf(_)))
     }
 
     // The class that `expr` names, which can have type arguments.

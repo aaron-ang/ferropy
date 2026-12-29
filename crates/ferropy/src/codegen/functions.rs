@@ -64,7 +64,7 @@ impl Emitter<'_, '_> {
                     continue;
                 }
                 Implicit::Class if index == 0 => {
-                    self.class_parameter = Some(param.name().to_string());
+                    self.class_parameter = Some(param.name().range());
                     self.bound.insert(param.name().to_string());
                     continue;
                 }
@@ -209,7 +209,7 @@ impl Emitter<'_, '_> {
         self.class_parameter = match (self.implicit_parameter(def), def.parameters.iter().next()) {
             (Implicit::Class, Some(param)) => {
                 self.bound.insert(param.name().to_string());
-                Some(param.name().to_string())
+                Some(param.name().range())
             }
             _ => None,
         };
