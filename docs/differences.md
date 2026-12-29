@@ -215,14 +215,14 @@ rejects code that names `RecursionError`. Without it, such code makes the build
 include CPython, whose recursion guards then raise the error in native functions
 too, although the depth at which they do can differ.
 
-## Functions as values in native code
+## Functions and classes as values in native code
 
 Native code prints a function without the address that CPython shows, such as
 `<function name>` or `<function outer.<locals>.name>`. It prints a builtin the
 same way, and every lambda as `<function <lambda>>`.
 
-A call of a function that a variable or a container holds converts the arguments
-to the types that the function's native code takes. A type checker already proves
+A call of a function or a class that a variable or a container holds converts the
+arguments to the types that its native code takes. A type checker already proves
 them, except through `Callable[..., R]`: there an argument that does not convert
 raises `TypeError` at the call, where CPython runs the body until an operation
 fails. The conversion does not check the whole annotation: a value outside a
@@ -230,6 +230,13 @@ fails. The conversion does not check the whole annotation: a value outside a
 container, passes. It raises `TypeError` where the body reaches code that a type
 checker proves unreachable, such as the `else` after a test for each value of
 the `Literal`.
+
+A call that makes a built-in exception through a variable of a wider type, such as
+`type[Exception]`, raises `NotImplementedError` for the arguments that native code
+rejects where it knows the class: several arguments of an `OSError` or a
+`SyntaxError`, the keyword arguments of an `AttributeError`, an `ImportError` or a
+`NameError`, and those of a `UnicodeDecodeError` or a `UnicodeEncodeError`. So does
+a call of `dict` through a variable with an object whose `keys` is not a method.
 
 Native code has no cycle collector. It never frees a nested function or a
 lambda that a variable or a container it reads also holds.
