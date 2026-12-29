@@ -64,12 +64,12 @@ pub use num_complex::Complex64;
 pub use number::{Op, PyNumber};
 pub use object::{AnyObject, Attribute, Description, Finalizer, Handle, Instance, Object};
 pub use python::Python;
-pub use range::{Range, range};
+pub use range::{Range, range, range_contains};
 pub use set::{PyFrozenSet, PySet, SetIter, Source};
 pub use slice::Slice;
 pub use truth::{Truth, TryTruth};
 pub use tuple::{PyTuple, TupleIter};
-pub use value::{Class, SequenceIter, Value};
+pub use value::{Class, Value};
 
 /// The global allocator that generated programs install. Benchmarks favored
 /// mimalloc for small allocations.

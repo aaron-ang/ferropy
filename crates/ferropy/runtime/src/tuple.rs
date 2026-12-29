@@ -22,6 +22,14 @@ impl PyTuple {
         Self(values.into())
     }
 
+    /// Collect at most `limit` items of a pass over an iterable.
+    ///
+    /// # Errors
+    /// Raises what iterating raises.
+    pub fn collected(items: impl IntoIterator<Item = Result<Value>>, limit: usize) -> Result<Self> {
+        Ok(Self(items.into_iter().take(limit).collect::<Result<_>>()?))
+    }
+
     /// The number of elements, as `len` reports it.
     #[must_use]
     pub fn length(&self) -> PyInt {

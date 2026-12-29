@@ -1794,7 +1794,14 @@ fn item_iteration_and_unpacking() {
                 print(f, g)
 
 
+        def either(box: Box | list[int]) -> None:
+            for item in box:
+                print(item)
+            print([*box])
+
+
         check(Box())
+        either([1])
     "});
     insta::assert_snapshot!(errors, @r#"
     input.py:10:16: error[unsupported-syntax] iterating over an object is not supported
@@ -1805,6 +1812,8 @@ fn item_iteration_and_unpacking() {
     input.py:18:20: error[unsupported-syntax] unpacking an object is not supported
     input.py:20:17: error[unsupported-syntax] unpacking an object is not supported
     input.py:21:26: error[unsupported-syntax] unpacking an object is not supported
+    input.py:26:17: error[unsupported-syntax] iterating over an object is not supported
+    input.py:28:13: error[unsupported-syntax] iterating over an object is not supported
     "#);
 }
 

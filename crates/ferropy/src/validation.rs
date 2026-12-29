@@ -333,12 +333,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 }
             }
             Expr::YieldFrom(delegation) => {
-                if self.uniterable_object(&delegation.value) {
-                    self.unsupported(
-                        delegation.value.range(),
-                        &Unsupported::new("iterating over an object", false),
-                    );
-                }
+                self.check_iterated(&delegation.value);
                 self.holders.insert(delegation.value.range());
                 if !self.visit_iterable_source(&delegation.value) {
                     self.visit_expr(&delegation.value);
@@ -723,6 +718,14 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.check_receiver(call);
                 let print = analysis::builtin(self.model, &call.func, "print");
                 self.visit_call_arguments(call, print);
+            }
+            Expr::Starred(starred) => {
+                self.check_iterated(&starred.value);
+                self.visit_expr(&starred.value);
+            }
+            Expr::Compare(compare) if let [CmpOp::In | CmpOp::NotIn] = compare.ops.as_ref() => {
+                self.visit_expr(&compare.operands[0]);
+                self.visit_haystack(&compare.operands[1]);
             }
             _ => visitor::walk_expr(self, expr),
         }

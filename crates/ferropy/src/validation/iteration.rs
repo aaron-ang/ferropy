@@ -6,101 +6,105 @@ use ruff_text_size::Ranged;
 use super::{Validator, names};
 use crate::codegen::containers;
 use crate::{
-    analysis::{self, aliases::InferredType, dunder::Dunder},
-    rust_type::RustType,
+    analysis::{
+        self,
+        aliases::InferredType,
+        dunder::Dunder,
+        iterables::{self, Form},
+    },
+    rust_type::{self, RustType},
     syntax::Unsupported,
 };
 
 impl<'a> Validator<'a, '_> {
-    // Report whether `iter` is an object, or a union of objects, whose class
-    // or a subclass lacks an `__iter__`, which the emitter cannot iterate.
-    pub(super) fn uniterable_object(&self, iter: &Expr) -> bool {
-        Self::object_classes(self.operand_type(iter))
+    // Reject iterating an object whose class, or a subclass, lacks an `__iter__`,
+    // also as a member of a union. ty takes an object with `__getitem__` for an
+    // iterable, but the emitter iterates an object only through its `__iter__`.
+    pub(super) fn check_iterated(&mut self, iterable: &Expr) {
+        let Some(ty) = iterable.inferred_type(self.model) else {
+            return;
+        };
+        let lacking = rust_type::elements(self.model.db(), ty)
             .into_iter()
+            .filter_map(|member| match self.rust_type(member) {
+                Ok(RustType::Object(class)) => Some(class.index),
+                _ => None,
+            })
             .flat_map(|class| self.program.classes.family(class))
-            .any(|concrete| self.classes.defined(concrete, Dunder::Iter).is_none())
-    }
-
-    pub(super) fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
-        // ty takes an object with `__getitem__` for an iterable, but the emitter
-        // iterates an object only through its `__iter__`.
-        if self.uniterable_object(iter) {
+            .any(|class| self.classes.defined(class, Dunder::Iter).is_none());
+        if lacking {
             self.unsupported(
-                iter.range(),
+                iterable.range(),
                 &Unsupported::new("iterating over an object", false),
             );
         }
+    }
+
+    pub(super) fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
+        self.check_iterated(iter);
         self.check_iterated_unpacking(target, iter);
         let mut value = iter;
-        if let Expr::Generator(generator) = iter {
-            self.visit_consumed(iter, generator);
-            value = &generator.elt;
-        } else if let Expr::Call(call) = iter
-            && analysis::builtin(self.model, &call.func, "range")
-        {
-            self.check_syntax(iter);
-            self.visit_call_arguments(call, false);
-            if !target.is_name_expr() {
-                self.unsupported(
-                    target.range(),
-                    &Unsupported::new(
-                        "`for` loop over `range` with a target other than a name",
-                        false,
-                    ),
-                );
-                self.taint(target);
-                self.visit_expr(target);
+        match self.form(iter) {
+            Form::Generator(generator) => {
+                self.visit_consumed(iter, generator);
+                value = &generator.elt;
+            }
+            Form::Range(call) => {
+                self.check_syntax(iter);
+                self.visit_call_arguments(call, false);
+                // ty reports that an `int` does not unpack, which covers the names.
+                if target.is_tuple_expr() || target.is_list_expr() {
+                    self.taint(target);
+                    self.visit_expr(target);
+                    return;
+                }
+                // Nothing checks the type of the `range`, which has no
+                // representation, so the target reports its own type.
+                self.visit_target(target, None);
                 return;
             }
-            // Nothing checks the type of the `range`, which has no
-            // representation, so the target reports its own type.
-            self.visit_target(target, None);
-            return;
-        } else if let Some(dict) = self.dict_view(iter) {
-            // Nothing checks the view, so the target is checked against the
-            // dict and reports its own type.
-            self.visit_expr(dict);
-            value = dict;
-        } else {
-            self.holders.insert(iter.range());
-            self.check_union(iter);
-            self.visit_expr(iter);
+            Form::View(dict, _) => {
+                // Nothing checks the view, so the target is checked against the
+                // dict and reports its own type.
+                self.visit_expr(dict);
+                value = dict;
+            }
+            Form::Value => {
+                self.holders.insert(iter.range());
+                self.visit_expr(iter);
+            }
         }
         self.visit_iterated_target(target, value);
     }
 
-    // Visit the iterable that `min`, `max` or `sorted` orders. The emitter
-    // runs a `range`, a dict view or a generator expression there without a
-    // value of its type.
-    pub(super) fn visit_ordered_iterable(&mut self, iterable: &'a Expr) {
-        if let Expr::Call(call) = iterable
-            && analysis::builtin(self.model, &call.func, "range")
-        {
-            self.check_syntax(iterable);
-            self.visit_arguments(&call.arguments);
-        } else if let Expr::Generator(generator) = iterable {
+    // Visit an iterable that its consumer iterates where it is written, such as
+    // the one that `sorted` orders. A `range`, a dict view or a generator
+    // expression has no value of its type there.
+    pub(super) fn visit_iterated(&mut self, iterable: &'a Expr) {
+        if let Expr::Generator(generator) = iterable {
             self.visit_consumed(iterable, generator);
-        } else if let Some(dict) = self.dict_view(iterable) {
-            self.visit_expr(dict);
-        } else {
+        } else if !self.visit_iterable_source(iterable) {
             self.holders.insert(iterable.range());
             self.visit_expr(iterable);
         }
     }
 
-    fn dict_view<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
-        let Expr::Call(call) = expr else {
-            return None;
-        };
-        let Expr::Attribute(attr) = call.func.as_ref() else {
-            return None;
-        };
-        let ty = attr.value.inferred_type(self.model)?;
-        let is_dict = self.rust_type(ty) == Ok(RustType::Dict);
-        (is_dict
-            && call.arguments.is_empty()
-            && matches!(attr.attr.as_str(), "keys" | "values" | "items"))
-        .then_some(attr.value.as_ref())
+    // Visit the operand that `in` searches. An `Iterable` can hold a value with a
+    // `__contains__`, which its representation does not keep.
+    pub(super) fn visit_haystack(&mut self, haystack: &'a Expr) {
+        if self.operand_type(haystack) == Some(RustType::Iterable) {
+            self.visit_expr(haystack);
+        } else {
+            self.visit_iterated(haystack);
+        }
+    }
+
+    fn form<'e>(&self, iterable: &'e Expr) -> Form<'e> {
+        iterables::form(self.model, iterable, |value| {
+            value
+                .inferred_type(self.model)
+                .is_some_and(|ty| self.rust_type(ty) == Ok(RustType::Dict))
+        })
     }
 
     // Visit a generator expression that its consumer iterates where it is
@@ -246,24 +250,19 @@ impl<'a> Validator<'a, '_> {
     }
 
     pub(super) fn iterable_source(&self, value: &Expr) -> bool {
-        self.dict_view(value).is_some()
-            || value
-                .as_call_expr()
-                .is_some_and(|call| analysis::builtin(self.model, &call.func, "range"))
+        matches!(self.form(value), Form::Range(_) | Form::View(..))
     }
 
     // Check a `range` or a dict view, which becomes an `Iterable` where the
     // code passes or returns it, and report whether `value` is one.
     pub(super) fn visit_iterable_source(&mut self, value: &'a Expr) -> bool {
-        if let Expr::Call(call) = value
-            && analysis::builtin(self.model, &call.func, "range")
-        {
-            self.check_syntax(value);
-            self.visit_arguments(&call.arguments);
-        } else if let Some(dict) = self.dict_view(value) {
-            self.visit_expr(dict);
-        } else {
-            return false;
+        match self.form(value) {
+            Form::Range(call) => {
+                self.check_syntax(value);
+                self.visit_arguments(&call.arguments);
+            }
+            Form::View(dict, _) => self.visit_expr(dict),
+            Form::Generator(_) | Form::Value => return false,
         }
         true
     }

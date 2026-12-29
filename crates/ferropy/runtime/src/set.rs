@@ -190,6 +190,21 @@ pub enum Source {
     Iter(Box<dyn Iterator<Item = Result<Value>>>),
 }
 
+// The pass of a call that keeps its iterable. The fields drop in order, so the
+// iterator goes before the iterable, as in Python.
+struct Reading {
+    items: Generator,
+    _iterable: Iterable,
+}
+
+impl Iterator for Reading {
+    type Item = Result<Value>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.items.next()
+    }
+}
+
 impl Source {
     /// Iterate over `values`, as Python iterates a tuple or string.
     pub fn values(values: impl IntoIterator<Item = Value> + 'static) -> Self {
@@ -252,7 +267,8 @@ impl Source {
         }
     }
 
-    /// Start a pass over the items, as the built-in `iter` does. A set or
+    /// Start the pass of a call that reads the items before it returns. The
+    /// pass keeps the iterable, as a Python call keeps its arguments. A set or
     /// dict that changes during the pass raises an error.
     ///
     /// # Errors
@@ -265,7 +281,10 @@ impl Source {
             Self::Dict(dict) => Box::new(dict.view(View::Keys)),
             Self::List(list) => Box::new(list.into_iter().map(Ok)),
             Self::Tuple(tuple) => Box::new(tuple.into_iter().map(Ok)),
-            Self::Iterable(iterable) => Box::new(iterable.start()?),
+            Self::Iterable(iterable) => Box::new(Reading {
+                items: iterable.start()?,
+                _iterable: iterable,
+            }),
             Self::Generator(generator) => Box::new(generator),
             Self::Iter(values) => values,
         })
@@ -283,8 +302,9 @@ impl Source {
         }
     }
 
-    /// Start a pass over the items, as [`Source::start`] does, but keep the
-    /// items in a [`Generator`], which an error does not finish.
+    /// Start a pass over the items, as the built-in `iter` does. Release the
+    /// iterable, and keep the items in a [`Generator`], which an error does not
+    /// finish.
     ///
     /// # Errors
     ///

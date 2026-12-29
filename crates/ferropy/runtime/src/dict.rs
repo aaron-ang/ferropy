@@ -578,6 +578,24 @@ impl PyDict {
         self.has(&key_of(key.clone())?)
     }
 
+    /// Report whether `item` is a key and its value, as `in` does for
+    /// `dict.items()`.
+    ///
+    /// # Errors
+    /// Raises a type error for an unhashable key, and what an `__eq__` raises.
+    pub fn contains_item(&self, item: &Value) -> Result<bool> {
+        let Value::Tuple(item) = item else {
+            return Ok(false);
+        };
+        let [key, value] = item.values() else {
+            return Ok(false);
+        };
+        match self.find(key.clone())? {
+            Some(found) => compare::matches(&found, value),
+            None => Ok(false),
+        }
+    }
+
     /// Iterate over a view of the dict in reverse order, as `reversed` does.
     #[must_use]
     pub fn reversed(&self, view: View) -> DictReverse {

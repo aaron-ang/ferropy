@@ -831,14 +831,23 @@ pub(crate) fn object_items(object: &AnyObject) -> Result<Generator> {
 }
 
 /// Search the items of `haystack` for `needle`, as `in` does for an object
-/// without `__contains__`. Each item is compared with `needle` in turn, and the
-/// search stops at the first match.
+/// without `__contains__`.
 ///
 /// # Errors
 ///
 /// Raises what iterating `haystack` raises, and what an item's comparison raises.
 pub fn contains(haystack: Value, needle: &Value) -> Result<bool> {
-    for item in iterate(haystack)? {
+    search(iterate(haystack)?, needle)
+}
+
+/// Search the items of a pass over an iterable for `needle`, as `in` does for an
+/// iterable without `__contains__`. The search stops at the first match.
+///
+/// # Errors
+///
+/// Raises what iterating raises, and what an item's comparison raises.
+pub fn search(items: impl IntoIterator<Item = Result<Value>>, needle: &Value) -> Result<bool> {
+    for item in items {
         if compare::matches(&item?, needle)? {
             return Ok(true);
         }

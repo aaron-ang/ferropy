@@ -9,7 +9,7 @@ use ty_python_semantic::SemanticModel;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
-use super::{Emitter, Unsupported, sets};
+use super::{Emitter, Unsupported};
 use crate::{
     analysis::{
         self,
@@ -186,7 +186,7 @@ impl Emitter<'_, '_> {
                 };
                 let keys =
                     scope.accessor(range.start(), signature, &handle, concrete, Vec::new())?;
-                let source = sets::typed_source(keys, range, None)?;
+                let source = scope.source_of(keys, range, None)?;
                 Ok((quote!(#source.into_list()?), List))
             },
         )?;
@@ -211,8 +211,7 @@ impl Emitter<'_, '_> {
             quote!({ let (dict, target) = (#target, #b); dict.update_mapping(#keys, #item)?; dict })
         } else {
             let python = Some(self.python_type(right));
-            let value = expr::started((b, r), self.shared.next_method);
-            let source = sets::typed_source(value, right.range(), python)?;
+            let source = self.source_of((b, r), right.range(), python)?;
             quote!({ let (dict, source) = (#target, #source); dict.update_pairs(source)?; dict })
         };
         Ok((code, Dict))

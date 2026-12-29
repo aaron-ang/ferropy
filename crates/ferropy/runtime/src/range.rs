@@ -6,7 +6,7 @@ use std::{
     ops::{self, RangeInclusive},
 };
 
-use crate::PyInt;
+use crate::{PyInt, Result, Value, compare, object};
 
 /// The integers of a Python `range`, in order.
 ///
@@ -82,6 +82,35 @@ pub fn reversed(start: PyInt, end: PyInt, step: i64) -> Range {
             step: -forward,
         }),
     }
+}
+
+/// Report whether `needle` is in `range(start, end, step)`, as `in` does. A
+/// number takes constant time. An object is compared with the integers in turn,
+/// since its `__eq__` decides.
+///
+/// # Errors
+/// Raises what an `__eq__` of `needle` raises.
+///
+/// # Panics
+/// Panics when `step` is zero. The compiler rejects a zero step.
+pub fn range_contains(start: PyInt, end: PyInt, step: i64, needle: &Value) -> Result<bool> {
+    if let Value::Object(_) = needle {
+        return object::search(range(start, end, step).map(|n| Ok(n.into())), needle);
+    }
+    assert_ne!(step, 0, "range step cannot be zero");
+    // The only integer that can equal a number is its truncated real part.
+    // Infinities and NaN have none.
+    let Some(Ok(item)) = needle.as_number().map(|number| number.real().truncate()) else {
+        return Ok(false);
+    };
+    let within = if step > 0 {
+        start <= item && item < end
+    } else {
+        end < item && item <= start
+    };
+    Ok(within
+        && compare::equal(&item.clone().into(), needle)?
+        && (item - start).modulo(step.into())? == PyInt::from(0))
 }
 
 impl Iterator for Range {

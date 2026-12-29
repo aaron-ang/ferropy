@@ -16,7 +16,7 @@ use crate::{
         dunder::Dunder,
         operators::{self, Attempt, Operation, Side},
     },
-    rust_type::{Receivers, RustType},
+    rust_type::RustType,
     syntax::Unsupported,
 };
 
@@ -145,24 +145,18 @@ impl<'a, 'db> Validator<'a, 'db> {
                 continue;
             }
             let (needle, haystack) = (&compare.operands[index], &compare.operands[index + 1]);
-            let (Some(needle_ty), Some(haystack_ty)) =
-                (self.operand_type(needle), self.operand_type(haystack))
-            else {
-                continue;
+            let found = match (self.operand_type(needle), self.operand_type(haystack)) {
+                // A generator expression makes no object of the program's classes.
+                (_, Some(RustType::Generator)) if haystack.is_generator_expr() => None,
+                (_, Some(RustType::Generator)) => self.iterator_membership_error(),
+                (Some(needle), haystack) => Self::object_classes(haystack)
+                    .into_iter()
+                    .find_map(|class| self.membership_error(class, needle)),
+                _ => None,
             };
-            let range = needle.range().cover(haystack.range());
-            let classes: Vec<usize> = match haystack_ty.receivers() {
-                Some(Receivers::Class(class)) => vec![class.index],
-                Some(Receivers::Union(union)) => {
-                    union.members.iter().map(|member| member.index).collect()
-                }
-                None => continue,
-            };
-            for class in classes {
-                if let Some(construct) = self.membership_error(class, needle_ty) {
-                    self.unsupported(range, &Unsupported::new(construct, false));
-                    break;
-                }
+            if let Some(construct) = found {
+                let range = needle.range().cover(haystack.range());
+                self.unsupported(range, &Unsupported::new(construct, false));
             }
         }
     }
@@ -469,6 +463,21 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
         }
         None
+    }
+
+    // The construct that keeps the emitter from searching the items of an
+    // iterator, whose class can define the `__contains__` that `in` calls. The
+    // representation of an iterator only gives its items.
+    fn iterator_membership_error(&self) -> Option<String> {
+        let class = (0..self.classes.entries.len()).find(|&class| {
+            [Dunder::Next, Dunder::Contains]
+                .into_iter()
+                .all(|dunder| self.classes.defined(class, dunder).is_some())
+        })?;
+        let name = self.classes.entries[class].statement.name.as_str();
+        Some(format!(
+            "`in` on an iterator that can be a `{name}` object with a `__contains__`"
+        ))
     }
 
     // The construct that keeps the emitter from calling one attempt, or

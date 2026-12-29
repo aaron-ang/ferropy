@@ -335,8 +335,8 @@ fn rejects_misplaced_iterables() {
         stored: Iterable[int] = range(3)
         print(apply(repr, [1]))
     "}), @"
-    input.py:5:11: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:6:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:5:11: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:6:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:7:5: error[unsupported-syntax] variable `held` that holds an `Iterable` value and another value is not supported
     input.py:11:22: error[unsupported-type] `Iterable[int] | None` has type Iterable[int] | None
     input.py:15:20: error[unsupported-type] `list[Iterable[int]]` has type list[Iterable[int]]
@@ -374,4 +374,92 @@ fn variables_that_hold_generators_and_iterables() {
         for x in kept:
             print("again", x)
     "#});
+}
+
+#[test]
+fn every_form_iterates_every_iterable() {
+    differential::compare(include_str!("../fixtures/iteration_forms.py"));
+}
+
+#[test]
+fn unions_of_iterables_iterate() {
+    differential::compare(include_str!("../fixtures/iteration_unions.py"));
+}
+
+#[test]
+fn a_call_keeps_the_iterable_that_it_reads() {
+    differential::compare(include_str!("../fixtures/iterable_argument_lifetime.py"));
+}
+
+#[test]
+fn unpacking_a_pass_checks_its_length() {
+    differential::compare_error("a, b = range(3)\n");
+    differential::compare_error("a, b = (i for i in range(1))\n");
+}
+
+#[test]
+fn membership_in_a_range() {
+    differential::compare(include_str!("../fixtures/range_membership.py"));
+}
+
+#[test]
+fn membership_in_a_dict_view_hashes_the_key() {
+    differential::compare(indoc! {"
+        d: dict[object, object] = {1: [1]}
+        for key in [1, 2, [1]]:
+            for value in [[1], 1]:
+                try:
+                    print(key in d.keys(), (key, value) in d.items())
+                except TypeError:
+                    print('unhashable', key)
+    "});
+}
+
+#[test]
+fn membership_in_a_generator_expression_ignores_other_iterators() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        class Odd:
+            def __iter__(self) -> Iterator[int]:
+                return self
+
+            def __next__(self) -> int:
+                raise StopIteration
+
+            def __contains__(self, value: object) -> bool:
+                return True
+
+
+        print(1 in Odd(), 1 in (n for n in range(3)), 5 in (n for n in range(3)))
+    "});
+}
+
+#[test]
+fn rejects_membership_that_loses_contains() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Iterable, Iterator
+
+
+        class Odd:
+            def __iter__(self) -> Iterator[int]:
+                return self
+
+            def __next__(self) -> int:
+                raise StopIteration
+
+            def __contains__(self, value: object) -> bool:
+                return True
+
+
+        def held(items: Iterable[int], stream: Iterator[int]) -> None:
+            print(1 in items, 1 in stream)
+
+
+        held([1], Odd())
+    "}), @"
+    input.py:16:16: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:16:23: error[unsupported-syntax] `in` on an iterator that can be a `Odd` object with a `__contains__` is not supported
+    ");
 }

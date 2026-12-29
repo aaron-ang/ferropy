@@ -107,7 +107,11 @@ impl<'a> Validator<'a, '_> {
         for target in targets {
             self.check_unpacking(target, value);
         }
-        self.visit_expr(value);
+        if let [Expr::Tuple(_) | Expr::List(_)] = targets {
+            self.visit_iterated(value);
+        } else {
+            self.visit_expr(value);
+        }
     }
 
     // A variable's storage holds a generator or an `Iterable` only if every

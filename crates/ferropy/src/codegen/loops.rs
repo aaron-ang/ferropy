@@ -2,36 +2,24 @@ use std::{collections::HashSet, mem};
 
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
-use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, ExprList, ExprName, ExprTuple, Stmt, StmtFor, StmtWhile};
+use quote::quote;
+use ruff_python_ast::{Expr, ExprCall, ExprList, ExprTuple, Stmt, StmtFor, StmtWhile};
 use ruff_text_size::Ranged;
 use syn::Lifetime;
 
 use super::sequence::Sequence;
 use super::{
     Emitter, Unsupported, expr,
-    stmt::{self, Source},
+    iteration::{Iterated, Kind, Pass},
+    stmt::Source,
     unwind,
 };
 use crate::analysis::{self, deletions, flow, ownership::Operations};
-use crate::rust_type::RustType::{self, Dict, Int, List, Tuple};
-
-// How a loop binds its target from each `item`.
-enum Binding<'a> {
-    Range(&'a ExprName),
-    // A dict view or a set yields a result per item.
-    Fallible,
-    // A number copied out of a list.
-    Number,
-    // An item of a `str` or `bytes`, which has one type.
-    Typed(RustType),
-    Boxed,
-}
+use crate::rust_type::RustType::{self, Int, List};
 
 // The head of a loop whose iterable is evaluated, ready to bind its target.
 pub(super) struct Head<'a> {
-    iterable: TokenStream,
-    binding: Binding<'a>,
+    pass: Pass,
     target: &'a Expr,
 }
 
@@ -108,14 +96,14 @@ impl Head<'_> {
     // Evaluate the iterable into `items`, in a statement of its own that drops
     // its temporary values before the loop starts.
     pub(super) fn evaluate(&self) -> TokenStream {
-        let iterable = &self.iterable;
+        let iterable = &self.pass.items;
         let items = Operations::owned(quote!(#iterable.into_iter()));
         quote!(let items = #items;)
     }
 
     // Map each item lazily to the items `closure` returns for it.
     pub(super) fn flat_map(&self, closure: &TokenStream) -> TokenStream {
-        let iterable = &self.iterable;
+        let iterable = &self.pass.items;
         quote!(#iterable.into_iter().flat_map(#closure))
     }
 }
@@ -229,8 +217,11 @@ impl Emitter<'_, '_> {
             // unchanged, where Python makes it a `RuntimeError`. A stored
             // generator converts it.
             Expr::Generator(generator) => Head {
-                iterable: self.stored_generator(generator)?,
-                binding: Binding::Fallible,
+                pass: Pass {
+                    items: self.stored_generator(generator)?,
+                    item: RustType::Value,
+                    fallible: true,
+                },
                 target: &stmt.target,
             },
             iter => self.head(iter, &stmt.target)?,
@@ -265,137 +256,42 @@ impl Emitter<'_, '_> {
         self.finish_loop(&loops, exits, orelse)
     }
 
-    // Evaluate the iterable of `for target in iter`.
+    // Evaluate the iterable of `for target in iter` and start its pass.
     pub(super) fn head<'a>(&mut self, iter: &'a Expr, target: &'a Expr) -> Result<Head<'a>> {
-        if let Expr::Call(call) = iter
-            && analysis::builtin(&self.model, &call.func, "range")
-        {
-            return self.range_head(iter, target, call);
-        }
-        if let Expr::Generator(generator) = iter {
-            return Ok(Head {
-                iterable: self.generator_items(generator)?,
-                binding: Binding::Fallible,
-                target,
-            });
-        }
-        if let Some((_, dict, view)) = self.dict_view(iter)? {
-            let view = format_ident!("{view}");
-            return Ok(Head {
-                iterable: quote!(#dict.view(rt::View::#view)),
-                binding: Binding::Fallible,
-                target,
-            });
-        }
-        if self.ty(iter).is_ok_and(|ty| ty == RustType::Iterable) {
-            let (iterable, _) = self.borrowed(iter)?;
-            return Ok(Head {
-                iterable: quote!(#iterable.start()?),
-                binding: Binding::Fallible,
-                target,
-            });
-        }
-        let (iterable, ty) = expr::started(self.expr(iter)?, self.shared.next_method);
-        match ty {
-            List | Tuple => {}
-            RustType::Set | RustType::FrozenSet | RustType::Generator => {
-                return Ok(Head {
-                    iterable,
-                    binding: Binding::Fallible,
-                    target,
-                });
-            }
-            _ if ty.receivers().is_some() => {
-                let iterable = self.object_items(iter.range(), (iterable, ty))?;
-                return Ok(Head {
-                    iterable,
-                    binding: Binding::Fallible,
-                    target,
-                });
-            }
-            RustType::String => {
-                let iterable = stmt::ungroup(iterable);
-                return Ok(Head {
-                    iterable: quote!(rt::strings::characters(#iterable)),
-                    binding: Binding::Typed(RustType::String),
-                    target,
-                });
-            }
-            RustType::Bytes => {
-                return Ok(Head {
-                    iterable: quote!(#iterable.integers()),
-                    binding: Binding::Typed(Int),
-                    target,
-                });
-            }
-            _ => bail!(
-                "{}: unsupported iterable {}",
-                self.location(iter.start()),
-                ty
-            ),
-        }
+        let Iterated { value, kind } = self.iterated(iter)?;
         // A number is copied out of the list in place, without boxing a
         // copy of the element first.
-        if ty == List
+        if let Kind::Typed(List, _) = kind
             && let Expr::Name(_) = target
             && self.ty(target)?.is_numeric()
         {
-            return Ok(Head {
-                iterable: quote!(#iterable.iter_with(Value::to_number)),
-                binding: Binding::Number,
-                target,
-            });
+            let pass = Pass {
+                items: quote!(#value.iter_with(Value::to_number)),
+                item: RustType::Number,
+                fallible: true,
+            };
+            return Ok(Head { pass, target });
         }
-        Ok(Head {
-            iterable,
-            binding: Binding::Boxed,
-            target,
-        })
+        let Some(pass) = self.pass(kind, value)? else {
+            bail!("{}: unsupported iterable", self.location(iter.start()));
+        };
+        Ok(Head { pass, target })
     }
 
     pub(super) fn bind_head(&mut self, head: &Head) -> Result<()> {
-        match head.binding {
-            Binding::Range(name) => self.assign(name, quote!(item), Int),
-            Binding::Fallible => {
-                self.push(quote!(let item = item?;));
-                self.bind_item(head.target)
-            }
-            Binding::Number => {
-                self.push(quote!(let item = item?;));
-                self.assign_target(head.target, quote!(item), Source::Typed(RustType::Number))
-            }
-            Binding::Typed(_) if matches!(head.target, Expr::Tuple(_) | Expr::List(_)) => {
-                self.push(quote!(let item = Value::from(item);));
-                self.bind_item(head.target)
-            }
-            Binding::Typed(ty) => self.assign_target(head.target, quote!(item), Source::Typed(ty)),
-            Binding::Boxed => self.bind_item(head.target),
+        if head.pass.fallible {
+            self.push(quote!(let item = item?;));
         }
-    }
-
-    // Find a dict or one of its views, returning the dict, its code and the
-    // view's name.
-    pub(super) fn dict_view<'e>(
-        &mut self,
-        iter: &'e Expr,
-    ) -> Result<Option<(&'e Expr, TokenStream, &'static str)>> {
-        if let Expr::Call(call) = iter
-            && let Expr::Attribute(attr) = call.func.as_ref()
-            && call.arguments.is_empty()
-            && self.ty(attr.value.as_ref()).is_ok_and(|ty| ty == Dict)
-        {
-            let view = match attr.attr.as_str() {
-                "keys" => "Keys",
-                "values" => "Values",
-                "items" => "Items",
-                _ => return Ok(None),
-            };
-            return Ok(Some((&attr.value, self.borrowed(&attr.value)?.0, view)));
+        let ty = head.pass.item;
+        if ty == RustType::Value {
+            return self.bind_item(head.target);
         }
-        if self.ty(iter)? == Dict {
-            return Ok(Some((iter, self.borrowed(iter)?.0, "Keys")));
+        if matches!(head.target, Expr::Tuple(_) | Expr::List(_)) {
+            let item = expr::boxed((quote!(item), ty));
+            self.push(quote!(let item = #item;));
+            return self.bind_item(head.target);
         }
-        Ok(None)
+        self.assign_target(head.target, quote!(item), Source::Typed(ty))
     }
 
     pub(super) fn bind_item(&mut self, target: &Expr) -> Result<()> {
@@ -404,32 +300,6 @@ impl Emitter<'_, '_> {
         } else {
             self.assign_target(target, quote!(item), Source::Boxed)
         }
-    }
-
-    fn range_head<'a>(
-        &mut self,
-        iter: &Expr,
-        target: &'a Expr,
-        call: &ExprCall,
-    ) -> Result<Head<'a>> {
-        let Expr::Name(name) = target else {
-            bail!(
-                "{}: expected for name in range(...)",
-                self.location(iter.start())
-            );
-        };
-        if !call.arguments.keywords.is_empty() {
-            bail!(
-                "{}: range keywords are unsupported",
-                self.location(call.start())
-            );
-        }
-        // Python evaluates the bounds once, before the first iteration.
-        Ok(Head {
-            iterable: self.range(call)?,
-            binding: Binding::Range(name),
-            target,
-        })
     }
 
     // Emit a `range` call with positional arguments as a runtime range.

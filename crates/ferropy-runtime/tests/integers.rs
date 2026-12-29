@@ -1,4 +1,4 @@
-use ferropy_runtime::{ExceptionKind, PyInt, PyNumber};
+use ferropy_runtime::{ExceptionKind, PyInt, PyList, PyNumber, Value, range_contains};
 
 #[test]
 fn promotion_and_order() {
@@ -88,6 +88,36 @@ fn ranges_match_python() {
         collect(past, wide, -2),
         "9223372036854775810 9223372036854775808"
     );
+}
+
+#[test]
+fn range_membership_takes_constant_time() {
+    let huge = PyInt::from(i64::MAX) * PyInt::from(i64::MAX);
+    let contains = |start: &PyInt, end: &PyInt, step, needle: Value| {
+        range_contains(start.clone(), end.clone(), step, &needle).unwrap()
+    };
+    let zero = PyInt::from(0);
+    let last = huge.clone() - 1.into();
+    assert!(contains(&zero, &huge, 1, last.clone().into()));
+    assert!(!contains(&zero, &huge, 1, huge.clone().into()));
+    assert!(contains(&huge, &zero, -1, PyInt::from(1).into()));
+    assert!(!contains(&huge, &zero, -1, zero.clone().into()));
+    assert!(contains(&zero, &huge, 1, true.into()));
+    assert!(!contains(&zero, &huge, 2, true.into()));
+    assert!(contains(&zero, &huge, 1, 1e30.into()));
+    assert!(contains(&zero, &huge, 1, (-0.0).into()));
+    for absent in [0.5, -1.0, 1e300, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!contains(&zero, &huge, 1, absent.into()), "{absent}");
+    }
+    assert!(!contains(&zero, &huge, 1, PyList::new(vec![]).into()));
+    assert!(!contains(&zero, &huge, 1, Value::None));
+    assert!(contains(
+        &huge,
+        &-huge.clone(),
+        i64::MIN,
+        huge.clone().into()
+    ));
+    assert!(!contains(&huge, &-huge.clone(), i64::MIN, last.into()));
 }
 
 #[test]
