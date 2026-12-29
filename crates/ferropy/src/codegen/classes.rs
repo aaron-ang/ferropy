@@ -1755,7 +1755,7 @@ impl Emitter<'_, '_> {
                     (Target::Object(place, class), left)
                 }
             };
-            let right = scope.expr(&assign.value)?;
+            let right = scope.augmented_right(&assign.value, assign.op, left.1)?;
             let (value, ty) =
                 scope.augmented([&assign.target, &assign.value], left, assign.op, right)?;
             let value = stmt::ungroup(value);

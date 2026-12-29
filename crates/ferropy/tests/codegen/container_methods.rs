@@ -961,6 +961,78 @@ fn dict_evaluates_its_arguments_before_it_iterates_the_source() {
 }
 
 #[test]
+fn augmented_assignment_takes_any_iterable_on_every_target() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+        class Holder:
+            items: list[int] = [0]
+            table: dict[str, int] = {'a': 1}
+
+            def __init__(self) -> None:
+                self.items = [0]
+                self.table = {'a': 1}
+
+        class Bag:
+            def __init__(self) -> None:
+                self.lists = [[0]]
+
+            def __getitem__(self, key: int) -> list[int]:
+                return self.lists[key]
+
+            def __setitem__(self, key: int, value: list[int]) -> None:
+                self.lists[key] = value
+
+        class Store:
+            def __init__(self) -> None:
+                self.maps: list[dict[str, int]] = [{'a': 1}]
+
+            def __getitem__(self, key: int) -> dict[str, int]:
+                return self.maps[key]
+
+            def __setitem__(self, key: int, value: dict[str, int]) -> None:
+                self.maps[key] = value
+
+        def pairs() -> Iterator[tuple[str, int]]:
+            yield ('g', 1)
+
+        name = [0]
+        name += range(2)
+        name += {5: 6}.keys()
+        name += (x for x in [7])
+        holder = Holder()
+        holder.items += range(2)
+        holder.items += {5: 6}.keys()
+        holder.items += (x for x in [7])
+        Holder.items += range(3)
+        rows: list[list[int]] = [[0]]
+        rows[0] += range(2)
+        rows[0] += (x for x in [8])
+        bag = Bag()
+        bag[0] += range(2)
+        bag[0] += {5: 6}.keys()
+        bag[0] += (x for x in [7])
+        print(name, holder.items, Holder.items, rows, bag.lists)
+
+        d = {'q': 1}
+        d |= {'x': 1}.items()
+        d |= ((k, 2) for k in 'pq')
+        d |= pairs()
+        holder.table |= {'x': 1}.items()
+        holder.table |= ((k, 2) for k in 'pq')
+        Holder.table |= {'z': 1}.items()
+        ds: list[dict[str, int]] = [{'y': 1}]
+        ds[0] |= {'y': 2}.items()
+        ds[0] |= ((k, 3) for k in 'r')
+        store = Store()
+        store[0] |= {'x': 1}.items()
+        store[0] |= ((k, 2) for k in 'pq')
+        store[0] |= pairs()
+        print(d, holder.table, Holder.table, ds, store.maps)
+    "});
+}
+
+#[test]
 fn augmented_assignment_restarts_a_custom_iterator() {
     differential::compare(indoc! {"
         from collections.abc import Iterator

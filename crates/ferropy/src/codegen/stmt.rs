@@ -385,10 +385,17 @@ impl Emitter<'_, '_> {
 }
 
 impl Emitter<'_, '_> {
-    // The right operand of an augmented assignment. A list takes the items
-    // of any iterable, which a `range` has no value for.
-    fn augmented_right(&mut self, value: &Expr, op: Operator, left: RustType) -> Result<Typed> {
-        if op == Operator::Add && left == RustType::List {
+    // The right operand of an augmented assignment. A list or dict takes the
+    // items of any iterable, which a `range` has no value for.
+    pub(super) fn augmented_right(
+        &mut self,
+        value: &Expr,
+        op: Operator,
+        left: RustType,
+    ) -> Result<Typed> {
+        if (op == Operator::Add && left == RustType::List)
+            || (op == Operator::BitOr && left == RustType::Dict)
+        {
             self.iterable_value(value)
         } else {
             self.expr(value)
