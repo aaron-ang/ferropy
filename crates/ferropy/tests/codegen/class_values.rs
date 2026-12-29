@@ -203,12 +203,16 @@ fn rejects_type_of_functions_and_three_argument_type() {
 
         print(type(f).__name__)
         print(type("A", (), {}).__name__)
+        make = type
+        make("A", (), {})
     "#}), @r#"
     input.py:5:7: error[unsupported-type] `type(f)` has type <class 'FunctionType'>
     input.py:5:7: error[unsupported-syntax] attribute access is not supported yet
     input.py:6:7: error[unsupported-syntax] creating a class with `type` is not supported
     input.py:6:7: error[unsupported-type] `type("A", (), {})` has type <class 'A'>
     input.py:6:7: error[unsupported-syntax] attribute access is not supported yet
+    input.py:8:1: error[unsupported-syntax] creating a class with `type` is not supported
+    input.py:8:1: error[unsupported-type] `make("A", (), {})` has type <class 'A'>
     "#);
 }
 
@@ -284,6 +288,11 @@ fn sequences_hold_classes() {
 #[test]
 fn held_text_classes_look_codecs_up_when_they_need_them() {
     differential::compare(include_str!("../fixtures/class_value_codecs.py"));
+}
+
+#[test]
+fn raise_reads_held_classes_before_it_calls_them() {
+    differential::compare(include_str!("../fixtures/class_value_raises.py"));
 }
 
 #[test]
