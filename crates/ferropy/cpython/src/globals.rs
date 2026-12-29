@@ -14,6 +14,8 @@ use pyo3::{
     },
 };
 
+#[cfg(Py_3_15)]
+use crate::capi;
 use crate::errors;
 
 /// One global name that native code reads.
@@ -72,9 +74,9 @@ fn resolve_lazy<'py>(
     name: &Bound<'py, PyString>,
     value: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    static LAZY_IMPORT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-    let lazy_type = LAZY_IMPORT.import(namespace.py(), "types", "LazyImportType")?;
-    if !value.get_type().is(lazy_type) {
+    // Importing `types` for its `LazyImportType` would call the program's
+    // `__import__`.
+    if value.get_type_ptr() != &raw mut capi::PyLazyImport_Type {
         return Ok(value);
     }
     let resolved = value.call_method0("resolve")?;

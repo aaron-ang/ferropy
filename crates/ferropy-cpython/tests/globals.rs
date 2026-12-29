@@ -105,6 +105,34 @@ fn a_lazy_import_resolves_on_read_and_stays_in_the_globals() {
 }
 
 #[test]
+fn reads_do_not_call_the_import_hook() {
+    support::python(|py| {
+        let globals = module(py);
+        let setup = c"
+import builtins
+
+imported = []
+original = builtins.__import__
+
+def reject(name, *args, **kwargs):
+    imported.append(name)
+    if name == 'types':
+        raise ImportError(name)
+    return original(name, *args, **kwargs)
+
+builtins.__import__ = reject
+";
+        py.run(setup, Some(&globals), None).unwrap();
+        let read = X.load(&globals, &builtins(&globals).unwrap());
+        let restore = c"builtins.__import__ = original";
+        py.run(restore, Some(&globals), None).unwrap();
+        assert_eq!(read.unwrap().to_string(), "1");
+        let imported = globals.get_item("imported").unwrap().unwrap();
+        assert!(imported.is_empty().unwrap());
+    });
+}
+
+#[test]
 fn a_lazy_import_that_fails_to_resolve_stays_unresolved() {
     support::python(|py| {
         if py.version_info() < (3, 15) {
