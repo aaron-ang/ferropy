@@ -8,7 +8,7 @@ use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
 
-use super::arguments::{self, Arguments, unsupported};
+use super::arguments::{Arguments, unsupported};
 use super::expr::{self, Typed};
 use super::{Emitter, operands::Operand};
 use crate::analysis;
@@ -139,9 +139,14 @@ impl Emitter<'_, '_> {
         args: Vec<Operand>,
         keywords: &[Keyword],
     ) -> Result<Typed> {
-        let names = arguments::parameters(Some(RustType::String), name).unwrap_or_default();
         let count = args.len() + keywords.len();
-        let arguments = self.arguments(names, args, keywords, Some(&mut value))?;
+        let arguments = self.arguments(
+            Some(RustType::String),
+            name,
+            args,
+            keywords,
+            Some(&mut value),
+        )?;
         let typed = match self.str_search(&value, name, &arguments)? {
             Some(typed) => Some(typed),
             None => match self.str_split(&value, name, &arguments)? {

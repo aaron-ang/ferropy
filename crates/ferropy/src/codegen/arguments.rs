@@ -37,6 +37,21 @@ pub(crate) fn parameters(
     })
 }
 
+// Whether the parameter at `index` of that call takes an integer, which an
+// object gives through `__index__`.
+fn takes_integer(receiver: Option<RustType>, method: &str, index: usize) -> bool {
+    match (method, index) {
+        ("find" | "rfind" | "index" | "rindex" | "count", 0) => receiver == Some(RustType::Bytes),
+        ("bytes" | "center" | "expandtabs" | "ljust" | "rjust" | "zfill", 0)
+        | ("hex" | "rsplit" | "split", 1)
+        | ("replace", 2)
+        | ("find" | "rfind" | "index" | "rindex" | "count" | "startswith" | "endswith", 1 | 2) => {
+            true
+        }
+        _ => false,
+    }
+}
+
 // The arguments of a call, by the position of the parameter each fills.
 pub(super) struct Arguments<'e> {
     slots: Vec<Option<Operand<'e>>>,
@@ -52,16 +67,19 @@ impl<'e> Arguments<'e> {
 }
 
 impl Emitter<'_, '_> {
-    // Match a call's arguments to the parameters. Python evaluates them, and
-    // `receiver` before them, in the order the call has them. An object is an
-    // integer argument, which its `__index__` gives once all are evaluated.
+    // Match a call's arguments to the parameters of `method`, as `parameters`
+    // takes it. Python evaluates them, and `receiver` before them, in the
+    // order the call has them. Once all are evaluated, the `__index__` of an
+    // object gives an integer argument.
     pub(super) fn arguments<'e>(
         &mut self,
-        names: &[&str],
+        ty: Option<RustType>,
+        method: &str,
         args: Vec<Operand<'e>>,
         keywords: &'e [Keyword],
         receiver: Option<&mut TokenStream>,
     ) -> Result<Arguments<'e>> {
+        let names = parameters(ty, method).unwrap_or_default();
         let mut given = args.into_iter().enumerate().collect::<Vec<_>>();
         for keyword in keywords {
             let index = names
@@ -75,7 +93,9 @@ impl Emitter<'_, '_> {
         let mut setup = Sequence::default();
         let mut objects = Vec::new();
         for (index, operand) in &given {
-            if matches!(self.operand_type(operand), Ok(ty) if self.has_index(ty)) {
+            if takes_integer(ty, method, *index)
+                && matches!(self.operand_type(operand), Ok(ty) if self.has_index(ty))
+            {
                 objects.push(*index);
             }
         }

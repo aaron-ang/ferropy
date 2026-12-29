@@ -219,7 +219,7 @@ impl Emitter<'_, '_> {
         if self.ty(mapping)? == RustType::Dict
             && !matches!(self.dict_key_type(mapping), Ok(RustType::String))
         {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 mapping,
                 "`**` unpacking a mapping whose keys are not proven to be `str`",
             ));

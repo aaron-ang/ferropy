@@ -495,6 +495,47 @@ fn str_translate_evaluates_the_receiver_first() {
 }
 
 #[test]
+fn methods_convert_only_integer_arguments_with_index() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+        class Both:
+            def __index__(self) -> int:
+                print('index')
+                return 1
+
+            def __getitem__(self, key: int) -> str:
+                return 'z'
+
+        class Parts:
+            def __index__(self) -> int:
+                print('index')
+                return 1
+
+            def __iter__(self) -> Iterator[str]:
+                yield 'a'
+                yield 'b'
+
+        class Chunks:
+            def __index__(self) -> int:
+                print('index')
+                return 1
+
+            def __iter__(self) -> Iterator[bytes]:
+                yield b'a'
+                yield b'b'
+
+        both = Both()
+        print('é'.translate(both), '-'.join(Parts()), b'-'.join(Chunks()))
+        print('a b c'.split(' ', both), 'aaa'.replace('a', 'b', both), '\\t|'.expandtabs(both))
+        print('a'.center(both), 'a'.ljust(both), 'a'.rjust(both), '1'.zfill(both))
+        print('aa'.startswith('a', both, both), 'aa'.count('a', both), 'aa'.rsplit('a', both))
+        print(bytes(both), b'\\x01'.find(both), b'aa'.count(b'a', both), b'ab'.hex(':', both))
+        print(b'a b c'.split(maxsplit=both, sep=b' '), b'aa'.replace(b'a', b'b', both))
+    "});
+}
+
+#[test]
 fn str_translate_booleans_and_maketrans_of_an_instance() {
     differential::compare(indoc! {r"
         print('a\x01'.translate({97: True, True: 'q'}), str.maketrans({True: 'x'}))

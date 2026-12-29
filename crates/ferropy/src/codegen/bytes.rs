@@ -61,8 +61,7 @@ impl Emitter<'_, '_> {
         args: Vec<Operand>,
         keywords: &[Keyword],
     ) -> Result<Typed> {
-        let names = parameters(None, "bytes").unwrap_or_default();
-        let arguments = self.arguments(names, args, keywords, None)?;
+        let arguments = self.arguments(None, "bytes", args, keywords, None)?;
         let Some(source) = arguments.get(0) else {
             return Ok((quote!(PyBytes::default()), RustType::Bytes));
         };
@@ -118,7 +117,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let names = parameters(Some(ty), name).unwrap_or_default();
         let count = args.len() + keywords.len();
-        let arguments = self.arguments(names, args, keywords, Some(&mut value))?;
+        let arguments = self.arguments(Some(ty), name, args, keywords, Some(&mut value))?;
         let first = arguments.get(0);
         let typed = match (ty, name) {
             (RustType::String, "encode") => {
