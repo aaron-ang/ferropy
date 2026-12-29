@@ -35,8 +35,9 @@ impl Emitter<'_, '_> {
                 CmpOp::Is | CmpOp::IsNot => &[],
                 CmpOp::Eq => &[Dunder::Eq],
                 CmpOp::NotEq => &[Dunder::Ne, Dunder::Eq],
-                CmpOp::Lt | CmpOp::Gt => &[Dunder::Lt, Dunder::Gt],
-                CmpOp::LtE | CmpOp::GtE => &[Dunder::Le, Dunder::Ge],
+                // Ordering two containers looks for equal items first.
+                CmpOp::Lt | CmpOp::Gt => &[Dunder::Lt, Dunder::Gt, Dunder::Eq],
+                CmpOp::LtE | CmpOp::GtE => &[Dunder::Le, Dunder::Ge, Dunder::Eq],
                 CmpOp::In | CmpOp::NotIn => &[Dunder::Contains, Dunder::Eq],
             }
         };

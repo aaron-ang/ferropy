@@ -320,6 +320,41 @@ fn ordering_gives_classes_to_methods_that_call_them() {
 
 // A class whose `__init__` takes a generator has no constructor from values.
 #[test]
+fn ordering_lists_gives_classes_to_equality_methods() {
+    differential::compare(indoc! {r#"
+        from typing import Any
+
+
+        class A:
+            pass
+
+
+        class B:
+            pass
+
+
+        class Eq:
+            def __eq__(self, k: object) -> bool:
+                if k is A:
+                    print("A", isinstance(k(), A))
+                if k is B:
+                    print("B", isinstance(k(), B))
+                return True
+
+
+        def less(xs: list[Any]) -> bool:
+            return [A] < xs
+
+
+        def more(xs: list[Any]) -> bool:
+            return xs >= [B]
+
+
+        print(less([Eq(), 1]), more([Eq()]))
+    "#});
+}
+
+#[test]
 fn membership_ignores_ordering_methods() {
     differential::compare(indoc! {r"
         from collections.abc import Iterator
