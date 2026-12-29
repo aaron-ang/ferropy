@@ -11,7 +11,12 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 
 use super::sequence::Sequence;
-use super::{Emitter, Unsupported, classes, expr, expr::Typed, projection::Consumption};
+use super::{
+    Emitter, Unsupported, classes,
+    expr::{self, Typed},
+    iteration::{Iterated, Kind},
+    projection::Consumption,
+};
 use crate::analysis::{
     self,
     aliases::{self, TypeName},
@@ -835,22 +840,32 @@ impl Emitter<'_, '_> {
                 }
             }
             _ => {
-                let (code, ty) = self.expr(value)?;
-                let code = match ty {
-                    RustType::Tuple | RustType::Value | RustType::Union(_) => code,
-                    RustType::List
-                    | RustType::String
-                    | RustType::Bytes
-                    | RustType::Dict
-                    | RustType::Set
-                    | RustType::FrozenSet
-                    | RustType::Object(_) => {
+                let Iterated { value: code, kind } = self.iterated(value)?;
+                let code = match kind {
+                    Kind::Typed(RustType::Tuple | RustType::Value | RustType::Union(_), _) => code,
+                    Kind::Typed(ty, _)
+                        if !matches!(ty, RustType::Generator | RustType::Iterable) =>
+                    {
                         quote!(Value::from(#code))
                     }
-                    _ => bail!(
-                        "{}: ty accepted unpacking a value of type {ty}",
-                        self.location(value.start())
-                    ),
+                    kind => {
+                        let Some(pass) = self.pass(kind, code)? else {
+                            bail!(
+                                "{}: ty accepted unpacking a value that does not iterate",
+                                self.location(value.start())
+                            );
+                        };
+                        let values = pass.values();
+                        // One item more than the targets shows that there are
+                        // too many.
+                        let limit = if targets.iter().any(Expr::is_starred_expr) {
+                            quote!(usize::MAX)
+                        } else {
+                            let limit = Literal::usize_unsuffixed(targets.len() + 1);
+                            quote!(#limit)
+                        };
+                        quote!(Value::from(PyTuple::collected(#values, #limit)?))
+                    }
                 };
                 self.unpack(targets, &code)?;
             }

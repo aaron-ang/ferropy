@@ -12,29 +12,36 @@ use crate::{
         dunder::Dunder,
         iterables::{self, Form},
     },
-    rust_type::RustType,
+    rust_type::{self, RustType},
     syntax::Unsupported,
 };
 
 impl<'a> Validator<'a, '_> {
-    // Report whether `iter` is an object, or a union of objects, whose class
-    // or a subclass lacks an `__iter__`, which the emitter cannot iterate.
-    pub(super) fn uniterable_object(&self, iter: &Expr) -> bool {
-        Self::object_classes(self.operand_type(iter))
+    // Reject iterating an object whose class, or a subclass, lacks an `__iter__`,
+    // also as a member of a union. ty takes an object with `__getitem__` for an
+    // iterable, but the emitter iterates an object only through its `__iter__`.
+    pub(super) fn check_iterated(&mut self, iterable: &Expr) {
+        let Some(ty) = iterable.inferred_type(self.model) else {
+            return;
+        };
+        let lacking = rust_type::elements(self.model.db(), ty)
             .into_iter()
+            .filter_map(|member| match self.rust_type(member) {
+                Ok(RustType::Object(class)) => Some(class.index),
+                _ => None,
+            })
             .flat_map(|class| self.program.classes.family(class))
-            .any(|concrete| self.classes.defined(concrete, Dunder::Iter).is_none())
-    }
-
-    pub(super) fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
-        // ty takes an object with `__getitem__` for an iterable, but the emitter
-        // iterates an object only through its `__iter__`.
-        if self.uniterable_object(iter) {
+            .any(|class| self.classes.defined(class, Dunder::Iter).is_none());
+        if lacking {
             self.unsupported(
-                iter.range(),
+                iterable.range(),
                 &Unsupported::new("iterating over an object", false),
             );
         }
+    }
+
+    pub(super) fn visit_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
+        self.check_iterated(iter);
         self.check_iterated_unpacking(target, iter);
         let mut value = iter;
         match self.form(iter) {
@@ -45,14 +52,8 @@ impl<'a> Validator<'a, '_> {
             Form::Range(call) => {
                 self.check_syntax(iter);
                 self.visit_call_arguments(call, false);
-                if !target.is_name_expr() {
-                    self.unsupported(
-                        target.range(),
-                        &Unsupported::new(
-                            "`for` loop over `range` with a target other than a name",
-                            false,
-                        ),
-                    );
+                // ty reports that an `int` does not unpack, which covers the names.
+                if target.is_tuple_expr() || target.is_list_expr() {
                     self.taint(target);
                     self.visit_expr(target);
                     return;
@@ -70,17 +71,16 @@ impl<'a> Validator<'a, '_> {
             }
             Form::Value => {
                 self.holders.insert(iter.range());
-                self.check_union(iter);
                 self.visit_expr(iter);
             }
         }
         self.visit_iterated_target(target, value);
     }
 
-    // Visit the iterable that `min`, `max` or `sorted` orders. The emitter
-    // runs a `range`, a dict view or a generator expression there without a
-    // value of its type.
-    pub(super) fn visit_ordered_iterable(&mut self, iterable: &'a Expr) {
+    // Visit an iterable that its consumer iterates where it is written, such as
+    // the one that `sorted` orders. A `range`, a dict view or a generator
+    // expression has no value of its type there.
+    pub(super) fn visit_iterated(&mut self, iterable: &'a Expr) {
         if let Expr::Generator(generator) = iterable {
             self.visit_consumed(iterable, generator);
         } else if !self.visit_iterable_source(iterable) {

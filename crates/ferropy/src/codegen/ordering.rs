@@ -406,13 +406,7 @@ impl<'db> Emitter<'_, 'db> {
     ) -> Result<(TokenStream, TokenStream, Option<Vec<Type<'db>>>)> {
         let iterated = self.iterated(iterable)?;
         let types = self.ordered_types(call, iterable, name, keyed, iterated.kind);
-        let pass = match iterated.kind {
-            // A union of lists and tuples is boxed, and `types` is only present
-            // when every member is one of them.
-            Kind::Typed(RustType::Value, _) if types.is_none() => None,
-            kind => self.pass(kind, quote!(values))?,
-        };
-        let Some(pass) = pass else {
+        let Some(pass) = self.pass(iterated.kind, quote!(values))? else {
             return Err(Unsupported::planned(
                 iterable,
                 format!("`{name}` over `{}`", self.python_type(iterable)),
@@ -463,11 +457,6 @@ impl<'db> Emitter<'_, 'db> {
             }
             Kind::Typed(RustType::Object(_) | RustType::Union(_), _) => from_call(),
             Kind::Typed(RustType::Generator, _) => self.item_types(iterable).or_else(from_call),
-            Kind::Typed(RustType::Value, _) => {
-                let ty = iterable.inferred_type(&self.model)?;
-                let sequences = [KnownClass::List, KnownClass::Tuple];
-                arguments(db, &environment, ty, &sequences, 0)
-            }
             _ => self.item_types(iterable),
         }
     }

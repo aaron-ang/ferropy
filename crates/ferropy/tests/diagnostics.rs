@@ -437,7 +437,7 @@ fn comprehension_reported_as_construct() {
             print(enumerate(i for i in range(n) if n))
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:2:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:2:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     ");
 }
 
@@ -528,10 +528,7 @@ fn cascades_report_their_cause_once() {
     insta::assert_snapshot!(report(indoc! {"
         for [a] in range(3):
             print(a)
-    "}), @"
-    input.py:1:5: error[unsupported-syntax] `for` loop over `range` with a target other than a name is not supported
-    input.py:1:12: error[not-iterable] Object of type `int` is not iterable
-    ");
+    "}), @"input.py:1:12: error[not-iterable] Object of type `int` is not iterable");
 }
 
 #[test]

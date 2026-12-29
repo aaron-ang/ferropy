@@ -156,7 +156,7 @@ impl<'a> Validator<'a, '_> {
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
         match call.arguments.args.as_ref() {
-            [iterable] if ordering => self.visit_ordered_iterable(iterable),
+            [iterable] if ordering => self.visit_iterated(iterable),
             _ if matches => {}
             args => {
                 let filter = analysis::builtin(self.model, &call.func, "filter");

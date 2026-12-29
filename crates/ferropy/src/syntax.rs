@@ -117,9 +117,9 @@ pub(crate) fn misplaced_iterable() -> Unsupported {
 fn misplaced(kind: &str) -> Unsupported {
     Unsupported::new(
         format!(
-            "{kind} outside a `for` statement, a comprehension, an assignment to a name, a \
-             `return`, a `yield from`, an argument of the program's own function, or the iterable \
-             that a builtin or a set method takes"
+            "{kind} outside a `for` statement, a comprehension, an assignment to a name, an \
+             unpacking, a `return`, a `yield from`, an argument of the program's own function, or \
+             the iterable that a builtin or a set method takes"
         ),
         PLANNED,
     )
