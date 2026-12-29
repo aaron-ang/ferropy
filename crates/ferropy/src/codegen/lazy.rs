@@ -191,17 +191,14 @@ impl Emitter<'_, '_> {
         let (code, ty) = self.expr(iterable)?;
         // `reversed` returns what the object's `__reversed__` returns, so an
         // object whose class has one keeps that type.
-        if let RustType::Object(class) = ty
-            && self
-                .classes
-                .defined(class.index, Dunder::Reversed)
-                .is_some()
+        if let Some(receivers) = ty.receivers()
+            && self.reverses_directly(receivers)
         {
             let range = iterable.range();
             let (call, returned) = self.dispatch(
                 range.start(),
                 &quote!(target),
-                class,
+                receivers,
                 |scope, concrete, handle| {
                     let method = scope.method_call(
                         range,
@@ -225,7 +222,8 @@ impl Emitter<'_, '_> {
             | RustType::Bytes
             | RustType::Dict
             | RustType::Value
-            | RustType::Object(_) => {
+            | RustType::Object(_)
+            | RustType::Union(_) => {
                 let value = expr::boxed((code, ty));
                 Ok((quote!(rt::lazy::reversed(#value)?), RustType::Generator))
             }

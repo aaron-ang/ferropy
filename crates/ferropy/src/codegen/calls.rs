@@ -430,7 +430,8 @@ impl Emitter<'_, '_> {
     // Report whether an operand is an object, which a conversion builtin calls
     // a method of.
     fn object_operand(&self, arg: &Operand) -> bool {
-        matches!(self.operand_type(arg), Ok(RustType::Object(_)))
+        self.operand_type(arg)
+            .is_ok_and(|ty| ty.receivers().is_some())
     }
 
     // Emit `format(object, spec)`, which evaluates the object, then the spec.
@@ -629,7 +630,7 @@ impl Emitter<'_, '_> {
                     RustType::Bytes | List | Dict | Tuple | RustType::Set | RustType::FrozenSet => {
                         quote!(#value.length())
                     }
-                    RustType::Value => quote!(#value.length()?),
+                    RustType::Value | RustType::Union(_) => quote!(#value.length()?),
                     _ => bail!("{}: unsupported len argument", self.location(arg.start())),
                 };
                 (code, RustType::Int)
@@ -759,7 +760,7 @@ impl Emitter<'_, '_> {
 // variable, and a method that a subclass inherits returns the type that `Self`
 // has in the class that defines it.
 pub(super) fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed> {
-    if ty == RustType::Value {
+    if ty.is_tagged() {
         expr::unbox(code, inferred)
     } else {
         expr::cast((code, ty), inferred)

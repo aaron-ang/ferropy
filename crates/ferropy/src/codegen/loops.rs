@@ -304,7 +304,7 @@ impl Emitter<'_, '_> {
                     target,
                 });
             }
-            RustType::Object(_) => {
+            _ if ty.receivers().is_some() => {
                 let iterable = self.object_items(iter.range(), (iterable, ty))?;
                 return Ok(Head {
                     iterable,

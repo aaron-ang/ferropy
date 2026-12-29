@@ -841,6 +841,90 @@ fn dict_takes_the_entries_of_a_dict_behind_another_type() {
 }
 
 #[test]
+fn containers_take_unions_of_classes() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class Keys:
+            def __init__(self, names: list[str]) -> None:
+                self.names = names
+
+            def keys(self) -> list[str]:
+                print("keys")
+                return self.names
+
+            def __getitem__(self, key: str) -> int:
+                if key == "bad":
+                    raise KeyError(key)
+                return len(key)
+
+
+        class More:
+            def keys(self) -> list[str]:
+                return ["more"]
+
+            def __getitem__(self, key: str) -> int:
+                return 7
+
+
+        class Pairs:
+            def __iter__(self) -> Iterator[tuple[str, int]]:
+                yield ("p", 1)
+
+
+        class PairList:
+            def __iter__(self) -> Iterator[tuple[str, int]]:
+                yield ("q", 2)
+
+
+        def pick(n: int) -> Keys | More:
+            return Keys(["u"]) if n else More()
+
+
+        def rows(n: int) -> Pairs | PairList:
+            return Pairs() if n else PairList()
+
+
+        print(dict(pick(1)), dict(pick(0)), dict(rows(1)), dict(rows(0)))
+        d: dict[str, int] = {}
+        d.update(pick(0))
+        d.update(rows(1), z=1)
+        d |= pick(1)
+        d |= rows(0)
+        print(d, dict(**Keys(["k"])))
+        xs: list[object] = [0]
+        xs.extend(rows(1))
+        xs += rows(0)
+        xs[:] = rows(1)
+        print(xs, dict.fromkeys(rows(1), 5))
+    "#});
+}
+
+#[test]
+fn dict_rejects_a_union_of_a_mapping_and_an_iterable() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Iterator
+
+        class Keys:
+            def keys(self) -> list[str]:
+                return ['a']
+
+            def __getitem__(self, key: str) -> int:
+                return 1
+
+        class Pairs:
+            def __iter__(self) -> Iterator[tuple[str, int]]:
+                yield ('p', 1)
+
+        def pick(n: int) -> Keys | Pairs:
+            return Keys() if n else Pairs()
+
+        print(dict(pick(1)))
+    "}), @"input.py:17:12: error[unsupported-syntax] a dict built from an object whose class or subclass sets `keys` in another way is not supported");
+}
+
+#[test]
 fn dict_rejects_an_object_with_another_kind_of_keys() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         class Base:

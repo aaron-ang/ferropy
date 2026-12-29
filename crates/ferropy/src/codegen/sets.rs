@@ -228,7 +228,7 @@ pub(super) fn typed_source(
         | RustType::Iterable
         | RustType::Generator => Ok(quote!(Source::from(#code))),
         RustType::Value => Ok(quote!(Source::from_value(#code)?)),
-        RustType::Object(_) => {
+        RustType::Object(_) | RustType::Union(_) => {
             let value = expr::boxed((code, ty));
             Ok(quote!(Source::from(rt::object::iterate(#value)?)))
         }

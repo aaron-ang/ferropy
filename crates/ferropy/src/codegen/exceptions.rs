@@ -144,7 +144,7 @@ impl Emitter<'_, '_> {
             // A group that a value names needs a new mark, which
             // `raised_anew` gives it. A value of a class of the program is
             // never a group, and an unknown type may be one.
-            let program = matches!(self.ty(expr)?, RustType::Object(_));
+            let program = self.ty(expr)?.receivers().is_some();
             let ty = expr.inferred_type(&self.model);
             if !program && ty.is_none_or(|ty| exceptions::may_be_group(&self.model, ty)) {
                 return Ok(quote!(#made.raised_anew()));
@@ -314,6 +314,13 @@ impl Emitter<'_, '_> {
             Ok(RustType::Object(class)) if defines(class) => {
                 let (object, class) = self.object(&attr.value)?;
                 Some(((object, RustType::Object(class)), attribute))
+            }
+            Ok(RustType::Union(union)) if union.members.iter().all(|&class| defines(class)) => {
+                let (object, _) = self.object_receivers(&attr.value)?;
+                Some((
+                    expr::unbox(quote!(#object.clone()), RustType::Exception)?,
+                    attribute,
+                ))
             }
             _ => None,
         })
@@ -682,7 +689,7 @@ impl Emitter<'_, '_> {
         self.tries += 1;
         let range = item.context_expr.range();
         let (manager, manager_ty) = self.expr(&item.context_expr)?;
-        let RustType::Object(_) = manager_ty else {
+        let Some(_) = manager_ty.receivers() else {
             // The gate rejects this manager, unless the emitter is the first to
             // see it.
             if self.shared.rejected() {

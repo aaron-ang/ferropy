@@ -21,7 +21,7 @@ use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, imports};
 use crate::analysis::{self, aliases::InferredType, closure, decorators};
 use crate::program::FunctionRead;
-use crate::rust_type::{Class, RustType};
+use crate::rust_type::{Class, Receivers, RustType};
 
 // The builtins that take one argument of any type and can be stored. Only
 // `str` can also be called without one.
@@ -347,11 +347,16 @@ impl Emitter<'_, '_> {
         parameters[0].ty = RustType::Object(class);
         let (bindings, mut values) = self.received(&name, &parameters, at)?;
         let (object, _) = values.remove(0);
-        let result = self.dispatch(at, &quote!(object), class, |scope, concrete, object| {
-            let sig = copies.iter().find(|(copy, _)| *copy == concrete);
-            let sig = sig.expect("every subclass has a copy").1.clone();
-            scope.call_method(sig, object, concrete, values.clone(), at)
-        })?;
+        let result = self.dispatch(
+            at,
+            &quote!(object),
+            Receivers::Class(class),
+            |scope, concrete, object| {
+                let sig = copies.iter().find(|(copy, _)| *copy == concrete);
+                let sig = sig.expect("every subclass has a copy").1.clone();
+                scope.call_method(sig, object, concrete, values.clone(), at)
+            },
+        )?;
         let result = expr::boxed(result);
         Ok(quote!({
             #setup
@@ -386,13 +391,13 @@ impl Emitter<'_, '_> {
         Ok((result, RustType::Value))
     }
 
-    // Call the method in `sig`, which `object` binds, with the tagged
-    // `arguments`, whose number and types only a run of the call checks.
+    // Call the function in `sig` with the tagged arguments, whose number and
+    // types only a run of the call checks. `object` is the object and its
+    // class when the function is a method that binds it.
     pub(super) fn call_tagged(
         &mut self,
         mut sig: Signature,
-        object: TokenStream,
-        class: usize,
+        object: Option<(TokenStream, usize)>,
         passing: &Passing,
         at: TextSize,
     ) -> Result<Typed> {
@@ -400,9 +405,18 @@ impl Emitter<'_, '_> {
         let name = classes::original(&sig.name).to_owned();
         let mut setup = TokenStream::new();
         let mut parameters = self.parameters(&sig, &mut setup, at)?;
-        parameters.remove(0);
+        if object.is_some() {
+            parameters.remove(0);
+        }
         let (bindings, values) = self.received(&name, &parameters, at)?;
-        let (result, ty) = self.call_method(sig, object, class, values, at)?;
+        let (result, ty) = if let Some((object, class)) = object {
+            self.call_method(sig, object, class, values, at)?
+        } else {
+            let arguments: Vec<_> = values.into_iter().map(|value| Some((at, value))).collect();
+            let reachable = vec![true; arguments.len()];
+            let result = expr::boxed(self.call_copy(sig, arguments, &reachable, &[])?);
+            (result, RustType::Value)
+        };
         let code = match passing {
             Passing::Values { values, names } if names.is_empty() => quote!(({
                 #setup

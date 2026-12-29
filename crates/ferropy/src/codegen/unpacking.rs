@@ -248,7 +248,7 @@ impl Emitter<'_, '_> {
     // return items of the type that ty checks.
     fn starred_item(&self, iterable: &Expr) -> Result<Option<RustType>> {
         let class = match self.ty(iterable)? {
-            RustType::Tuple | RustType::Object(_) => return Ok(None),
+            RustType::Tuple | RustType::Object(_) | RustType::Union(_) => return Ok(None),
             RustType::String => return Ok(Some(RustType::String)),
             RustType::Bytes => return Ok(Some(RustType::Int)),
             RustType::List => KnownClass::List,

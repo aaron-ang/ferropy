@@ -52,7 +52,14 @@ impl PyBytes {
             Value::Bool(flag) => Self::zeros(&i64::from(flag).into()),
             Value::Int(count) => Self::zeros(&count),
             Value::Str(_) => Err(raise!(TypeError, "string argument without an encoding")),
-            value => Self::from_source(Source::fallible(value.iterable()?.iter())),
+            value => {
+                if let Value::Object(object) = &value
+                    && let Some(count) = object.index()?
+                {
+                    return Self::zeros(&count);
+                }
+                Self::from_source(Source::fallible(value.iterable()?.iter()))
+            }
         }
     }
 

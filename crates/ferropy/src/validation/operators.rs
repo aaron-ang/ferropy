@@ -16,7 +16,7 @@ use crate::{
         dunder::Dunder,
         operators::{self, Attempt, Operation, Side},
     },
-    rust_type::RustType,
+    rust_type::{Receivers, RustType},
     syntax::Unsupported,
 };
 
@@ -98,8 +98,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Expr::BinOp(binary) = expr else {
             return None;
         };
-        let object =
-            |operand: &Expr| matches!(self.operand_type(operand), Some(RustType::Object(_)));
+        let object = |operand: &Expr| !Self::object_classes(self.operand_type(operand)).is_empty();
         (binary.op == Operator::MatMult && !object(&binary.left) && !object(&binary.right))
             .then(|| Unsupported::new("`@` operator", false))
     }
@@ -146,14 +145,24 @@ impl<'a, 'db> Validator<'a, 'db> {
                 continue;
             }
             let (needle, haystack) = (&compare.operands[index], &compare.operands[index + 1]);
-            let (Some(needle_ty), Some(RustType::Object(class))) =
+            let (Some(needle_ty), Some(haystack_ty)) =
                 (self.operand_type(needle), self.operand_type(haystack))
             else {
                 continue;
             };
             let range = needle.range().cover(haystack.range());
-            if let Some(construct) = self.membership_error(class.index, needle_ty) {
-                self.unsupported(range, &Unsupported::new(construct, false));
+            let classes: Vec<usize> = match haystack_ty.receivers() {
+                Some(Receivers::Class(class)) => vec![class.index],
+                Some(Receivers::Union(union)) => {
+                    union.members.iter().map(|member| member.index).collect()
+                }
+                None => continue,
+            };
+            for class in classes {
+                if let Some(construct) = self.membership_error(class, needle_ty) {
+                    self.unsupported(range, &Unsupported::new(construct, false));
+                    break;
+                }
             }
         }
     }
@@ -203,7 +212,10 @@ impl<'a, 'db> Validator<'a, 'db> {
     // each class that `operand` can be. The method takes no other operand, so
     // only its result can fail to fit the expression.
     fn check_method(&mut self, expr: &Expr, operand: &Expr, dunder: Dunder, subject: &str) {
-        let Some(ty @ RustType::Object(class)) = self.operand_type(operand) else {
+        let Some(ty) = self
+            .operand_type(operand)
+            .filter(|ty| ty.receivers().is_some())
+        else {
             return;
         };
         let Some(result) = expr
@@ -212,21 +224,22 @@ impl<'a, 'db> Validator<'a, 'db> {
         else {
             return;
         };
-        let pair = Pair {
-            subject: subject.to_owned(),
-            types: (ty, ty),
-            result,
-            general: operators::unary_attempt(self.program, self.classes, dunder, class.index)
-                .into_iter()
-                .collect(),
-        };
-        for concrete in self.concrete(ty).into_iter().flatten() {
-            let Some(attempt) =
-                operators::unary_attempt(self.program, self.classes, dunder, concrete)
-            else {
-                continue;
+        for class in Self::object_classes(Some(ty)) {
+            let attempt =
+                |class| operators::unary_attempt(self.program, self.classes, dunder, class);
+            let pair = Pair {
+                subject: subject.to_owned(),
+                types: (ty, ty),
+                result,
+                general: attempt(class).into_iter().collect(),
             };
-            if let Some(construct) = self.attempt_error(&pair, &attempt) {
+            let error = self
+                .program
+                .classes
+                .family(class)
+                .filter_map(attempt)
+                .find_map(|attempt| self.attempt_error(&pair, &attempt));
+            if let Some(construct) = error {
                 self.unsupported(expr.range(), &Unsupported::new(construct, false));
                 return;
             }
@@ -250,11 +263,42 @@ impl<'a, 'db> Validator<'a, 'db> {
         };
         let formats =
             matches!(operation, Operation::Binary(op) if operators::formats_text(op, left));
-        if !matches!(left, RustType::Object(_)) && !matches!(right, RustType::Object(_)) || formats
-        {
+        if left.receivers().is_none() && right.receivers().is_none() || formats {
             return;
         }
-        let classes = self.classes;
+        // ty tells which method it chose for one pair of classes only.
+        let union = |ty| matches!(ty, RustType::Union(_));
+        let binary = binary.filter(|_| !union(left) && !union(right));
+        let members = |ty: RustType| -> Vec<RustType> {
+            match ty {
+                RustType::Union(union) => union
+                    .members
+                    .iter()
+                    .copied()
+                    .map(RustType::Object)
+                    .collect(),
+                _ => vec![ty],
+            }
+        };
+        for &a in &members(left) {
+            for &b in &members(right) {
+                if let Some(construct) = self.pair_error(operation, binary, (a, b), result) {
+                    self.unsupported(range, &Unsupported::new(construct, false));
+                    return;
+                }
+            }
+        }
+    }
+
+    // The construct that keeps the emitter from calling the methods for some
+    // pair of classes in the families of `left` and `right`.
+    fn pair_error(
+        &self,
+        operation: Operation,
+        binary: Option<&ExprBinOp>,
+        (left, right): (RustType, RustType),
+        result: RustType,
+    ) -> Option<String> {
         let subject = match operation {
             Operation::Binary(op) => format!("a `{}`", op.as_str()),
             Operation::Augmented(op) => format!("a `{}=`", op.as_str()),
@@ -274,26 +318,25 @@ impl<'a, 'db> Validator<'a, 'db> {
         };
         for a in self.concrete(left) {
             for b in self.concrete(right) {
-                let attempts = operation.attempts(self.program, classes, a, b);
-                for attempt in &attempts {
-                    if let Some(construct) = self.attempt_error(&pair, attempt) {
-                        self.unsupported(range, &Unsupported::new(construct, false));
-                        return;
-                    }
+                let attempts = operation.attempts(self.program, self.classes, a, b);
+                let error = attempts
+                    .iter()
+                    .find_map(|attempt| self.attempt_error(&pair, attempt));
+                if error.is_some() {
+                    return error;
                 }
                 if attempts.last().is_none_or(|attempt| attempt.defers)
                     && let Some(repeated) = self.repeated(operation, (left, a), (right, b))
                     && result.join(repeated) != result
                 {
-                    let construct = format!(
+                    return Some(format!(
                         "{} that can repeat a sequence and get a type that the expression does not have",
                         pair.subject
-                    );
-                    self.unsupported(range, &Unsupported::new(construct, false));
-                    return;
+                    ));
                 }
             }
         }
+        None
     }
 
     // The methods for operands of the classes `left` and `right` that ty has
@@ -369,12 +412,28 @@ impl<'a, 'db> Validator<'a, 'db> {
             .and_then(|ty| self.rust_type(ty).ok())
     }
 
+    // The classes of the program that an object of type `ty` can have: its own
+    // class, or each member of a union of classes. Empty for any other type.
+    pub(super) fn object_classes(ty: Option<RustType>) -> Vec<usize> {
+        match ty {
+            Some(RustType::Object(class)) => vec![class.index],
+            Some(RustType::Union(union)) => union.members.iter().map(|class| class.index).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     // The classes that an operand of type `ty` can be: each class of the
     // program in its family, or `None` for a value of another type.
     pub(super) fn concrete(&self, ty: RustType) -> Vec<Option<usize>> {
-        match ty {
-            RustType::Object(class) => self.program.classes.family(class.index).map(Some).collect(),
-            _ => vec![None],
+        match ty.receivers() {
+            None => vec![None],
+            Some(receivers) => self
+                .program
+                .classes
+                .concrete(receivers)
+                .into_iter()
+                .map(Some)
+                .collect(),
         }
     }
 

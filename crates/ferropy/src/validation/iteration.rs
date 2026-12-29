@@ -12,15 +12,12 @@ use crate::{
 };
 
 impl<'a> Validator<'a, '_> {
-    // Report whether `iter` is an object whose class, or a subclass, lacks an
-    // `__iter__`, which the emitter cannot iterate.
+    // Report whether `iter` is an object, or a union of objects, whose class
+    // or a subclass lacks an `__iter__`, which the emitter cannot iterate.
     pub(super) fn uniterable_object(&self, iter: &Expr) -> bool {
-        let Some(RustType::Object(class)) = self.operand_type(iter) else {
-            return false;
-        };
-        self.program
-            .classes
-            .family(class.index)
+        Self::object_classes(self.operand_type(iter))
+            .into_iter()
+            .flat_map(|class| self.program.classes.family(class))
             .any(|concrete| self.classes.defined(concrete, Dunder::Iter).is_none())
     }
 
@@ -220,16 +217,17 @@ impl<'a> Validator<'a, '_> {
     // An object with a `keys` method is a mapping, and any other gives pairs.
     // The emitter picks one of the two for the type of the value.
     pub(super) fn check_entries(&mut self, value: &Expr) {
-        let construct = match self.operand_type(value) {
-            Some(RustType::Object(class)) => {
-                let mapping = self.classes.mapping(class.index);
-                let same = mapping.is_some()
-                    && self
-                        .program
-                        .classes
-                        .family(class.index)
-                        .all(|concrete| self.classes.mapping(concrete) == mapping);
-                if same {
+        let ty = self.operand_type(value);
+        let construct = match ty {
+            Some(RustType::Object(_) | RustType::Union(_)) => {
+                let receivers = ty.and_then(RustType::receivers);
+                let classes = receivers.map(|found| self.program.classes.concrete(found));
+                let mut mappings = classes
+                    .into_iter()
+                    .flatten()
+                    .map(|class| self.classes.mapping(class));
+                let first = mappings.next().flatten();
+                if first.is_some() && mappings.all(|mapping| mapping == first) {
                     return;
                 }
                 "a dict built from an object whose class or subclass sets `keys` in another way"

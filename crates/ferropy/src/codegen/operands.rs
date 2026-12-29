@@ -85,7 +85,7 @@ impl Emitter<'_, '_> {
     pub(super) fn tagged_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
         match operand {
             Operand::Expr(expr) => self.tagged(expr),
-            Operand::Held((code, RustType::Value), _) => Ok(code.clone()),
+            Operand::Held((code, ty), _) if ty.is_tagged() => Ok(code.clone()),
             _ => self.boxed_operand(operand),
         }
     }
@@ -157,7 +157,7 @@ impl Emitter<'_, '_> {
     // when a class of the program defines `dunder`, since the runtime does not
     // call the method. The strict gate checks the argument of a direct call.
     pub(super) fn check_unknown_object(&self, operand: &Operand, dunder: Dunder) -> Result<()> {
-        if matches!(operand, Operand::Value((_, RustType::Value), _)) && self.defines(dunder) {
+        if matches!(operand, Operand::Value((_, ty), _) if ty.is_tagged()) && self.defines(dunder) {
             return Err(Unsupported::error(
                 &operand.range(),
                 "unsupported-operation",

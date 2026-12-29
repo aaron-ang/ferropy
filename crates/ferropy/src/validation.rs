@@ -249,10 +249,10 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.untyped(|validator| validator.visit_with_item(item));
             // The emitter calls `__enter__` and `__exit__` of an object of
             // the program's classes, and of no other value.
-            if !matches!(
-                self.operand_type(&item.context_expr),
-                Some(RustType::Object(_))
-            ) {
+            if self
+                .operand_type(&item.context_expr)
+                .is_none_or(|ty| ty.receivers().is_none())
+            {
                 let construct = "a `with` statement over a value that is not an object of the program's classes";
                 self.unsupported(
                     item.context_expr.range(),
@@ -360,14 +360,15 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Expr::Compare(compare) = expr else {
             return false;
         };
-        let object = |ty| matches!(ty, RustType::Object(_) | RustType::Exception);
         let operand = |operand: &Expr| {
-            let ty = operand.inferred_type(self.model);
-            let ty = ty.and_then(|ty| self.rust_type(ty).ok());
-            match ty {
-                Some(RustType::Optional(inner)) => object(*inner),
-                ty => ty.is_some_and(object),
-            }
+            operand.inferred_type(self.model).is_some_and(|ty| {
+                rust_type::holds_only_objects(
+                    self.model.db(),
+                    &self.environment,
+                    self.class_scope(),
+                    ty,
+                )
+            })
         };
         compare
             .ops

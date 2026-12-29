@@ -129,7 +129,11 @@ impl Emitter<'_, '_> {
         Ok(self.program_defines_format()
             && matches!(
                 self.ty(value)?,
-                RustType::Object(_) | RustType::Exception | RustType::Optional(_) | RustType::Value
+                RustType::Object(_)
+                    | RustType::Exception
+                    | RustType::Optional(_)
+                    | RustType::Value
+                    | RustType::Union(_)
             ))
     }
 
@@ -183,7 +187,9 @@ impl Emitter<'_, '_> {
             RustType::Int => quote!(rt::format::int(&#value, #spec, PYTHON)?),
             RustType::Bool => quote!(rt::format::boolean(#value, #spec, PYTHON)?),
             RustType::F64 => quote!(rt::format::float(#value, #spec, PYTHON)?),
-            RustType::Number | RustType::Value => quote!(#value.format(#spec, PYTHON)?),
+            RustType::Number | RustType::Value | RustType::Union(_) => {
+                quote!(#value.format(#spec, PYTHON)?)
+            }
             RustType::Complex => quote!(rt::format::complex(#value, #spec, PYTHON)?),
             RustType::Callable(_) => bail!("a borrowed function has no text"),
             RustType::Generator => bail!("a generator has no text"),
@@ -214,7 +220,7 @@ fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Res
     // containers can hold code points outside ASCII.
     let repr = match ty {
         RustType::String if quoted => quote!(rt::strings::repr(&#value)),
-        RustType::Value | RustType::None | RustType::Optional(_) if quoted => {
+        RustType::Value | RustType::Union(_) | RustType::None | RustType::Optional(_) if quoted => {
             let value = expr::boxed((value, ty));
             quote!(#value.repr()?)
         }

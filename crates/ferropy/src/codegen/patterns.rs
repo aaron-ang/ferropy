@@ -183,7 +183,9 @@ impl Emitter<'_, '_> {
     fn bind_captures(&mut self, captures: Vec<Capture>) -> Result<()> {
         for Capture { name, value } in captures {
             let (value, ty) = match value {
-                (value, RustType::Value) => expr::unbox(value, self.capture_type(name))?,
+                (value, RustType::Value | RustType::Union(_)) => {
+                    expr::unbox(value, self.capture_type(name))?
+                }
                 value => value,
             };
             self.bind(&name.id, name.range(), value, ty)?;
@@ -234,10 +236,14 @@ impl Emitter<'_, '_> {
             Pattern::MatchSingleton(pattern) => {
                 let expected = pattern.value == Singleton::True;
                 test.conditions.push(match (pattern.value, tested.ty) {
-                    (Singleton::None, RustType::Value) => quote!(#place.is_none()),
+                    (Singleton::None, RustType::Value | RustType::Union(_)) => {
+                        quote!(#place.is_none())
+                    }
                     (Singleton::True, RustType::Bool) => quote!(#place),
                     (Singleton::False, RustType::Bool) => quote!((!#place)),
-                    (_, RustType::Value) => quote!(rt::patterns::is_bool(&#place, #expected)),
+                    (_, RustType::Value | RustType::Union(_)) => {
+                        quote!(rt::patterns::is_bool(&#place, #expected))
+                    }
                     (_, RustType::Number) => {
                         quote!(rt::patterns::is_bool_number(&#place, #expected))
                     }
@@ -281,11 +287,13 @@ impl Emitter<'_, '_> {
             let text = literal.value.to_str();
             return Ok(match ty {
                 RustType::String => quote!((#place == #text)),
-                RustType::Value => quote!(rt::patterns::is_str(&#place, #text)?),
+                RustType::Value | RustType::Union(_) => {
+                    quote!(rt::patterns::is_str(&#place, #text)?)
+                }
                 _ => quote!(false),
             });
         }
-        if *ty == RustType::Value {
+        if ty.is_tagged() {
             let value = self.boxed(value)?;
             return Ok(quote!(#place.equals(&#value)?));
         }
@@ -296,7 +304,10 @@ impl Emitter<'_, '_> {
             let subject = expr::number((quote!(#place.clone()), *ty));
             let value = expr::number((value, other));
             quote!((#subject == #value))
-        } else if matches!(other, RustType::Value | RustType::Optional(_)) {
+        } else if matches!(
+            other,
+            RustType::Value | RustType::Union(_) | RustType::Optional(_)
+        ) {
             let subject = expr::boxed((quote!(#place.clone()), *ty));
             let value = expr::boxed((value, other));
             quote!(#subject.equals(&#value)?)

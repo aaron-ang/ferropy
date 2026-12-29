@@ -105,7 +105,8 @@ impl<'db> Validator<'_, 'db> {
 
     // A union value is stored as an `Option` or a tagged `Value`, which
     // arithmetic, ordering, indexing, methods and iteration do not accept.
-    // ty narrows a union before most such uses, so this reports the rest.
+    // ty narrows a union before most such uses, so this reports the rest. A
+    // union of classes is checked member by member by each construct.
     pub(super) fn check_union(&mut self, expr: &Expr) {
         if !self.typed {
             return;
@@ -114,12 +115,10 @@ impl<'db> Validator<'_, 'db> {
         let Some(ty) = expr.inferred_type(self.model) else {
             return;
         };
-        let several = match self.rust_type(ty) {
-            Ok(RustType::Optional(_) | RustType::Value) => true,
-            // A union of classes with a common base.
-            Ok(RustType::Object(_)) => matches!(ty, Type::Union(_)),
-            _ => false,
-        };
+        let several = matches!(
+            self.rust_type(ty),
+            Ok(RustType::Optional(_) | RustType::Value)
+        );
         if !several {
             return;
         }

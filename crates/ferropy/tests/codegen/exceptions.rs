@@ -1014,3 +1014,119 @@ fn uncaught_group_prints_its_nested_exceptions() {
         );
     }
 }
+
+#[test]
+fn union_exceptions_are_caught_and_reraised() {
+    differential::compare(indoc! {r#"
+        class Made(Exception):
+            def __init__(self, code: int) -> None:
+                super().__init__(f"made {code}")
+                self.code = code
+
+
+        class Other(ValueError):
+            pass
+
+
+        def fail(kind: int) -> None:
+            if kind == 0:
+                raise Made(4)
+            raise Other("other")
+
+
+        def relay(kind: int) -> int:
+            try:
+                fail(kind)
+            except (Made, Other) as error:
+                print("relay", error, error.args)
+                raise error
+            return 0
+
+
+        def rethrow(kind: int) -> None:
+            try:
+                fail(kind)
+            except (Made, Other):
+                print("again")
+                raise
+
+
+        def main() -> None:
+            for kind in range(2):
+                try:
+                    relay(kind)
+                except Made as error:
+                    print("made", error.code)
+                except Other as error:
+                    print("other", error)
+            try:
+                rethrow(0)
+            except Exception as error:
+                print("outer", error)
+            try:
+                relay(0)
+            except (Made, Other) as error:
+                print("code", error.args)
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn union_exception_attributes_and_methods() {
+    differential::compare(indoc! {r#"
+        class E1(Exception):
+            def __init__(self, c: int) -> None:
+                super().__init__(c); self.code = c
+            def m(self, k: int = 1) -> int: return k
+        class E2(Exception):
+            def __init__(self, c: str) -> None:
+                super().__init__(c); self.code = c
+            def m(self, k: int = 2) -> str: return "m" + str(k)
+        def g(i: int) -> None:
+            try:
+                if i: raise E1(3)
+                raise E2("x")
+            except (E1, E2) as e:
+                print(e.code, e.m(), e.m(k=4), e.args, str(e), repr(e))
+                raise
+        for i in (0, 1):
+            try: g(i)
+            except Exception as e: print("out", e)
+        def h(e: E1 | E2) -> None:
+            raise e
+        try: h(E1(1))
+        except E1 as e: print(e.code)
+        "#});
+}
+
+#[test]
+fn union_exception_attributes_are_assigned() {
+    differential::compare(indoc! {r#"
+        class A(Exception): pass
+        class B(Exception): pass
+        class C(Exception):
+            def __init__(self, code: int) -> None:
+                self.code = code
+        class E(SystemExit): pass
+        def f(e: A | B, cause: A | B | None) -> None:
+            e.args = (1, "two")
+            print(e.args, str(e))
+            e.__cause__ = cause
+            print(repr(e.__cause__), e.__cause__ is cause)
+        def g(e: C | E) -> None:
+            print(e.code)
+            e.code = 5
+            print(e.code)
+        def mk(first: bool) -> A | B:
+            print("mk")
+            return A("a") if first else B("b")
+        f(A(), B("cause"))
+        f(B("b"), None)
+        g(C(1))
+        g(E(2))
+        mk(False).args = ("x",)
+        print(mk(True).args)
+    "#});
+}

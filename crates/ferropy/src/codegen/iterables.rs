@@ -15,7 +15,7 @@ use super::operators::{self, Operation};
 use super::{Emitter, Unsupported, ordering, sets};
 use crate::{
     analysis::{self, aliases::InferredType, dunder::Dunder},
-    rust_type::{Class, RustType},
+    rust_type::{self, Class, RustType},
 };
 
 impl<'db> Emitter<'_, 'db> {
@@ -104,7 +104,7 @@ impl<'db> Emitter<'_, 'db> {
         let Some(kinds) = self.sum_kinds(call) else {
             return Err(unsupported());
         };
-        if kinds.iter().any(|ty| matches!(ty, RustType::Object(_))) {
+        if kinds.iter().any(|ty| ty.receivers().is_some()) {
             // ty adds the default start to the result, for an empty iterable.
             let mut rest = kinds;
             if start.is_none()
@@ -112,11 +112,15 @@ impl<'db> Emitter<'_, 'db> {
             {
                 rest.remove(index);
             }
-            let [RustType::Object(class)] = rest.as_slice() else {
-                return Err(unsupported());
-            };
-            let class = *class;
-            return self.sum_objects(call, iterable, start, class);
+            let classes = rest
+                .into_iter()
+                .map(|ty| match ty {
+                    RustType::Object(class) => Some(class),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(unsupported)?;
+            return self.sum_objects(call, iterable, start, classes);
         }
         let start_type = match start {
             Some(start) => self.ty(start)?,
@@ -158,7 +162,8 @@ impl<'db> Emitter<'_, 'db> {
         ))
     }
 
-    // Emit a `sum` whose items are objects of `class`. The first item adds to
+    // Emit a `sum` whose items and totals are objects of
+    // one of `classes`. The first item adds to
     // the start with the operator's methods, and each later item adds to the
     // total. An empty source gives the start.
     fn sum_objects(
@@ -166,11 +171,17 @@ impl<'db> Emitter<'_, 'db> {
         call: &ExprCall,
         iterable: &Expr,
         start: Option<&Expr>,
-        class: &'static Class,
+        classes: Vec<&'static Class>,
     ) -> Result<Typed> {
-        let object = RustType::Object(class);
-        let name = self.classes.entries[class.index].statement.name.to_string();
-        let (start_code, start_ty) = self.sum_start(start)?;
+        let names: Vec<_> = classes.iter().map(|class| class.name.as_str()).collect();
+        let name = names.join(" | ");
+        let object = rust_type::of_classes(classes);
+        let (mut start_code, mut start_ty) = self.sum_start(start)?;
+        if start_ty.receivers().is_some()
+            && let Some(converted) = expr::convert((start_code.clone(), start_ty), object)
+        {
+            (start_code, start_ty) = (converted, object);
+        }
         let start_name = start.map_or_else(|| "int".to_owned(), |start| self.python_type(start));
         let (value, source) = self.iterable_source(iterable, &format_ident!("iterable"), false)?;
         let operation = Operation {

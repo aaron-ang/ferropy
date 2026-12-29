@@ -237,7 +237,7 @@ impl Emitter<'_, '_> {
                     Some("Tuple") => RustType::Tuple,
                     _ => RustType::Number,
                 };
-                let receiver = if ty == RustType::Value {
+                let receiver = if ty.is_tagged() {
                     expr::unbox(code, class)?
                 } else {
                     (code, ty)
@@ -284,7 +284,7 @@ impl Emitter<'_, '_> {
         if let Expr::Lambda(lambda) = function {
             return self.lambda_body(lambda, args);
         }
-        if matches!(self.ty(function), Ok(RustType::Object(_))) {
+        if self.ty(function).is_ok_and(|ty| ty.receivers().is_some()) {
             return Err(Unsupported::error(
                 function,
                 "unsupported-operation",
@@ -436,7 +436,7 @@ impl Emitter<'_, '_> {
 // inherits passes an object of type `Self` as one of its own class.
 fn received((code, ty): Typed, target: RustType, at: &impl Ranged) -> Result<Typed> {
     match target {
-        _ if ty != RustType::Value => expr::cast((code, ty), target),
+        _ if !ty.is_tagged() => expr::cast((code, ty), target),
         RustType::Callable(_) => expr::unbox(code, RustType::Function),
         RustType::Generator => Err(invocation::unrepresented(at)),
         _ => expr::unbox(code, target),

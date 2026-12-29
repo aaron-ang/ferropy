@@ -229,13 +229,12 @@ fn attributes() {
     input.py:19:1: error[unsupported-syntax] attribute `y` of a class whose body does not assign it is not supported yet
     input.py:20:6: error[unsupported-syntax] method `m` as a value is not supported yet
     input.py:21:1: error[invalid-assignment] Cannot assign to read-only property `p` on object of type `Base`: Attempted assignment to `Base.p` here
-    input.py:33:12: error[unsupported-union] `v` has union type Base | Two where it needs one type
     input.py:37:12: error[unsupported-union] `v` has union type Base | None where it needs one type
     input.py:37:12: error[missing-union-attribute] Attribute `m` is not defined on `None` in union `Base | None`
     input.py:40:7: error[unsupported-type] `type(b)` has type type[Base]
-    input.py:40:7: error[unsupported-syntax] identity comparison with a value other than `None` is not supported yet
+    input.py:40:7: error[unsupported-syntax] identity comparison where neither operand is known to be an object or `None` is not supported yet
     input.py:40:18: error[unsupported-type] `Base` has type <class 'Base'>
-    input.py:41:15: error[unsupported-syntax] identity comparison with a value other than `None` is not supported yet
+    input.py:41:15: error[unsupported-syntax] identity comparison where neither operand is known to be an object or `None` is not supported yet
     ");
 }
 
@@ -790,7 +789,6 @@ fn base_classes() {
     input.py:25:12: error[unsupported-type] `A` has type <class 'A'>
     input.py:28:16: warning[unsupported-base] Unsupported class base with type `type[A]`
     input.py:28:16: error[unsupported-syntax] base class other than the name of a class is not supported yet
-    input.py:33:11: error[unsupported-union] `value` has union type Object | B where it needs one type
     input.py:33:11: error[missing-attribute] Object of type `Object | B` has no attribute `missing`
     ");
 }
@@ -2070,5 +2068,84 @@ fn slices_of_objects_are_rejected_in_every_target() {
     input.py:7:9: error[unsupported-syntax] assigning to a slice of an object is not supported
     input.py:8:7: error[unsupported-syntax] assigning to a slice of an object is not supported
     input.py:9:9: error[unsupported-syntax] assigning to a slice of an object is not supported
+    ");
+}
+
+#[test]
+fn union_rejections() {
+    let errors = report(indoc! {"
+        class A:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+
+        class B:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+
+        def attr_none(v: A | B | None) -> int:
+            return v.x
+
+
+        def mixed(v: A | str) -> int:
+            return v.x
+
+
+        def classes(v: type[A] | type[B]) -> int:
+            return 0
+
+
+        def type_variable[X](v: X | A) -> int:
+            return v.x
+
+
+        def identity(v: A | int, w: A | int) -> bool:
+            return v is w
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:12:12: error[unsupported-union] `v` has union type A | B | None where it needs one type
+    input.py:12:12: error[missing-union-attribute] Attribute `x` is not defined on `None` in union `A | B | None`
+    input.py:16:12: error[unsupported-union] `v` has union type A | str where it needs one type
+    input.py:16:12: error[missing-union-attribute] Attribute `x` is not defined on `str` in union `A | str`
+    input.py:19:16: error[unsupported-type] `type[A] | type[B]` has type type[A | B]
+    input.py:24:12: error[unsupported-union] `v` has union type X@type_variable | A where it needs one type
+    input.py:24:12: error[missing-union-attribute] Attribute `x` is not defined on `X@type_variable` in union `X@type_variable | A`
+    input.py:28:12: error[unsupported-syntax] identity comparison where neither operand is known to be an object or `None` is not supported yet
+    ");
+}
+
+#[test]
+fn union_protocols_stay_rejected_where_a_member_lacks_them() {
+    let errors = report(indoc! {"
+        from collections.abc import Iterator
+
+
+        class Iter:
+            def __iter__(self) -> Iterator[int]:
+                yield 1
+
+
+        class NoIter:
+            def __getitem__(self, i: object) -> int:
+                return 0
+
+
+        class Keyed:
+            def __getitem__(self, i: object) -> int:
+                return 0
+
+
+        def loop(x: Iter | NoIter) -> None:
+            for item in x:
+                print(item)
+
+
+        def cut(x: Keyed | NoIter) -> int:
+            return x[1:2]
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:20:17: error[unsupported-syntax] iterating over an object is not supported
+    input.py:25:12: error[unsupported-syntax] slicing an object is not supported
     ");
 }

@@ -113,7 +113,7 @@ impl Emitter<'_, '_> {
                 let count = self.index_operand(source)?;
                 quote!(PyBytes::zeros(#count)?)
             }
-            Some(RustType::Number | RustType::Value) => {
+            Some(RustType::Number | RustType::Value | RustType::Union(_)) => {
                 let value = self.boxed_operand(source)?;
                 quote!(PyBytes::from_value(#value)?)
             }
@@ -400,7 +400,7 @@ impl Emitter<'_, '_> {
         let (value, ty) = self.borrowed_operand(operand)?;
         match ty {
             RustType::Bytes => Ok(value),
-            RustType::Value => Ok(expr::unbox(value, RustType::Bytes)?.0),
+            RustType::Value | RustType::Union(_) => Ok(expr::unbox(value, RustType::Bytes)?.0),
             _ => bail!("{}: expected bytes", self.location(operand.start())),
         }
     }

@@ -320,6 +320,16 @@ impl Value {
         object.ok_or_else(|| self.mismatch(T::CLASS.name))
     }
 
+    /// The object as an instance of the class whose handle `T` is, or `None`
+    /// for any other value.
+    #[must_use]
+    pub fn downcast<T: Handle>(&self) -> Option<T> {
+        match self {
+            Self::Object(object) => T::downcast(object),
+            _ => None,
+        }
+    }
+
     /// Unbox an exception.
     ///
     /// # Errors

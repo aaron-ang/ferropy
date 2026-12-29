@@ -1640,3 +1640,1103 @@ fn rejects_a_call_through_a_base_with_another_kind_of_method() {
     input.py:12:7: error[incompatible-method-override] Base classes for class `C` define method `f` incompatibly: `A.f` is incompatible with `B.f`
     ");
 }
+
+#[test]
+fn union_attributes_read_write_and_delete() {
+    differential::compare(indoc! {r#"
+        class Plain:
+            def __init__(self, x: int) -> None:
+                self.x = x
+                self.label = "plain"
+
+
+        class Named:
+            def __init__(self, x: int) -> None:
+                self.raw = x
+
+            @property
+            def x(self) -> int:
+                return self.raw * 10
+
+            @x.setter
+            def x(self, value: int) -> None:
+                self.raw = value + 1
+
+
+        class Text:
+            def __init__(self, x: str) -> None:
+                self.x = x
+
+
+        def bump(value: Plain | Named) -> None:
+            value.x += 1
+
+
+        def show(value: Plain | Named | Text) -> str:
+            return f"{value.x!r}"
+
+
+        def main() -> None:
+            plain = Plain(1)
+            bump(plain)
+            print(show(plain), plain.label)
+            named = Named(2)
+            bump(named)
+            print(show(named))
+            chosen: Plain | Named = Named(4)
+            chosen.x = 9
+            print(show(chosen))
+            del plain.x
+            text: Plain | Text = Text("t")
+            print(show(text))
+            del text.x
+            try:
+                print(show(text))
+            except AttributeError:
+                print("missing")
+            values: list[Plain | Named] = [Plain(7), Named(8)]
+            for value in values:
+                value.x = value.x * 2
+                print(show(value))
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn union_protocols_and_operators_dispatch_by_class() {
+    differential::compare(indoc! {r"
+        from collections.abc import Iterator
+
+
+        class A:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+            def __len__(self) -> int:
+                return self.x
+
+            def __getitem__(self, i: int) -> int:
+                return i + self.x
+
+            def __iter__(self) -> Iterator[int]:
+                yield self.x
+
+            def __contains__(self, item: int) -> bool:
+                return item == self.x
+
+            def __add__(self, other: int) -> int:
+                return self.x + other
+
+            def __lt__(self, other: int) -> bool:
+                return self.x < other
+
+            def __neg__(self) -> int:
+                return -self.x
+
+            def __abs__(self) -> int:
+                return abs(self.x)
+
+            def __int__(self) -> int:
+                return self.x
+
+            def __float__(self) -> float:
+                return self.x / 2
+
+
+        class B:
+            def __init__(self, x: int) -> None:
+                self.x = x * 2
+
+            def __len__(self) -> int:
+                return self.x
+
+            def __getitem__(self, i: int) -> int:
+                return i * self.x
+
+            def __iter__(self) -> Iterator[int]:
+                yield self.x + 1
+
+            def __contains__(self, item: int) -> bool:
+                return item == self.x + 1
+
+            def __add__(self, other: int) -> int:
+                return self.x - other
+
+            def __lt__(self, other: int) -> bool:
+                return self.x > other
+
+            def __neg__(self) -> int:
+                return self.x
+
+            def __abs__(self) -> int:
+                return -abs(self.x)
+
+            def __int__(self) -> int:
+                return -self.x
+
+            def __float__(self) -> float:
+                return -self.x / 4
+
+
+        def show(value: A | B) -> None:
+            print(len(value), value[2], [v for v in value], 3 in value)
+            print(value + 1, value < 5, -value, abs(value), int(value), float(value))
+            print(4 > value, value < 4)
+
+
+        def main() -> None:
+            show(A(3))
+            show(B(4))
+
+
+        main()
+    "});
+}
+
+#[test]
+fn union_method_calls_bind_defaults_and_arguments() {
+    differential::compare(indoc! {r"
+        from collections.abc import Iterator
+
+
+        class A:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+            def get(self, k: int = 1, *rest: int) -> int:
+                return self.x * k + len(rest)
+
+            def pair(self, first: int, second: int = 3) -> int:
+                return first - second + self.x
+
+
+        class B:
+            def __init__(self, x: int) -> None:
+                self.x = x * 10
+
+            def get(self, k: int = 2, *rest: int) -> int:
+                return self.x + k * 2
+
+            def pair(self, left: int, second: int = 5) -> int:
+                return left * second + self.x
+
+
+        class Child(A):
+            def get(self, k: int = 4, *rest: int) -> int:
+                return -k + self.x
+
+
+        class Counter:
+            def __init__(self) -> None:
+                self.seen = 0
+
+            def __call__(self, k: int) -> int:
+                self.seen += k
+                return self.seen
+
+            def __next__(self) -> int:
+                self.seen += 1
+                return self.seen
+
+
+        def show(value: A | B) -> None:
+            print(value.get(), value.get(3), value.get(k=6), value.get(2, 7, 8))
+            print(value.pair(1), value.pair(1, second=9))
+            args = [4, 5]
+            print(value.get(*args))
+            print(value.pair(*args))
+
+
+        def show_child(value: A | Child) -> None:
+            print(value.get(k=2), value.get())
+
+
+        def order(value: A | B, log: list[int]) -> int:
+            return value.get(len(log))
+
+
+        def main() -> None:
+            show(A(2))
+            show(B(3))
+            show_child(Child(5))
+            show_child(A(1))
+            values: list[A | B] = [A(1), B(2)]
+            for item in values:
+                print(item.get(item.x))
+            log = [1, 2]
+            print(order(A(7), log), order(B(1), [1, 2, 3]))
+
+
+        main()
+    "});
+}
+
+#[test]
+fn union_method_call_dispatches_on_the_receiver_class() {
+    assert_translation!(indoc! {"
+        class Base:
+            def grow(self, by: int = 1) -> int:
+                return by
+
+
+        class Two:
+            def grow(self, by: int = 2) -> int:
+                return by * 2
+
+
+        def grow(value: Base | Two) -> int:
+            return value.grow()
+
+
+        grow(Base())
+        grow(Two())
+    "});
+}
+
+#[test]
+fn union_iterators_identity_and_isinstance() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class Once:
+            def __init__(self) -> None:
+                self.left = 2
+
+            def __iter__(self) -> "Once":
+                return self
+
+            def __next__(self) -> int:
+                self.left -= 1
+                if self.left < 0:
+                    raise StopIteration
+                return self.left
+
+
+        class Twice(Once):
+            def __next__(self) -> int:
+                self.left -= 2
+                if self.left < 0:
+                    raise StopIteration
+                return self.left
+
+
+        class Plain:
+            pass
+
+
+        def take(value: Once | Twice) -> str:
+            out = []
+            try:
+                while True:
+                    out.append(next(value))
+            except StopIteration:
+                return str(out)
+
+
+        def same(left: Once | Twice, right: Once | Plain | None) -> str:
+            return f"{left is right} {left is not right} {right is None}"
+
+
+        def check(value: list[int] | Once) -> str:
+            if isinstance(value, list):
+                return f"list {value}"
+            return "once"
+
+
+        def main() -> None:
+            print(take(Once()), take(Twice()))
+            a = Once()
+            print(same(a, a), same(a, Plain()), same(Twice(), None))
+            print(check([1]), check(Once()))
+
+
+        main()
+    "#});
+}
+
+#[test]
+fn union_method_calls_bind_per_class() {
+    differential::compare(indoc! {r#"
+        from typing import Callable, Iterator
+        log: list[str] = []
+        def n(s: str, i: int) -> int:
+            log.append(s)
+            return i
+        def deco(f: Callable[..., int]) -> Callable[..., int]:
+            return f
+        class A:
+            def f(self, a: int, b: int = 1) -> int: return a + b
+        class B:
+            @staticmethod
+            def f(a: int, b: int = 2) -> str: return str(a + b)
+        class C:
+            @classmethod
+            def f(cls, a: int, b: int = 3) -> int: return a * b
+        def g(x: A | B | C) -> None:
+            print(x.f(n("a", 1)), x.f(b=n("b", 5), a=n("c", 2)))
+        for v in (A(), B(), C()):
+            g(v)
+        print(log)
+        "#});
+}
+
+#[test]
+fn union_decorated_and_held_methods() {
+    differential::compare(indoc! {r"
+        from typing import Callable
+        def deco(f: Callable[..., int]) -> Callable[..., int]:
+            return f
+        class A:
+            def f(self, a: int) -> int: return a
+        class D:
+            @deco
+            def f(self, a: int) -> int: return a * 2
+        class H:
+            def __init__(self) -> None:
+                self.f: Callable[[int], int] = lambda q: q * 3
+        def g(x: A | D | H) -> int:
+            return x.f(4)
+        print(g(A()), g(D()), g(H()))
+        "});
+}
+
+#[test]
+fn union_identity_with_objects_and_none() {
+    differential::compare(indoc! {r"
+        class A:
+            def __eq__(self, o: object) -> bool: return True
+        class B: pass
+        def s(x: A | B, y: A | B) -> bool: return x is y
+        def t(x: A | B | None, y: A | B | None) -> bool: return x is not y
+        def u(x: A | B, y: A) -> bool: return y is x
+        a, b = A(), B()
+        print(s(a, a), s(a, b), s(a, A()), t(a, None), t(None, None), u(a, a), u(b, a))
+        "});
+}
+
+#[test]
+fn union_method_calls_with_differing_parameters() {
+    differential::compare(indoc! {r"
+        class A:
+            def f(self, x: int) -> int: return x
+        class B:
+            def f(self, x: int | str) -> str: return str(x)
+        class C:
+            def f(self, *xs: int) -> int: return len(xs)
+        def g(v: A | B | C) -> None:
+            print(v.f(True), v.f(3), v.f(*[4]))
+        for v in (A(), B(), C()): g(v)
+        "});
+}
+
+#[test]
+fn union_item_access_dispatches_by_class() {
+    differential::compare(indoc! {r#"
+        from typing import Iterator
+        class A:
+            def __getitem__(self, i: int) -> int: return i
+            def __setitem__(self, i: int, v: int) -> None: print("A", i, v)
+            def __delitem__(self, i: int) -> None: print("dA", i)
+            def __iter__(self) -> Iterator[int]:
+                yield 1
+            def __len__(self) -> int: return 0
+            def __call__(self, x: int) -> int: return x
+            def __contains__(self, x: object) -> bool: return x == 1
+        class N:
+            def __init__(self) -> None: self.i = 0
+            def __iter__(self) -> "N": return self
+            def __next__(self) -> str:
+                self.i += 1
+                if self.i > 2: raise StopIteration
+                return "n"
+        class B:
+            def __getitem__(self, i: int) -> str: return "b"
+            def __setitem__(self, i: int, v: int) -> None: print("B", i, v)
+            def __delitem__(self, i: int) -> None: print("dB", i)
+            def __iter__(self) -> N: return N()
+            def __len__(self) -> int: return 2
+            def __call__(self, x: int = 5, y: int = 6) -> int: return x + y
+        def g(x: A | B) -> None:
+            print(x[3], len(x), bool(x), 1 in x, "n" in x, x(1))
+            x[1] = 2
+            del x[4]
+            for q in x: print(q)
+            print([q for q in x], sorted([1 for _ in x]))
+            if x: print("t")
+            print(not x)
+        g(A()); g(B())
+        class P:
+            def __getitem__(self, i: int) -> int: return i
+            def __setitem__(self, i: int, v: int) -> None: print(i, v)
+        class Q(P): pass
+        class R:
+            def __getitem__(self, i: int) -> int: return i * 2
+            def __setitem__(self, i: int, v: int) -> None: print(i, v)
+        def h(x: Q | R) -> None:
+            x[2] += 5
+        h(Q()); h(R())
+        "#});
+}
+
+#[test]
+fn union_inherited_attributes_and_finalizers() {
+    differential::compare(indoc! {r#"
+        class Base:
+            def z(self) -> int: return 0
+        class A(Base):
+            n: int = 5
+            def __init__(self) -> None: self.x = 1
+            def __del__(self) -> None: print("del A")
+        class B(Base):
+            n: str = "s"
+            def __init__(self) -> None: self._x = 2
+            @property
+            def x(self) -> int: return self._x
+            @x.setter
+            def x(self, v: int) -> None:
+                print("set", v); self._x = v
+            @x.deleter
+            def x(self) -> None: print("deleted")
+        def k() -> int:
+            print("k"); return 9
+        def g(v: A | B) -> None:
+            print(v.x, v.n, v.z())
+            v.x = k()
+            v.x += 1
+            print(v.x)
+            del v.x
+            try: print(v.x)
+            except AttributeError: print("AE")
+        def mk(i: int) -> A | B:
+            print("mk")
+            return A() if i else B()
+        g(A()); g(B())
+        mk(1).x = k()
+        mk(0).x += k()
+        def w(b: Base) -> None:
+            if isinstance(b, (A, B)): print(b.x)
+        w(A()); w(B())
+        def o(v: A | B | None) -> int:
+            if v is None: return -1
+            return v.x
+        print(o(None), o(A()))
+        xs: list[A | B] = [A(), B()]
+        print([q.x for q in xs], max(q.x for q in xs))
+        "#});
+}
+
+#[test]
+fn union_isinstance_prunes_impossible_members() {
+    differential::compare(indoc! {r#"
+        class A:
+            def f(self) -> int: return 1
+        def g(x: list[int] | A) -> int:
+            if isinstance(x, list): return len(x)
+            return x.f()
+        print(g([1, 2]), g(A()))
+        class V:
+            def __init__(self, n: int) -> None: self.n = n
+            def __add__(self, o: "V | W | int") -> int: return self.n
+            def __radd__(self, o: int) -> int: return o + 100
+            def __neg__(self) -> int: return -self.n
+            def __lt__(self, o: "V | W") -> bool: return self.n < o.n
+            def __abs__(self) -> int: return 1
+            def __int__(self) -> int: return 7
+            def __float__(self) -> float: return 1.5
+            def __round__(self) -> int: return 3
+            def __index__(self) -> int: return 1
+        class W:
+            def __init__(self, n: int) -> None: self.n = n
+            def __add__(self, o: "V | W | int") -> str: return "w"
+            def __radd__(self, o: int) -> str: return "r"
+            def __neg__(self) -> str: return "neg"
+            def __lt__(self, o: "V | W") -> bool: return self.n < o.n
+            def __abs__(self) -> str: return "abs"
+            def __int__(self) -> int: return 8
+            def __float__(self) -> float: return 2.5
+            def __round__(self) -> int: return 4
+            def __index__(self) -> int: return 0
+        def o(x: V | W, y: V | W) -> None:
+            print(x + y, x + 1, 1 + x, -x, x < y, x < y < x, abs(x), int(x), float(x), round(x), [5, 6][x], [1] * x, complex(x))
+            print(f"{x.n}", x == y, x != x, x in [y], hash(x) == hash(x))
+        for a in (V(1), W(2)):
+            for b in (V(1), W(2)): o(a, b)
+        "#});
+}
+
+#[test]
+fn union_generic_instances_dispatch_by_class() {
+    differential::compare(indoc! {r#"
+        from typing import Generic, TypeVar
+        T = TypeVar("T")
+        class Box(Generic[T]):
+            def __init__(self, v: T) -> None: self.v = v
+            def get(self) -> T: return self.v
+        class M:
+            def __init__(self, s: str) -> None: self.s = s
+            def __enter__(self) -> str: print("in", self.s); return self.s
+            def __exit__(self, a: object, b: object, c: object) -> bool: print("out"); return True
+        class O(M):
+            def __enter__(self) -> str: return "O"
+        class K:
+            def __enter__(self) -> int: return 3
+            def __exit__(self, a: object, b: object, c: object) -> None: print("k")
+        def g(b: Box[int] | Box[str]) -> None: print(b.get(), b.v)
+        def h(b: Box[int] | M) -> None:
+            if isinstance(b, M): print(b.s)
+        def w(m: M | K) -> None:
+            with m as v:
+                print(v)
+        g(Box(1)); g(Box("s")); h(M("q")); w(M("a")); w(O("a")); w(K())
+        class It:
+            def __init__(self) -> None: self.i = 0
+            def __iter__(self) -> "It": return self
+            def __next__(self) -> int: self.i += 1; return self.i
+        class Jt:
+            def __iter__(self) -> "Jt": return self
+            def __next__(self) -> str: return "j"
+        def n(x: It | Jt) -> None: print(next(x), next(x))
+        n(It()); n(Jt())
+        "#});
+}
+
+#[test]
+fn union_method_calls_reach_overrides_of_a_member() {
+    differential::compare(indoc! {r#"
+        class A:
+            def f(self, x: object, *, k: int = 1) -> str: return f"A{x}{k}"
+        class A2(A):
+            def f(self, x: object, *, k: int = 2) -> str: return f"A2{x}{k}"
+        class B:
+            def f(self, x: int, k: float = 1.5) -> str: return f"B{x + 1}{k}"
+        class C:
+            def f(self, x: int | str, **kw: int) -> str: return f"C{x}{kw}"
+        def arg(n: int) -> int:
+            print("arg", n); return n
+        def go(v: A | B | C) -> None:
+            print(v.f(arg(1), k=arg(2)), v.f(3))
+            print(v.f(*[4]))
+        go(A()); go(A2()); go(B()); go(C())
+        def go2(v: C | B | A) -> str:
+            return v.f(k=arg(7), x=arg(8))
+        print(go2(A2()), go2(B()), go2(C()))
+    "#});
+}
+
+#[test]
+fn union_objects_are_released_and_aliased_like_objects() {
+    differential::compare(indoc! {r#"
+        class D:
+            def __init__(self, n: str) -> None: self.n = n
+            def __del__(self) -> None: print("del", self.n)
+            def m(self) -> str: return "D" + self.n
+        class E:
+            def __init__(self, n: str) -> None:
+                self.n = n
+                self.peer: D | E | None = None
+            def __del__(self) -> None: print("del E", self.n)
+            def m(self) -> str: return "E" + self.n
+        def mk(i: int) -> D | E:
+            return D("t") if i == 0 else E("t")
+        print(mk(0).m()); print("--"); print(mk(1).m(), mk(0).n); print("--")
+        def main() -> None:
+          x: D | E = D("one")
+          x = E("two")
+          print("reassigned")
+          y = x
+          y.n += "!"
+          print(x.n)
+          x.n = "three"
+          print(x.n, y.n)
+          del x
+          print("end")
+        main()
+    "#});
+}
+
+#[test]
+fn union_operators_with_type_variables() {
+    differential::compare(indoc! {r#"
+        from typing import TypeVar, Generic, Self
+        T = TypeVar("T")
+        N = TypeVar("N", bound=object)
+        class A:
+            def __init__(self, n: int) -> None: self.n = n
+            def __add__(self, o: N) -> N: return o
+            def __mul__(self, o: Self) -> int: return self.n * o.n
+            def __lt__(self, o: T) -> bool: return self.n < 3
+            def __contains__(self, o: T) -> bool: return True
+        class B(Generic[T]):
+            def __init__(self, v: T) -> None: self.v = v
+            def __add__(self, o: T) -> T: return o
+            def __lt__(self, o: object) -> bool: return False
+            def __contains__(self, o: object) -> bool: return False
+        class C:
+            def __radd__(self, o: object) -> str: return "C.radd"
+            def __neg__(self) -> int: return 1
+        class D:
+            def __radd__(self, o: T) -> T: return o
+            def __neg__(self) -> str: return "neg"
+        def add(x: A | B[int], y: int) -> int: return x + y
+        def lt(x: A | B[int], y: A | B[int]) -> bool: return x < y
+        def neg(x: C | D) -> int | str: return -x
+        def radd(x: C | D) -> str: return "s" + x
+        def has(x: A | B[int], y: int) -> bool: return y in x
+        a, b = A(1), B(2)
+        print(add(a, 5), add(b, 6), lt(a, b), lt(b, a), neg(C()), neg(D()), has(a, 1), has(b, 1))
+        print(radd(D()))
+    "#});
+}
+
+#[test]
+fn union_iteration_unpacks_sorts_and_collects() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+        class A:
+            def __iter__(self) -> Iterator[int]:
+                yield 1
+                yield 2
+        class B:
+            def __init__(self) -> None: self.i = 0
+            def __iter__(self) -> "B": return self
+            def __next__(self) -> int:
+                self.i += 1
+                if self.i > 2: raise StopIteration
+                return self.i * 10
+        def un(x: A | B) -> int:
+            p, q = x
+            return p + q
+        def st(x: A | B) -> list[int]:
+            p, *q = x
+            return q
+        def lp(x: A | B) -> int:
+            t = 0
+            for v in x: t += v
+            return t
+        def so(x: A | B) -> list[int]: return sorted(x, reverse=True)
+        def mx(x: A | B) -> int: return max(x)
+        def sp(x: A | B) -> list[int]: return [0, *x]
+        def co(x: A | B) -> list[int]: return [v + 1 for v in x]
+        print(un(A()), un(B()), st(A()), st(B()), lp(A()), lp(B()))
+        print(so(A()), so(B()), mx(A()), mx(B()), sp(A()), sp(B()), co(A()), co(B()))
+    "#});
+}
+
+#[test]
+fn union_ordering_indexes_and_iterators() {
+    differential::compare(indoc! {r#"
+        class A:
+            def __init__(self, n: int) -> None: self.n = n
+            def __lt__(self, o: "A | B") -> bool: return self.n < o.n
+        class B:
+            def __init__(self, n: int) -> None: self.n = n
+            def __lt__(self, o: "A | B") -> bool: return self.n < o.n
+        class R:
+            def __init__(self, n: int) -> None: self.n = n
+            def __index__(self) -> int: print("R", self.n); return self.n
+            def __matmul__(self, o: int) -> int: return self.n + o
+        class S:
+            def __init__(self, n: int) -> None: self.n = n
+            def __index__(self) -> int: print("S", self.n); return self.n
+            def __matmul__(self, o: int) -> int: return self.n * o
+        class I1:
+            def __init__(self) -> None: self.i = 0
+            def __iter__(self) -> "I1": return self
+            def __next__(self) -> int:
+                self.i += 1
+                if self.i > 2: raise StopIteration
+                return self.i
+        class I2:
+            def __init__(self) -> None: self.i = 0
+            def __iter__(self) -> "I2": return self
+            def __next__(self) -> str:
+                self.i += 1
+                if self.i > 2: raise StopIteration
+                return str(self.i)
+        class W:
+            def __init__(self, b: bool) -> None: self.b = b
+            def __iter__(self) -> I1 | I2: return I1() if self.b else I2()
+        def srt(xs: list[A | B]) -> list[int]: return [x.n for x in sorted(xs)]
+        def mxx(x: A | B, y: A | B) -> int: return max(x, y).n
+        def ix(xs: list[int], i: R | S, j: R | S) -> None:
+            xs[i] += 1
+            print(xs[i], xs[i:j], xs[::i], xs[i] , i @ 4)
+            print([0, 1, 2, 3, 4][j])
+            for k in range(i, j): print(k)
+        def w(x: W) -> None:
+            for v in x: print(v)
+            p, q = x
+            print(p, q)
+        def star(*xs: int) -> int: return xs[0] * 10 + xs[1]
+        class G1:
+            def __iter__(self) -> I1: return I1()
+        class G2:
+            def __iter__(self) -> I1: return I1()
+        def sf(x: G1 | G2) -> int: return star(*x)
+        def se(x: G1 | G2) -> int: return len(set(x))
+        print(srt([A(3), B(1), A(2)]), mxx(A(1), B(4)))
+        ix([1, 2, 3, 4], R(1), S(3)); ix([1, 2, 3, 4], S(1), S(2))
+        w(W(True)); w(W(False)); print(sf(G1()), se(G2()))
+    "#});
+}
+
+#[test]
+fn union_identity_in_containers_chains_and_narrowed_names() {
+    differential::compare(indoc! {r"
+        class A: pass
+        class B: pass
+        def boxes(x: A | list[int], y: A | B) -> bool:
+            if isinstance(x, A): return x is y
+            return False
+        def loops(xs: list[A | B], y: A | B) -> list[bool]:
+            return [x is y for x in xs]
+        def chain(x: A | B, y: A | B, z: A | B) -> bool: return x is y is z
+        def mk(a: A) -> A | B: return a
+        class H:
+            def __init__(self, v: A | B) -> None: self.v = v
+        a, b = A(), B()
+        print(boxes(a, a), loops([a, b, A()], a), chain(a, a, a), chain(a, a, b), mk(a) is mk(a), H(a).v is H(a).v, H(b).v is not a)
+        def nar(x: A | B, y: A | B) -> bool:
+            if isinstance(x, B): return y is x
+            return x is y
+        print(nar(a, a), nar(b, b), nar(b, a))
+    "});
+}
+
+#[test]
+fn union_identity_after_narrowing() {
+    differential::compare(indoc! {r"
+        class A: pass
+        class B: pass
+        def g(x: A | B | list[int], y: A | B) -> bool:
+            if isinstance(x, list): return False
+            return x is y
+        def h(x: A | B, y: A | B) -> bool:
+            match x:
+                case A(): return x is y
+                case _: return y is x
+        a, b = A(), B()
+        print(g(a, a), g(b, a), g([1], a), h(a, a), h(b, b), h(b, a))
+        def cond(c: bool) -> bool:
+            x = a if c else b
+            y = b if c else a
+            return x is y
+        print(cond(True))
+    "});
+}
+
+#[test]
+fn union_reads_a_held_function_before_the_arguments() {
+    differential::compare(indoc! {r#"
+        from typing import Callable
+        class A:
+            def f(self, q: int) -> int: return q
+        class H:
+            def __init__(self) -> None:
+                self.f: Callable[[int], int] = lambda q: q * 3
+        class D:
+            def f(self, q: int) -> int: return -q
+        def five(q: int) -> int: return q * 5
+        def replace(h: H) -> int:
+            h.f = five
+            return 2
+        def g(x: A | H | D, h: H) -> int: return x.f(replace(h))
+        def star(x: A | H, h: H) -> int: return x.f(*[replace(h)])
+        def argument() -> int:
+            print("argument")
+            return 1
+        def missing(x: A | H) -> None:
+            try:
+                print(x.f(argument()))
+            except AttributeError:
+                print("missing")
+        h = H()
+        print(g(h, h), g(h, h), g(A(), h), g(D(), h))
+        print(star(H(), h), star(A(), h))
+        k = H()
+        print(star(k, k), star(k, k))
+        del k.f
+        missing(k)
+        missing(A())
+        "#});
+}
+
+#[test]
+fn rejects_a_union_method_argument_taken_as_different_iterables() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable, Iterable
+        class A:
+            def f(self, g: Callable[[int], int]) -> int: return g(1)
+            def h(self, xs: Iterable[int]) -> int: return 1
+        class B:
+            def f(self, g: object) -> int: return 2
+            def h(self, xs: list[int]) -> int: return len(xs)
+        def twice(q: int) -> int: return q * 2
+        def call(x: A | B) -> int: return x.f(twice)
+        def items(x: A | B) -> int: return x.h([1, 2])
+    "}), @"
+    input.py:9:39: error[unsupported-operation] argument that methods named `f` take as different types is not supported
+    input.py:10:40: error[unsupported-operation] argument that methods named `h` take as different types is not supported
+    ");
+}
+
+#[test]
+fn union_objects_convert_to_bytes_by_index_or_items() {
+    differential::compare(indoc! {r"
+        from collections.abc import Iterator
+        class A:
+            def __index__(self) -> int: return 2
+            def __iter__(self) -> Iterator[int]:
+                yield 65
+        class B:
+            def __index__(self) -> int: return 3
+        class C:
+            def __iter__(self) -> Iterator[int]:
+                yield 66
+        def f(x: A | B) -> bytes: return bytes(x)
+        def g(x: A | C) -> bytes: return bytes(x)
+        def h(x: B) -> bytes: return bytes(x)
+        def i(x: C) -> bytes: return bytes(x)
+        def j(x: A) -> bytes: return bytes(x)
+        print(f(A()), f(B()), g(A()), g(C()), h(B()), i(C()), j(A()))
+        def k(x: A | int) -> bytes: return bytes(x)
+        print(k(A()), k(3))
+    "});
+}
+
+#[test]
+fn union_text_equality_truth_patterns_and_storage() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+        class A:
+            def __init__(self, n: int) -> None: self.n = n
+            def __str__(self) -> str: return f"str-A{self.n}"
+            def __repr__(self) -> str: return f"repr-A{self.n}"
+            def __format__(self, spec: str) -> str: return f"fmt-A{spec}"
+            def __hash__(self) -> int: return self.n
+            def __eq__(self, o: object) -> bool: return isinstance(o, A) and self.n == o.n
+            def __bool__(self) -> bool: return self.n > 1
+            def __contains__(self, k: int) -> bool: return k == self.n
+            def __iter__(self) -> Iterator[int]:
+                for i in range(self.n): yield i
+        class B:
+            def __init__(self, n: int) -> None: self.n = n
+            def __repr__(self) -> str: return f"repr-B{self.n}"
+            def __len__(self) -> int: return self.n - 1
+            def __iter__(self) -> Iterator[int]:
+                yield self.n
+            def __ne__(self, o: object) -> bool: return False
+        class Sub(B):
+            def __str__(self) -> str: return "sub"
+        def text(x: A | B) -> None:
+            print(x, str(x), repr(x), f"{x}", f"{x!r:>12}", f"{x!s}", [x], (x, 1), {1: x})
+            print(f"{x:}")
+        def test(x: A | B, y: A | B) -> None:
+            print(x == y, x != y, x in [y], y in (x, x), {x: 1}.get(y), len({x, y}), hash(x) == hash(x))
+            print(bool(x), not x, 1 if x else 2)
+            if x and y: print("both")
+            while x:
+                print("w"); break
+            assert x is x
+        def match_it(x: A | B | int) -> str:
+            match x:
+                case A(n=1): return "A1"
+                case A(): return "A"
+                case Sub(): return "Sub"
+                case B(n=n): return f"B{n}"
+                case _: return "int"
+        def conv(x: A | B) -> None:
+            a = [*x]; t = (*x, 9); s = {*x}
+            print(a, t, sorted(s), [i for i in x], {i: 1 for i in x})
+        def ret(x: A | B, xs: list[A | B], d: dict[str, A | B]) -> A | B:
+            xs.append(x); d["k"] = x
+            y = xs[-1]
+            z = d["k"]
+            f = lambda: y
+            print(y is z, f() is x, xs.index(x), xs.count(x))
+            def inner() -> int: return x.n
+            print(inner())
+            return y if y.n else z
+        def opt(x: A | B | None = None) -> str:
+            if x is None: return "none"
+            return str(x)
+        def isin(x: A | B) -> None:
+            if isinstance(x, A): print("A", x.n)
+            elif isinstance(x, Sub): print("Sub", x)
+            else: print("B", len(x))
+        for v in (A(1), A(2), B(1), B(2), Sub(3)):
+            text(v); test(v, v); test(v, A(2)); print(match_it(v)); conv(v); print(ret(v, [], {})); print(opt(v)); isin(v)
+        print(opt(), match_it(3))
+        g: A | B = A(5)
+        g = B(6)
+        print(g.n)
+    "#});
+}
+
+#[test]
+fn iterable_builtins_over_unions() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class A:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __iter__(self) -> Iterator[int]:
+                yield self.n
+                yield self.n + 1
+
+            def __reversed__(self) -> Iterator[int]:
+                yield self.n + 1
+                yield self.n
+
+
+        class B:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __iter__(self) -> Iterator[int]:
+                yield self.n
+
+            def __reversed__(self) -> Iterator[int]:
+                print("reversed B")
+                yield self.n
+
+
+        def show(x: A | B) -> None:
+            print(list(x), tuple(x), sum(x), any(x), all(x), sum(x, 5))
+            print(list(enumerate(x, 1)), list(zip(x, x)), list(map(str, x)))
+            print(list(filter(None, x)), list(reversed(x)), min(x), sorted(x, reverse=True))
+            print([i for i in reversed(x)], list(map(lambda v: v + 1, x)))
+
+
+        for v in (A(1), B(0), A(-1)):
+            show(v)
+    "#});
+}
+
+#[test]
+fn reversed_unions_with_different_iterators() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class Down:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __iter__(self) -> "Down":
+                return self
+
+            def __next__(self) -> int:
+                if self.n == 0:
+                    raise StopIteration
+                self.n -= 1
+                return self.n
+
+
+        class Up:
+            def __init__(self) -> None:
+                self.n = 0
+
+            def __iter__(self) -> "Up":
+                return self
+
+            def __next__(self) -> int:
+                if self.n == 2:
+                    raise StopIteration
+                self.n += 1
+                return self.n
+
+
+        class A:
+            def __reversed__(self) -> Down:
+                return Down(3)
+
+
+        class B:
+            def __reversed__(self) -> Up:
+                return Up()
+
+
+        class G:
+            def __reversed__(self) -> Iterator[int]:
+                yield 1
+
+
+        class H(G):
+            def __reversed__(self) -> Iterator[int]:
+                return Down(2)
+
+
+        def show(x: A | B) -> None:
+            r = reversed(x)
+            print(next(r), list(r))
+
+
+        def mixed(x: A | G) -> None:
+            r = reversed(x)
+            print(next(r), list(r))
+
+
+        def family(x: G) -> None:
+            print(list(reversed(x)))
+
+
+        show(A())
+        show(B())
+        for x in (A(), G(), H()):
+            mixed(x)
+        family(G())
+        family(H())
+    "#});
+}
+
+#[test]
+fn sum_and_lazy_builtins_over_items_of_unions() {
+    differential::compare(indoc! {r#"
+        class A:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __add__(self, other: "A | B") -> "A | B":
+                return B(self.n + other.n)
+
+            def __radd__(self, other: int) -> "A":
+                return A(self.n + other)
+
+
+        class B:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __add__(self, other: "A | B") -> "A | B":
+                return A(self.n * other.n)
+
+            def __radd__(self, other: int) -> "B":
+                return B(self.n - other)
+
+
+        def big(x: A | B) -> bool:
+            return x.n > 1
+
+
+        def total(xs: list[A | B]) -> None:
+            t = sum(xs)
+            print(t if isinstance(t, int) else t.n)
+            s = sum(xs, A(10))
+            print(s.n, isinstance(s, A))
+
+
+        total([A(1), B(2), A(3)])
+        total([B(4)])
+        total([])
+        print([x.n for x in filter(big, [A(1), B(2)])])
+        print([x.n for x in map(lambda x: x, [A(1), B(2)])], [(i, x.n) for i, x in enumerate([A(1), B(2)])])
+        print([(x.n, y.n) for x, y in zip([A(1), B(2)], [B(3), A(4)])], [x.n for x in reversed([A(1), B(2)])])
+    "#});
+}

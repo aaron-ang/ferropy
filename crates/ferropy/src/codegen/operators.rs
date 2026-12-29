@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     analysis::{classes::Role, dunder::Dunder, operators},
-    rust_type::RustType,
+    rust_type::{Receivers, RustType},
 };
 
 // An operand of a binary operator and the name of its type in messages.
@@ -104,28 +104,33 @@ impl Emitter<'_, '_> {
         result: RustType,
     ) -> Result<Typed> {
         let result = functions::boundary(result);
-        let RustType::Object(class) = ty else {
+        let Some(receivers) = ty.receivers() else {
             unreachable!("only an object has a method to call")
         };
-        self.dispatch(range.start(), &code, class, |scope, concrete, handle| {
-            let Some(attempt) =
-                operators::unary_attempt(scope.program, scope.classes, dunder, concrete)
-            else {
-                let name = scope.classes.entries[concrete].statement.name.as_str();
-                return Ok((
-                    quote!(rt::object::bad_operand::<#result>(#label, #name)?),
-                    result,
-                ));
-            };
-            let name: &str = dunder.into();
-            let Some(sig) = scope.method_signature(attempt.owner, concrete, name, Role::Method)
-            else {
-                return scope.undeclared_class(&range, result);
-            };
-            let called = scope.accessor(range.start(), sig, &handle, concrete, Vec::new())?;
-            let called = expr::specialized(called, RustType::Value, result);
-            Ok((scope.converted(called, result, range.start())?, result))
-        })
+        self.dispatch(
+            range.start(),
+            &code,
+            receivers,
+            |scope, concrete, handle| {
+                let Some(attempt) =
+                    operators::unary_attempt(scope.program, scope.classes, dunder, concrete)
+                else {
+                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    return Ok((
+                        quote!(rt::object::bad_operand::<#result>(#label, #name)?),
+                        result,
+                    ));
+                };
+                let name: &str = dunder.into();
+                let Some(sig) = scope.method_signature(attempt.owner, concrete, name, Role::Method)
+                else {
+                    return scope.undeclared_class(&range, result);
+                };
+                let called = scope.accessor(range.start(), sig, &handle, concrete, Vec::new())?;
+                let called = expr::specialized(called, RustType::Value, result);
+                Ok((scope.converted(called, result, range.start())?, result))
+            },
+        )
     }
 
     // Dispatch on the left operand, then on the right one.
@@ -136,14 +141,19 @@ impl Emitter<'_, '_> {
         right: &Operand,
         result: RustType,
     ) -> Result<TokenStream> {
-        let RustType::Object(class) = left.ty else {
+        let Some(receivers) = left.ty.receivers() else {
             return self.right_operand(operation, left, right, result);
         };
-        let extended = class.extended;
+        // A union's arms all bind `operand_left`, which the right operand's arms
+        // would otherwise shadow.
+        let extended = match receivers {
+            Receivers::Class(class) => class.extended,
+            Receivers::Union(_) => true,
+        };
         let (value, _) = self.dispatch(
             operation.range.start(),
             &left.code,
-            class,
+            receivers,
             |scope, concrete, handle| {
                 // The right operand's arms bind `object` again, so keep this one.
                 let (code, bind) = if extended {
@@ -171,13 +181,13 @@ impl Emitter<'_, '_> {
         right: &Operand,
         result: RustType,
     ) -> Result<TokenStream> {
-        let RustType::Object(class) = right.ty else {
+        let Some(receivers) = right.ty.receivers() else {
             return self.attempts_on(operation, left, right, result);
         };
         let (value, _) = self.dispatch(
             operation.range.start(),
             &right.code,
-            class,
+            receivers,
             |scope, concrete, handle| {
                 let right = Operand {
                     code: handle,

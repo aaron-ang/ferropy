@@ -856,7 +856,7 @@ impl Emitter<'_, '_> {
             _ => {
                 let (code, ty) = self.expr(value)?;
                 let code = match ty {
-                    RustType::Tuple | RustType::Value => code,
+                    RustType::Tuple | RustType::Value | RustType::Union(_) => code,
                     RustType::List
                     | RustType::String
                     | RustType::Bytes
@@ -905,7 +905,7 @@ impl Emitter<'_, '_> {
         let (key, read, write) = match ty {
             RustType::List => match self.ty(sub.slice.as_ref())? {
                 // CPython calls `__index__` for the read and again for the store.
-                RustType::Object(_) => {
+                RustType::Object(_) | RustType::Union(_) => {
                     let (key, key_ty) = self.expr(&sub.slice)?;
                     let range = sub.slice.as_ref().range();
                     let read = self.object_index(range, (quote!(key), key_ty))?;
