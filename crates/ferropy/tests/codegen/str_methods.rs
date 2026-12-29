@@ -253,3 +253,75 @@ fn str_pad_unbound() {
         print(list(map(str.center, ['a'], [3])))
     "});
 }
+
+#[test]
+fn str_case_ascii() {
+    differential::compare(indoc! {r"
+        s = 'hello WORLD, it is 2 oclock'
+        print(s.upper(), s.lower(), s.swapcase(), s.capitalize(), s.title())
+        print(s.casefold(), ''.upper(), ''.title(), ''.capitalize(), ''.swapcase())
+        print('ab cd'.istitle(), 'Ab Cd'.istitle(), 'Ab cD'.istitle(), 'A1b'.istitle())
+        print('abc'.islower(), 'aBc'.islower(), '1a'.islower(), ''.islower(), '1'.islower())
+        print('ABC'.isupper(), 'A1'.isupper(), 'Aa'.isupper(), ''.isupper())
+    "});
+}
+
+#[test]
+fn str_case_unicode() {
+    differential::compare(indoc! {r"
+        print('ßé Σ'.upper(), 'ΑΣ ΣΑΣ'.lower(), 'ßÉ'.casefold(), 'ﬁx'.upper())
+        print('ǆa ǆ'.title(), 'ǆa ǆ'.capitalize(), 'ßé'.capitalize(), 'éCOLE'.capitalize())
+        print('ΟΔΟΣ ΑΣ'.title(), 'ΟΔΟΣ'.capitalize(), 'ΟΔΟΣ'.swapcase(), 'straße'.swapcase())
+        print('Ǆa'.istitle(), 'ǅa'.istitle(), 'Éa'.istitle(), 'é'.islower(), 'É'.isupper())
+        print('İ'.lower(), 'i̇'.upper(), 'ÄÖ'.islower(), 'äö'.isupper())
+    "});
+}
+
+#[test]
+fn str_classify_ascii() {
+    differential::compare(indoc! {r"
+        print('abc'.isalpha(), 'ab1'.isalpha(), ''.isalpha(), 'AbZ'.isalnum(), 'a1'.isalnum())
+        print('123'.isdigit(), '1.5'.isdecimal(), ''.isdigit(), '12'.isdecimal(), '\u00b2'.isdigit())
+        print('12'.isnumeric(), 'x'.isnumeric(), ''.isnumeric(), ''.isalnum(), '\t\n\x1c'.isspace())
+        print('abc'.isascii(), 'é'.isascii(), ''.isascii(), ''.isprintable(), 'a b'.isprintable())
+        print('a\tb'.isprintable(), 'a\u2028'.isprintable(), ' '.isspace(), ''.isspace())
+        print('_a1'.isidentifier(), '1a'.isidentifier(), ''.isidentifier(), 'a-b'.isidentifier())
+        print('class'.isidentifier(), 'éΩ_1'.isidentifier(), '€'.isidentifier())
+    "});
+}
+
+#[test]
+fn str_classify_unicode() {
+    differential::compare(indoc! {r"
+        print('éΩ€'.isalpha(), 'Ǆ'.isalpha(), '中文'.isalpha(), '😀'.isalpha(), 'é1'.isalnum())
+        print('٣'.isdecimal(), '٣'.isdigit(), '²'.isnumeric(), '½'.isnumeric(), '²'.isdecimal())
+        print('😀'.isprintable(), 'é'.isprintable(), '\u00a0'.isprintable(), '\u00a0'.isspace())
+        print('\x85'.isspace(), '\u3000'.isspace(), 'ß'.isalpha(), 'ß'.isidentifier())
+    "});
+}
+
+#[test]
+fn str_case_and_classify_unbound() {
+    differential::compare(indoc! {r"
+        words = ['Beta', 'alpha', 'GAMMA']
+        print(sorted(words, key=str.lower), sorted(words, key=str.casefold))
+        print(list(map(str.upper, words)), list(map(str.isalpha, words)))
+        print(list(map(str.title, ['a b'])), list(map(str.isdigit, ['1', 'x'])))
+    "});
+}
+
+#[test]
+fn str_case_on_receivers() {
+    differential::compare(indoc! {r"
+        class Text:
+            def __init__(self, value: str) -> None:
+                self.value = value
+
+        def make() -> str:
+            return 'Hello'
+
+        holder = Text('ßx')
+        print(holder.value.upper(), make().lower(), make().swapcase().isalpha())
+        print(make().isalpha(), 'x'.upper(), '42'.isdigit())
+    "});
+}

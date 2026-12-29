@@ -107,6 +107,17 @@ On every release, native code accepts any `bytes_per_sep` in the range of an
 index, as CPython does from 3.15. Earlier releases raise `OverflowError` for
 one outside the range of a C `int`.
 
+## Unicode data
+
+Native code takes the character categories, case mappings, numeric types and
+identifier rules from the Rust crates it links, on every release. CPython
+releases each use their own Unicode version, so a code point added or changed
+after that version can give a different answer from CPython. The case,
+classification and `repr` methods follow the same data, so they differ from
+CPython only on such code points. Python 3.11 is Unicode 14.0 and 3.15 is
+Unicode 17.0. The runtime's data assigns code points that 3.15 leaves
+unassigned.
+
 ## Exceptions with several built-in base classes
 
 A class that inherits from several built-in exceptions finds `__init__` and

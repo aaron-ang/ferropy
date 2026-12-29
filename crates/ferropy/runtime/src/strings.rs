@@ -7,10 +7,16 @@ use unicode_general_category::{self, GeneralCategory};
 
 use crate::{Exception, ExceptionKind, PyInt, Result, Slice, Value, format::MEMORY, raise, repeat};
 
+mod case;
+mod classify;
 mod pad;
 mod search;
 mod split;
 
+pub use case::{capitalize, casefold, islower, istitle, isupper, lower, swapcase, title, upper};
+pub use classify::{
+    isalnum, isalpha, isascii, isdecimal, isdigit, isidentifier, isnumeric, isprintable, isspace,
+};
 pub use pad::{center, expandtabs, ljust, rjust, zfill};
 pub use search::{count, endswith, find, index_of, rfind, rindex_of, startswith};
 pub use split::{

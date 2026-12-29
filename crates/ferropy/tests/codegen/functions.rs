@@ -1839,14 +1839,14 @@ fn rejects_function_arguments() {
             return apply(later, 1)
 
 
-        print(early(), lower(str.lower))
+        print(early(), lower(str.format))
 
 
         def later(x: int) -> int:
             return x
     "}), @"
     input.py:21:18: error[possibly-unbound] passing `later` where its definition may not have run is not supported
-    input.py:24:22: error[unsupported-operation] method `lower` of `str` is not supported
+    input.py:24:22: error[unsupported-operation] method `format` of `str` is not supported
     ");
 }
 

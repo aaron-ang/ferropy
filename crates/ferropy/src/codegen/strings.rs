@@ -42,6 +42,24 @@ pub(super) fn method(receiver: RustType, name: &str) -> bool {
                 | "rjust"
                 | "zfill"
                 | "expandtabs"
+                | "upper"
+                | "lower"
+                | "casefold"
+                | "capitalize"
+                | "title"
+                | "swapcase"
+                | "islower"
+                | "isupper"
+                | "istitle"
+                | "isalpha"
+                | "isdecimal"
+                | "isdigit"
+                | "isnumeric"
+                | "isalnum"
+                | "isascii"
+                | "isspace"
+                | "isprintable"
+                | "isidentifier"
         )
 }
 
@@ -78,7 +96,10 @@ impl Emitter<'_, '_> {
             Some(typed) => Some(typed),
             None => match self.str_split(&value, name, &arguments)? {
                 Some(typed) => Some(typed),
-                None => self.str_change(&value, name, &arguments)?,
+                None => match self.str_change(&value, name, &arguments)? {
+                    Some(typed) => Some(typed),
+                    None => Self::str_case(&value, name, &arguments),
+                },
             },
         };
         let Some((code, ty)) = typed else {
@@ -244,6 +265,26 @@ impl Emitter<'_, '_> {
             }
             _ => return Ok(None),
         }))
+    }
+
+    // Emit a method that takes no argument and changes or tests the case or
+    // kind of `str`.
+    fn str_case(value: &TokenStream, name: &str, arguments: &Arguments) -> Option<Typed> {
+        if arguments.get(0).is_some() {
+            return None;
+        }
+        let function = format_ident!("{name}");
+        let ty = match name {
+            "upper" | "lower" | "casefold" | "capitalize" | "title" | "swapcase" => {
+                RustType::String
+            }
+            "islower" | "isupper" | "istitle" | "isalpha" | "isdecimal" | "isdigit"
+            | "isnumeric" | "isalnum" | "isascii" | "isspace" | "isprintable" | "isidentifier" => {
+                RustType::Bool
+            }
+            _ => return None,
+        };
+        Some((quote!(rt::strings::#function(&#value)), ty))
     }
 
     // The bounds of a search, which `None` leaves open.

@@ -13,6 +13,9 @@ path = "../ferropy/runtime/src/lib.rs"
 
 [dependencies]
 foldhash = "0.2"
+icu_casemap = "2"
+icu_locale_core = "2"
+icu_properties = "2"
 hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
 libm = "0.2"
 memchr = "2"
@@ -24,6 +27,7 @@ num-rational = "0.4"
 num-traits = "0.2"
 ryu = "1"
 unicode-general-category = "1"
+unicode-ident = "1"
 
 # Programs install `Allocator`, which needs mimalloc. Libraries turn it off and
 # leave the global allocator to the program that links them.

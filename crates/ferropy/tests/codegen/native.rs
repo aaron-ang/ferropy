@@ -66,7 +66,12 @@ pub fn runtime_args() -> &'static [String] {
             for file in files
                 .iter()
                 .filter_map(Value::as_str)
-                .filter(|f| Path::new(f).extension().is_some_and(|ext| ext == "rlib"))
+                // A dependency that is a procedural macro is a dynamic library.
+                .filter(|f| {
+                    Path::new(f).extension().is_some_and(|ext| {
+                        matches!(ext.to_str(), Some("rlib" | "so" | "dylib" | "dll"))
+                    })
+                })
             {
                 // A crate linking a compiled library finds the runtime through
                 // `-L`, not `--extern`.
