@@ -222,8 +222,31 @@ impl<'a> Validator<'a, '_> {
             {
                 return self.forwarding(iterable);
             }
+            if let [source] = call.arguments.args.as_ref()
+                && analysis::builtin(self.model, &call.func, "reversed")
+                && self.reverses_builtin(source)
+            {
+                return None;
+            }
         }
         self.forwarding_type(value.inferred_type(self.model)?)
+    }
+
+    // Report whether `source` is a range, a dict view or a built-in container,
+    // whose `reversed` is an iterator of Python. An object of the program
+    // chooses its own.
+    fn reverses_builtin(&self, source: &Expr) -> bool {
+        self.iterable_source(source)
+            || source.inferred_type(self.model).is_some_and(|ty| {
+                matches!(
+                    self.rust_type(ty),
+                    Ok(RustType::String
+                        | RustType::Bytes
+                        | RustType::List
+                        | RustType::Dict
+                        | RustType::Tuple)
+                )
+            })
     }
 
     fn forwarding_type(&self, ty: Type) -> Option<usize> {

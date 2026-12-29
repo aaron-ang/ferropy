@@ -67,6 +67,14 @@ def either(first: bool) -> Iterator[int]:
     yield from map(abs, [-9])
 
 
+def backwards(counts: dict[int, int]) -> Iterator[int]:
+    yield from reversed([1, 2])
+    yield from reversed((3, 4))
+    yield from reversed(range(3))
+    yield from reversed(counts)
+    yield from reversed(counts.values())
+
+
 Source().close()
 for name in Node("a", [Leaf("b"), Node("c", [])]).names():
     print(name)
@@ -76,3 +84,4 @@ for item in either(False):
     print(item)
 for item in walk(2):
     print(item)
+print(list(backwards({5: 6, 7: 8})))
