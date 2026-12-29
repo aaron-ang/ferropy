@@ -179,7 +179,10 @@ impl Entries {
     // The position of the last entry before `position`, which is where a step
     // back from it starts too.
     fn previous(&self, position: usize) -> Option<(usize, usize)> {
-        let found = self.slots[..position].iter().rposition(Option::is_some)?;
+        // A position past the end can remain from before a `popitem`.
+        let found = self.slots[..position.min(self.slots.len())]
+            .iter()
+            .rposition(Option::is_some)?;
         Some((found, found))
     }
 
@@ -544,7 +547,11 @@ impl PyDict {
             let Some((position, _)) = entries.previous(entries.slots.len()) else {
                 return Err(raise!(KeyError, "popitem(): dictionary is empty"));
             };
-            entries.remove(position)
+            let entry = entries.remove(position);
+            // The entries after `position` are holes, so the tail goes at once
+            // and the next call does not scan them again.
+            entries.slots.truncate(position);
+            entry
         };
         Ok(Value::Tuple(PyTuple::new(vec![key.into_value(), value])))
     }

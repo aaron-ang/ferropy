@@ -826,3 +826,30 @@ fn dict_update_pairs_stop_at_a_bad_item_and_keep_the_entries_before() {
     assert_eq!(error.kind(), ExceptionKind::TypeError);
     assert_eq!(dict.length().to_string(), "1");
 }
+
+#[test]
+fn a_reversed_view_survives_popitem_and_an_insert_of_the_same_size() {
+    let dict =
+        PyDict::from_pairs(vec![(int(1), int(1)), (int(2), int(2)), (int(3), int(3))]).unwrap();
+    let mut reversed = dict.reversed(View::Keys);
+    assert!(reversed.next().is_some());
+    dict.popitem().unwrap();
+    dict.set(int(9), int(9)).unwrap();
+    // The documentation leaves the result open, so this only checks that
+    // the iteration does not panic. A consumer stops at the first error.
+    for item in reversed {
+        if item.is_err() {
+            break;
+        }
+    }
+}
+
+#[test]
+fn popitem_empties_a_large_dict() {
+    let entries = 200_000;
+    let dict = PyDict::from_pairs((0..entries).map(|n| (int(n), int(n))).collect()).unwrap();
+    for _ in 0..entries {
+        dict.popitem().unwrap();
+    }
+    assert!(dict.popitem().is_err());
+}
