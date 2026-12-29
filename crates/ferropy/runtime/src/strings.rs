@@ -19,7 +19,9 @@ pub use classify::{
     isalnum, isalpha, isascii, isdecimal, isdigit, isidentifier, isnumeric, isprintable, isspace,
 };
 pub use pad::{center, expandtabs, ljust, rjust, zfill};
-pub use search::{count, endswith, find, index_of, rfind, rindex_of, startswith};
+pub use search::{
+    count, endswith, endswith_any, find, index_of, rfind, rindex_of, startswith, startswith_any,
+};
 pub use split::{
     join, lstrip, partition, removeprefix, removesuffix, replace, rpartition, rsplit, rstrip,
     split, splitlines, strip,

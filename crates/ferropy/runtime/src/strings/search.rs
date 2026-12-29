@@ -1,6 +1,8 @@
 //! Methods that find, count and test parts of a string. Bounds count code
 //! points, so they convert to byte offsets for the searches.
 
+use std::slice;
+
 use num_bigint::BigInt;
 
 use crate::{Exception, ExceptionKind, PyInt, Result, Slice, Value, raise};
@@ -31,6 +33,9 @@ fn offset(value: &str, n: usize) -> usize {
 // The part of `value` that `within` selects, with the code point where it
 // starts, or `None` where the bounds start after the end.
 fn part(value: &str, within: Slice) -> Option<(&str, usize)> {
+    if within.is_open() {
+        return Some((value, 0));
+    }
     let window = within.window(length(value))?;
     let range = offset(value, window.start)..offset(value, window.end);
     Some((&value[range], window.start))
@@ -86,41 +91,50 @@ pub fn count(value: &str, needle: &str, within: Slice) -> PyInt {
     number(count)
 }
 
-/// Report whether the bounds of `value` start with `prefix`, or with one of
-/// a tuple of prefixes.
-///
-/// # Errors
-/// Raises a type error for a prefix that is neither a string nor a tuple of
-/// strings.
-pub fn startswith(value: &str, prefix: &Value, within: Slice) -> Result<bool> {
-    affixed(value, prefix, within, |part, affix| part.starts_with(affix))
+/// Report whether the bounds of `value` start with `prefix`.
+#[must_use]
+pub fn startswith(value: &str, prefix: &str, within: Slice) -> bool {
+    part(value, within).is_some_and(|(part, _)| part.starts_with(prefix))
 }
 
-/// Report whether the bounds of `value` end with `suffix`, or with one of a
-/// tuple of suffixes.
-///
-/// # Errors
-/// Raises the errors that [`startswith`] does.
-pub fn endswith(value: &str, suffix: &Value, within: Slice) -> Result<bool> {
-    affixed(value, suffix, within, |part, affix| part.ends_with(affix))
+/// Report whether the bounds of `value` end with `suffix`.
+#[must_use]
+pub fn endswith(value: &str, suffix: &str, within: Slice) -> bool {
+    part(value, within).is_some_and(|(part, _)| part.ends_with(suffix))
 }
 
-fn affixed(
-    value: &str,
-    affix: &Value,
-    within: Slice,
-    test: impl Fn(&str, &str) -> bool,
-) -> Result<bool> {
-    let part = part(value, within).map(|(part, _)| part);
-    let matches = |affix: &Value| match affix {
-        Value::Str(affix) => Ok(part.is_some_and(|part| test(part, affix))),
-        other => Err(not_str(other)),
+/// Report whether the bounds of `value` start with `prefixes`, a string or a
+/// tuple of strings.
+///
+/// # Errors
+/// Raises a type error for a prefix that is neither.
+pub fn startswith_any(value: &str, prefixes: &Value, within: Slice) -> Result<bool> {
+    affixed(prefixes, |prefix| startswith(value, prefix, within))
+}
+
+/// Report whether the bounds of `value` end with `suffixes`, a string or a
+/// tuple of strings.
+///
+/// # Errors
+/// Raises a type error for a suffix that is neither.
+pub fn endswith_any(value: &str, suffixes: &Value, within: Slice) -> Result<bool> {
+    affixed(suffixes, |suffix| endswith(value, suffix, within))
+}
+
+fn affixed(affixes: &Value, test: impl Fn(&str) -> bool) -> Result<bool> {
+    let affixes = match affixes {
+        Value::Tuple(affixes) => affixes.values(),
+        affix => slice::from_ref(affix),
     };
-    let Value::Tuple(affixes) = affix else {
-        return matches(affix);
-    };
-    for affix in affixes.clone() {
-        if matches(&affix)? {
+    for affix in affixes {
+        let Value::Str(affix) = affix else {
+            return Err(raise!(
+                TypeError,
+                "the affix must be str or a tuple of str, not '{}'",
+                affix.type_name()
+            ));
+        };
+        if test(affix) {
             return Ok(true);
         }
     }
@@ -129,12 +143,4 @@ fn affixed(
 
 fn number(n: usize) -> PyInt {
     BigInt::from(n).into()
-}
-
-fn not_str(value: &Value) -> Exception {
-    raise!(
-        TypeError,
-        "the affix must be str or a tuple of str, not '{}'",
-        value.type_name()
-    )
 }

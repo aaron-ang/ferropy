@@ -187,13 +187,18 @@ impl Emitter<'_, '_> {
                 )
             }
             "startswith" | "endswith" => {
-                let function = format_ident!("{name}");
-                let affix = self.boxed_operand(needle)?;
-                let within = self.bounds(arguments)?;
-                (
-                    quote!(rt::strings::#function(&#value, &#affix, #within)?),
-                    RustType::Bool,
-                )
+                let code = if self.operand_type(needle)? == RustType::String {
+                    let function = format_ident!("{name}");
+                    let affix = self.text_operand(needle)?;
+                    let within = self.bounds(arguments)?;
+                    quote!(rt::strings::#function(&#value, #affix, #within))
+                } else {
+                    let function = format_ident!("{name}_any");
+                    let affixes = self.boxed_operand(needle)?;
+                    let within = self.bounds(arguments)?;
+                    quote!(rt::strings::#function(&#value, &#affixes, #within)?)
+                };
+                (code, RustType::Bool)
             }
             _ => return Ok(None),
         }))

@@ -79,6 +79,11 @@ impl Slice {
         stride(step.map(clamp))
     }
 
+    // Report whether the slice has neither bound.
+    pub(crate) fn is_open(self) -> bool {
+        self.lower.is_none() && self.upper.is_none()
+    }
+
     /// The part of a sequence that a method such as `find` searches, or
     /// `None` where it starts after its end, which not even an empty
     /// sequence matches. The step has no effect.
