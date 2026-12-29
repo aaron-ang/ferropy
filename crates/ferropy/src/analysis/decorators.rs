@@ -1,6 +1,6 @@
 //! The decorators of a `def` that run when the `def` runs.
 
-use ruff_python_ast::{Decorator, Expr, Stmt, StmtFunctionDef};
+use ruff_python_ast::{Decorator, Expr, Stmt, StmtClassDef, StmtFunctionDef};
 use ty_python_semantic::{SemanticModel, types::Type};
 
 use crate::analysis::{self, aliases::InferredType};
@@ -50,6 +50,13 @@ pub(crate) fn overload(model: &SemanticModel, def: &StmtFunctionDef) -> bool {
     def.decorator_list
         .iter()
         .any(|decorator| is_overload(model, decorator))
+}
+
+/// Report whether the body of `class` defines an overload of the method `name`.
+pub(crate) fn overloaded_method(model: &SemanticModel, class: &StmtClassDef, name: &str) -> bool {
+    class.body.iter().any(|stmt| {
+        matches!(stmt, Stmt::FunctionDef(def) if def.name.as_str() == name && overload(model, def))
+    })
 }
 
 /// Report whether `decorator` is `typing.overload`.

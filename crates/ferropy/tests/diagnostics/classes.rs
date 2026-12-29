@@ -236,7 +236,6 @@ fn attributes() {
         print(b is 5, [1] is [1])
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:13:5: error[unsupported-syntax] method `m` as a value is not supported yet
     input.py:14:5: error[unsupported-syntax] property `p` as a value is not supported yet
     input.py:15:7: error[unsupported-syntax] attribute `__dict__` is not supported yet
     input.py:15:19: error[unsupported-syntax] attribute `__class__` is not supported yet
@@ -245,7 +244,6 @@ fn attributes() {
     input.py:18:1: error[unsupported-syntax] replacing the method `m` is not supported yet
     input.py:19:1: error[missing-attribute] Unresolved attribute `y` on type `<class 'Base'>`.
     input.py:19:1: error[unsupported-syntax] attribute `y` of a class whose body does not assign it is not supported yet
-    input.py:20:6: error[unsupported-syntax] method `m` as a value is not supported yet
     input.py:21:1: error[invalid-assignment] Cannot assign to read-only property `p` on object of type `Base`: Attempted assignment to `Base.p` here
     input.py:37:12: error[unsupported-union] `v` has union type Base | None where it needs one type
     input.py:37:12: error[missing-union-attribute] Attribute `m` is not defined on `None` in union `Base | None`

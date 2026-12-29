@@ -1606,6 +1606,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
         let (construct, planned) = match (&lookup, attr.ctx) {
             (Lookup::Function { .. }, ExprContext::Load) if called => return None,
+            (Lookup::Function { owner, role, .. }, ExprContext::Load)
+                if self.reads_method(attr, *owner, *role, name) =>
+            {
+                return None;
+            }
             (Lookup::Function { .. }, ExprContext::Load) => {
                 (format!("method `{name}` as a value"), true)
             }
@@ -1646,6 +1651,17 @@ impl<'a, 'db> Validator<'a, 'db> {
             _ => return None,
         };
         Some(Unsupported::new(construct, planned))
+    }
+
+    // Report whether code can read the method of `owner` that `attr` names as a
+    // value: a method, a static method or a class method, which the emitter
+    // reads, but not a builtin's argument or an overload.
+    fn reads_method(&self, attr: &ExprAttribute, owner: usize, role: Role, name: &str) -> bool {
+        let entry = &self.classes.entries[owner];
+        let model = &self.program.modules[entry.module].model;
+        matches!(role, Role::Method | Role::Static | Role::Class)
+            && self.builtin_argument != Some(attr.range())
+            && !decorators::overloaded_method(model, entry.statement, name)
     }
 
     // Report whether a class can hold a function as the attribute `name` of

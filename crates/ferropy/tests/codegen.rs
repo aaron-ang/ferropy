@@ -66,6 +66,8 @@ mod lazy_builtins;
 mod library;
 #[path = "codegen/matching.rs"]
 mod matching;
+#[path = "codegen/method_values.rs"]
+mod method_values;
 #[path = "codegen/modules.rs"]
 mod modules;
 #[path = "codegen/native.rs"]

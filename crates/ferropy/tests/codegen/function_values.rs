@@ -1730,11 +1730,6 @@ fn rejects_functions_that_would_bind_to_an_object() {
     input.py:28:13: error[unsupported-syntax] reading `g`, which a class can set to a function, through an object is not supported yet
     input.py:34:7: error[unsupported-syntax] reading `f`, which a class can set to a function, through an object is not supported yet
     input.py:34:23: error[unsupported-syntax] reading `h`, which a class can set to a function, through an object is not supported yet
-    input.py:35:9: error[unsupported-syntax] method `method` as a value is not supported yet
-    input.py:35:22: error[unsupported-syntax] method `static` as a value is not supported yet
-    input.py:43:11: error[unsupported-syntax] method `method` as a value is not supported yet
-    input.py:50:12: error[unsupported-syntax] method `static` as a value is not supported yet
-    input.py:50:31: error[unsupported-syntax] method `static` as a value is not supported yet
     input.py:50:61: error[unsupported-syntax] method `static` as a value is not supported yet
     input.py:51:7: error[unsupported-syntax] reading `g`, which a class can set to a function, through an object is not supported yet
     ");

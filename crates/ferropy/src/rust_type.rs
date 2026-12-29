@@ -1056,11 +1056,11 @@ fn builtin_class<'db>(
         .is_some_and(|name| names.contains(&(name.as_str(), module)))
 }
 
-/// Report whether `ty` is that of a function or a `Callable`, which can be
-/// narrowed. A class is not one.
+/// Report whether `ty` is that of a function, a bound method or a `Callable`,
+/// which can be narrowed. A class is not one.
 pub(crate) fn is_function<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
     match aliases::expand(db, ty) {
-        Type::FunctionLiteral(_) | Type::Callable(_) => true,
+        Type::FunctionLiteral(_) | Type::BoundMethod(_) | Type::Callable(_) => true,
         Type::Intersection(intersection) => intersection
             .iter_positive(db)
             .any(|item| is_function(db, item)),
