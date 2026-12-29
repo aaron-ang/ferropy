@@ -733,12 +733,20 @@ impl<'db> Returns<'_, '_, 'db> {
         seen: &mut Vec<Definition<'db>>,
     ) -> Option<Vec<Type<'db>>> {
         let model = &self.program.modules[module].model;
-        let ty = function.inferred_type(model)?;
-        if let Type::FunctionLiteral(_) | Type::BoundMethod(_) = ty {
-            let definition = ty.definition(model.db(), &model.program_environment())?;
-            return self.of_def(definition.definition()?);
+        if let Some(types) = self.of_type(model, function.inferred_type(model)?) {
+            return Some(types);
         }
-        if let Some(types) = self.of_object(model, ty) {
+        // Each function that the expression can give returns its own types.
+        let choices: Option<Vec<&Expr>> = match function {
+            Expr::If(choice) => Some(vec![&choice.body, &choice.orelse]),
+            Expr::BoolOp(choice) => Some(choice.values.iter().collect()),
+            _ => None,
+        };
+        if let Some(choices) = choices {
+            let mut types = Vec::new();
+            for choice in choices {
+                types.extend(self.of(module, choice, seen)?);
+            }
             return Some(types);
         }
         let definitions = match function {
@@ -772,9 +780,13 @@ impl<'db> Returns<'_, '_, 'db> {
         returns.inferred_type(&module.model).map(|ty| vec![ty])
     }
 
-    // What the `__call__` of an object of type `ty` returns. The members of a
-    // union can return different types.
-    fn of_object(&self, model: &SemanticModel<'db>, ty: Type<'db>) -> Option<Vec<Type<'db>>> {
+    // What a function of type `ty`, or the `__call__` of an object of that type,
+    // returns. The members of a union can return different types.
+    fn of_type(&self, model: &SemanticModel<'db>, ty: Type<'db>) -> Option<Vec<Type<'db>>> {
+        if let Type::FunctionLiteral(_) | Type::BoundMethod(_) = ty {
+            let definition = ty.definition(model.db(), &model.program_environment())?;
+            return self.of_def(definition.definition()?);
+        }
         if let Some((class, false)) = self.classes.exact(model, ty, None) {
             let Lookup::Function { owner, def, .. } = self.classes.lookup(class, CALL) else {
                 return None;
@@ -788,7 +800,7 @@ impl<'db> Returns<'_, '_, 'db> {
         };
         let mut types = Vec::new();
         for &item in union.elements(model.db()) {
-            types.extend(self.of_object(model, item)?);
+            types.extend(self.of_type(model, item)?);
         }
         Some(types)
     }

@@ -688,11 +688,21 @@ impl Emitter<'_, '_> {
         if self.direct(function)? {
             return Ok(None);
         }
-        // The caller reports a call of any other value, such as an object.
-        if !matches!(self.ty(function.as_ref()), Ok(RustType::Function)) {
+        // The caller reports a call of any other value, such as an object. A value
+        // that is a function or an object has no type of its own.
+        if !matches!(
+            self.ty(function.as_ref()),
+            Ok(RustType::Function | RustType::Value)
+        ) {
             return Ok(None);
         }
-        let (callee, _) = self.borrowed(function)?;
+        let callee = match self.borrowed(function)? {
+            (code, RustType::Value) => {
+                let value = (quote!(#code.clone()), RustType::Value);
+                self.converted(value, RustType::Function, function.start())?
+            }
+            (code, _) => code,
+        };
         let passing = self.passing(call, inferred)?;
         let code = passing.evaluated(&callee);
         expr::checked(code, inferred).map(Some)
@@ -785,10 +795,13 @@ impl Emitter<'_, '_> {
         args: Vec<Typed>,
         returns: RustType,
     ) -> Result<(TokenStream, Typed)> {
-        let (code, ty) = self.expr(function)?;
-        if !matches!(ty, RustType::Function | RustType::Class) {
-            return Err(Unsupported::planned(function, "a `key` that may be `None`"));
-        }
+        let code = match self.expr(function)? {
+            (code, RustType::Function | RustType::Class) => code,
+            value @ (_, RustType::Value) => {
+                self.converted(value, RustType::Function, function.start())?
+            }
+            _ => return Err(Unsupported::planned(function, "a `key` that may be `None`")),
+        };
         let id = format_ident!("h{}", function.start().to_u32());
         let args = args.into_iter().map(expr::boxed);
         let called = expr::checked(quote!(#id.call(&mut [#(#args),*])?), boundary(returns))?;

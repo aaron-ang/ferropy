@@ -318,7 +318,7 @@ impl Emitter<'_, '_> {
             None => Some(self.expr(function)?),
         };
         let value = match value {
-            Some((code, ty)) if ty.receivers().is_some() => {
+            Some((code, ty)) if ty == RustType::Value || ty.receivers().is_some() => {
                 let function = self.converted((code, ty), RustType::Function, function.start())?;
                 Some((function, RustType::Function))
             }

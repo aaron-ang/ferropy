@@ -196,6 +196,11 @@ fn objects_of_generic_and_exception_classes_stand_for_functions() {
 }
 
 #[test]
+fn an_expression_chooses_between_functions_and_objects() {
+    differential::compare(include_str!("../fixtures/callable_choices.py"));
+}
+
+#[test]
 fn methods_of_built_in_types_are_values() {
     differential::compare(include_str!("../fixtures/builtin_method_values.py"));
 }

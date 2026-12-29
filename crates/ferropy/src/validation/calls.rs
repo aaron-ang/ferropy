@@ -75,7 +75,9 @@ impl<'a> Validator<'a, '_> {
     // builtin type takes its own keywords, which the emitter checks.
     fn holds_callable(&self, callee: &Expr) -> bool {
         let ty = callee.inferred_type(self.model);
-        let function = ty.is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Function)));
+        let function = ty.is_some_and(|ty| {
+            matches!(self.rust_type(ty), Ok(RustType::Function | RustType::Value))
+        });
         function
             && match callee {
                 Expr::Attribute(attr) => matches!(
