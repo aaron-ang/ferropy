@@ -30,7 +30,7 @@ use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprContext, ExprList, ExprStarred,
     ExprTuple, InterpolatedStringElement, Keyword, MatchCase, Operator, Parameter, Parameters,
-    Pattern, Stmt, StmtAugAssign, StmtFunctionDef, StmtReturn, StmtWith, UnaryOp,
+    Pattern, Stmt, StmtAssert, StmtAugAssign, StmtFunctionDef, StmtReturn, StmtWith, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -225,6 +225,15 @@ impl<'a, 'db> Validator<'a, 'db> {
             Expr::Generator(generator) => self.visit_consumed(&assign.value, generator),
             value if self.visit_iterable_source(value) => {}
             value => self.visit_expr(value),
+        }
+    }
+
+    fn visit_assert(&mut self, assert: &'a StmtAssert) {
+        self.visit_tested(&assert.test);
+        if let Some(message) = &assert.msg
+            && !analysis::passes(self.model, assert)
+        {
+            self.visit_expr(message);
         }
     }
 
@@ -497,14 +506,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Stmt::ImportFrom(import) => self.visit_import_from(import),
             Stmt::ClassDef(class) => self.class_definition(class),
             Stmt::Raise(raise) => self.visit_raise(raise),
-            Stmt::Assert(assert) => {
-                self.visit_tested(&assert.test);
-                if let Some(message) = &assert.msg
-                    && !analysis::passes(self.model, assert)
-                {
-                    self.visit_expr(message);
-                }
-            }
+            Stmt::Assert(assert) => self.visit_assert(assert),
             Stmt::If(s) => self.visit_if(s),
             Stmt::While(s) => {
                 self.visit_tested(&s.test);
