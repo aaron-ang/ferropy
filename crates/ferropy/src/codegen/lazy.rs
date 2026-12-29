@@ -166,14 +166,9 @@ impl Emitter<'_, '_> {
         if let Expr::Call(call) = iterable
             && analysis::builtin(&self.model, &call.func, "range")
         {
-            let (bindings, start, end, step) = self.range_parts(call)?;
-            return Ok((
-                quote!({
-                    #(#bindings)*
-                    rt::lazy::reversed_range(#start, #end, #step)
-                }),
-                RustType::Generator,
-            ));
+            let (sequence, start, end, step) = self.range_parts(call)?;
+            let code = sequence.block(quote!(rt::lazy::reversed_range(#start, #end, #step)));
+            return Ok((code, RustType::Generator));
         }
         if let Expr::Call(_) = iterable
             && let Some((_, dict, view)) = self.dict_view(iterable)?

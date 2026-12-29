@@ -7,6 +7,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
+use super::sequence::Sequence;
 use super::{
     Emitter, Mismatch, Unsupported, functions, imports, operands::Operand, operators::Operation,
     projection::Consumption, scope::Access, sets, stmt,
@@ -335,11 +336,9 @@ pub(super) fn repeat(sequence: Typed, count: Typed, count_first: bool) -> TokenS
     };
     if count_first {
         let call = call(quote!(count));
-        let count = Operations::owned(count);
-        quote!({
-            let count = #count;
-            #call
-        })
+        let mut sequence = Sequence::default();
+        sequence.bind("count", Operations::owned(count));
+        sequence.block(call)
     } else {
         call(count)
     }

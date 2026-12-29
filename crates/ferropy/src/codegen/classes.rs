@@ -21,6 +21,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::types::Type;
 
+use super::sequence::Sequence;
 use super::{
     Emitter, Mismatch, Shared, Signature, Unsupported, calls, comparisons,
     dispatch::{self, Callee, Passed},
@@ -1144,35 +1145,23 @@ impl Emitter<'_, '_> {
         (object, (value, receivers)): (&Expr, (TokenStream, Receivers)),
         inferred: RustType,
     ) -> Result<Typed> {
-        let mut statements = Vec::new();
-        let object = if self.stable(object) {
-            value
-        } else {
-            let value = stmt::ungroup(value);
-            statements.push(quote!(let object = #value;));
-            quote!(object)
-        };
+        let mut statements = Sequence::default();
+        let object = self.hold_code(&mut statements, "object", object, value);
         // Python reads the attribute before it evaluates the arguments, which can
         // store another function in it.
-        let held = self.read_held(call, &object, receivers, name)?;
-        statements.extend(held.map(|held| quote!(let held = #held;)));
+        if let Some(held) = self.read_held(call, &object, receivers, name)? {
+            statements.bind("held", held);
+        }
         let passing = match self.passing(call, inferred)? {
             stored::Passing::Values { values, names } => {
-                let mut temporaries = Vec::new();
-                for (position, value) in values.into_iter().enumerate() {
-                    let temporary = format_ident!("a{position}");
-                    let value = stmt::ungroup(value);
-                    statements.push(quote!(let #temporary = #value;));
-                    temporaries.push(quote!(#temporary));
-                }
-                stored::Passing::Values {
-                    values: temporaries,
-                    names,
-                }
+                let held = values.into_iter().enumerate();
+                let held = held.map(|(i, value)| statements.bind(&format!("a{i}"), value));
+                let values = held.collect();
+                stored::Passing::Values { values, names }
             }
             stored::Passing::Merged(merged) => {
-                statements.push(quote!(let mut rest = rt::arguments::Arguments::new(#name);));
-                statements.extend(merged);
+                statements.run(quote!(let mut rest = rt::arguments::Arguments::new(#name);));
+                statements.run(merged.into_iter().collect());
                 stored::Passing::Merged(Vec::new())
             }
         };
@@ -1208,7 +1197,7 @@ impl Emitter<'_, '_> {
             },
         )?;
         let (code, ty) = expr::checked(expr::boxed(called), inferred)?;
-        Ok((quote!(({ #(#statements)* #code })), ty))
+        Ok((statements.value(code), ty))
     }
 
     // Call a function that a class names, such as `Class.method(object)`.

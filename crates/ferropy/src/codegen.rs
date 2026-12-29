@@ -36,6 +36,7 @@ mod projection;
 mod protocols;
 mod recovery;
 mod scope;
+mod sequence;
 mod sets;
 mod state;
 mod stmt;
