@@ -397,7 +397,7 @@ impl Emitter<'_, '_> {
         if (op == Operator::Add && left == RustType::List)
             || (op == Operator::BitOr && left == RustType::Dict)
         {
-            self.iterable_value(value)
+            self.iterable(value)
         } else {
             self.expr(value)
         }

@@ -4,9 +4,9 @@ use std::{array, mem};
 
 use crate::object::{no_length, object_items};
 use crate::{
-    AnyObject, Complex64, Description, Exception, Function, Handle, Iterable, ListIter, PyBytes,
-    PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, TupleIter,
-    compare, error, format, hash, raise, repr, strings,
+    AnyObject, Complex64, Description, Exception, Function, Handle, Iterable, PyBytes, PyDict,
+    PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, compare, error,
+    format, hash, raise, repr, strings,
 };
 
 /// A class that `isinstance` can test.
@@ -128,27 +128,6 @@ macro_rules! unbox {
             }
         }
     };
-}
-
-/// An iterator over a list or tuple. It reads a list live, as `CPython`'s
-/// list iterator does.
-#[derive(Debug, Clone)]
-pub enum SequenceIter {
-    /// A list's elements.
-    List(ListIter),
-    /// A tuple's elements.
-    Tuple(TupleIter),
-}
-
-impl Iterator for SequenceIter {
-    type Item = Value;
-
-    fn next(&mut self) -> Option<Value> {
-        match self {
-            Self::List(values) => values.next(),
-            Self::Tuple(values) => values.next(),
-        }
-    }
 }
 
 impl Value {
@@ -427,18 +406,6 @@ impl Value {
             Self::Object(object) => Iterable::object(Self::Object(object)),
             other => return Err(other.mismatch("an iterable")),
         })
-    }
-
-    /// Iterate a list or tuple, as iterating a sequence does.
-    ///
-    /// # Errors
-    /// Raises a type error for any other kind.
-    pub fn sequence_iter(self) -> Result<SequenceIter> {
-        match self {
-            Self::List(list) => Ok(SequenceIter::List(list.into_iter())),
-            Self::Tuple(tuple) => Ok(SequenceIter::Tuple(tuple.into_iter())),
-            other => Err(other.mismatch("a list or tuple")),
-        }
     }
 
     /// The length of a string or container, as `len` returns it.

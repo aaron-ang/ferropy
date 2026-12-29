@@ -11,7 +11,7 @@ use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType,
 use ty_python_semantic::{Db, ImportAliasResolution, SemanticModel};
 
 use super::expr::{self, Typed};
-use super::{Emitter, Unsupported};
+use super::{Emitter, Unsupported, iteration::Kind};
 use crate::analysis::{
     self,
     aliases::{self, InferredType},
@@ -266,59 +266,6 @@ impl Keywords<'_> {
     }
 }
 
-// Where `min`, `max` and `sorted` read their values from, once the iterable
-// itself is evaluated.
-enum Source {
-    Values,
-    Boxed,
-    Range,
-    Characters,
-    Bytes,
-    Set,
-    View(&'static str),
-    Generator,
-}
-
-impl Source {
-    // Iterate the evaluated iterable.
-    fn iterate(&self, iterable: &TokenStream) -> TokenStream {
-        match self {
-            Self::Values => iterable.clone(),
-            Self::Boxed => quote!(#iterable.sequence_iter()?),
-            Self::Range => quote!(#iterable.map(Value::from)),
-            Self::Characters => quote!(rt::strings::characters(#iterable).map(Value::from)),
-            Self::Bytes => quote!(#iterable.integers().map(Value::from)),
-            Self::Set => quote!(#iterable.into_iter().collect::<rt::Result<Vec<Value>>>()?),
-            Self::View(view) => {
-                let view = format_ident!("{view}");
-                quote!(#iterable.view(rt::View::#view).collect::<rt::Result<Vec<Value>>>()?)
-            }
-            Self::Generator => quote!(#iterable.collect::<rt::Result<Vec<Value>>>()?),
-        }
-    }
-
-    // Iterate the evaluated iterable one fallible value at a time, as a
-    // comparison that raises or a `key` function that changes the iterable
-    // observes.
-    fn items(&self, iterable: &TokenStream) -> TokenStream {
-        match self {
-            Self::Values => quote!(#iterable.into_iter().map(Ok)),
-            Self::Boxed => quote!(#iterable.sequence_iter()?.map(Ok)),
-            Self::Range => quote!(#iterable.map(|value| Ok(Value::from(value)))),
-            Self::Characters => {
-                quote!(rt::strings::characters(#iterable).map(|value| Ok(Value::from(value))))
-            }
-            Self::Bytes => quote!(#iterable.integers().map(|byte| Ok(Value::from(byte)))),
-            Self::Set => quote!(#iterable.into_iter()),
-            Self::View(view) => {
-                let view = format_ident!("{view}");
-                quote!(#iterable.view(rt::View::#view))
-            }
-            Self::Generator => iterable.clone(),
-        }
-    }
-}
-
 impl<'db> Emitter<'_, 'db> {
     // Emit `min` or `max` over one iterable, with an optional default, or
     // over two or more arguments.
@@ -334,10 +281,9 @@ impl<'db> Emitter<'_, 'db> {
         let code = match call.arguments.args.as_ref() {
             [iterable] => {
                 let keyed = keywords.key.is_some();
-                let (iterable, source, items) =
+                let (iterable, values, items) =
                     self.ordered_iterable(call, iterable, name, keyed)?;
                 let (setup, key) = self.key(call, keywords.key, name, items)?;
-                let values = source.items(&quote!(values));
                 let arguments = key.into_iter().collect::<Vec<_>>();
                 // CPython evaluates the default before it iterates.
                 if let Some(default) = keywords.default {
@@ -397,9 +343,8 @@ impl<'db> Emitter<'_, 'db> {
         };
         let keywords = self.keywords(call, &["reverse", "key"])?;
         let keyed = keywords.key.is_some();
-        let (iterable, source, items) = self.ordered_iterable(call, iterable, "sorted", keyed)?;
+        let (iterable, values, items) = self.ordered_iterable(call, iterable, "sorted", keyed)?;
         let (setup, key) = self.key(call, keywords.key, "sorted", items)?;
-        let values = source.iterate(&quote!(values));
         let reverse = self.reverse(keywords.reverse)?;
         let statements = keywords.ordered(&setup, &quote!(let reverse = #reverse;));
         let sorted = if let Some(key) = key {
@@ -450,58 +395,48 @@ impl<'db> Emitter<'_, 'db> {
         Ok((sort, RustType::None))
     }
 
-    // Emit an iterable of orderable values: a list, a tuple, a string, a
-    // set, a `range`, a dict or one of its views, or a generator expression.
-    // Return the types of its values too, where ty exposes them.
+    // Emit an iterable of orderable values, and the pass over it once `values`
+    // holds it. Return the types of its values too, where ty exposes them.
     fn ordered_iterable(
         &mut self,
         call: &ExprCall,
         iterable: &Expr,
         name: &str,
         keyed: bool,
-    ) -> Result<(TokenStream, Source, Option<Vec<Type<'db>>>)> {
+    ) -> Result<(TokenStream, TokenStream, Option<Vec<Type<'db>>>)> {
+        let iterated = self.iterated(iterable)?;
+        let types = self.ordered_types(call, iterable, name, keyed, iterated.kind);
+        let pass = match iterated.kind {
+            // A union of lists and tuples is boxed, and `types` is only present
+            // when every member is one of them.
+            Kind::Typed(RustType::Value, _) if types.is_none() => None,
+            kind => self.pass(kind, quote!(values))?,
+        };
+        let Some(pass) = pass else {
+            return Err(Unsupported::planned(
+                iterable,
+                format!("`{name}` over `{}`", self.python_type(iterable)),
+            ));
+        };
+        if !keyed {
+            self.check_ordered(call, types.clone(), name, iterable)?;
+        }
+        // A key receives each item of a dict whole, as a tuple.
+        let types = types.filter(|_| !matches!(iterated.kind, Kind::View("items")));
+        Ok((iterated.held(), pass.values(), types))
+    }
+
+    // The types of the values that a pass over `iterable` compares.
+    fn ordered_types(
+        &self,
+        call: &ExprCall,
+        iterable: &Expr,
+        name: &str,
+        keyed: bool,
+        kind: Kind,
+    ) -> Option<Vec<Type<'db>>> {
         let db = self.model.db();
         let environment = self.model.program_environment();
-        if let Expr::Call(range) = iterable
-            && analysis::builtin(&self.model, &range.func, "range")
-        {
-            let int = KnownClass::Int.to_instance(db, &environment);
-            return Ok((self.range(range)?, Source::Range, Some(vec![int])));
-        }
-        if let Expr::Generator(generator) = iterable {
-            let types = generator.elt.inferred_type(&self.model).map(|ty| vec![ty]);
-            if !keyed {
-                self.check_ordered(call, types.clone(), name, iterable)?;
-            }
-            let items = self.generator_items(generator)?;
-            return Ok((items, Source::Generator, types));
-        }
-        if let Some((dict, code, view)) = self.dict_view(iterable)? {
-            // Dict keys are distinct, so ordering items never compares their
-            // values: distinct keys order apart, or hold a NaN without an
-            // identity, where the comparison stops.
-            let index = usize::from(view == "Values");
-            let types = dict
-                .inferred_type(&self.model)
-                .and_then(|ty| arguments(db, &environment, ty, &[KnownClass::Dict], index));
-            if !keyed {
-                self.check_ordered(call, types.clone(), name, iterable)?;
-            }
-            // A key receives each item whole, as a tuple.
-            let items = if view == "Items" { None } else { types };
-            return Ok((quote!(&#code), Source::View(view), items));
-        }
-        let (values, ty) = self.expr(iterable)?;
-        let (mut values, ty) = if ty.receivers().is_some() {
-            (self.object_items(iterable.range(), (values, ty))?, ty)
-        } else {
-            expr::started((values, ty), self.shared.next_method)
-        };
-        let classes: &[KnownClass] = match ty {
-            RustType::Set | RustType::FrozenSet => &[KnownClass::Set, KnownClass::FrozenSet],
-            RustType::Iterable => &[KnownClass::Iterable],
-            _ => &[KnownClass::List, KnownClass::Tuple],
-        };
         // ty solves the `Iterable` protocol of an object only in a call, and
         // keeps the type arguments of the builtin iterators private, so the
         // call's type gives the items: the list of `sorted`, or the result of
@@ -518,39 +453,23 @@ impl<'db> Emitter<'_, 'db> {
             }
             Some(types)
         };
-        let types = match ty {
-            RustType::String => Some(vec![KnownClass::Str.to_instance(db, &environment)]),
-            RustType::Bytes => Some(vec![KnownClass::Int.to_instance(db, &environment)]),
-            RustType::Object(_) | RustType::Union(_) => from_call(),
-            RustType::Generator => self.item_types(iterable).or_else(from_call),
-            _ => iterable
-                .inferred_type(&self.model)
-                .and_then(|ty| arguments(db, &environment, ty, classes, 0)),
-        };
-        // A union of lists and tuples is boxed; `types` is only present when
-        // every member is one of them.
-        let source = match ty {
-            RustType::List | RustType::Tuple => Source::Values,
-            RustType::String => Source::Characters,
-            RustType::Bytes => Source::Bytes,
-            RustType::Set | RustType::FrozenSet => Source::Set,
-            RustType::Generator | RustType::Object(_) | RustType::Union(_) => Source::Generator,
-            RustType::Iterable => {
-                values = quote!(#values.iter());
-                Source::Generator
+        match kind {
+            // Dict keys are distinct, so ordering items never compares their
+            // values: distinct keys order apart, or hold a NaN without an
+            // identity, where the comparison stops.
+            Kind::View("items") => {
+                let view = iterable.as_call_expr()?.func.as_attribute_expr()?;
+                self.held_types(view.value.inferred_type(&self.model)?)
             }
-            RustType::Value if types.is_some() => Source::Boxed,
-            _ => {
-                return Err(Unsupported::planned(
-                    iterable,
-                    format!("`{name}` over `{}`", self.python_type(iterable)),
-                ));
+            Kind::Typed(RustType::Object(_) | RustType::Union(_), _) => from_call(),
+            Kind::Typed(RustType::Generator, _) => self.item_types(iterable).or_else(from_call),
+            Kind::Typed(RustType::Value, _) => {
+                let ty = iterable.inferred_type(&self.model)?;
+                let sequences = [KnownClass::List, KnownClass::Tuple];
+                arguments(db, &environment, ty, &sequences, 0)
             }
-        };
-        if !keyed {
-            self.check_ordered(call, types.clone(), name, iterable)?;
+            _ => self.item_types(iterable),
         }
-        Ok((values, source, types))
     }
 
     // Report values that are not orderable, or an iterable, such as an
@@ -782,16 +701,14 @@ impl<'db> Emitter<'_, 'db> {
                 format!("ordering `{ty}` values with `{name}`"),
             ));
         }
-        if name == "sorted" {
-            let values = quote!(rt::Source::from_value(#(#args)*)?.start()?);
-            let values = quote!(#values.collect::<rt::Result<Vec<Value>>>()?);
-            return Ok((quote!(rt::order::sorted(#values, false)?), RustType::List));
-        }
         let values = if single {
             quote!(rt::Source::from_value(#(#args)*)?.start()?)
         } else {
             quote!([#(#args),*].map(Ok))
         };
+        if name == "sorted" {
+            return Ok((quote!(rt::order::sorted(#values, false)?), RustType::List));
+        }
         let order = format_ident!("{name}");
         Ok((quote!(rt::order::#order(#values)?), RustType::Value))
     }

@@ -6,7 +6,12 @@ use ruff_text_size::Ranged;
 use super::{Validator, names};
 use crate::codegen::containers;
 use crate::{
-    analysis::{self, aliases::InferredType, dunder::Dunder},
+    analysis::{
+        self,
+        aliases::InferredType,
+        dunder::Dunder,
+        iterables::{self, Form},
+    },
     rust_type::RustType,
     syntax::Unsupported,
 };
@@ -32,39 +37,42 @@ impl<'a> Validator<'a, '_> {
         }
         self.check_iterated_unpacking(target, iter);
         let mut value = iter;
-        if let Expr::Generator(generator) = iter {
-            self.visit_consumed(iter, generator);
-            value = &generator.elt;
-        } else if let Expr::Call(call) = iter
-            && analysis::builtin(self.model, &call.func, "range")
-        {
-            self.check_syntax(iter);
-            self.visit_call_arguments(call, false);
-            if !target.is_name_expr() {
-                self.unsupported(
-                    target.range(),
-                    &Unsupported::new(
-                        "`for` loop over `range` with a target other than a name",
-                        false,
-                    ),
-                );
-                self.taint(target);
-                self.visit_expr(target);
+        match self.form(iter) {
+            Form::Generator(generator) => {
+                self.visit_consumed(iter, generator);
+                value = &generator.elt;
+            }
+            Form::Range(call) => {
+                self.check_syntax(iter);
+                self.visit_call_arguments(call, false);
+                if !target.is_name_expr() {
+                    self.unsupported(
+                        target.range(),
+                        &Unsupported::new(
+                            "`for` loop over `range` with a target other than a name",
+                            false,
+                        ),
+                    );
+                    self.taint(target);
+                    self.visit_expr(target);
+                    return;
+                }
+                // Nothing checks the type of the `range`, which has no
+                // representation, so the target reports its own type.
+                self.visit_target(target, None);
                 return;
             }
-            // Nothing checks the type of the `range`, which has no
-            // representation, so the target reports its own type.
-            self.visit_target(target, None);
-            return;
-        } else if let Some(dict) = self.dict_view(iter) {
-            // Nothing checks the view, so the target is checked against the
-            // dict and reports its own type.
-            self.visit_expr(dict);
-            value = dict;
-        } else {
-            self.holders.insert(iter.range());
-            self.check_union(iter);
-            self.visit_expr(iter);
+            Form::View(dict, _) => {
+                // Nothing checks the view, so the target is checked against the
+                // dict and reports its own type.
+                self.visit_expr(dict);
+                value = dict;
+            }
+            Form::Value => {
+                self.holders.insert(iter.range());
+                self.check_union(iter);
+                self.visit_expr(iter);
+            }
         }
         self.visit_iterated_target(target, value);
     }
@@ -73,34 +81,20 @@ impl<'a> Validator<'a, '_> {
     // runs a `range`, a dict view or a generator expression there without a
     // value of its type.
     pub(super) fn visit_ordered_iterable(&mut self, iterable: &'a Expr) {
-        if let Expr::Call(call) = iterable
-            && analysis::builtin(self.model, &call.func, "range")
-        {
-            self.check_syntax(iterable);
-            self.visit_arguments(&call.arguments);
-        } else if let Expr::Generator(generator) = iterable {
+        if let Expr::Generator(generator) = iterable {
             self.visit_consumed(iterable, generator);
-        } else if let Some(dict) = self.dict_view(iterable) {
-            self.visit_expr(dict);
-        } else {
+        } else if !self.visit_iterable_source(iterable) {
             self.holders.insert(iterable.range());
             self.visit_expr(iterable);
         }
     }
 
-    fn dict_view<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
-        let Expr::Call(call) = expr else {
-            return None;
-        };
-        let Expr::Attribute(attr) = call.func.as_ref() else {
-            return None;
-        };
-        let ty = attr.value.inferred_type(self.model)?;
-        let is_dict = self.rust_type(ty) == Ok(RustType::Dict);
-        (is_dict
-            && call.arguments.is_empty()
-            && matches!(attr.attr.as_str(), "keys" | "values" | "items"))
-        .then_some(attr.value.as_ref())
+    fn form<'e>(&self, iterable: &'e Expr) -> Form<'e> {
+        iterables::form(self.model, iterable, |value| {
+            value
+                .inferred_type(self.model)
+                .is_some_and(|ty| self.rust_type(ty) == Ok(RustType::Dict))
+        })
     }
 
     // Visit a generator expression that its consumer iterates where it is
@@ -246,24 +240,19 @@ impl<'a> Validator<'a, '_> {
     }
 
     pub(super) fn iterable_source(&self, value: &Expr) -> bool {
-        self.dict_view(value).is_some()
-            || value
-                .as_call_expr()
-                .is_some_and(|call| analysis::builtin(self.model, &call.func, "range"))
+        matches!(self.form(value), Form::Range(_) | Form::View(..))
     }
 
     // Check a `range` or a dict view, which becomes an `Iterable` where the
     // code passes or returns it, and report whether `value` is one.
     pub(super) fn visit_iterable_source(&mut self, value: &'a Expr) -> bool {
-        if let Expr::Call(call) = value
-            && analysis::builtin(self.model, &call.func, "range")
-        {
-            self.check_syntax(value);
-            self.visit_arguments(&call.arguments);
-        } else if let Some(dict) = self.dict_view(value) {
-            self.visit_expr(dict);
-        } else {
-            return false;
+        match self.form(value) {
+            Form::Range(call) => {
+                self.check_syntax(value);
+                self.visit_arguments(&call.arguments);
+            }
+            Form::View(dict, _) => self.visit_expr(dict),
+            Form::Generator(_) | Form::Value => return false,
         }
         true
     }

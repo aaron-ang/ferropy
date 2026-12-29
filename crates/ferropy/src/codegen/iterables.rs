@@ -2,23 +2,22 @@
 //! `all` and `sum`.
 
 use anyhow::{Result, bail};
-use proc_macro2::{Ident, TokenStream};
+use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, Operator};
 use ruff_text_size::Ranged;
-use ty_python_semantic::types::{KnownClass, Type};
+use ty_python_semantic::types::Type;
 
 use super::expr::{self, Typed};
-use super::functions::boundary;
 use super::operands::Operand;
 use super::operators::{self, Operation};
-use super::{Emitter, Unsupported, ordering, sets};
+use super::{Emitter, Unsupported};
 use crate::{
     analysis::{self, aliases::InferredType, dunder::Dunder},
     rust_type::{self, Class, RustType},
 };
 
-impl<'db> Emitter<'_, 'db> {
+impl Emitter<'_, '_> {
     // Emit a call of `list`, `tuple`, `any` or `all`.
     pub(super) fn iterable_builtin(
         &mut self,
@@ -241,148 +240,6 @@ impl<'db> Emitter<'_, 'db> {
             Some(start) => self.expr(start),
             None => Ok((quote!(PyInt::from(0)), RustType::Int)),
         }
-    }
-
-    // The value of an iterable, and the source that starts its pass from the
-    // variable `name`, which the caller binds to the value. Python evaluates
-    // every argument before it calls `iter` on any of them, so the caller
-    // makes the source after that. A generator expression is a chain of its
-    // items, unless `stored` says that it outlives the call.
-    pub(super) fn iterable_source(
-        &mut self,
-        iterable: &Expr,
-        name: &Ident,
-        stored: bool,
-    ) -> Result<(TokenStream, TokenStream)> {
-        if let Expr::Generator(generator) = iterable
-            && !stored
-        {
-            let items = self.generator_items(generator)?;
-            return Ok((items, quote!(Source::fallible(#name))));
-        }
-        let (value, ty) = self.iterable_value(iterable)?;
-        let started = expr::started((quote!(#name), ty), self.shared.next_method);
-        let python = Some(self.python_type(iterable));
-        let source = sets::typed_source(started, iterable.range(), python)?;
-        Ok((value, source))
-    }
-
-    // The representation that holds every item of a pass over `iterable`.
-    pub(super) fn item_type(&self, iterable: &Expr) -> RustType {
-        if let Expr::Call(call) = iterable {
-            let builtin = |name| analysis::builtin(&self.model, &call.func, name);
-            if builtin("enumerate") || builtin("zip") || self.view_of(call) == Some("items") {
-                return RustType::Tuple;
-            }
-        }
-        self.item_types(iterable)
-            .into_iter()
-            .flatten()
-            .map(|ty| self.rust_type(ty).map_or(RustType::Value, boundary))
-            .reduce(RustType::join)
-            .unwrap_or(RustType::Value)
-    }
-
-    // The types of the items of a pass over `iterable`, where ty exposes them.
-    // `filter` and `reversed` give items of the iterable that they read, and
-    // `map` gives what its function returns.
-    pub(super) fn item_types(&self, iterable: &Expr) -> Option<Vec<Type<'db>>> {
-        let db = self.model.db();
-        let environment = self.model.program_environment();
-        match iterable {
-            Expr::Generator(generator) => {
-                return generator.elt.inferred_type(&self.model).map(|ty| vec![ty]);
-            }
-            Expr::Call(call) => {
-                let builtin = |name| analysis::builtin(&self.model, &call.func, name);
-                match call.arguments.args.as_ref() {
-                    [iterable] if builtin("reversed") => return self.item_types(iterable),
-                    [_, iterable] if builtin("filter") => return self.item_types(iterable),
-                    [function, _, ..] if builtin("map") => {
-                        return self.mapped_type(function).map(|ty| vec![ty]);
-                    }
-                    _ if builtin("range") => {
-                        return Some(vec![KnownClass::Int.to_instance(db, &environment)]);
-                    }
-                    _ => {}
-                }
-                if let Some(view) = self.view_of(call)
-                    && let Expr::Attribute(attr) = call.func.as_ref()
-                {
-                    let index = match view {
-                        "keys" => 0,
-                        "values" => 1,
-                        _ => return None,
-                    };
-                    let dict = attr.value.inferred_type(&self.model)?;
-                    return ordering::arguments(db, &environment, dict, &[KnownClass::Dict], index);
-                }
-            }
-            _ => {}
-        }
-        self.held_types(iterable.inferred_type(&self.model)?)
-    }
-
-    // The type of what a function that `map` calls returns.
-    fn mapped_type(&self, function: &Expr) -> Option<Type<'db>> {
-        if let Expr::Lambda(lambda) = function {
-            return lambda.body.inferred_type(&self.model);
-        }
-        // ty does not expose what calling a builtin returns.
-        let returns = [
-            ("str", KnownClass::Str),
-            ("repr", KnownClass::Str),
-            ("int", KnownClass::Int),
-            ("len", KnownClass::Int),
-            ("float", KnownClass::Float),
-        ];
-        let class = returns
-            .into_iter()
-            .find(|(name, _)| analysis::builtin(&self.model, function, name));
-        match class {
-            Some((_, class)) => {
-                Some(class.to_instance(self.model.db(), &self.model.program_environment()))
-            }
-            None => self.returned_type(function),
-        }
-    }
-
-    // The types of the items that a pass over a value of `ty` gives.
-    pub(super) fn held_types(&self, ty: Type<'db>) -> Option<Vec<Type<'db>>> {
-        let db = self.model.db();
-        let environment = self.model.program_environment();
-        match self.rust_type(ty) {
-            Ok(RustType::String) => Some(vec![KnownClass::Str.to_instance(db, &environment)]),
-            Ok(RustType::Bytes) => Some(vec![KnownClass::Int.to_instance(db, &environment)]),
-            _ => {
-                let classes = [
-                    KnownClass::List,
-                    KnownClass::Tuple,
-                    KnownClass::Set,
-                    KnownClass::FrozenSet,
-                    KnownClass::Dict,
-                    KnownClass::GeneratorType,
-                    KnownClass::Generator,
-                    KnownClass::Iterator,
-                    KnownClass::Iterable,
-                ];
-                ordering::arguments(db, &environment, ty, &classes, 0)
-            }
-        }
-    }
-
-    // The method that `call` calls when it makes a view of a dict.
-    fn view_of<'c>(&self, call: &'c ExprCall) -> Option<&'c str> {
-        let Expr::Attribute(attr) = call.func.as_ref() else {
-            return None;
-        };
-        let name = attr.attr.as_str();
-        (matches!(name, "keys" | "values" | "items")
-            && call.arguments.is_empty()
-            && self
-                .ty(attr.value.as_ref())
-                .is_ok_and(|ty| ty == RustType::Dict))
-        .then_some(name)
     }
 
     // The representations of the types of a `sum`'s result, or `None` when

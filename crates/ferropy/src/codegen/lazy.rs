@@ -12,8 +12,8 @@ use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
-use super::{Emitter, Unsupported};
-use crate::analysis::{self, dunder::Dunder};
+use super::{Emitter, Unsupported, iteration};
+use crate::analysis::{dunder::Dunder, iterables::Form};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -163,19 +163,19 @@ impl Emitter<'_, '_> {
     // Emit `reversed(iterable)`. A range and a dict view keep their operands,
     // and the runtime reads any other value by its type.
     fn reversed(&mut self, iterable: &Expr) -> Result<Typed> {
-        if let Expr::Call(call) = iterable
-            && analysis::builtin(&self.model, &call.func, "range")
-        {
-            let (sequence, start, end, step) = self.range_parts(call)?;
-            let code = sequence.block(quote!(rt::lazy::reversed_range(#start, #end, #step)));
-            return Ok((code, RustType::Generator));
-        }
-        if let Expr::Call(_) = iterable
-            && let Some((_, dict, view)) = self.dict_view(iterable)?
-        {
-            let view = format_ident!("{view}");
-            let code = quote!(rt::lazy::reversed_view(&#dict, rt::View::#view));
-            return Ok((code, RustType::Generator));
+        match self.form(iterable) {
+            Form::Range(call) => {
+                let (sequence, start, end, step) = self.range_parts(call)?;
+                let code = sequence.block(quote!(rt::lazy::reversed_range(#start, #end, #step)));
+                return Ok((code, RustType::Generator));
+            }
+            Form::View(dict, method) => {
+                let (dict, _) = self.borrowed(dict)?;
+                let view = iteration::view(method);
+                let code = quote!(rt::lazy::reversed_view(&#dict, #view));
+                return Ok((code, RustType::Generator));
+            }
+            Form::Generator(_) | Form::Value => {}
         }
         let (code, ty) = self.expr(iterable)?;
         // `reversed` returns what the object's `__reversed__` returns, so an

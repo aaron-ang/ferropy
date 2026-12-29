@@ -8,7 +8,7 @@ use ruff_python_ast::Expr;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::expr::{self, Typed};
-use super::{Emitter, Unsupported, sets};
+use super::{Emitter, Unsupported};
 use crate::{analysis::dunder::Dunder, rust_type::RustType};
 
 /// An argument of a builtin function or method.
@@ -181,15 +181,12 @@ impl Emitter<'_, '_> {
 
     pub(super) fn source_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
         match operand {
-            Operand::Expr(expr) => self.source(expr),
+            Operand::Expr(expr) => self.direct_source(expr),
             Operand::Read(_, expr) | Operand::Held(_, expr) => {
                 let value = self.value_operand(operand)?;
-                let value = expr::started(value, self.shared.next_method);
-                sets::typed_source(value, expr.range(), Some(self.python_type(*expr)))
+                self.source_of(value, expr.range(), Some(self.python_type(*expr)))
             }
-            Operand::Value(value, at) => {
-                sets::typed_source(value.clone(), TextRange::empty(*at), None)
-            }
+            Operand::Value(value, at) => self.source_of(value.clone(), TextRange::empty(*at), None),
         }
     }
 }

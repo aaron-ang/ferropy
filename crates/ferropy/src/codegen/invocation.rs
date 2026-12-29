@@ -4,7 +4,7 @@ use std::mem;
 
 use anyhow::Result;
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::quote;
 use ruff_python_ast::{Expr, ExprCall};
 use ruff_text_size::{Ranged, TextSize};
 
@@ -280,26 +280,6 @@ impl Emitter<'_, '_> {
             ));
         }
         self.boxed(arg)
-    }
-
-    // Evaluate a value for an `Iterable` parameter or return. A `range` and
-    // a dict view have no representation of their own, so they become
-    // iterables where the code passes or returns them.
-    pub(super) fn iterable(&mut self, arg: &Expr) -> Result<Typed> {
-        if let Expr::Call(call) = arg
-            && analysis::builtin(&self.model, &call.func, "range")
-        {
-            let range = self.range(call)?;
-            return Ok((quote!(rt::Iterable::from(#range)), RustType::Iterable));
-        }
-        if let Expr::Call(_) = arg
-            && let Some((_, dict, view)) = self.dict_view(arg)?
-        {
-            let view = format_ident!("{view}");
-            let iterable = quote!(rt::Iterable::view(#dict.clone(), rt::View::#view));
-            return Ok((iterable, RustType::Iterable));
-        }
-        self.expr(arg)
     }
 
     // Call the copy of `sig` that takes `arguments`, one for each parameter.

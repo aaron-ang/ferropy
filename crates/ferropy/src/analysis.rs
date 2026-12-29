@@ -10,6 +10,7 @@ pub(crate) mod deletions;
 pub(crate) mod dunder;
 pub(crate) mod exceptions;
 pub(crate) mod flow;
+pub(crate) mod iterables;
 pub(crate) mod literals;
 pub(crate) mod managers;
 pub(crate) mod named;

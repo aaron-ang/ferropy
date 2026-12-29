@@ -488,6 +488,11 @@ fn min_and_max_evaluate_arguments_in_order() {
 }
 
 #[test]
+fn an_object_starts_to_iterate_after_the_other_arguments() {
+    differential::compare(include_str!("../fixtures/iteration_order.py"));
+}
+
+#[test]
 fn rejects_unordered_values() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         floats = [1.5, 2.0]

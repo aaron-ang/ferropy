@@ -139,9 +139,10 @@ fn first_by(
 /// keep their order, in reverse too.
 ///
 /// # Errors
-/// Raises a type error for values that `<` does not order.
-pub fn sorted(values: impl IntoIterator<Item = Value>, reverse: bool) -> Result<PyList> {
-    let mut values: Vec<Value> = values.into_iter().collect();
+/// Raises what iterating raises, and a type error for values that `<` does not
+/// order.
+pub fn sorted(values: impl IntoIterator<Item = Result<Value>>, reverse: bool) -> Result<PyList> {
+    let mut values = values.into_iter().collect::<Result<Vec<_>>>()?;
     sort(&mut values, reverse)?;
     Ok(PyList::new(values))
 }
@@ -150,14 +151,14 @@ pub fn sorted(values: impl IntoIterator<Item = Value>, reverse: bool) -> Result<
 /// with `key` does. Values with equal keys keep their order, in reverse too.
 ///
 /// # Errors
-/// Raises what `key` raises, and a type error for keys that `<` does not
-/// order.
+/// Raises what iterating or `key` raises, and a type error for keys that `<`
+/// does not order.
 pub fn sorted_by(
-    values: impl IntoIterator<Item = Value>,
+    values: impl IntoIterator<Item = Result<Value>>,
     reverse: bool,
     key: impl FnMut(&Value) -> Result<Value>,
 ) -> Result<PyList> {
-    let mut values: Vec<Value> = values.into_iter().collect();
+    let mut values = values.into_iter().collect::<Result<Vec<_>>>()?;
     sort_by(&mut values, reverse, key)?;
     Ok(PyList::new(values))
 }

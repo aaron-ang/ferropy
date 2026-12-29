@@ -445,7 +445,7 @@ mod m0 {
                             );
                             let reverse = false;
                             rt::order::sorted_by(
-                                values,
+                                values.into_iter().map(Ok),
                                 reverse,
                                 |item: &Value| -> rt::Result<Value> {
                                     Ok(Value::from(f13(item.clone().number()?)?))
@@ -476,7 +476,7 @@ mod m0 {
                             );
                             let reverse = false;
                             rt::order::sorted_by(
-                                values,
+                                values.into_iter().map(Ok),
                                 reverse,
                                 |item: &Value| -> rt::Result<Value> {
                                     Ok(Value::from(f13(item.clone().number()?)?))

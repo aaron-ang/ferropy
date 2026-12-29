@@ -552,7 +552,7 @@ impl Emitter<'_, '_> {
             ("iter", [_, _]) => Err(Unsupported::operation(node, "`iter` with a sentinel")),
             ("iter", [arg]) => {
                 let value = match arg {
-                    Operand::Expr(expr) => self.iterable_value(expr)?,
+                    Operand::Expr(expr) => self.iterable(expr)?,
                     _ => self.value_operand(arg)?,
                 };
                 let Some(iterable) = expr::convert(value, RustType::Iterable) else {

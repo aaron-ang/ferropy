@@ -4,9 +4,9 @@ use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{CmpOp, Expr, ExprAttribute, ExprSet, Operator};
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::Ranged;
 
-use super::expr::{self, Typed, unbox};
+use super::expr::{Typed, unbox};
 use super::{Emitter, Unsupported, operands::Operand, stmt};
 use crate::rust_type::RustType;
 
@@ -68,32 +68,10 @@ impl Emitter<'_, '_> {
         Ok(quote!(PySet::from_values(#elements)?))
     }
 
-    /// An iterable that a set constructor or method consumes.
-    pub(super) fn source(&mut self, expr: &Expr) -> Result<TokenStream> {
-        if let Expr::Generator(generator) = expr {
-            let items = self.generator_items(generator)?;
-            return Ok(quote!(Source::fallible(#items)));
-        }
-        let value = self.iterable_value(expr)?;
-        let value = expr::started(value, self.shared.next_method);
-        typed_source(value, expr.range(), Some(self.python_type(expr)))
-    }
-
-    // The value of an iterable expression, before its pass starts.
-    pub(super) fn iterable_value(&mut self, expr: &Expr) -> Result<Typed> {
-        // A `range` and a dict view have no type of their own. A dict that a
-        // call returns has one, and set methods look its keys up.
-        if self.ty(expr).is_ok() {
-            self.expr(expr)
-        } else {
-            self.iterable(expr)
-        }
-    }
-
     fn sources(&mut self, args: &[Expr]) -> Result<TokenStream> {
         let mut sources = Vec::new();
         for arg in args {
-            sources.push(self.source(arg)?);
+            sources.push(self.direct_source(arg)?);
         }
         Ok(quote!(&mut [#(#sources),*]))
     }
@@ -148,11 +126,11 @@ impl Emitter<'_, '_> {
                 (consumed(&quote!(#value.#method(#sources)?)), receiver)
             }
             ("symmetric_difference", [other]) => {
-                let other = self.source(other)?;
+                let other = self.direct_source(other)?;
                 (quote!(#value.#method(#other)?), receiver)
             }
             ("issubset" | "issuperset" | "isdisjoint", [other]) => {
-                let other = self.source(other)?;
+                let other = self.direct_source(other)?;
                 (quote!(#value.#method(#other)?), RustType::Bool)
             }
             ("copy", []) => (quote!(#value.copy()), receiver),
@@ -165,7 +143,7 @@ impl Emitter<'_, '_> {
                 (consumed(&quote!(#value.#method(#sources)?)), RustType::None)
             }
             ("symmetric_difference_update", [other]) if !frozen => {
-                let other = self.source(other)?;
+                let other = self.direct_source(other)?;
                 (quote!(#value.#method(#other)?), RustType::None)
             }
             ("discard", [item]) if !frozen => {
@@ -206,40 +184,5 @@ impl Emitter<'_, '_> {
             CmpOp::GtE => quote!(#a.is_superset(Source::from(#b))?),
             _ => unreachable!("only equality and ordering compare sets"),
         })
-    }
-}
-
-// The source of an evaluated iterable at `node`, whose Python type is
-// `python` when known.
-pub(super) fn typed_source(
-    (code, ty): Typed,
-    node: TextRange,
-    python: Option<String>,
-) -> Result<TokenStream> {
-    let code = stmt::ungroup(code);
-    match ty {
-        RustType::Set
-        | RustType::FrozenSet
-        | RustType::Dict
-        | RustType::List
-        | RustType::Tuple
-        | RustType::Iterable
-        | RustType::Generator => Ok(quote!(Source::from(#code))),
-        RustType::Value => Ok(quote!(Source::from_value(#code)?)),
-        RustType::Object(_) | RustType::Union(_) => {
-            let value = expr::boxed((code, ty));
-            Ok(quote!(Source::from(rt::object::iterate(#value)?)))
-        }
-        RustType::String => Ok(quote!(Source::values(
-            rt::strings::characters(#code).map(Value::from)
-        ))),
-        RustType::Bytes => Ok(quote!(Source::values(#code.integers().map(Value::from)))),
-        _ => Err(Unsupported::operation(
-            &node,
-            python.map_or_else(
-                || "iterating over a value whose type is not proven".to_owned(),
-                |python| format!("iterating over a value of type `{python}`"),
-            ),
-        )),
     }
 }
