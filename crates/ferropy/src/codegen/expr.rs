@@ -608,6 +608,9 @@ impl Emitter<'_, '_> {
         if let Expr::BoolOp(boolean) = expr {
             return self.boolean(expr, boolean, BooleanContext::Condition);
         }
+        if let Some(test) = self.iterable_truth(expr)? {
+            return Ok(test);
+        }
         let (code, ty) = self.borrowed(expr)?;
         if ty == Bool {
             return Ok(code);

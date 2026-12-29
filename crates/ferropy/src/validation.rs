@@ -30,7 +30,7 @@ use ruff_db::{parsed::ParsedModuleRef, source};
 use ruff_python_ast::{
     CmpOp, Comprehension, Decorator, ExceptHandler, Expr, ExprContext, ExprList, ExprStarred,
     ExprTuple, InterpolatedStringElement, Keyword, MatchCase, Operator, Parameter, Parameters,
-    Pattern, Stmt, StmtAugAssign, StmtFunctionDef, StmtReturn, StmtWith,
+    Pattern, Stmt, StmtAugAssign, StmtFunctionDef, StmtReturn, StmtWith, UnaryOp,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
@@ -498,12 +498,18 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Stmt::ClassDef(class) => self.class_definition(class),
             Stmt::Raise(raise) => self.visit_raise(raise),
             Stmt::Assert(assert) => {
-                self.visit_expr(&assert.test);
+                self.visit_tested(&assert.test);
                 if let Some(message) = &assert.msg
                     && !analysis::passes(self.model, assert)
                 {
                     self.visit_expr(message);
                 }
+            }
+            Stmt::If(s) => self.visit_if(s),
+            Stmt::While(s) => {
+                self.visit_tested(&s.test);
+                self.visit_body(&s.body);
+                self.visit_body(&s.orelse);
             }
             Stmt::Try(clauses) => self.visit_try(clauses),
             Stmt::With(statement) => self.visit_with(statement),
@@ -550,7 +556,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
     fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
         self.visit_iteration(&comprehension.iter, &comprehension.target);
         for condition in &comprehension.ifs {
-            self.visit_expr(condition);
+            self.visit_tested(condition);
         }
     }
 
@@ -601,7 +607,11 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
 
     fn visit_match_case(&mut self, case: &'a MatchCase) {
         self.covering_pattern(case);
-        visitor::walk_match_case(self, case);
+        self.visit_pattern(&case.pattern);
+        if let Some(guard) = &case.guard {
+            self.visit_tested(guard);
+        }
+        self.visit_body(&case.body);
     }
 
     fn visit_pattern(&mut self, pattern: &'a Pattern) {
@@ -715,6 +725,10 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 let print = analysis::builtin(self.model, &call.func, "print");
                 self.visit_call_arguments(call, print);
             }
+            Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
+                self.visit_tested(&unary.operand);
+            }
+            Expr::If(choice) => self.visit_choice(choice),
             Expr::Starred(starred) => {
                 self.check_iterated(&starred.value);
                 self.visit_expr(&starred.value);

@@ -367,11 +367,10 @@ fn checks_builtin_value_contexts() {
         z = range(2)
     "});
     // Reads of the unannotated parameter repeat its missing annotation.
-    // Only `for` headers consume a range without a value type.
+    // `for` and `len` take a range without a value type.
     insta::assert_snapshot!(errors, @"
     input.py:1:5: error[missing-annotation] unannotated return for `f`
     input.py:1:7: error[missing-annotation] unannotated parameter `x`
-    input.py:4:13: error[unsupported-type] `range(2)` has type range
     input.py:5:5: error[unsupported-type] `range(2)` has type range
     ");
 }

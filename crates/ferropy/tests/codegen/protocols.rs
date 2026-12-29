@@ -13,6 +13,11 @@ fn truth_and_length_raise_what_their_methods_raise() {
 }
 
 #[test]
+fn ranges_and_views_have_a_length_and_a_truth() {
+    differential::compare(include_str!("../fixtures/protocols_range_and_views.py"));
+}
+
+#[test]
 fn temporaries_of_a_class_with_subclasses_call_their_methods() {
     differential::compare(include_str!("../fixtures/protocols_temporaries.py"));
 }

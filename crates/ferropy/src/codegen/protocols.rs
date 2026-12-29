@@ -125,8 +125,39 @@ impl Emitter<'_, '_> {
         Ok(value)
     }
 
+    // Emit the truth of a `range` or a dict view, which has no representation of
+    // its own, or return `None` for any other expression.
+    pub(super) fn iterable_truth(&mut self, expr: &Expr) -> Result<Option<TokenStream>> {
+        Ok(match self.form(expr) {
+            Form::Range(call) => {
+                let (operands, start, end, step) = self.range_parts(call)?;
+                let test = quote!(rt::range_truth(&#start, &#end, #step));
+                Some(operands.value(test))
+            }
+            Form::View(dict, _) => {
+                let (dict, _) = self.borrowed(dict)?;
+                Some(quote!(Truth::truth(&#dict)))
+            }
+            Form::Generator(_) | Form::Value => None,
+        })
+    }
+
     // Emit `len(arg)`.
     pub(super) fn length(&mut self, range: TextRange, arg: &Operand) -> Result<TokenStream> {
+        if let Operand::Expr(expr) = arg {
+            match self.form(expr) {
+                Form::Range(call) => {
+                    let (operands, start, end, step) = self.range_parts(call)?;
+                    let length = quote!(rt::range_length(#start, #end, #step)?);
+                    return Ok(operands.value(length));
+                }
+                Form::View(dict, _) => {
+                    let (dict, _) = self.borrowed(dict)?;
+                    return Ok(quote!(#dict.length()));
+                }
+                Form::Generator(_) | Form::Value => {}
+            }
+        }
         if self.operand_type(arg)?.receivers().is_some() {
             let object = self.value_operand(arg)?;
             return self.object_length(range, object);
