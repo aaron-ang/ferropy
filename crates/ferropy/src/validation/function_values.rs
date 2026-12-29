@@ -52,14 +52,6 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
-    // Check a function that a builtin such as `map` or `sorted` takes. The
-    // emitter takes no method there, so a method read is rejected.
-    pub(super) fn visit_builtin_function(&mut self, expr: &'a Expr) {
-        self.builtin_argument = Some(expr.range());
-        self.visit_function_value(expr);
-        self.builtin_argument = None;
-    }
-
     // Check a name or an attribute that reads a function by the name its
     // `def` binds, and report whether `expr` is one.
     pub(super) fn named_function(&mut self, expr: &Expr) -> bool {
@@ -132,17 +124,6 @@ impl<'a> Validator<'a, '_> {
             self.visit_expr(&lambda.body);
         } else {
             self.untyped(|validator| validator.visit_expr(&lambda.body));
-        }
-    }
-
-    // Reject an object assigned where a `Callable` annotation declares the
-    // name, as the emitter has no function that holds an object.
-    pub(super) fn callable_assignment(&mut self, annotation: &Expr, value: &Expr) {
-        if analysis::callable_annotation(self.model, annotation).is_some()
-            && self.is_object_instance(value)
-        {
-            let construct = "an object where a `Callable` is expected";
-            self.unsupported(value.range(), &Unsupported::new(construct, false));
         }
     }
 }

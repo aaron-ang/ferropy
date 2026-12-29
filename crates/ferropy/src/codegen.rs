@@ -75,7 +75,7 @@ use ty_module_resolver::{ImportingFile, ModuleName};
 pub(crate) use self::expr::signed_literal;
 use self::module::{declare_globals, emit_module, identifiers, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
-use crate::analysis::{classes::Classes, ownership::Operations};
+use crate::analysis::{classes::Classes, dunder::Dunder, ownership::Operations};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
 use crate::program::{self, Module, Program, Root};
@@ -870,6 +870,17 @@ fn emit<'db>(
         let mut emitted = Vec::new();
         for index in 0..program.modules.len() {
             emitted.push(emit_module(program, index, classes, &mut shared)?);
+        }
+        // A function read from a value can stand for an object.
+        if !shared.calls_objects
+            && (0..classes.entries.len())
+                .any(|class| classes.defined(class, Dunder::Call).is_some())
+            && emitted
+                .iter()
+                .any(|module| identifiers(&module.items).contains("function"))
+        {
+            shared.calls_objects = true;
+            shared.retry = true;
         }
         if !shared.retry {
             break emitted;

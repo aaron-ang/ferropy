@@ -10,11 +10,13 @@ use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType, ide_support};
 use ty_python_semantic::{Db, ImportAliasResolution, SemanticModel};
 
+use super::classes::CALL;
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, iteration::Kind};
 use crate::analysis::{
     self,
     aliases::{self, InferredType},
+    classes::{Classes, Lookup},
     operators,
 };
 use crate::program::{Module, Program};
@@ -573,7 +575,7 @@ impl<'db> Emitter<'_, 'db> {
         }
         let types = match key {
             Expr::Lambda(lambda) => key_types(&self.model, &lambda.body),
-            _ => self.returned_type(key).map(|ty| vec![ty]),
+            _ => self.returned_types(key),
         }
         .ok_or_else(|| {
             Unsupported::planned(key, "a `key` function whose return type is not known")
@@ -704,80 +706,123 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     // The type that the annotations of `function` say it returns.
-    pub(super) fn returned_type(&self, function: &Expr) -> Option<Type<'db>> {
-        returned_type(self.program, self.module, function, &mut Vec::new())
+    pub(super) fn returned_types(&self, function: &Expr) -> Option<Vec<Type<'db>>> {
+        let returns = Returns {
+            program: self.program,
+            classes: self.classes,
+        };
+        returns.of(self.module, function, &mut Vec::new())
     }
 }
 
-// The type that calling `function`, in the module at `module`, returns: what
-// the annotations of its `def` say, or those of the variable or attribute that
-// holds it. `seen` are the definitions that lead to it, which can form a
-// cycle.
-fn returned_type<'db>(
-    program: &Program<'db>,
-    module: usize,
-    function: &Expr,
-    seen: &mut Vec<Definition<'db>>,
-) -> Option<Type<'db>> {
-    let model = &program.modules[module].model;
-    let db = model.db();
-    let ty = function.inferred_type(model)?;
-    if matches!(ty, Type::FunctionLiteral(_)) {
-        let definition = ty.definition(db, &model.program_environment())?;
-        let definition = definition.definition()?;
+// Finds the types that calling a function returns.
+struct Returns<'a, 'p, 'db> {
+    program: &'a Program<'db>,
+    classes: &'a Classes<'p, 'db>,
+}
+
+impl<'db> Returns<'_, '_, 'db> {
+    // The types that calling `function`, in the module at `module`, returns:
+    // what the annotations of its `def` say, or those of the variable or
+    // attribute that holds it. `seen` are the definitions that lead to it,
+    // which can form a cycle.
+    fn of(
+        &self,
+        module: usize,
+        function: &Expr,
+        seen: &mut Vec<Definition<'db>>,
+    ) -> Option<Vec<Type<'db>>> {
+        let model = &self.program.modules[module].model;
+        let ty = function.inferred_type(model)?;
+        if let Type::FunctionLiteral(_) | Type::BoundMethod(_) = ty {
+            let definition = ty.definition(model.db(), &model.program_environment())?;
+            return self.of_def(definition.definition()?);
+        }
+        if let Some(types) = self.of_object(model, ty) {
+            return Some(types);
+        }
+        let definitions = match function {
+            Expr::Name(name) => ide_support::definitions_for_name(
+                model,
+                &name.id,
+                name.into(),
+                ImportAliasResolution::ResolveAliases,
+            ),
+            Expr::Attribute(attr) => ide_support::definitions_for_attribute(model, attr),
+            _ => return None,
+        };
+        let mut returned = definitions
+            .iter()
+            .map(|definition| self.of_definition(definition.definition()?, seen));
+        let first = returned.next()??;
+        returned
+            .all(|other| other.as_ref() == Some(&first))
+            .then_some(first)
+    }
+
+    // What the annotation of the `def` at `definition` says.
+    fn of_def(&self, definition: Definition<'db>) -> Option<Vec<Type<'db>>> {
+        let db = self.program.modules[0].model.db();
         let DefinitionKind::Function(def) = definition.kind(db) else {
             return None;
         };
-        let module = &program.modules[program.module_index(definition.file(db))?];
+        let index = self.program.module_index(definition.file(db))?;
+        let module = &self.program.modules[index];
         let returns = def.node(&module.parsed).returns.as_deref()?;
-        return returns.inferred_type(&module.model);
+        returns.inferred_type(&module.model).map(|ty| vec![ty])
     }
-    let definitions = match function {
-        Expr::Name(name) => ide_support::definitions_for_name(
-            model,
-            &name.id,
-            name.into(),
-            ImportAliasResolution::ResolveAliases,
-        ),
-        Expr::Attribute(attr) => ide_support::definitions_for_attribute(model, attr),
-        _ => return None,
-    };
-    let mut returned = definitions
-        .iter()
-        .map(|definition| held_returns(program, definition.definition()?, seen));
-    let first = returned.next()??;
-    returned.all(|other| other == Some(first)).then_some(first)
-}
 
-// The type that calling what `definition` binds returns.
-fn held_returns<'db>(
-    program: &Program<'db>,
-    definition: Definition<'db>,
-    seen: &mut Vec<Definition<'db>>,
-) -> Option<Type<'db>> {
-    if seen.contains(&definition) {
-        return None;
-    }
-    seen.push(definition);
-    let db = program.modules[0].model.db();
-    let index = program.module_index(definition.file(db))?;
-    let Module { model, parsed, .. } = &program.modules[index];
-    let annotation = match definition.kind(db) {
-        DefinitionKind::Parameter(parameter) => parameter.annotation(parsed)?,
-        DefinitionKind::AnnotatedAssignment(assignment) => assignment.annotation(parsed),
-        // A property, as code reads a function by the name of its `def` above.
-        DefinitionKind::Function(getter) => getter.node(parsed).returns.as_deref()?,
-        DefinitionKind::Assignment(assignment) if assignment.unpack().is_none() => {
-            return returned_type(program, index, assignment.value(parsed), seen);
+    // What the `__call__` of an object of type `ty` returns. The members of a
+    // union can return different types.
+    fn of_object(&self, model: &SemanticModel<'db>, ty: Type<'db>) -> Option<Vec<Type<'db>>> {
+        if let Some((class, false)) = self.classes.exact(model, ty, None) {
+            let Lookup::Function { owner, def, .. } = self.classes.lookup(class, CALL) else {
+                return None;
+            };
+            let model = &self.program.modules[self.classes.entries[owner].module].model;
+            let returns = def.returns.as_deref()?;
+            return returns.inferred_type(model).map(|ty| vec![ty]);
         }
-        _ => return None,
-    };
-    let callable = match annotation {
-        // Code passes an optional function as a key once it is not `None`.
-        Expr::BinOp(union) if union.right.is_none_literal_expr() => &union.left,
-        Expr::BinOp(union) if union.left.is_none_literal_expr() => &union.right,
-        _ => annotation,
-    };
-    let callable = analysis::callable_annotation(model, callable)?;
-    callable.returns.inferred_type(model)
+        let Type::Union(union) = ty else {
+            return None;
+        };
+        let mut types = Vec::new();
+        for &item in union.elements(model.db()) {
+            types.extend(self.of_object(model, item)?);
+        }
+        Some(types)
+    }
+
+    // The types that calling what `definition` binds returns.
+    fn of_definition(
+        &self,
+        definition: Definition<'db>,
+        seen: &mut Vec<Definition<'db>>,
+    ) -> Option<Vec<Type<'db>>> {
+        if seen.contains(&definition) {
+            return None;
+        }
+        seen.push(definition);
+        let db = self.program.modules[0].model.db();
+        let index = self.program.module_index(definition.file(db))?;
+        let Module { model, parsed, .. } = &self.program.modules[index];
+        let annotation = match definition.kind(db) {
+            DefinitionKind::Parameter(parameter) => parameter.annotation(parsed)?,
+            DefinitionKind::AnnotatedAssignment(assignment) => assignment.annotation(parsed),
+            // A property, as code reads a function by the name of its `def` above.
+            DefinitionKind::Function(getter) => getter.node(parsed).returns.as_deref()?,
+            DefinitionKind::Assignment(assignment) if assignment.unpack().is_none() => {
+                return self.of(index, assignment.value(parsed), seen);
+            }
+            _ => return None,
+        };
+        let callable = match annotation {
+            // Code passes an optional function as a key once it is not `None`.
+            Expr::BinOp(union) if union.right.is_none_literal_expr() => &union.left,
+            Expr::BinOp(union) if union.left.is_none_literal_expr() => &union.right,
+            _ => annotation,
+        };
+        let callable = analysis::callable_annotation(model, callable)?;
+        callable.returns.inferred_type(model).map(|ty| vec![ty])
+    }
 }

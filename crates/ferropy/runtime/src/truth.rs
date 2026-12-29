@@ -132,6 +132,12 @@ impl TryTruth for Exception {
     }
 }
 
+impl TryTruth for Function {
+    fn try_truth(&self) -> Result<bool> {
+        self.held_object().map_or(Ok(true), |object| object.truth())
+    }
+}
+
 impl<T: Truth> Truth for Option<T> {
     fn truth(&self) -> bool {
         self.as_ref().is_some_and(Truth::truth)

@@ -323,7 +323,7 @@ impl<'db> Emitter<'_, 'db> {
                 [iterable] if builtin("reversed") => return self.item_types(iterable),
                 [_, iterable] if builtin("filter") => return self.item_types(iterable),
                 [function, _, ..] if builtin("map") => {
-                    return self.mapped_type(function).map(|ty| vec![ty]);
+                    return self.mapped_types(function);
                 }
                 _ => {}
             }
@@ -331,10 +331,10 @@ impl<'db> Emitter<'_, 'db> {
         self.held_types(iterable.inferred_type(&self.model)?)
     }
 
-    // The type of what a function that `map` calls returns.
-    fn mapped_type(&self, function: &Expr) -> Option<Type<'db>> {
+    // The types of what a function that `map` calls returns.
+    fn mapped_types(&self, function: &Expr) -> Option<Vec<Type<'db>>> {
         if let Expr::Lambda(lambda) = function {
-            return lambda.body.inferred_type(&self.model);
+            return lambda.body.inferred_type(&self.model).map(|ty| vec![ty]);
         }
         // ty does not expose what calling a builtin returns.
         let returns = [
@@ -349,9 +349,10 @@ impl<'db> Emitter<'_, 'db> {
             .find(|(name, _)| analysis::builtin(&self.model, function, name));
         match class {
             Some((_, class)) => {
-                Some(class.to_instance(self.model.db(), &self.model.program_environment()))
+                let environment = self.model.program_environment();
+                Some(vec![class.to_instance(self.model.db(), &environment)])
             }
-            None => self.returned_type(function),
+            None => self.returned_types(function),
         }
     }
 

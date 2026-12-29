@@ -1607,7 +1607,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         let (construct, planned) = match (&lookup, attr.ctx) {
             (Lookup::Function { .. }, ExprContext::Load) if called => return None,
             (Lookup::Function { owner, role, .. }, ExprContext::Load)
-                if self.reads_method(attr, *owner, *role, name) =>
+                if self.reads_method(*owner, *role, name) =>
             {
                 return None;
             }
@@ -1654,9 +1654,9 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     // Report whether code can read the method of `owner` that `attr` names as a
-    // value: a method, a static method or a class method, which the emitter
-    // reads, but not an `async` one, a builtin's argument or an overload.
-    fn reads_method(&self, attr: &ExprAttribute, owner: usize, role: Role, name: &str) -> bool {
+    // value: a method, a static method or a class method without overloads, which
+    // is not `async`.
+    fn reads_method(&self, owner: usize, role: Role, name: &str) -> bool {
         let entry = &self.classes.entries[owner];
         let model = &self.program.modules[entry.module].model;
         let is_async = entry.members.iter().any(|member| {
@@ -1665,7 +1665,6 @@ impl<'a, 'db> Validator<'a, 'db> {
         });
         matches!(role, Role::Method | Role::Static | Role::Class)
             && !is_async
-            && self.builtin_argument != Some(attr.range())
             && !decorators::overloaded_method(model, entry.statement, name)
     }
 

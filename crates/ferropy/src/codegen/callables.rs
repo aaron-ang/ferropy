@@ -7,6 +7,8 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, ExprLambda};
 use ruff_text_size::Ranged;
 
+use super::classes;
+use super::dispatch;
 use super::expr::{self, Typed};
 use super::functions::boundary;
 use super::invocation;
@@ -311,12 +313,6 @@ impl Emitter<'_, '_> {
         if let Expr::Lambda(lambda) = function {
             return self.lambda_body(lambda, args);
         }
-        if self.ty(function).is_ok_and(|ty| ty.receivers().is_some()) {
-            return Err(Unsupported::operation(
-                function,
-                "an object where a `Callable` or a `key` function is expected",
-            ));
-        }
         if let Some((code, callable)) = self.function_local(function)? {
             let mut values = Vec::new();
             for (arg, &ty) in args.into_iter().zip(&callable.params) {
@@ -327,6 +323,11 @@ impl Emitter<'_, '_> {
                 bindings: TokenStream::new(),
                 value: (quote!(#code(#(#values),*)?), callable.returns),
             });
+        }
+        if let Some((object, name)) = self.method_receiver(function)?
+            && let Some(body) = self.method_body(function, object, &name, &args)?
+        {
+            return Ok(body);
         }
         if self.calls_as_class(function) {
             let (setup, value) = self.borrowed_value(function, args, returns)?;
@@ -367,6 +368,73 @@ impl Emitter<'_, '_> {
             bindings: TokenStream::new(),
             value: self.invoke_values(function, sig, args)?,
         })
+    }
+
+    // The object and the name of the method that a call of `function` runs: the
+    // `__call__` of an object, or a method that an object binds.
+    fn method_receiver<'e>(&self, function: &'e Expr) -> Result<Option<(&'e Expr, String)>> {
+        if self.holds_object(function)? {
+            return Ok(Some((function, classes::CALL.to_owned())));
+        }
+        let Expr::Attribute(attr) = function else {
+            return Ok(None);
+        };
+        if analysis::is_super(&self.model, &attr.value) || !self.holds_object(&attr.value)? {
+            return Ok(None);
+        }
+        let name = self.classes.mangled(self.defining, &attr.attr);
+        Ok(Some((&attr.value, name)))
+    }
+
+    // Report whether `expr` gives an object of a class of the program.
+    fn holds_object(&self, expr: &Expr) -> Result<bool> {
+        Ok(self.union_of(expr).is_some() || matches!(self.class_of(expr)?, Some((_, false))))
+    }
+
+    // Call the method `name` of the object that `object` gives, which the code
+    // evaluates once, with `args`. Return `None` when a class of the object
+    // decorates the method or holds the function as an attribute.
+    fn method_body(
+        &mut self,
+        function: &Expr,
+        object: &Expr,
+        name: &str,
+        args: &[Typed],
+    ) -> Result<Option<Body>> {
+        let receivers = match self.ty(object)?.receivers() {
+            Some(receivers) => receivers,
+            None => return Ok(None),
+        };
+        let Some(targets) = self.receiver_targets(receivers, name) else {
+            return Ok(None);
+        };
+        let (code, receivers) = self.object_receivers(object)?;
+        let id = format_ident!("h{}", function.start().to_u32());
+        let value = self.dispatch(
+            function.start(),
+            &quote!(#id),
+            receivers,
+            |scope, concrete, object| {
+                let target = targets.iter().find(|target| target.class == concrete);
+                let target = target.expect("every class has the method");
+                let (sig, passed) = (target.sig.clone(), target.passed);
+                let mut values = args.to_vec();
+                if passed == dispatch::Passed::Bound {
+                    let object = if sig.borrowed[sig.captures.len()] {
+                        object
+                    } else {
+                        quote!(#object.clone())
+                    };
+                    values.insert(0, (object, scope.program.classes.exact(concrete)));
+                }
+                scope.invoke_values(function, sig, values)
+            },
+        )?;
+        Ok(Some(Body {
+            setup: quote!(let #id = (#code).clone();),
+            bindings: TokenStream::new(),
+            value,
+        }))
     }
 
     fn lambda_body(&mut self, lambda: &ExprLambda, args: Vec<Typed>) -> Result<Body> {

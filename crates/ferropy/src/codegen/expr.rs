@@ -73,7 +73,8 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         | RustType::Union(_) => {
             quote!(#value.to_str()?)
         }
-        RustType::Object(_) | RustType::Exception => {
+        // A function that stands for an object has the object's text.
+        RustType::Object(_) | RustType::Exception | RustType::Function => {
             quote!(Value::from(#value.clone()).to_str()?)
         }
         RustType::None | RustType::Optional(_) => {
@@ -81,7 +82,6 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
             quote!(#value.to_str()?)
         }
         RustType::Bytes => quote!(#value.to_str()),
-        RustType::Function => quote!(#value.repr()),
         RustType::Class => quote!(Value::from(#value).to_str()?),
         RustType::String => value,
         RustType::Callable(_) => bail!("a borrowed function has no text"),
@@ -388,6 +388,14 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
         {
             quote!(#code.map(rt::Exception::from))
         }
+        (RustType::Object(_), RustType::Function) => {
+            let value = boxed((code, ty));
+            quote!(#value.function()?)
+        }
+        (RustType::Optional(RustType::Object(_)), RustType::Optional(RustType::Function)) => {
+            let value = boxed((code, ty));
+            quote!(#value.optional(Value::function)?)
+        }
         (RustType::Class, RustType::Function) => quote!(rt::Function::from(#code)),
         (RustType::Optional(RustType::Class), RustType::Optional(RustType::Function)) => {
             quote!(#code.map(rt::Function::from))
@@ -584,14 +592,6 @@ impl Emitter<'_, '_> {
             return Err(Unsupported::operation(
                 &TextRange::empty(at),
                 "type variable or `object` that stands for a generator or an `Iterable`",
-            ));
-        }
-        if matches!(target, RustType::Callable(_) | RustType::Function)
-            && matches!(found, RustType::Object(_))
-        {
-            return Err(Unsupported::operation(
-                &TextRange::empty(at),
-                "an object where a `Callable` is expected",
             ));
         }
         convert(value, target).ok_or_else(|| {

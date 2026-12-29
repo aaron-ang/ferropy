@@ -176,28 +176,36 @@ fn annotations_that_allow_a_callable_admit_methods() {
 }
 
 #[test]
-fn method_values_in_builtins_are_rejected() {
+fn builtins_call_methods_of_an_object() {
+    differential::compare(include_str!("../fixtures/method_functions.py"));
+}
+
+#[test]
+fn objects_with_call_stand_for_functions() {
+    differential::compare(include_str!("../fixtures/callable_objects.py"));
+}
+
+#[test]
+fn objects_of_generic_and_exception_classes_stand_for_functions() {
+    differential::compare(include_str!("../fixtures/callable_objects_edges.py"));
+}
+
+#[test]
+fn rejects_an_object_whose_call_makes_a_generator_as_a_function() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        class A:
-            def __init__(self, n: int) -> None:
-                self.n = n
-
-            def add(self, k: int = 1) -> int:
-                return self.n + k
+        from collections.abc import Callable, Iterator
 
 
-        a = A(3)
-        xs = [1, 2]
-        print(list(map(a.add, xs)))
-        print(list(filter(a.add, xs)))
-        print(sorted(xs, key=a.add))
-        print(sorted(xs, key=A.add))
+        class Count:
+            def __call__(self, n: int) -> Iterator[int]:
+                yield from range(n)
+
+
+        print(list(Count()(3)))
+        held: list[Callable[[int], int]] = [abs]
+        print(held[0](-1))
     "}), @"
-    input.py:11:16: error[unsupported-syntax] method `add` as a value is not supported yet
-    input.py:12:19: error[unsupported-syntax] method `add` as a value is not supported yet
-    input.py:13:22: error[unsupported-syntax] method `add` as a value is not supported yet
-    input.py:14:7: error[no-matching-overload] No overload of function `sorted` matches arguments
-    input.py:14:22: error[unsupported-syntax] method `add` as a value is not supported yet
+    input.py:5:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
     ");
 }
 
@@ -231,14 +239,11 @@ fn unsupported_method_reads_are_rejected() {
         f = a.ov
         h = A.ov
         g = a.__add__
-        xs: list[int] = []
-        k = xs.append
     "}), @"
     input.py:21:16: error[unsupported-syntax] method `ov` as a value is not supported yet
     input.py:25:5: error[unsupported-syntax] method `ov` as a value is not supported yet
     input.py:26:5: error[unsupported-syntax] method `ov` as a value is not supported yet
     input.py:27:5: error[unsupported-syntax] attribute `__add__` is not supported yet
-    input.py:29:5: error[unsupported-syntax] attribute access is not supported yet
     ");
 }
 

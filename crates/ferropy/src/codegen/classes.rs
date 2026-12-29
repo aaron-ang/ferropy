@@ -51,6 +51,9 @@ use crate::program::Program;
 use crate::rust_type::{self, Class, Receivers, RustType, Union};
 use crate::syntax;
 
+// The method that a call of an object runs.
+pub(super) const CALL: &str = "__call__";
+
 // The path of the struct that holds the attributes of a class's instances.
 pub(super) fn path(class: usize) -> TokenStream {
     let id = format_ident!("C{class}");
@@ -131,6 +134,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let iteration = iteration(classes, shared, index);
         let reversal = reversal(classes, shared, index);
         let merge = containers::merge_hook(shared, class.module, index);
+        let callable = callable(classes, shared, index);
         let finalize = finalizer.map(|sig| {
             let finalize = run(sig, shared, None);
             quote! {
@@ -178,6 +182,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
                 #iteration
                 #reversal
                 #merge
+                #callable
             }
         });
         if let RustType::Object(class) = program.classes.object(index)
@@ -235,6 +240,26 @@ fn run(sig: &Signature, shared: &Shared, other: Option<&Ident>) -> TokenStream {
         }
     });
     quote!(#id(#(#arguments),*))
+}
+
+// Emit the `__call__` of the class at `index` as a function that takes the
+// object first, when code calls objects through functions.
+fn callable(classes: &Classes, shared: &Shared, index: usize) -> Option<TokenStream> {
+    if !shared.calls_objects {
+        return None;
+    }
+    let (defining, _) = classes.defined(index, Dunder::Call)?;
+    let owner = &classes.entries[defining];
+    let key = method_key(&owner.statement.name, CALL, Role::Method);
+    let global = (owner.module, stored::value_key(&key));
+    // A class that the gate rejects stores no function.
+    let (slot, _) = shared.globals.get(&global)?;
+    let path = shared.path(owner.module, &format_ident!("G{slot}"));
+    Some(quote! {
+        fn callable(_: &rt::Object<Self>) -> Option<rt::Function> {
+            Some(rt::Global::get(&#path))
+        }
+    })
 }
 
 // Emit the conversions to text that the class at `index` defines or inherits.
@@ -811,6 +836,29 @@ impl Emitter<'_, '_> {
         Some(sig)
     }
 
+    // The method `name` of each class that an object of `receivers` can have, or
+    // `None` when a class does not have it or decorates it.
+    pub(super) fn receiver_targets(
+        &mut self,
+        receivers: Receivers,
+        name: &str,
+    ) -> Option<Vec<Callee>> {
+        let targets = match receivers {
+            Receivers::Class(class) => self.targets(class, name, |concrete| concrete),
+            Receivers::Union(union) => self.union_targets(union, name),
+        }?;
+        let decorated = |target: &Callee| {
+            matches!(
+                self.classes.lookup(target.class, name),
+                Lookup::Function {
+                    role: Role::Decorated,
+                    ..
+                }
+            )
+        };
+        (!targets.iter().any(decorated)).then_some(targets)
+    }
+
     // The function that `name` names on each class that an object of `class`
     // can have, for a call of the attribute `name` of `from` or its
     // subclasses.
@@ -1115,7 +1163,7 @@ impl Emitter<'_, '_> {
     // arguments of the call as a method takes them.
     fn called_object(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
         if let Some(union) = self.union_of(&call.func) {
-            let Some(targets) = self.union_targets(union, "__call__") else {
+            let Some(targets) = self.union_targets(union, CALL) else {
                 return self.undeclared_class(call, inferred);
             };
             let label = original(&targets[0].sig.name).to_owned();
@@ -1124,7 +1172,7 @@ impl Emitter<'_, '_> {
             return self.invoke_dispatched(call, &label, object, &targets);
         }
         let (value, class) = self.object(&call.func)?;
-        let Some(mut targets) = self.targets(class, "__call__", |concrete| concrete) else {
+        let Some(mut targets) = self.targets(class, CALL, |concrete| concrete) else {
             return self.undeclared_class(call, inferred);
         };
         let label = original(&targets[0].sig.name).to_owned();
@@ -2475,7 +2523,8 @@ impl Emitter<'_, '_> {
         let Some(own) = self.method_signature(class, class, name, role) else {
             return Ok(());
         };
-        if !own.stored {
+        let called = self.shared.calls_objects && name == CALL;
+        if !own.stored && !called {
             return Ok(());
         }
         let owner = &self.classes.entries[class].statement.name;

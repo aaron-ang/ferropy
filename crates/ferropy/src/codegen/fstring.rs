@@ -227,7 +227,7 @@ fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Res
             let value = expr::boxed((value, ty));
             quote!(#value.repr()?)
         }
-        RustType::Object(_) | RustType::Exception if quoted => {
+        RustType::Object(_) | RustType::Exception | RustType::Function if quoted => {
             quote!(Value::from(#value.clone()).repr()?)
         }
         RustType::Bool | RustType::F64 | RustType::Complex if owned => {

@@ -303,6 +303,13 @@ impl Emitter<'_, '_> {
             None if self.ty(function).is_err() => None,
             None => Some(self.expr(function)?),
         };
+        let value = match value {
+            Some((code, ty)) if ty.receivers().is_some() => {
+                let function = self.converted((code, ty), RustType::Function, function.start())?;
+                Some((function, RustType::Function))
+            }
+            value => value,
+        };
         let Some((code, RustType::Function | RustType::Class)) = value else {
             return Err(Unsupported::operation(
                 function,
