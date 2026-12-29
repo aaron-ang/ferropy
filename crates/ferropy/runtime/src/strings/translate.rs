@@ -2,7 +2,7 @@
 //! code points to code points, strings, or `None`, which deletes the code
 //! point.
 
-use crate::{PyDict, PyInt, Result, Value, raise};
+use crate::{ExceptionKind, PyDict, PyInt, Result, Value, raise};
 
 // The code point an integer names, or `None` outside the code point range.
 // A surrogate is in range but has no `char`.
@@ -14,14 +14,18 @@ fn code_point(n: &PyInt) -> Option<u32> {
 
 // The key a code point has in a table.
 fn key(c: char) -> Value {
-    Value::Int(PyInt::from(i64::from(u32::from(c))))
+    Value::Int(integer(c))
+}
+
+fn integer(c: char) -> PyInt {
+    i64::from(u32::from(c)).into()
 }
 
 // The integer key of a `maketrans` dict entry: a code point, or the one
 // character of a string.
 fn table_key(key: &Value) -> Result<Value> {
     match key {
-        Value::Int(_) => Ok(key.clone()),
+        Value::Int(_) | Value::Bool(_) => Ok(key.clone()),
         Value::Str(text) => {
             let mut chars = text.chars();
             match (chars.next(), chars.next()) {
@@ -47,14 +51,32 @@ fn table_key(key: &Value) -> Result<Value> {
 /// or a surrogate, which a string cannot hold, and a type error for a mapped
 /// value that is not an integer, `None` or a string.
 pub fn translate(value: &str, table: &PyDict) -> Result<String> {
+    replaced(value, |c| table.find(key(c)))
+}
+
+/// Translate each code point through `item`, which reads an entry of a table
+/// that is not a dict. A code point whose entry raises a lookup error is kept.
+///
+/// # Errors
+/// Raises the errors that [`translate`] does, and any other error that `item`
+/// raises.
+pub fn translate_with(value: &str, item: impl Fn(PyInt) -> Result<Value>) -> Result<String> {
+    replaced(value, |c| match item(integer(c)) {
+        Err(error) if error.is(ExceptionKind::LookupError) => Ok(None),
+        entry => entry.map(Some),
+    })
+}
+
+fn replaced(value: &str, entry: impl Fn(char) -> Result<Option<Value>>) -> Result<String> {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
-        if !table.contains(&key(c))? {
+        let Some(entry) = entry(c)? else {
             out.push(c);
             continue;
-        }
-        match table.get(key(c))? {
+        };
+        match entry {
             Value::None => {}
+            Value::Bool(b) => out.push(char::from(u8::from(b))),
             Value::Int(n) => {
                 let Some(target) = code_point(&n) else {
                     return Err(raise!(

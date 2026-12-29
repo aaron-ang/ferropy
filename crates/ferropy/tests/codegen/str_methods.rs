@@ -441,6 +441,69 @@ fn str_translate_receivers_and_arguments() {
 }
 
 #[test]
+fn str_translate_through_getitem() {
+    differential::compare(indoc! {r"
+        class Table:
+            def __init__(self) -> None:
+                self.text = 'abcd'
+
+            def __getitem__(self, key: int) -> str | int | None:
+                self.text = 'changed'
+                if key == 97:
+                    return None
+                if key == 98:
+                    raise LookupError('b')
+                if key == 99:
+                    raise IndexError('c')
+                return 'zz'
+
+        class Failing:
+            def __getitem__(self, key: int) -> str:
+                raise ValueError(key)
+
+        table = Table()
+        print(table.text.translate(table), table.text)
+        print('\x00\x01\x02'.translate(['a', 'b']), '\x00é'.translate(('a',)))
+        try:
+            print('a'.translate(Failing()))
+        except ValueError:
+            print('value error')
+    "});
+}
+
+#[test]
+fn str_translate_evaluates_the_receiver_first() {
+    differential::compare(indoc! {"
+        class Table:
+            def __getitem__(self, key: int) -> str:
+                return 'z'
+
+        def text() -> str:
+            print('text')
+            return 'a'
+
+        def items() -> list[str]:
+            print('items')
+            return ['b']
+
+        def table() -> Table:
+            print('table')
+            return Table()
+
+        print(text().translate(items()), text().translate(table()))
+    "});
+}
+
+#[test]
+fn str_translate_booleans_and_maketrans_of_an_instance() {
+    differential::compare(indoc! {r"
+        print('a\x01'.translate({97: True, True: 'q'}), str.maketrans({True: 'x'}))
+        text = 'abc'
+        print('a'.maketrans('a', 'b'), text.maketrans({'a': 1}), text)
+    "});
+}
+
+#[test]
 fn str_translate_value_errors() {
     differential::compare_error(indoc! {r"
         print('a'.translate({97: 0x110000}))

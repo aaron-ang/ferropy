@@ -26,7 +26,7 @@ pub use split::{
     join, lstrip, partition, removeprefix, removesuffix, replace, rpartition, rsplit, rstrip,
     split, splitlines, strip,
 };
-pub use translate::{maketrans_dict, maketrans_strings, translate};
+pub use translate::{maketrans_dict, maketrans_strings, translate, translate_with};
 
 /// Count code points, including combining marks.
 #[must_use]

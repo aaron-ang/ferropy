@@ -63,6 +63,7 @@ pub(super) fn method(receiver: RustType, name: &str) -> bool {
                 | "isprintable"
                 | "isidentifier"
                 | "translate"
+                | "maketrans"
         )
 }
 
@@ -111,6 +112,11 @@ impl Emitter<'_, '_> {
     // Emit a method of `str`.
     pub(super) fn str_method(&mut self, call: &ExprCall, attr: &ExprAttribute) -> Result<Typed> {
         let receiver = self.borrowed(&attr.value)?;
+        if attr.attr.as_str() == "maketrans" {
+            let (text, _) = receiver;
+            let (table, ty) = self.str_maketrans(call)?;
+            return Ok((quote!({ let _ = &#text; #table }), ty));
+        }
         let args = call.arguments.args.iter().map(Operand::Expr).collect();
         let python = self.python_type(&attr.value);
         self.str_method_of(
@@ -287,14 +293,28 @@ impl Emitter<'_, '_> {
                 )
             }
             ("translate", Some(table)) => {
+                let range = table.range();
                 let (table, ty) = self.borrowed_operand(table)?;
-                if ty != RustType::Dict {
-                    return Ok(None);
-                }
-                (
-                    quote!(rt::strings::translate(&#value, &#table)?),
-                    RustType::String,
-                )
+                let code = match ty {
+                    RustType::Dict => quote!(rt::strings::translate(&#value, &#table)?),
+                    RustType::List | RustType::Tuple => quote!({
+                        let (text, table) = (&#value, &#table);
+                        rt::strings::translate_with(text, |key| table.get(&key))?
+                    }),
+                    _ => {
+                        let Some(receivers) = ty.receivers() else {
+                            return Ok(None);
+                        };
+                        let key = (quote!(key), RustType::Int);
+                        let item = self.object_get(range, receivers, &key, RustType::Value)?;
+                        let item = expr::boxed(item);
+                        quote!({
+                            let (text, target) = (&#value, #table.clone());
+                            rt::strings::translate_with(text, |key| Ok(#item))?
+                        })
+                    }
+                };
+                (code, RustType::String)
             }
             ("center" | "ljust" | "rjust", Some(width)) => {
                 let width = self.index_operand(width)?;
