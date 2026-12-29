@@ -4,7 +4,11 @@ use quote::quote;
 use ruff_python_ast::{Expr, ExprDict, ExprSlice, ExprStarred, ExprSubscript};
 use ruff_text_size::Ranged;
 
-use super::{Emitter, Unsupported, expr, sequence::Sequence};
+use super::{
+    Emitter, Unsupported,
+    expr::{self, Typed},
+    sequence::Sequence,
+};
 use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
@@ -36,22 +40,8 @@ impl Emitter<'_, '_> {
         optional: bool,
         conversions: &[usize],
     ) -> Result<(Sequence, Vec<TokenStream>)> {
-        let mut types = Vec::new();
-        for operand in operands.iter().copied() {
-            types.push(match operand {
-                Some(operand) => Some(self.ty(operand)?),
-                None => None,
-            });
-        }
-        let objects = types
-            .iter()
-            .any(|ty| matches!(ty, Some(ty) if self.converts_index(*ty)));
-        let target = if optional {
-            RustType::Int.optional()
-        } else {
-            RustType::Int
-        };
-        if !objects {
+        if !self.any_converts_index(operands)? {
+            let target = integer(optional);
             let mut values = Vec::new();
             for operand in operands.iter().copied() {
                 values.push(if let Some(operand) = operand {
@@ -62,43 +52,73 @@ impl Emitter<'_, '_> {
             }
             return Ok((Sequence::default(), values));
         }
-        let mut sequence = Sequence::default();
-        let mut values = Vec::new();
-        for (index, operand) in operands.iter().copied().enumerate() {
-            let value = match (operand, types[index]) {
-                (None, _) => quote!(None),
-                (Some(operand), Some(ty)) if self.converts_index(ty) => {
-                    // The code can have a narrower class than ty gives.
-                    let (object, ty) = self.expr(operand)?;
-                    types[index] = Some(ty);
-                    object
-                }
-                (Some(operand), _) => self.expected(operand, target)?,
-            };
-            values.push(sequence.bind(&format!("operand{index}"), value));
+        let (mut sequence, held) = self.held_operands(operands, optional)?;
+        self.convert_operands(&mut sequence, operands, &held, optional, conversions)?;
+        Ok((sequence, held.into_iter().map(|(code, _)| code).collect()))
+    }
+
+    // Report whether an operand can be an object, which converts with
+    // `__index__`.
+    fn any_converts_index(&self, operands: &[Option<&Expr>]) -> Result<bool> {
+        for operand in operands.iter().copied().flatten() {
+            if self.converts_index(self.ty(operand)?) {
+                return Ok(true);
+            }
         }
+        Ok(false)
+    }
+
+    // Evaluate the operands of `integer_operands` left to right.
+    fn held_operands(
+        &mut self,
+        operands: &[Option<&Expr>],
+        optional: bool,
+    ) -> Result<(Sequence, Vec<Typed>)> {
+        let target = integer(optional);
+        let mut sequence = Sequence::default();
+        let mut held = Vec::new();
+        for (index, operand) in operands.iter().copied().enumerate() {
+            let (value, ty) = match operand {
+                None => (quote!(None::<PyInt>), target),
+                // The code can have a narrower class than ty gives.
+                Some(operand) if self.converts_index(self.ty(operand)?) => self.expr(operand)?,
+                Some(operand) => (self.expected(operand, target)?, target),
+            };
+            held.push((sequence.bind(&operand_name(index), value), ty));
+        }
+        Ok((sequence, held))
+    }
+
+    // Convert the objects among the operands that `held_operands` evaluates,
+    // under the same names.
+    fn convert_operands(
+        &mut self,
+        sequence: &mut Sequence,
+        operands: &[Option<&Expr>],
+        held: &[Typed],
+        optional: bool,
+        conversions: &[usize],
+    ) -> Result<()> {
         for &index in conversions {
             let Some(operand) = operands[index] else {
                 continue;
             };
-            let value = &values[index];
-            if let Some(ty) = types[index]
-                && self.converts_index(ty)
-            {
-                let object = (value.clone(), ty);
+            let (value, ty) = &held[index];
+            if self.converts_index(*ty) {
+                let object = (value.clone(), *ty);
                 let converted = if optional {
                     self.optional_index(operand.range(), object)?
                 } else {
                     self.object_index(operand.range(), object)?
                 };
-                sequence.bind(&format!("operand{index}"), converted);
+                sequence.bind(&operand_name(index), converted);
             }
             // A step of zero raises before the bounds convert.
             if optional && index == 2 {
                 sequence.run(quote!(rt::Slice::step(#value.as_ref())?;));
             }
         }
-        Ok((sequence, values))
+        Ok(())
     }
 
     // Evaluate the container, then the key, as Python does.
@@ -120,6 +140,30 @@ impl Emitter<'_, '_> {
             ),
         };
         Ok((container, ty, key))
+    }
+
+    // Evaluate the bounds of a slice that an augmented assignment reads and then
+    // stores to, and return the code of the slice. CPython converts the bounds
+    // for the read and again for the store.
+    pub(super) fn augmented_slice(
+        &mut self,
+        sequence: &mut Sequence,
+        slice: &ExprSlice,
+    ) -> Result<TokenStream> {
+        let bounds = [&slice.lower, &slice.upper, &slice.step].map(|bound| bound.as_deref());
+        if !self.any_converts_index(&bounds)? {
+            let slice = self.slice(slice)?;
+            return Ok(sequence.bind("slice", slice));
+        }
+        let (evaluated, held) = self.held_operands(&bounds, true)?;
+        sequence.append(evaluated);
+        let mut conversion = Sequence::default();
+        for (index, (value, _)) in held.iter().enumerate() {
+            conversion.bind(&operand_name(index), quote!(#value.clone()));
+        }
+        self.convert_operands(&mut conversion, &bounds, &held, true, &[2, 0, 1])?;
+        let values = held.iter().map(|(value, _)| value);
+        Ok(conversion.block(quote!(rt::Slice::new(#(#values),*)?)))
     }
 
     // Evaluate the bounds left to right, then convert the step, the lower
@@ -250,5 +294,19 @@ impl Emitter<'_, '_> {
             ));
         }
         Ok(expr::boxed((code, ty)))
+    }
+}
+
+// The temporary that holds the operand at `index`.
+fn operand_name(index: usize) -> String {
+    format!("operand{index}")
+}
+
+// The type of an integer operand, which `None` can stand for if `optional`.
+fn integer(optional: bool) -> RustType {
+    if optional {
+        RustType::Int.optional()
+    } else {
+        RustType::Int
     }
 }

@@ -65,6 +65,16 @@ def slices(i: int | Position, j: int | None | Position, k: Position | None) -> N
     print(items()[told("lower", 0) : told("upper", i) : told("step", i)])
 
 
+def augmented(i: int | Position, j: Position | None) -> None:
+    xs = [1, 2, 3, 4]
+    xs[told("lower", i) : told("upper", 3)] += items()
+    print(xs)
+    xs[i:j] *= 2
+    print(xs)
+    xs[:j:1] += [0]
+    print(xs)
+
+
 def ranges(i: int | Position | Yes, j: int | Position) -> None:
     print(list(range(i)), [n for n in range(i, j)], list(range(j, i, -1)))
     for n in range(told("start", 0), told("stop", j)):
@@ -155,6 +165,8 @@ def main() -> None:
     slices(1, 3, None)
     slices(Position(1), None, Child(3))
     slices(Child(2), Position(4), Position(3))
+    augmented(1, None)
+    augmented(Position(1), Position(2))
     ranges(2, 4)
     ranges(Yes(), Position(3))
     methods(1, 3)
