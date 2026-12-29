@@ -536,6 +536,65 @@ fn methods_convert_only_integer_arguments_with_index() {
 }
 
 #[test]
+fn methods_take_objects_of_several_classes() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+
+        class Left:
+            def __init__(self) -> None:
+                self.text = 'left'
+
+            def __index__(self) -> int:
+                print('left index')
+                return 2
+
+            def __getitem__(self, key: int) -> str:
+                return 'l'
+
+            def __iter__(self) -> Iterator[str]:
+                yield 'a'
+                yield 'b'
+
+
+        class Right:
+            def __init__(self) -> None:
+                self.text = 'right'
+
+            def __index__(self) -> int:
+                print('right index')
+                return 3
+
+            def __getitem__(self, key: int) -> int | None:
+                return None if key == 97 else key + 1
+
+            def __iter__(self) -> Iterator[str]:
+                yield 'c'
+
+
+        def make(left: bool) -> Left | Right:
+            print('make')
+            return Left() if left else Right()
+
+
+        def use(both: Left | Right) -> None:
+            print('ab'.translate(both), '-'.join(both), both.text.upper())
+            print('banana'.find('a', both), 'banana'.count('a', both, both))
+            print('banana'.startswith('na', both), 'aaaa'.replace('a', 'b', both))
+            print('a b c d'.split(maxsplit=both, sep=' '), 'a'.center(both), '1'.zfill(both))
+            print(b'banana'.find(b'a', both), b'aaaa'.replace(b'a', b'b', both), bytes(both))
+
+
+        use(Left())
+        use(Right())
+        one: Left | Right = Left()
+        print('ab'.translate(one), '-'.join(one), 'a'.ljust(one) + '|')
+        print('ab'.translate(make(True)), 'ab'.translate(make(False)))
+        print('-'.join(make(False)), 'aaaa'.rsplit('a', make(True)))
+    "});
+}
+
+#[test]
 fn str_translate_booleans_and_maketrans_of_an_instance() {
     differential::compare(indoc! {r"
         print('a\x01'.translate({97: True, True: 'q'}), str.maketrans({True: 'x'}))

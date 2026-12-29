@@ -210,6 +210,68 @@ fn calls_unpack_objects_with_keys() {
 }
 
 #[test]
+fn calls_unpack_a_mapping_of_several_classes() {
+    differential::compare(indoc! {"
+        class Names:
+            def keys(self) -> list[str]:
+                return ['a']
+
+            def __getitem__(self, name: str) -> int:
+                print('names', name)
+                return 1
+
+
+        class Pair:
+            def keys(self) -> tuple[str, str]:
+                return ('b', 'a')
+
+            def __getitem__(self, name: str) -> int:
+                print('pair', name)
+                return 2
+
+
+        class Numbers:
+            def keys(self) -> list[int]:
+                return [1]
+
+            def __getitem__(self, key: int) -> int:
+                return key
+
+
+        class Point:
+            def __init__(self, a: int, b: int = 0) -> None:
+                print('point', a, b)
+
+
+        def show(a: int, **rest: int) -> int:
+            print(a, rest)
+            return a
+
+
+        def call(mapping: Names | Pair) -> None:
+            show(**mapping)
+            show(**mapping, c=3)
+            Point(**mapping)
+            print(dict(**mapping))
+
+
+        def fail(mapping: Names | Numbers) -> None:
+            try:
+                show(**mapping)  # ty: ignore
+            except TypeError:
+                print('type error')
+
+
+        call(Names())
+        call(Pair())
+        fail(Names())
+        fail(Numbers())
+        one: Names | Pair = Pair()
+        show(**one)
+    "});
+}
+
+#[test]
 fn rejects_unpacking_other_values_as_a_mapping() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         class Pairs:
