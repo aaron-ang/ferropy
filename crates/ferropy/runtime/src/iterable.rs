@@ -13,10 +13,12 @@ use crate::{
 #[derive(Clone)]
 pub struct Iterable(Kind);
 
-// Set methods and `tuple()` treat these containers in their own way, so they
-// stay known.
+// Set methods, `extend` and `tuple()` treat these containers in their own
+// way, so they stay known. A list stays known too, so that `extend` takes a
+// snapshot of it.
 #[derive(Clone)]
 enum Kind {
+    List(PyList),
     Set(PySet),
     FrozenSet(PyFrozenSet),
     Dict(PyDict),
@@ -34,10 +36,18 @@ impl Iterable {
     }
 
     /// Iterate over an object or another value, which starts a pass with
-    /// `__iter__` each time, as [`iterate`] does.
+    /// `__iter__` each time, as [`iterate`] does. A list, tuple, set, frozenset
+    /// or dict keeps its own kind.
     #[must_use]
     pub fn object(value: Value) -> Self {
-        Self::fallible(move || iterate(value.clone()))
+        match value {
+            Value::List(list) => list.into(),
+            Value::Tuple(tuple) => tuple.into(),
+            Value::Set(set) => set.into(),
+            Value::FrozenSet(set) => set.into(),
+            Value::Dict(dict) => dict.into(),
+            value => Self::fallible(move || iterate(value.clone())),
+        }
     }
 
     /// Iterate over one view of a dict's entries.
@@ -61,6 +71,7 @@ impl Iterable {
     /// Raises what an object's `__iter__` raises.
     pub fn start(&self) -> Result<Generator> {
         Ok(match &self.0 {
+            Kind::List(list) => Generator::new(list.clone().into_iter().map(Ok)),
             Kind::Set(set) => Generator::container(set.clone().into_iter()),
             Kind::FrozenSet(set) => Generator::container(set.clone().into_iter()),
             Kind::Dict(dict) => Generator::container(dict.view(View::Keys)),
@@ -87,7 +98,7 @@ impl From<Generator> for Iterable {
 
 impl From<PyList> for Iterable {
     fn from(list: PyList) -> Self {
-        Self::new(move || Generator::new(list.clone().into_iter().map(Ok)))
+        Self(Kind::List(list))
     }
 }
 
@@ -140,6 +151,7 @@ impl From<PyFrozenSet> for Iterable {
 impl From<Iterable> for Source {
     fn from(iterable: Iterable) -> Self {
         match iterable.0 {
+            Kind::List(list) => Self::List(list),
             Kind::Set(set) => Self::Set(set),
             Kind::FrozenSet(set) => Self::FrozenSet(set),
             Kind::Dict(dict) => Self::Dict(dict),

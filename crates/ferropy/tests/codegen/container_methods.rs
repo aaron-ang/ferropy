@@ -861,3 +861,36 @@ fn dict_union_evaluates_the_left_operand_first() {
         print(d)
     "});
 }
+
+#[test]
+fn list_extend_and_add_take_a_snapshot_of_a_list_argument() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterable
+
+        def extend(target: list[int], source: Iterable[int]) -> None:
+            target.extend(source)
+
+        def plus(target: list[int], source: Iterable[int]) -> None:
+            target += source
+
+        def through_union(target: list[int], source: list[int] | tuple[int, ...]) -> None:
+            target.extend(source)
+            target += source
+
+        def through_object(target: list[int], source: object) -> None:
+            target.extend(source)  # ty: ignore
+
+        xs = [1, 2]
+        extend(xs, xs)
+        print(xs)
+        plus(xs, xs)
+        print(xs)
+        through_union(xs, xs)
+        print(xs)
+        ys = [1]
+        through_object(ys, ys)
+        print(ys)
+        xs[1:1] = xs
+        print(xs)
+    "});
+}
