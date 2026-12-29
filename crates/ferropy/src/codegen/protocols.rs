@@ -536,23 +536,36 @@ impl Emitter<'_, '_> {
         )
     }
 
-    // Report whether every class of the family at `index` returns the same
-    // iterator type from `__iter__`, so that one emitted call serves all of them.
+    // Report whether every class of `receivers` returns the same iterator type
+    // from `__iter__`, so that one emitted call serves all of them.
     fn iterators_agree(&mut self, receivers: Receivers) -> bool {
-        let mut returns = self
-            .program
+        self.returned(receivers, Dunder::Iter)
+            .is_some_and(|types| types.windows(2).all(|pair| pair[0] == pair[1]))
+    }
+
+    // Report whether one emitted call of `__reversed__` serves every class of
+    // `receivers`. A generator and an iterator object share no type.
+    pub(super) fn reverses_directly(&mut self, receivers: Receivers) -> bool {
+        self.returned(receivers, Dunder::Reversed)
+            .is_some_and(|types| {
+                let generator = |ty: &RustType| *ty == RustType::Generator;
+                types.iter().all(generator) || !types.iter().any(generator)
+            })
+    }
+
+    // The type that `dunder` returns in each class of `receivers`, or `None`
+    // when a class lacks the method.
+    fn returned(&mut self, receivers: Receivers, dunder: Dunder) -> Option<Vec<RustType>> {
+        self.program
             .classes
             .concrete(receivers)
             .into_iter()
             .map(|concrete| {
-                let (owner, _) = self.classes.defined(concrete, Dunder::Iter)?;
-                self.method_signature(owner, concrete, "__iter__", Role::Method)
+                let (owner, _) = self.classes.defined(concrete, dunder)?;
+                self.method_signature(owner, concrete, &dunder.to_string(), Role::Method)
                     .map(|sig| sig.returns)
-            });
-        let Some(Some(first)) = returns.next() else {
-            return false;
-        };
-        returns.all(|ty| ty.as_ref() == Some(&first))
+            })
+            .collect()
     }
 
     // Report whether the program has a class that defines `__format__`, so that

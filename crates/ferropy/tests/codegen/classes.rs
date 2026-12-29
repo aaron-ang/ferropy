@@ -2620,6 +2620,83 @@ fn iterable_builtins_over_unions() {
 }
 
 #[test]
+fn reversed_unions_with_different_iterators() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class Down:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __iter__(self) -> "Down":
+                return self
+
+            def __next__(self) -> int:
+                if self.n == 0:
+                    raise StopIteration
+                self.n -= 1
+                return self.n
+
+
+        class Up:
+            def __init__(self) -> None:
+                self.n = 0
+
+            def __iter__(self) -> "Up":
+                return self
+
+            def __next__(self) -> int:
+                if self.n == 2:
+                    raise StopIteration
+                self.n += 1
+                return self.n
+
+
+        class A:
+            def __reversed__(self) -> Down:
+                return Down(3)
+
+
+        class B:
+            def __reversed__(self) -> Up:
+                return Up()
+
+
+        class G:
+            def __reversed__(self) -> Iterator[int]:
+                yield 1
+
+
+        class H(G):
+            def __reversed__(self) -> Iterator[int]:
+                return Down(2)
+
+
+        def show(x: A | B) -> None:
+            r = reversed(x)
+            print(next(r), list(r))
+
+
+        def mixed(x: A | G) -> None:
+            r = reversed(x)
+            print(next(r), list(r))
+
+
+        def family(x: G) -> None:
+            print(list(reversed(x)))
+
+
+        show(A())
+        show(B())
+        for x in (A(), G(), H()):
+            mixed(x)
+        family(G())
+        family(H())
+    "#});
+}
+
+#[test]
 fn sum_and_lazy_builtins_over_items_of_unions() {
     differential::compare(indoc! {r#"
         class A:

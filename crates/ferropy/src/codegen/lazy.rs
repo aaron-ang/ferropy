@@ -192,12 +192,7 @@ impl Emitter<'_, '_> {
         // `reversed` returns what the object's `__reversed__` returns, so an
         // object whose class has one keeps that type.
         if let Some(receivers) = ty.receivers()
-            && self
-                .program
-                .classes
-                .concrete(receivers)
-                .into_iter()
-                .all(|class| self.classes.defined(class, Dunder::Reversed).is_some())
+            && self.reverses_directly(receivers)
         {
             let range = iterable.range();
             let (call, returned) = self.dispatch(
