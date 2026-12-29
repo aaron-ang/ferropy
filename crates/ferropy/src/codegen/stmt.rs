@@ -10,6 +10,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 
+use super::sequence::Sequence;
 use super::{Emitter, Unsupported, classes, expr, expr::Typed, projection::Consumption};
 use crate::analysis::{
     self,
@@ -423,11 +424,10 @@ impl Emitter<'_, '_> {
             }
             Expr::Subscript(sub) => {
                 let value = expr::boxed(self.expr(&assign.value)?);
-                let block = self.capture(|scope| {
-                    scope.push(quote!(let value = #value;));
-                    scope.store(sub, &quote!(value))
-                })?;
-                self.push(quote!({ #block }));
+                let mut sequence = Sequence::default();
+                let value = sequence.bind("value", value);
+                let store = self.capture(|scope| scope.store(sub, &value))?;
+                self.push(sequence.block(store));
             }
             Expr::Attribute(attr) => self.assign_attribute(attr, &assign.value)?,
             Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
@@ -445,14 +445,14 @@ impl Emitter<'_, '_> {
     // right.
     fn chained_assignment(&mut self, targets: &[Expr], value: &Expr) -> Result<()> {
         let (code, ty) = self.expr(value)?;
-        let code = ungroup(code);
+        let mut sequence = Sequence::default();
+        let held = sequence.bind("value", code);
         let block = self.capture(|scope| {
-            scope.push(quote!(let value = #code;));
             for (index, target) in targets.iter().enumerate() {
                 let value = if ty.is_copy() || index + 1 == targets.len() {
-                    quote!(value)
+                    held.clone()
                 } else {
-                    quote!(value.clone())
+                    quote!(#held.clone())
                 };
                 match target {
                     Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
@@ -464,7 +464,7 @@ impl Emitter<'_, '_> {
             }
             Ok(())
         })?;
-        self.push(quote!({ #block }));
+        self.push(sequence.block(block));
         Ok(())
     }
 
@@ -474,12 +474,10 @@ impl Emitter<'_, '_> {
         if is_literal(value) {
             return self.set_attribute(attr, code, Source::Typed(ty));
         }
-        let code = ungroup(code);
-        let block = self.capture(|scope| {
-            scope.push(quote!(let value = #code;));
-            scope.set_attribute(attr, quote!(value), Source::Typed(ty))
-        })?;
-        self.push(quote!({ #block }));
+        let mut sequence = Sequence::default();
+        let value = sequence.bind("value", code);
+        let block = self.capture(|scope| scope.set_attribute(attr, value, Source::Typed(ty)))?;
+        self.push(sequence.block(block));
         Ok(())
     }
 
@@ -504,7 +502,7 @@ impl Emitter<'_, '_> {
             })
             .count();
         let mut flush = Flush::Never;
-        let mut temporaries = Vec::new();
+        let mut temporaries = Sequence::default();
         let mut printables = Vec::new();
         let spread = self.print_spread(args, evaluated, &mut temporaries)?;
         let starred = spread.is_some();
@@ -512,9 +510,7 @@ impl Emitter<'_, '_> {
         for (i, arg) in args.iter().enumerate().filter(|_| !starred) {
             let (value, ty) = if args.len() + evaluated > 1 && !self.stable(arg) {
                 let (code, ty) = self.observed(arg)?;
-                let (temporary, code) = (format_ident!("p{i}"), ungroup(code));
-                temporaries.push(quote!(let #temporary = #code;));
-                (quote!(#temporary), ty)
+                (temporaries.bind(&format!("p{i}"), code), ty)
             } else if !matches!(arg, Expr::Name(_))
                 || matches!(self.ty(arg)?, RustType::Optional(_))
             {
@@ -583,11 +579,7 @@ impl Emitter<'_, '_> {
             Flush::Always => quote!(#print rt::stdio::flush();),
             Flush::Value => quote!(#print if flush { rt::stdio::flush(); }),
         };
-        Ok(if temporaries.is_empty() {
-            print
-        } else {
-            quote!({ #(#temporaries)* #print })
-        })
+        Ok(temporaries.block(print))
     }
 
     // Collect the values of starred arguments, or return `None` when there
@@ -597,21 +589,16 @@ impl Emitter<'_, '_> {
         &mut self,
         args: &[Expr],
         evaluated: usize,
-        temporaries: &mut Vec<TokenStream>,
+        temporaries: &mut Sequence,
     ) -> Result<Option<TokenStream>> {
         Ok(match args {
             _ if !args.iter().any(Expr::is_starred_expr) => None,
             [Expr::Starred(starred)] if evaluated > 0 => {
-                let iterable = self.starred(starred)?;
-                temporaries.push(quote!(let p0 = #iterable;));
-                Some(quote!(p0.starred()?))
+                let iterable = temporaries.bind("p0", self.starred(starred)?);
+                Some(quote!(#iterable.starred()?))
             }
             _ if evaluated == 0 => Some(self.elements(args)?),
-            _ => {
-                let values = self.elements(args)?;
-                temporaries.push(quote!(let p0 = #values;));
-                Some(quote!(p0))
-            }
+            _ => Some(temporaries.bind("p0", self.elements(args)?)),
         })
     }
 
@@ -626,13 +613,12 @@ impl Emitter<'_, '_> {
         ))
     }
 
-    fn print_flush(&mut self, value: &Expr, temporaries: &mut Vec<TokenStream>) -> Result<Flush> {
+    fn print_flush(&mut self, value: &Expr, temporaries: &mut Sequence) -> Result<Flush> {
         Ok(match value {
             Expr::BooleanLiteral(literal) if literal.value => Flush::Always,
             Expr::BooleanLiteral(_) => Flush::Never,
             _ => {
-                let truth = self.truth(value)?;
-                temporaries.push(quote!(let flush = #truth;));
+                temporaries.bind("flush", self.truth(value)?);
                 Flush::Value
             }
         })
@@ -645,7 +631,7 @@ impl Emitter<'_, '_> {
         name: &str,
         value: &Expr,
         unused: bool,
-        temporaries: &mut Vec<TokenStream>,
+        temporaries: &mut Sequence,
     ) -> Result<Option<Piece>> {
         let default = if name == "sep" { " " } else { "\n" };
         Ok(Some(match value {
@@ -654,7 +640,7 @@ impl Emitter<'_, '_> {
             _ if unused => {
                 let (code, _) = self.expr(value)?;
                 let code = ungroup(code);
-                temporaries.push(quote!(let _ = #code;));
+                temporaries.run(quote!(let _ = #code;));
                 return Ok(None);
             }
             _ => {
@@ -669,10 +655,7 @@ impl Emitter<'_, '_> {
                         self.location(value.start())
                     ),
                 };
-                let code = ungroup(code);
-                let id = format_ident!("{name}");
-                temporaries.push(quote!(let #id = #code;));
-                Piece::Value(quote!(#id))
+                Piece::Value(temporaries.bind(name, code))
             }
         }))
     }
@@ -892,12 +875,11 @@ impl Emitter<'_, '_> {
             let right = self.augmented_right(&assign.value, assign.op, left.1)?;
             let value = self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
             let value = expr::boxed(value);
-            self.push(quote!({
-                let target = #container;
-                let slice = #slice;
-                let value = #value;
-                target.assign_slice(slice, value)?;
-            }));
+            let mut sequence = Sequence::default();
+            let target = sequence.bind("target", container);
+            let slice = sequence.bind("slice", slice);
+            let value = sequence.bind("value", value);
+            self.push(sequence.block(quote!(#target.assign_slice(#slice, #value)?;)));
             return Ok(());
         }
         let (key, read, write) = match ty {
@@ -922,7 +904,6 @@ impl Emitter<'_, '_> {
                 self.location(sub.start())
             ),
         };
-        let key = ungroup(key);
         let available = self.mutable_item_type(&sub.value, ty)?;
         let inferred = self.ty(assign.target.as_ref())?;
         let left =
@@ -930,12 +911,11 @@ impl Emitter<'_, '_> {
         let right = self.augmented_right(&assign.value, assign.op, left.1)?;
         let value = self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
         let value = expr::boxed(value);
-        self.push(quote!({
-            let target = #container;
-            let key = #key;
-            let value = #value;
-            target.set(#write, value)?;
-        }));
+        let mut sequence = Sequence::default();
+        let target = sequence.bind("target", container);
+        sequence.bind("key", key);
+        let value = sequence.bind("value", value);
+        self.push(sequence.block(quote!(#target.set(#write, #value)?;)));
         Ok(())
     }
 }

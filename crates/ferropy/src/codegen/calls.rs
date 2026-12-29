@@ -8,6 +8,7 @@ use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
+use super::sequence::Sequence;
 use super::{
     Emitter, Signature, Unsupported, bytes, classes, containers, imports, projection::Consumption,
     scope::Access,
@@ -356,14 +357,13 @@ impl Emitter<'_, '_> {
                 {
                     // Both bounds are evaluated before `__index__` runs.
                     let bounds = [Some(*start), Some(*stop)];
-                    let (bindings, bounds) = self.integer_operands(&bounds, false, &[0, 1])?;
-                    let code = quote!({
-                        let receiver = &#value;
-                        let item = #item;
-                        #(#bindings)*
-                        receiver.index(&item, #(Some(&#bounds)),*)?
-                    });
-                    return Ok((code, RustType::Int));
+                    let (operands, bounds) = self.integer_operands(&bounds, false, &[0, 1])?;
+                    let mut sequence = Sequence::default();
+                    let list = sequence.bind("receiver", quote!(&#value));
+                    let item = sequence.bind("item", item);
+                    sequence.append(operands);
+                    let index = quote!(#list.index(&#item, #(Some(&#bounds)),*)?);
+                    return Ok((sequence.block(index), RustType::Int));
                 }
                 let mut bounds = bounds.iter();
                 let mut bound = || match bounds.next() {
@@ -431,7 +431,10 @@ impl Emitter<'_, '_> {
         } else {
             quote!("")
         };
-        let code = quote!({ let value = #object; let spec = #spec; value.format(&spec, PYTHON)? });
+        let mut sequence = Sequence::default();
+        let value = sequence.bind("value", object);
+        let spec = sequence.bind("spec", spec);
+        let code = sequence.block(quote!(#value.format(&#spec, PYTHON)?));
         Ok((code, RustType::String))
     }
 

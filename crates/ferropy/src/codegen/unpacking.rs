@@ -10,12 +10,12 @@ use ruff_text_size::Ranged;
 
 use ty_python_semantic::types::KnownClass;
 
+use super::sequence::Sequence;
 use super::{
     Emitter, Signature, Unsupported, classes,
     expr::{self, Typed},
     projection::Consumption,
     state::Kind,
-    stmt,
 };
 use crate::analysis::{self, aliases::InferredType};
 
@@ -37,31 +37,27 @@ impl Emitter<'_, '_> {
         receiver: &Receiver,
         overrides: bool,
     ) -> Result<Typed> {
-        let mut statements = Vec::new();
+        let mut statements = Sequence::default();
         let mut arguments = self.capture_arguments(&mut sig, call.start())?;
         let captured = sig.captures.len() + usize::from(!matches!(receiver, Receiver::None));
         if let Receiver::This(value) = receiver {
             arguments[captured - 1] = Some((call.start(), value.clone()));
         }
         if let Receiver::Object(object, value) = receiver {
-            let mut value = self.receiver(&sig, object, value.clone())?;
-            if !self.stable(object) {
-                let code = stmt::ungroup(value.0);
-                statements.push(quote!(let receiver = #code;));
-                value.0 = quote!(receiver);
-            }
+            let value = self.receiver(&sig, object, value.clone())?;
+            let value = self.hold_operand(&mut statements, "receiver", object, value);
             arguments[captured - 1] = Some((object.start(), value));
         }
         let mut reachable = vec![true; sig.params.len()];
         let mut sources = vec![None; sig.params.len()];
         let qualname = classes::original(&sig.name);
         let function = format!("{}.{qualname}()", self.program.modules[sig.module].name);
-        statements.push(quote!(let mut rest = rt::arguments::Arguments::new(#function);));
+        statements.run(quote!(let mut rest = rt::arguments::Arguments::new(#function);));
         let mut items = Items::default();
         let mut passed = Vec::new();
         for step in steps(call, &sig, bound) {
             let Step::Pass(index, arg) = step else {
-                statements.extend(self.gather(step, &mut items)?);
+                statements.run(self.gather(step, &mut items)?.into_iter().collect());
                 continue;
             };
             sources[index] = Some(arg);
@@ -71,14 +67,9 @@ impl Emitter<'_, '_> {
                 arguments[index] = Some((arg.start(), value));
                 continue;
             }
-            let (setup, mut value) = self.argument(&sig, index, arg)?;
-            statements.push(setup);
-            if !self.stable(arg) {
-                let temporary = format_ident!("a{index}");
-                let code = stmt::ungroup(value.0);
-                statements.push(quote!(let #temporary = #code;));
-                value.0 = quote!(#temporary);
-            }
+            let (setup, value) = self.argument(&sig, index, arg)?;
+            statements.run(setup);
+            let mut value = self.hold_operand(&mut statements, &format!("a{index}"), arg, value);
             if let &Receiver::New(class) = receiver {
                 passed.extend(self.kept(call, class, arg, &value)?);
             }
@@ -92,10 +83,10 @@ impl Emitter<'_, '_> {
         }
         // The object exists even when its `__init__` cannot take the arguments.
         if let &Receiver::New(class) = receiver {
-            statements.push(created(class));
-            statements.push(self.created_with(class, &passed, true));
+            statements.run(created(class));
+            statements.run(self.created_with(class, &passed, true));
         }
-        statements.push(bind_unpacked(call, &sig, bound, given, captured));
+        statements.run(bind_unpacked(call, &sig, bound, given, captured));
         for index in captured..sig.params.len() {
             if arguments[index].is_some() {
                 continue;
@@ -120,7 +111,7 @@ impl Emitter<'_, '_> {
         } else {
             self.call_copy(sig, arguments, &reachable, &sources)?
         };
-        Ok((quote!(({ #(#statements)* #code })), ty))
+        Ok((statements.value(code), ty))
     }
 
     // Evaluate the arguments of a call to `name`, which takes none after the

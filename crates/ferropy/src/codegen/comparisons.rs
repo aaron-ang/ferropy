@@ -1,12 +1,13 @@
 use super::expr::{discard, supports_comparison};
+use super::sequence::Sequence;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::quote;
 use ruff_python_ast::{CmpOp, Expr, ExprCompare};
 use ruff_text_size::Ranged;
 
 use super::expr::{comparator, number};
-use super::{Emitter, Unsupported, operands::Operand, stmt};
+use super::{Emitter, Unsupported, operands::Operand};
 use crate::analysis::dunder::Dunder;
 use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
@@ -20,11 +21,7 @@ impl Emitter<'_, '_> {
         // compares them.
         let (first, evaluate) = self.held(0, &cmp.operands[0])?;
         let tests = self.chain(cmp, 0, &first)?;
-        Ok(if evaluate.is_empty() {
-            tests
-        } else {
-            quote!(({ #evaluate #tests }))
-        })
+        Ok(evaluate.value(tests))
     }
 
     // Emit the comparisons of a chain from the one at `index`, whose left
@@ -44,23 +41,21 @@ impl Emitter<'_, '_> {
         Ok(if evaluate.is_empty() {
             quote!((#test && #rest))
         } else {
-            quote!(({ #evaluate #test && #rest }))
+            evaluate.value(quote!(#test && #rest))
         })
     }
 
     // Prepare an operand that a chain compares twice or before another
     // operand runs: the code that evaluates it into a temporary, which an
     // operand that code can read again in place does not need.
-    fn held<'e>(&mut self, index: usize, expr: &'e Expr) -> Result<(Operand<'e>, TokenStream)> {
+    fn held<'e>(&mut self, index: usize, expr: &'e Expr) -> Result<(Operand<'e>, Sequence)> {
+        let mut sequence = Sequence::default();
         if self.stable(expr) {
-            return Ok((Operand::Expr(expr), TokenStream::new()));
+            return Ok((Operand::Expr(expr), sequence));
         }
         let (code, ty) = self.expr(expr)?;
-        let (name, code) = (format_ident!("o{index}"), stmt::ungroup(code));
-        Ok((
-            Operand::Held((quote!(#name), ty), expr),
-            quote!(let #name = #code;),
-        ))
+        let held = sequence.bind(&format!("o{index}"), code);
+        Ok((Operand::Held((held, ty), expr), sequence))
     }
 
     fn compared(
@@ -282,7 +277,9 @@ impl Emitter<'_, '_> {
             }
         }
         let (haystack, _) = self.value_operand(right)?;
-        Ok(quote!(({ let needle = #needle; #haystack.contains(&needle)? })))
+        let mut sequence = Sequence::default();
+        let needle = sequence.bind("needle", needle);
+        Ok(sequence.value(quote!(#haystack.contains(&#needle)?)))
     }
 }
 

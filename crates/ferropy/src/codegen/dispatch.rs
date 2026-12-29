@@ -2,15 +2,15 @@
 
 use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::quote;
 use ruff_python_ast::{Expr, ExprCall};
 use ruff_text_size::Ranged;
 
+use super::sequence::Sequence;
 use super::{
     Emitter, Mismatch, Signature, Unsupported, classes,
     expr::{self, Typed},
     state::Kind,
-    stmt,
 };
 use crate::analysis;
 
@@ -60,18 +60,12 @@ impl Emitter<'_, '_> {
         let Some(bindings) = self.bind_targets(call, targets, name, general)? else {
             return Ok((quote!(unreachable!()), targets[0].sig.returns));
         };
-        let mut statements = Vec::new();
-        let object = if self.stable(object) {
-            value
-        } else {
-            let value = stmt::ungroup(value);
-            statements.push(quote!(let object = #value;));
-            quote!(object)
-        };
+        let mut statements = Sequence::default();
+        let object = self.hold_code(&mut statements, "object", object, value);
         if unpacks(call) {
             let (code, ty) =
                 self.unpack_dispatched(call, (&object, receivers), targets, &bindings)?;
-            return Ok((quote!(({ #(#statements)* #code })), ty));
+            return Ok((statements.value(code), ty));
         }
         let given = usize::from(targets[general].passed == Passed::Explicit);
         let values =
@@ -133,11 +127,7 @@ impl Emitter<'_, '_> {
                 scope.call_copy(sig, arguments, &reachable, &sources)
             },
         )?;
-        Ok(if statements.iter().all(TokenStream::is_empty) {
-            (code, ty)
-        } else {
-            (quote!(({ #(#statements)* #code })), ty)
-        })
+        Ok((statements.value(code), ty))
     }
 
     // The arguments of the general method's call that follow the explicit
@@ -150,7 +140,7 @@ impl Emitter<'_, '_> {
         general: usize,
         name: &str,
         given: usize,
-        statements: &mut Vec<TokenStream>,
+        statements: &mut Sequence,
     ) -> Result<Vec<(usize, &'c Expr, bool, Typed)>> {
         let general_bound = &bound_arguments(bindings, general)?.0;
         // Each argument with its parameter in the general method, and its value.
@@ -164,21 +154,14 @@ impl Emitter<'_, '_> {
             else {
                 // The methods take the argument as different types, so it has
                 // its own type, which each method converts.
-                let temporary = format_ident!("a{position}");
                 let (code, ty) = self.expr(arg)?;
-                let code = stmt::ungroup(code);
-                statements.push(quote!(let #temporary = #code;));
-                values.push((index, arg, true, (quote!(#temporary), ty)));
+                let value = (statements.bind(&format!("a{position}"), code), ty);
+                values.push((index, arg, true, value));
                 continue;
             };
-            let (setup, mut value) = self.argument(&sig, index, arg)?;
-            statements.push(setup);
-            if !self.stable(arg) {
-                let temporary = format_ident!("a{position}");
-                let code = stmt::ungroup(value.0);
-                statements.push(quote!(let #temporary = #code;));
-                value.0 = quote!(#temporary);
-            }
+            let (setup, value) = self.argument(&sig, index, arg)?;
+            statements.run(setup);
+            let value = self.hold_operand(statements, &format!("a{position}"), arg, value);
             values.push((index, arg, true, value));
         }
         Ok(values)

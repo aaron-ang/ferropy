@@ -8,6 +8,7 @@ use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
 
 use super::expr::{self, Typed};
+use super::sequence::Sequence;
 use super::{Emitter, Unsupported, operands::Operand};
 use crate::analysis;
 use crate::rust_type::RustType;
@@ -52,7 +53,7 @@ struct Arguments<'e> {
     slots: Vec<Option<Operand<'e>>>,
     // The statements that evaluate the receiver and the arguments first,
     // where a call names its arguments out of order.
-    setup: TokenStream,
+    setup: Sequence,
 }
 
 impl<'e> Arguments<'e> {
@@ -122,7 +123,7 @@ impl Emitter<'_, '_> {
                 quote!(PyBytes::from_source(#source)?)
             }
         };
-        Ok((sequenced(&arguments.setup, code), RustType::Bytes))
+        Ok((arguments.setup.block(code), RustType::Bytes))
     }
 
     // Emit a call of a method of `bytes`, or of `str.encode`.
@@ -184,7 +185,7 @@ impl Emitter<'_, '_> {
             };
             return Err(unsupported(node, construct));
         };
-        Ok((sequenced(&arguments.setup, code), ty))
+        Ok((arguments.setup.block(code), ty))
     }
 
     // Emit a method that inspects or searches `bytes`.
@@ -349,7 +350,7 @@ impl Emitter<'_, '_> {
             };
             given.push((index, Operand::Expr(&keyword.value)));
         }
-        let mut setup = TokenStream::new();
+        let mut setup = Sequence::default();
         let mut objects = Vec::new();
         for (index, operand) in &given {
             if matches!(self.operand_type(operand), Ok(ty) if self.has_index(ty)) {
@@ -358,8 +359,7 @@ impl Emitter<'_, '_> {
         }
         if !objects.is_empty() || !given.is_sorted_by_key(|&(index, _)| index) {
             if let Some(receiver) = receiver {
-                setup.extend(quote!(let receiver = &#receiver;));
-                *receiver = quote!(receiver);
+                *receiver = setup.bind("receiver", quote!(&#receiver));
             }
             for (index, operand) in &mut given {
                 // An encoding must stay a literal.
@@ -367,9 +367,8 @@ impl Emitter<'_, '_> {
                     && !expr.is_literal_expr()
                 {
                     let (code, ty) = self.expr(expr)?;
-                    let id = format_ident!("argument{index}");
-                    setup.extend(quote!(let #id = #code;));
-                    *operand = Operand::Held((quote!(#id), ty), expr);
+                    let held = setup.bind(&format!("argument{index}"), code);
+                    *operand = Operand::Held((held, ty), expr);
                 }
             }
         }
@@ -387,10 +386,8 @@ impl Emitter<'_, '_> {
                 && let range = operand.range()
                 && let Operand::Held(value, _) | Operand::Value(value, _) = operand
             {
-                let id = format_ident!("argument{index}");
                 let code = self.object_index(range, value.clone())?;
-                setup.extend(quote!(let #id = #code;));
-                *value = (quote!(#id), RustType::Int);
+                *value = (setup.bind(&format!("argument{index}"), code), RustType::Int);
             }
         }
         Ok(Arguments { slots, setup })
@@ -473,12 +470,4 @@ fn literal<'e>(
 
 fn unsupported(node: &impl Ranged, construct: String) -> anyhow::Error {
     Unsupported::operation(node, construct)
-}
-
-fn sequenced(setup: &TokenStream, code: TokenStream) -> TokenStream {
-    if setup.is_empty() {
-        code
-    } else {
-        quote!({ #setup #code })
-    }
 }

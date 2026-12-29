@@ -8,11 +8,11 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall};
 use ruff_text_size::{Ranged, TextSize};
 
+use super::sequence::Sequence;
 use super::{
     Emitter, Mismatch, Signature, Unsupported, classes,
     expr::{self, Typed},
     state::Kind,
-    stmt,
 };
 use crate::analysis;
 
@@ -108,7 +108,7 @@ impl Emitter<'_, '_> {
             .iter()
             .filter(|(_, arg)| !self.stable(arg))
             .is_sorted_by_key(|&(index, _)| index);
-        let mut temporaries = Vec::new();
+        let mut temporaries = Sequence::default();
         let mut arguments = self.capture_arguments(&mut sig, call.start())?;
         let mut reachable = vec![true; sig.params.len()];
         let mut sources = vec![None; sig.params.len()];
@@ -147,16 +147,14 @@ impl Emitter<'_, '_> {
             || matches!(receiver, Receiver::New(_))
             || emitted.iter().any(|(_, _, setup, _)| !setup.is_empty());
         for (position, (index, arg, setup, mut value)) in emitted.into_iter().enumerate() {
-            temporaries.push(setup);
+            temporaries.run(setup);
             let kind = sig.names[index].as_ref().map(|&(_, kind)| kind);
-            if staged && !self.stable(arg) {
+            if staged {
                 let temporary = match kind {
-                    Some(Kind::Variadic | Kind::Keywords) => format_ident!("v{position}"),
-                    _ => format_ident!("a{index}"),
+                    Some(Kind::Variadic | Kind::Keywords) => format!("v{position}"),
+                    _ => format!("a{index}"),
                 };
-                let code = stmt::ungroup(value.0);
-                temporaries.push(quote!(let #temporary = #code;));
-                value.0 = quote!(#temporary);
+                value = self.hold_operand(&mut temporaries, &temporary, arg, value);
             }
             if let &Receiver::New(class) = receiver {
                 passed.extend(self.kept(call, class, arg, &value)?);
@@ -174,18 +172,13 @@ impl Emitter<'_, '_> {
             }
         }
         if let &Receiver::New(class) = receiver {
-            temporaries.push(created(class));
-            temporaries.push(self.created_with(class, &passed, false));
+            temporaries.run(created(class));
+            temporaries.run(self.created_with(class, &passed, false));
             let (code, object) = self.built(call, class, sig, arguments, &reachable, &sources)?;
-            return Ok((quote!(({ #(#temporaries)* #code })), object));
+            return Ok((temporaries.value(code), object));
         }
-        let call = self.call_copy(sig, arguments, &reachable, &sources)?;
-        Ok(if temporaries.iter().all(TokenStream::is_empty) {
-            call
-        } else {
-            let (code, ty) = call;
-            (quote!(({ #(#temporaries)* #code })), ty)
-        })
+        let (code, ty) = self.call_copy(sig, arguments, &reachable, &sources)?;
+        Ok((temporaries.value(code), ty))
     }
 
     // The object a method call passes first, which `value` borrows when a

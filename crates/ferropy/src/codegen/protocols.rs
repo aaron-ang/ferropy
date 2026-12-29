@@ -13,11 +13,12 @@ use ruff_python_ast::{ExprSubscript, StmtAugAssign};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::operands::Operand;
+use super::sequence::Sequence;
 use super::state::Kind;
 use super::{
     Emitter, Unsupported,
     expr::{self, Typed, discard},
-    functions, stmt,
+    functions,
 };
 use crate::{
     analysis::{classes::Role, dunder::Dunder},
@@ -164,6 +165,7 @@ impl Emitter<'_, '_> {
         haystack: Typed,
     ) -> Result<TokenStream> {
         let (needle_code, needle_ty) = needle;
+        let mut sequence = Sequence::default();
         let (haystack_code, haystack_ty) = haystack;
         let Some(receivers) = haystack_ty.receivers() else {
             unreachable!("only an object has a `__contains__` to call")
@@ -198,7 +200,9 @@ impl Emitter<'_, '_> {
                 ))
             },
         )?;
-        Ok(quote!({ let needle = #needle_code; let haystack = #haystack_code; #value }))
+        sequence.bind("needle", needle_code);
+        sequence.bind("haystack", haystack_code);
+        Ok(sequence.block(value))
     }
 
     // The class of the object that `sub` indexes, or `None` when the container
@@ -212,13 +216,11 @@ impl Emitter<'_, '_> {
     pub(super) fn object_item(&mut self, sub: &ExprSubscript, inferred: RustType) -> Result<Typed> {
         let (container, receivers) = self.object_receivers(&sub.value)?;
         let (key, key_ty) = self.expr(&sub.slice)?;
-        let key = stmt::ungroup(key);
         let (value, ty) =
             self.object_get(sub.range(), receivers, &(quote!(key), key_ty), inferred)?;
-        Ok((
-            quote!({ let target = #container.clone(); let key = #key; #value }),
-            ty,
-        ))
+        let mut sequence = Sequence::default();
+        hold_item(&mut sequence, &container, key);
+        Ok((sequence.block(value), ty))
     }
 
     // Emit `object[key] = value`. Python evaluates the value, then the object,
@@ -230,7 +232,6 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         let (container, receivers) = self.object_receivers(&sub.value)?;
         let (key, key_ty) = self.expr(&sub.slice)?;
-        let key = stmt::ungroup(key);
         let update = self.object_update(
             sub.range(),
             receivers,
@@ -238,7 +239,10 @@ impl Emitter<'_, '_> {
             "item assignment",
             &[(quote!(key), key_ty), (quote!(value), ty)],
         )?;
-        self.push(quote!({ let value = #value; let target = #container.clone(); let key = #key; #update }));
+        let mut sequence = Sequence::default();
+        sequence.bind("value", value);
+        hold_item(&mut sequence, &container, key);
+        self.push(sequence.block(update));
         Ok(())
     }
 
@@ -246,7 +250,6 @@ impl Emitter<'_, '_> {
     pub(super) fn object_item_delete(&mut self, sub: &ExprSubscript) -> Result<()> {
         let (container, receivers) = self.object_receivers(&sub.value)?;
         let (key, key_ty) = self.expr(&sub.slice)?;
-        let key = stmt::ungroup(key);
         let update = self.object_update(
             sub.range(),
             receivers,
@@ -254,7 +257,9 @@ impl Emitter<'_, '_> {
             "item deletion",
             &[(quote!(key), key_ty)],
         )?;
-        self.push(quote!({ let target = #container.clone(); let key = #key; #update }));
+        let mut sequence = Sequence::default();
+        hold_item(&mut sequence, &container, key);
+        self.push(sequence.block(update));
         Ok(())
     }
 
@@ -269,13 +274,11 @@ impl Emitter<'_, '_> {
         let range = sub.range();
         let (container, receivers) = self.object_receivers(&sub.value)?;
         let (key, key_ty) = self.expr(&sub.slice)?;
-        let key = stmt::ungroup(key);
         let inferred = self.ty(assign.target.as_ref())?;
         let left = self.object_get(range, receivers, &(quote!(key.clone()), key_ty), inferred)?;
         let right = self.augmented_right(&assign.value, assign.op, left.1)?;
         let (value, ty) =
             self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
-        let value = stmt::ungroup(value);
         let update = self.object_update(
             range,
             receivers,
@@ -283,7 +286,10 @@ impl Emitter<'_, '_> {
             "item assignment",
             &[(quote!(key), key_ty), (quote!(value), ty)],
         )?;
-        self.push(quote!({ let target = #container.clone(); let key = #key; let value = #value; #update }));
+        let mut sequence = Sequence::default();
+        hold_item(&mut sequence, &container, key);
+        sequence.bind("value", value);
+        self.push(sequence.block(update));
         Ok(())
     }
 
@@ -789,4 +795,10 @@ impl Emitter<'_, '_> {
         self.accessor(range.start(), sig, receiver, concrete, arguments)
             .map(Some)
     }
+}
+
+// Evaluate the object that an item belongs to, then the key.
+fn hold_item(sequence: &mut Sequence, container: &TokenStream, key: TokenStream) {
+    sequence.bind("target", quote!(#container.clone()));
+    sequence.bind("key", key);
 }
