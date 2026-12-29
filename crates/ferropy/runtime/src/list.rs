@@ -330,8 +330,10 @@ impl PyList {
     /// Remove and return the element at `index`, or the last element.
     ///
     /// # Errors
-    /// Raises an index error for an empty list or an index outside the list.
+    /// Raises an index error for an empty list or an index outside the list,
+    /// and an overflow error for an index outside the range of `isize`.
     pub fn pop(&self, index: Option<&PyInt>) -> Result<Value> {
+        index.map(PyInt::index).transpose()?;
         let mut values = self.0.borrow_mut();
         if values.is_empty() {
             return Err(raise!(IndexError, "pop from empty list"));

@@ -1303,3 +1303,21 @@ fn unpacking_a_dict_uses_its_stored_hashes() {
             print("not a string")
     "#});
 }
+
+#[test]
+fn pop_rejects_an_index_that_no_list_can_have() {
+    differential::compare(indoc! {"
+        def pop(xs: list[int], index: int) -> None:
+            try:
+                print(xs.pop(index))
+            except OverflowError:
+                print('overflow')
+            except IndexError:
+                print('index')
+
+
+        for index in (10**100, -(10**100), 5, -5, 0):
+            pop([1], index)
+            pop([], index)
+    "});
+}
