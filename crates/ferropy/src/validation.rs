@@ -666,18 +666,10 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         // The emitter replaces an operand that never runs with `unreachable!()`.
-        if analysis::unreachable(self.model, expr.range()) {
-            return;
-        }
-        // A built-in exception class that the runtime lacks is not a value.
-        if let Some([name, ..]) = self.exception_line(expr).as_deref()
-            && let Some(planned) = analysis::exceptions::missing(name)
+        if analysis::unreachable(self.model, expr.range())
+            || self.missing_exception(expr)
+            || self.reads_alias(expr)
         {
-            let construct = format!("the exception class `{name}` as a value");
-            self.unsupported(expr.range(), &Unsupported::new(construct, planned));
-            return;
-        }
-        if self.reads_alias(expr) {
             return;
         }
         // An unpacking target has no type of its own. Check each element instead.

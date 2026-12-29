@@ -58,6 +58,21 @@ impl<'a> Validator<'a, '_> {
         exceptions::builtin_line(&self.program.modules[module].model, class)
     }
 
+    // Reject `expr` where it names a built-in exception class that the runtime
+    // lacks, so that it is not a value. Report whether it does.
+    pub(super) fn missing_exception(&mut self, expr: &Expr) -> bool {
+        let line = self.exception_line(expr);
+        let Some([name, ..]) = line.as_deref() else {
+            return false;
+        };
+        let Some(planned) = exceptions::missing(name) else {
+            return false;
+        };
+        let construct = format!("the exception class `{name}` as a value");
+        self.unsupported(expr.range(), &Unsupported::new(construct, planned));
+        true
+    }
+
     // Report the group classes in `classes`, which `matcher` cannot match.
     pub(super) fn check_no_groups(&mut self, classes: &Expr, matcher: &str) {
         for class in exceptions::named(classes) {
