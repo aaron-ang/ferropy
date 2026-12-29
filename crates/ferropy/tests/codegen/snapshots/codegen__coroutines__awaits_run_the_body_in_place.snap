@@ -1,0 +1,36 @@
+---
+source: crates/ferropy/tests/codegen/coroutines.rs
+expression: translation
+---
+async fn f0(yields: &rt::Yields, v0: PyInt) -> rt::Result<PyInt> {
+    return Ok(v0);
+}
+async fn f1(yields: &rt::Yields, v0: PyInt) -> rt::Result<bool> {
+    return Ok(
+        (if (v0 == PyInt::from(0i64)) {
+            true
+        } else {
+            f2(
+                    yields,
+                    (f0(yields, v0.clone()).await.map_err(rt::Coroutine::raised)?
+                        - PyInt::from(1i64)),
+                )
+                .await
+                .map_err(rt::Coroutine::raised)?
+        }),
+    );
+}
+async fn f2(yields: &rt::Yields, v0: PyInt) -> rt::Result<bool> {
+    return Ok(
+        (if (v0 == PyInt::from(0i64)) {
+            false
+        } else {
+            Box::pin(f1(yields, (v0.clone() - PyInt::from(1i64))))
+                .await
+                .map_err(rt::Coroutine::raised)?
+        }),
+    );
+}
+fn run() -> rt::Result<()> {
+    Ok(())
+}

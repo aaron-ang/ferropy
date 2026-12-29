@@ -80,6 +80,7 @@ impl Emitter<'_, '_> {
             returns: self.program.classes.object(index),
             needs_wide: false,
             stored: false,
+            coroutine: None,
         };
         self.functions.insert(class.name.to_string(), signature);
         // Each class that inherits a method has its own copy, whose `self` has
@@ -156,13 +157,12 @@ impl Emitter<'_, '_> {
     // decorated function must be `top`, which the gate ensures.
     fn translates(&self, def: &StmtFunctionDef, role: Option<Role>, top: bool) -> bool {
         let args = &def.parameters;
-        let plain = match role {
+        match role {
             None => top || !decorators::decorated(self.program, self.module, def),
             Some(Role::Static) => true,
             Some(Role::Decorated) if decorators::descriptor(&self.model, def).is_some() => false,
             Some(_) => !args.posonlyargs.is_empty() || !args.args.is_empty(),
-        };
-        plain && !def.is_async
+        }
     }
 
     // Declare a function under `key`. A nested function has captures, and
@@ -218,8 +218,8 @@ impl Emitter<'_, '_> {
             // Start with the annotation's representation. Only an `int`
             // (possibly optional) can widen when a caller supplies a `bool`.
             let mut ty = self.annotation(annotation)?;
-            // A default and a generator outlive the call.
-            if yields || param.default.is_some() {
+            // A default, a generator and a coroutine outlive the call.
+            if yields || def.is_async || param.default.is_some() {
                 ty = held(ty);
             }
             annotated.push((ty, self.admitted(annotation)));
@@ -276,10 +276,10 @@ impl Emitter<'_, '_> {
             returns: self.declared_result(def, annotation, role)?,
             needs_wide: self.shared.kind.is_library()
                 && self.module == 0
-                && !nested
-                && !block
+                && top
                 && exports::selected(self.program, def),
             stored: false,
+            coroutine: def.is_async.then(|| classes::original(&key).to_owned()),
         };
         self.functions.insert(key, signature);
         Ok(())

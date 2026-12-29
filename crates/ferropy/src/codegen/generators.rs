@@ -8,7 +8,7 @@ use ruff_text_size::Ranged;
 use ty_python_semantic::types::Type;
 
 use super::{
-    Emitter, Unsupported, exceptions,
+    Emitter, coroutines, exceptions,
     expr::{self, Typed},
     stmt::ungroup,
 };
@@ -95,31 +95,29 @@ impl Emitter<'_, '_> {
                 quote!(#generator.send(#value)?)
             }
             ("throw", [exception]) => {
-                let made = self.exception(exception)?;
-                if self.names_group(exception)
-                    || matches!(self.class_of(exception)?, Some((_, true)))
-                {
-                    // The generator receives what creating the exception
-                    // raises.
-                    quote!(#generator.throw(
-                        (|| -> rt::Result<_> { Ok(#made) })().unwrap_or_else(|error| error)
-                    )?)
-                } else {
-                    quote!(#generator.throw(#made)?)
-                }
+                let exception = self.thrown(exception)?;
+                quote!(#generator.throw(#exception)?)
             }
             ("close", []) if inferred == RustType::None => {
                 return Ok((quote!(({ #generator.close()?; })), inferred));
             }
             ("close", []) => quote!(#generator.close()?),
-            (name, _) => {
-                return Err(Unsupported::operation(
-                    attr,
-                    format!("this call of method `{name}` of a generator"),
-                ));
-            }
+            _ => return Err(coroutines::unknown_method(attr, "generator")),
         };
         expr::checked(result, inferred)
+    }
+
+    // The exception that a call of `throw` passes.
+    pub(super) fn thrown(&mut self, exception: &Expr) -> Result<TokenStream> {
+        let made = self.exception(exception)?;
+        let creates =
+            self.names_group(exception) || matches!(self.class_of(exception)?, Some((_, true)));
+        // The generator receives what creating the exception raises.
+        Ok(if creates {
+            quote!((|| -> rt::Result<_> { Ok(#made) })().unwrap_or_else(|error| error))
+        } else {
+            made
+        })
     }
 
     // The value that an assignment gives a variable with `annotation`. ty knows

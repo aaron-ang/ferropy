@@ -34,6 +34,15 @@ pub(super) fn check_library(program: &Program, report: &mut Report) {
             );
         }
     }
+    for def in exports::functions(program).filter(|def| def.is_async) {
+        let construct = "`async` function that a library build exports";
+        report.add(
+            entry.model.file(),
+            def.name.range(),
+            "unsupported-syntax",
+            Unsupported::new(construct, true).message(),
+        );
+    }
     for stmt in entry.parsed.suite() {
         if let Stmt::FunctionDef(def) = stmt
             && exports::selected(program, def)

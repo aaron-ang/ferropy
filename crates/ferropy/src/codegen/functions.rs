@@ -202,18 +202,7 @@ impl Emitter<'_, '_> {
         returns: RustType,
     ) -> Result<TokenStream> {
         let names = self.parameter_names(def, sig);
-        // The function keeps in cells the variables that nested functions
-        // capture and that may change or be unbound when they read them.
-        let prefix = format!("{}.<locals>.", sig.name);
-        let shared: Vec<String> = self
-            .functions
-            .values()
-            .flat_map(|nested| &nested.captures)
-            .filter(|capture| {
-                capture.cell && capture.id.strip_prefix(&prefix) == Some(&capture.local)
-            })
-            .map(|capture| capture.local.clone())
-            .collect();
+        let shared = self.shared_locals(&sig.name);
         self.cells.extend(shared);
         for (index, (name, &ty)) in names.iter().zip(params).enumerate() {
             let ty = if self.cells.contains(name) && held(ty) != ty {
@@ -303,12 +292,30 @@ impl Emitter<'_, '_> {
             body = quote!(#(_ = &#kept;)* #body);
             body = suspended(&body, returns, result);
         }
+        let (is_async, channel) = match sig.coroutine {
+            Some(_) => (quote!(async), quote!(yields: &rt::Yields,)),
+            None => Default::default(),
+        };
         Ok(quote! {
-            #visibility fn #id(#(#args),*) -> rt::Result<#returns> {
+            #visibility #is_async fn #id(#channel #(#args),*) -> rt::Result<#returns> {
                 #(#widened)*
                 #body
             }
         })
+    }
+
+    // The variables that `function` keeps in cells, because nested functions
+    // capture them and they may change or be unbound when those read them.
+    fn shared_locals(&self, function: &str) -> Vec<String> {
+        let prefix = format!("{function}.<locals>.");
+        self.functions
+            .values()
+            .flat_map(|nested| &nested.captures)
+            .filter(|capture| {
+                capture.cell && capture.id.strip_prefix(&prefix) == Some(&capture.local)
+            })
+            .map(|capture| capture.local.clone())
+            .collect()
     }
 
     // The names of the locals that the parameters of a function start with.

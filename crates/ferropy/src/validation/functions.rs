@@ -97,6 +97,8 @@ impl<'a> Validator<'a, '_> {
             Some("decorator on a nested function")
         } else if analysis::yields(def) {
             Some("decorator on a generator function")
+        } else if def.is_async {
+            Some("decorator on an `async` function")
         } else {
             None
         };
@@ -226,6 +228,7 @@ impl<'a> Validator<'a, '_> {
 
     // An implicit instance or class parameter needs no annotation.
     fn signature(&mut self, def: &'a StmtFunctionDef, implicit: Option<TextRange>) {
+        self.check_async(def);
         if def.returns.is_none() {
             self.report.add(
                 self.model.file(),

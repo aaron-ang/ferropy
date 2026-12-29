@@ -28,6 +28,8 @@ mod container_methods;
 mod control_flow;
 #[path = "codegen/conversions.rs"]
 mod conversions;
+#[path = "codegen/coroutines.rs"]
+mod coroutines;
 #[path = "codegen/cycles.rs"]
 mod cycles;
 #[path = "codegen/decorators.rs"]

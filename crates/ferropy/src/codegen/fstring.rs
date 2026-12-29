@@ -193,6 +193,7 @@ impl Emitter<'_, '_> {
             RustType::Complex => quote!(rt::format::complex(#value, #spec, PYTHON)?),
             RustType::Callable(_) => bail!("a borrowed function has no text"),
             RustType::Generator => bail!("a generator has no text"),
+            RustType::Coroutine => bail!("a coroutine has no text"),
             RustType::Iterable => bail!("an iterable has no text"),
             RustType::List
             | RustType::Dict

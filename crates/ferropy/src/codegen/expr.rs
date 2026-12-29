@@ -85,6 +85,7 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         RustType::String => value,
         RustType::Callable(_) => bail!("a borrowed function has no text"),
         RustType::Generator => bail!("a generator has no text"),
+        RustType::Coroutine => bail!("a coroutine has no text"),
         RustType::Iterable => bail!("an iterable has no text"),
     })
 }
@@ -121,6 +122,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             }
             RustType::Callable(_) => bail!("no value holds a function as a `Callable`"),
             RustType::Generator => bail!("no value holds a generator"),
+            RustType::Coroutine => bail!("no value holds a coroutine"),
             RustType::Iterable => ("iterable", ty),
             RustType::Exception => ("exception", ty),
             RustType::Object(_) => return Ok((quote!(object::<#ty>), ty)),
@@ -263,6 +265,7 @@ impl Emitter<'_, '_> {
                 | RustType::Number
                 | RustType::Optional(_)
                 | RustType::Generator
+                | RustType::Coroutine
                 | RustType::Iterable => return None,
             };
             if kind != RustType::None {
@@ -803,6 +806,7 @@ impl Emitter<'_, '_> {
             // Cloning a list or dict handle aliases it, as Python binding does.
             Expr::Name(name) => return self.read(name, true),
             Expr::Call(call) => return self.call(call, inferred, consumption),
+            Expr::Await(awaited) => return self.awaited(awaited, inferred, consumption),
             Expr::Attribute(attr) => return self.attribute(attr, inferred, consumption),
             Expr::Named(named) => return self.named(named),
             Expr::Subscript(sub) => return self.item(sub, inferred, consumption),

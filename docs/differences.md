@@ -172,6 +172,11 @@ clause there that iterates over the finishing generator raises `ValueError`,
 which skips the rest of the clause. In CPython the finishing generator has
 no more items.
 
+When the program drops a coroutine that never ran, native code prints CPython's
+warning, such as `RuntimeWarning: coroutine 'work' was never awaited`, to
+standard error without the line of the call. The `warnings` module does not
+control it.
+
 ## Values that a generator receives and returns
 
 Native code checks values that Python does not. If the send type of a

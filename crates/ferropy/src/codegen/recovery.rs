@@ -234,6 +234,7 @@ impl<'db> Emitter<'_, 'db> {
             nested: self.nested.clone(),
             defined: self.defined.clone(),
             returns: self.returns,
+            awaiting: false,
             function: self.function.clone(),
             wide_body: self.wide_body,
             locals: self.locals.clone(),

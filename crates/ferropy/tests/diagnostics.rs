@@ -656,7 +656,6 @@ fn class_bodies_report_type_errors() {
     input.py:24:13: error[missing-annotation] unannotated return for `nested`
     input.py:25:20: error[dynamic-type] `json.loads('[]')` has type Any
     input.py:27:5: error[unsupported-syntax] class body statement other than an assignment to a name is not supported
-    input.py:35:15: error[unsupported-syntax] `async` function is not supported
     ");
 }
 
@@ -1032,12 +1031,15 @@ fn fallback_spreads_to_readers_of_global_rebindings() {
     let notes = fallback_notes([(
         "input.py",
         indoc! {"
+            from collections.abc import AsyncIterator
+
             x = 1
 
 
-            async def setter() -> None:
+            async def setter() -> AsyncIterator[int]:
                 global x
                 x = 2
+                yield x
 
 
             def reader() -> int:
@@ -1046,7 +1048,7 @@ fn fallback_spreads_to_readers_of_global_rebindings() {
     )]);
     insta::assert_snapshot!(notes, @"
     input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
-    input.py:4:11: `setter` needs the interpreter: an `async` function
+    input.py:6:11: `setter` needs the interpreter: an `async` function
     ");
 }
 
