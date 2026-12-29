@@ -470,6 +470,18 @@ fn variables_and_classes_named_self_are_not_the_object() {
     "#});
 }
 
+#[test]
+fn aliases_of_built_in_classes_take_keywords_and_unpacked_arguments() {
+    differential::compare(indoc! {r#"
+        D = dict
+        T = tuple
+        N = int
+        pairs = [("a", 1)]
+        named = {"b": 2}
+        print(D(a=1), D(pairs, **named), D(*[pairs]), T(*[[1, 2]]), N(*["12"]), N("ff", base=16))
+    "#});
+}
+
 support::per_release!(a_held_dict_refuses_keys_that_are_not_a_method);
 
 fn a_held_dict_refuses_keys_that_are_not_a_method(python: &str) {

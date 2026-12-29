@@ -290,7 +290,9 @@ impl<'a> Validator<'a, '_> {
         };
         self.rust_type(ty) == Ok(RustType::Class)
             && !specializes(self.model, callee)
-            && !self.program.names_class_statically(self.module, callee)
+            // A call of an alias of a built-in class goes through its value.
+            && (!self.program.names_class_statically(self.module, callee)
+                || self.program.aliased_builtin(self.module, callee).is_some())
             && !self.builtin_callee(callee)
     }
 
