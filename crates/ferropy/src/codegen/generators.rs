@@ -5,13 +5,17 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_python_ast::{Expr, ExprAttribute, ExprYield, ExprYieldFrom};
 use ruff_text_size::Ranged;
+use ty_python_semantic::types::Type;
 
 use super::{
     Emitter, Unsupported, exceptions,
     expr::{self, Typed},
     stmt::ungroup,
 };
-use crate::{analysis::exceptions::Attribute, rust_type::RustType};
+use crate::{
+    analysis::{aliases::InferredType, exceptions::Attribute},
+    rust_type::{self, RustType},
+};
 
 impl Emitter<'_, '_> {
     pub(super) fn yield_item(&mut self, expr: &ExprYield) -> Result<()> {
@@ -52,19 +56,29 @@ impl Emitter<'_, '_> {
     // the conversion rejects.
     pub(super) fn sent(&mut self, expr: &ExprYield, inferred: RustType) -> Result<Typed> {
         let item = self.yielded(expr)?;
-        expr::checked(
-            quote!(({ let item = #item; yields.sent(item).await? })),
-            inferred,
-        )
+        let value = quote!(({ let item = #item; yields.sent(item).await? }));
+        self.resumed(value, expr.inferred_type(&self.model), inferred)
     }
 
     // The value of a `yield from`, which is what the subgenerator returns.
     pub(super) fn delegated(&mut self, expr: &ExprYieldFrom, inferred: RustType) -> Result<Typed> {
         let delegate = self.delegate(expr)?;
-        expr::checked(
-            quote!(({ let items = #delegate; yields.all(items).await? })),
-            inferred,
-        )
+        let value = quote!(({ let items = #delegate; yields.all(items).await? }));
+        self.resumed(value, expr.inferred_type(&self.model), inferred)
+    }
+
+    // Unbox the value with which the body goes on. Only `None` can be there
+    // against its declared type `ty`, so a type with `None` needs no check.
+    fn resumed(&self, value: TokenStream, ty: Option<Type>, inferred: RustType) -> Result<Typed> {
+        let excludes_none = |&ty: &Type| {
+            let parts = rust_type::elements(self.model.db(), ty);
+            let mut parts = parts.into_iter().map(|part| self.rust_type(part));
+            !parts.any(|part| part.is_ok_and(|part| part == RustType::None))
+        };
+        let admitted = ty
+            .filter(excludes_none)
+            .and_then(|ty| self.admitted_type(ty));
+        expr::conforming(value, inferred, admitted.as_ref())
     }
 
     // Emit `send`, `throw` or `close` of a generator.
@@ -116,7 +130,8 @@ impl Emitter<'_, '_> {
             && let Some((exception, Attribute::Value)) = self.exception_attribute(attr)?
         {
             let (value, _) = exceptions::read(&exception, Attribute::Value);
-            return expr::checked(value, self.ty(annotation)?);
+            let admitted = self.admitted(annotation);
+            return expr::conforming(value, self.ty(annotation)?, admitted.as_ref());
         }
         self.expr(value)
     }

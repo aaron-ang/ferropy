@@ -87,6 +87,107 @@ fn values_that_the_annotation_leaves_out_raise_type_error() {
 }
 
 #[test]
+fn resuming_with_none_checks_the_whole_send_or_return_type() {
+    // CPython checks no types here.
+    differential::native_prints(
+        indoc! {r#"
+        from collections.abc import Generator
+
+
+        class A:
+            pass
+
+
+        class B:
+            pass
+
+
+        def classes() -> Generator[int, A | B, None]:
+            print(isinstance((yield 1), A))
+
+
+        def scalars() -> Generator[int, int | str, None]:
+            print((yield 1))
+
+
+        def real() -> Generator[int, float, None]:
+            print((yield 1))
+
+
+        def returns() -> Generator[int, None, A | B]:
+            yield 1
+            return A()
+
+
+        def delegates(items: Generator[int, None, A | B]) -> Generator[int, None, None]:
+            print(isinstance((yield from items), A))
+
+
+        def main() -> None:
+            first = classes()
+            second = scalars()
+            third = real()
+            print(next(first), next(second), next(third))
+            try:
+                next(first)
+            except TypeError:
+                print("classes")
+            try:
+                next(second)
+            except TypeError:
+                print("scalars")
+            try:
+                next(third)
+            except TypeError:
+                print("float")
+            items = returns()
+            print(list(delegates(items)))
+            try:
+                next(delegates(items))
+            except TypeError:
+                print("finished")
+
+
+        main()
+    "#},
+        SNAPSHOT_RELEASE,
+        "1 1 1\nclasses\nscalars\nfloat\nTrue\n[1]\nfinished\n",
+    );
+}
+
+// Each line marks which of the values an annotation admits: `True`, 3, 1.5, 2j,
+// "s", `None`, a list, objects of `A`, `B` and `C`, three exceptions, and bytes.
+#[test]
+fn annotations_admit_only_values_of_their_types() {
+    // CPython checks no types here.
+    differential::native_prints(
+        include_str!("../fixtures/annotation_checks.py"),
+        SNAPSHOT_RELEASE,
+        indoc! {"
+            bool y-------------
+            int yy------------
+            float yyy-----------
+            complex yyyy----------
+            int|None yy---y--------
+            float|None yyy--y--------
+            int|str yy--y---------
+            float|list|None yyy--yy-------
+            B|C --------yy----
+            KeyError ----------y---
+            KeyError|MyErr|A -------yy-y-y-
+            KeyboardInterrupt|int yy------------
+            object yyyyyyyyyyyyyy
+            p int yy------------
+            p float yyy-----------
+            p complex yyyy----------
+            p int|str yy--y---------
+            p KeyError|None -----y----y---
+            p B|C --------yy----
+        "},
+    );
+}
+
+#[test]
 fn stop_iteration_leaves_a_generator_as_runtime_error() {
     differential::compare(include_str!("../fixtures/stop_iteration.py"));
     differential::compare_error(indoc! {r#"

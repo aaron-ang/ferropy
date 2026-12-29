@@ -98,7 +98,7 @@ impl Emitter<'_, '_> {
                 let Some(default) = param.default.as_deref() else {
                     continue;
                 };
-                let optional = matches!(sig.annotated[index], RustType::Optional(_));
+                let optional = matches!(sig.annotated[index].0, RustType::Optional(_));
                 if !takes_given(Some(default), optional) {
                     continue;
                 }

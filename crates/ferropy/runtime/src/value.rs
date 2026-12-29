@@ -34,6 +34,10 @@ pub enum Class {
     Set,
     /// `frozenset`.
     FrozenSet,
+    /// The class of `None`.
+    None,
+    /// The class of functions.
+    Function,
     /// A class of the program.
     Program(&'static Description),
 }
@@ -214,6 +218,21 @@ impl Value {
         }
     }
 
+    /// Unbox a `float`, or an `int` or a `bool` that stands for one, keeping its
+    /// Python kind.
+    ///
+    /// # Errors
+    /// Raises a type error for any other kind.
+    #[inline]
+    pub fn real(self) -> Result<PyNumber> {
+        match self {
+            Self::Bool(b) => Ok(PyNumber::Bool(b)),
+            Self::Int(n) => Ok(PyNumber::Int(n)),
+            Self::Float(f) => Ok(PyNumber::Float(f)),
+            other => Err(other.mismatch("float")),
+        }
+    }
+
     /// Copy a number out, keeping its Python kind.
     ///
     /// # Errors
@@ -354,8 +373,22 @@ impl Value {
         Truth::truth(self)
     }
 
+    /// Return the value if it is an instance of any of `classes`, those that
+    /// its annotation admits.
+    ///
+    /// # Errors
+    /// Raises a type error for an instance of any other class.
+    #[inline]
+    pub fn admitted(self, classes: &[Class]) -> Result<Self> {
+        if self.is_instance(classes) {
+            return Ok(self);
+        }
+        Err(self.mismatch("a value that the annotation admits"))
+    }
+
     /// Report whether the value is an instance of any of `classes`, as
     /// `isinstance` does. A `bool` is also an `int`.
+    #[inline]
     #[must_use]
     pub fn is_instance(&self, classes: &[Class]) -> bool {
         classes.iter().any(|class| {
@@ -375,6 +408,8 @@ impl Value {
                     | (Class::Tuple, Self::Tuple(_))
                     | (Class::Set, Self::Set(_))
                     | (Class::FrozenSet, Self::FrozenSet(_))
+                    | (Class::None, Self::None)
+                    | (Class::Function, Self::Function(_))
             )
         })
     }

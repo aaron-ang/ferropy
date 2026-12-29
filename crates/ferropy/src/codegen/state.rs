@@ -11,7 +11,7 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{SemanticModel, types::Type};
 
 use super::comprehensions::Frame;
-use super::expr::Typed;
+use super::expr::{Admitted, Typed};
 use super::loops::Exits;
 use super::scope::Local;
 use super::{Crate, Unsupported, finals, functions};
@@ -81,7 +81,8 @@ pub(super) struct Signature {
     pub(super) params: Vec<RustType>,
     // The type that each parameter's annotation gives it. `params` widens it
     // to hold a `bool` that a default or a call passes for an `int`.
-    pub(super) annotated: Vec<RustType>,
+    // `Admitted` tells the values that the annotation admits, if its type does not.
+    pub(super) annotated: Vec<(RustType, Option<Admitted>)>,
     pub(super) borrowed: Vec<bool>,
     // The name of each parameter and how a call passes it, which captures
     // lack.

@@ -127,6 +127,11 @@ pub(crate) fn instance_of(model: &SemanticModel, ty: Type, class: &str) -> bool 
     iter::successors(found, |name| known[name].base).any(|name| name == class)
 }
 
+/// The nearest built-in exception class of the instances of `ty`.
+pub(crate) fn nearest(model: &SemanticModel, ty: Type) -> Option<&'static str> {
+    hierarchy(model, ty, &mut HashMap::new())
+}
+
 /// An attribute of every exception, or of every one of a built-in class, that
 /// the emitter translates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

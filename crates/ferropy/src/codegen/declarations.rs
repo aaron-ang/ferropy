@@ -206,7 +206,7 @@ impl Emitter<'_, '_> {
                     let class = self.class.expect("a class holds its methods");
                     let ty = self.program.classes.exact(class);
                     params.push(ty);
-                    annotated.push(ty);
+                    annotated.push((ty, None));
                     names.push(name);
                     defaults.push(None);
                 }
@@ -222,7 +222,7 @@ impl Emitter<'_, '_> {
             if yields || param.default.is_some() {
                 ty = held(ty);
             }
-            annotated.push(ty);
+            annotated.push((ty, self.admitted(annotation)));
             let default = match param.default.as_deref() {
                 Some(default) => {
                     let captures = nested.then_some(&mut captures);
@@ -241,14 +241,14 @@ impl Emitter<'_, '_> {
         ] {
             if let Some(param) = param {
                 params.push(ty);
-                annotated.push(ty);
+                annotated.push((ty, None));
                 names.push(Some((param.name.to_string(), kind)));
                 defaults.push(None);
             }
         }
         let count = captures.len();
         let (captures, types): (Vec<Capture>, Vec<RustType>) = captures.into_iter().unzip();
-        annotated.splice(0..0, types.iter().copied());
+        annotated.splice(0..0, types.iter().map(|&ty| (ty, None)));
         params.splice(0..0, types);
         names.splice(0..0, vec![None; count]);
         defaults.splice(0..0, vec![None; count]);

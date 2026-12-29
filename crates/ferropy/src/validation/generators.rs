@@ -21,7 +21,7 @@ use crate::{
         exceptions,
         literals::Uses,
     },
-    rust_type::{self, RustType},
+    rust_type::{self, Class, RustType},
     syntax::{self, Unsupported},
 };
 
@@ -347,16 +347,18 @@ impl<'a> Validator<'a, '_> {
 
     // Report whether `attr` is the `value` of a `StopIteration`.
     pub(super) fn reads_stop_value(&self, attr: &ExprAttribute) -> bool {
+        let built_in = |class: &Class| {
+            let found = self.classes.lookup(class.index, "value");
+            matches!(found, Lookup::Exception(_))
+        };
         &attr.attr == "value"
             && match self.receiver(attr) {
                 Some(RustType::Exception) => attr
                     .value
                     .inferred_type(self.model)
                     .is_some_and(|ty| exceptions::instance_of(self.model, ty, "StopIteration")),
-                Some(RustType::Object(class)) => matches!(
-                    self.classes.lookup(class.index, "value"),
-                    Lookup::Exception(_)
-                ),
+                Some(RustType::Object(class)) => built_in(class),
+                Some(RustType::Union(union)) => union.members.iter().all(|class| built_in(class)),
                 _ => false,
             }
     }

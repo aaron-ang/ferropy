@@ -485,8 +485,39 @@ fn stored_functions_reject_a_float_for_an_int() {
     );
 }
 
-// A value that does not match its annotation leads to code that ty proves
-// unreachable, which CPython runs.
+#[test]
+fn unions_with_a_callable_take_callable_objects() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class Calls:
+            def __call__(self) -> int:
+                return 1
+
+
+        class Inherits(Calls):
+            pass
+
+
+        def take(f: Callable[[], int] | str) -> str:
+            if isinstance(f, str):
+                return "str"
+            return "callable"
+
+
+        def one() -> int:
+            return 1
+
+
+        takes: list[Callable[[Callable[[], int] | str], str]] = [take]
+        print(takes[0]("a"), takes[0](one))
+        print(takes[0](Calls()), takes[0](Inherits()))
+    "#});
+}
+
+// A call does not check the items of a container or a `Literal`. A value that
+// does not match leads to code that ty proves unreachable, which CPython runs.
 #[test]
 fn values_outside_an_annotation_raise_in_unreachable_code() {
     differential::native_prints(
@@ -495,7 +526,8 @@ fn values_outside_an_annotation_raise_in_unreachable_code() {
             from typing import Literal
 
 
-            def exhausted(n: int | str) -> str:
+            def exhausted(ns: list[int | str]) -> str:
+                n = ns[0]
                 match n:
                     case int():
                         return "int"
@@ -503,7 +535,8 @@ fn values_outside_an_annotation_raise_in_unreachable_code() {
                         return "str"
 
 
-            def skipped(n: int | str) -> str:
+            def skipped(ns: list[int | str]) -> str:
+                n = ns[0]
                 if isinstance(n, int):
                     print("int")
                 elif isinstance(n, str):
@@ -513,17 +546,20 @@ fn values_outside_an_annotation_raise_in_unreachable_code() {
                 return "end"
 
 
-            def chosen(n: int | str) -> str:
+            def chosen(ns: list[int | str]) -> str:
+                n = ns[0]
                 return "int" if isinstance(n, int) else "str" if isinstance(n, str) else "other"
 
 
-            def tested(n: int | str) -> str:
+            def tested(ns: list[int | str]) -> str:
+                n = ns[0]
                 if isinstance(n, int) or isinstance(n, str) or print("other"):
                     return "passed"
                 return "failed"
 
 
-            def caught(n: int | str) -> str:
+            def caught(ns: list[int | str]) -> str:
+                n = ns[0]
                 try:
                     if isinstance(n, int):
                         return "int"
@@ -554,7 +590,7 @@ fn values_outside_an_annotation_raise_in_unreachable_code() {
 
             def call(f: Callable[..., str]) -> None:
                 try:
-                    print(f(2.5))
+                    print(f([2.5]))
                 except TypeError as error:
                     print(error)
 

@@ -156,7 +156,11 @@ generator's annotation leaves out `None`, reading a `yield` that `next` or a
 `for` loop resumes raises `TypeError`, because it gives `None`. The type checker
 knows no type for the `value` of a `StopIteration`, so native code reads it only
 in an assignment to a variable with an annotation, such as
-`total: int = stop.value`, and raises `TypeError` if the value has another type.
+`total: int = stop.value`, or in a class pattern of a subclass, such as
+`case Done(value=1)`. The assignment raises `TypeError` if the annotation does
+not admit the value, with the limits of
+[a call through `Callable[..., R]`](#functions-as-values-in-native-code). In
+both, a `float` annotation also admits an `int`, and a `complex` one admits both.
 The value of `yield from` over a generator that has already finished is `None`,
 which raises `TypeError` where its annotation leaves out `None`. An
 `enumerate`, `zip`, `map` or `filter` over a generator ends without the value
@@ -186,9 +190,10 @@ to the types that the function's native code takes. A type checker already prove
 them, except through `Callable[..., R]`: there an argument that does not convert
 raises `TypeError` at the call, where CPython runs the body until an operation
 fails. The conversion does not check the whole annotation: a value outside a
-union or a `Literal`, or an item of another type in a container, passes. It
-raises `TypeError` where the body reaches code that a type checker proves
-unreachable, such as the `else` after a test for each member of the union.
+`Literal` or the bound of a type variable, or an item of another type in a
+container, passes. It raises `TypeError` where the body reaches code that a type
+checker proves unreachable, such as the `else` after a test for each value of
+the `Literal`.
 
 Native code has no cycle collector. It never frees a nested function or a
 lambda that a variable or a container it reads also holds.
