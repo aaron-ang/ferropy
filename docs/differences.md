@@ -69,6 +69,13 @@ For `a, *rest = x`, Python does not specify how often it calls `__iter__`.
 CPython calls the `__iter__` of the iterator once more before it collects the
 rest. Native code collects every item in one pass.
 
+## Truth of a nested `and` or `or`
+
+In `(a and b) or c`, native code tests an object that `a and b` gives again for
+the `or`, as the language reference describes. CPython 3.12 and 3.13 do the
+same, but other releases can skip the second test. The result differs only when
+`__bool__` has side effects.
+
 ## Lengths that `list` and `tuple` ask for
 
 CPython calls the `__len__` or `__length_hint__` of an object that `list` or

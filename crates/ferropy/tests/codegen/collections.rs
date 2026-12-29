@@ -653,12 +653,6 @@ fn rejects_unsupported_collections() {
         def spread(u: int | list[int]) -> list[int]:
             return [*u]
     "}), @"input.py:2:14: error[not-iterable] Object of type `int | list[int]` may not be iterable");
-    // `or` returns an operand, which only a `bool` can represent here.
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        xs = [0, 5]
-        x = xs[0] or xs[1]
-        print(x)
-    "}), @"input.py:2:5: error[unsupported-operation] `or` with a result of type `int` instead of `bool` is not supported");
     // ty 0.0.25 cannot finish inferring an unannotated list that is updated
     // from its own items, and reports a divergent type.
     insta::assert_snapshot!(differential::rejected(indoc! {"
