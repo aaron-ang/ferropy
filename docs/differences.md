@@ -22,7 +22,8 @@ was at its last entry, and uses one message for each kind of container.
 CPython may instead finish the loop or visit the new key. Replacing the value
 of an existing key is allowed, as is an operation that leaves a set's
 elements as they were, such as adding one it already holds. A loop that ends
-before its next step raises nothing.
+before its next step raises nothing. Searching `d.values()` with `in` follows
+the same rules when an `__eq__` changes the dict.
 
 When the `__repr__` of an object in a dict removes keys while the dict is
 converted to text, that text can leave out keys that the dict still holds.

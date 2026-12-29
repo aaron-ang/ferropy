@@ -64,7 +64,7 @@ pub use num_complex::Complex64;
 pub use number::{Op, PyNumber};
 pub use object::{AnyObject, Attribute, Description, Finalizer, Handle, Instance, Object};
 pub use python::Python;
-pub use range::{Range, range};
+pub use range::{Range, range, range_contains};
 pub use set::{PyFrozenSet, PySet, SetIter, Source};
 pub use slice::Slice;
 pub use truth::{Truth, TryTruth};

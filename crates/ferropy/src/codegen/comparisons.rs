@@ -7,8 +7,8 @@ use ruff_python_ast::{CmpOp, Expr, ExprCompare};
 use ruff_text_size::Ranged;
 
 use super::expr::{comparator, number};
-use super::{Emitter, Unsupported, operands::Operand};
-use crate::analysis::dunder::Dunder;
+use super::{Emitter, Unsupported, iteration::Kind, operands::Operand};
+use crate::analysis::{dunder::Dunder, iterables::Form};
 use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
@@ -235,6 +235,36 @@ impl Emitter<'_, '_> {
         })
     }
 
+    // Emit a membership test in a `range`, a dict view or a generator, which
+    // has no representation with a test of its own.
+    fn iterated_membership(&mut self, needle: &Operand, haystack: &Expr) -> Result<TokenStream> {
+        let mut sequence = Sequence::default();
+        let needle = sequence.bind("needle", self.boxed_operand(needle)?);
+        if let Form::Range(call) = self.form(haystack) {
+            let (operands, start, end, step) = self.range_parts(call)?;
+            sequence.append(operands);
+            let test = quote!(rt::range_contains(#start, #end, #step, &#needle)?);
+            return Ok(sequence.value(test));
+        }
+        let iterated = self.iterated(haystack)?;
+        let place = sequence.bind("haystack", iterated.held());
+        let test = match iterated.kind {
+            Kind::View("keys") => quote!(#place.contains(&#needle)?),
+            Kind::View("items") => quote!(#place.contains_item(&#needle)?),
+            kind => {
+                let Some(pass) = self.pass(kind, place)? else {
+                    bail!(
+                        "{}: unsupported membership test",
+                        self.location(haystack.start())
+                    );
+                };
+                let values = pass.values();
+                quote!(rt::object::search(#values, &#needle)?)
+            }
+        };
+        Ok(sequence.value(test))
+    }
+
     // Python evaluates the needle before the container.
     fn membership(
         &mut self,
@@ -242,6 +272,12 @@ impl Emitter<'_, '_> {
         left: &Operand,
         right: &Operand,
     ) -> Result<TokenStream> {
+        if let Operand::Expr(expr) = right
+            && (!matches!(self.form(expr), Form::Value)
+                || self.ty(*expr).is_ok_and(|ty| ty == RustType::Generator))
+        {
+            return self.iterated_membership(left, expr);
+        }
         let haystack = self.operand_type(right)?;
         if haystack.receivers().is_some() {
             let needle = self.value_operand(left)?;

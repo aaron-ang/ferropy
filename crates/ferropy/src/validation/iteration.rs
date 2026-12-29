@@ -89,6 +89,16 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
+    // Visit the operand that `in` searches. An `Iterable` can hold a value with a
+    // `__contains__`, which its representation does not keep.
+    pub(super) fn visit_haystack(&mut self, haystack: &'a Expr) {
+        if self.operand_type(haystack) == Some(RustType::Iterable) {
+            self.visit_expr(haystack);
+        } else {
+            self.visit_iterated(haystack);
+        }
+    }
+
     fn form<'e>(&self, iterable: &'e Expr) -> Form<'e> {
         iterables::form(self.model, iterable, |value| {
             value

@@ -723,6 +723,10 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.check_iterated(&starred.value);
                 self.visit_expr(&starred.value);
             }
+            Expr::Compare(compare) if let [CmpOp::In | CmpOp::NotIn] = compare.ops.as_ref() => {
+                self.visit_expr(&compare.operands[0]);
+                self.visit_haystack(&compare.operands[1]);
+            }
             _ => visitor::walk_expr(self, expr),
         }
     }
