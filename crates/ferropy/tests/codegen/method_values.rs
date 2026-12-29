@@ -196,6 +196,19 @@ fn objects_of_generic_and_exception_classes_stand_for_functions() {
 }
 
 #[test]
+fn split_takes_a_separator_whose_type_is_not_known() {
+    differential::compare(
+        r#"
+# The items of the inner `map` have no known type.
+separators: dict[int, str] = {1: ","}
+print(list(map("a,b c".split, map(separators.get, [1, 2]))))
+popped = [",", "b", " "]
+print(list(map("a,b c".split, map(popped.pop, [0, 0]))), popped)
+"#,
+    );
+}
+
+#[test]
 fn an_expression_chooses_between_functions_and_objects() {
     differential::compare(include_str!("../fixtures/callable_choices.py"));
 }
