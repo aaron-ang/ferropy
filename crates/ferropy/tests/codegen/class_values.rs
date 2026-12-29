@@ -424,6 +424,49 @@ fn classes_stand_for_functions() {
 }
 
 #[test]
+fn generic_classes_store_container_classes_as_factories() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+        from typing import Generic, TypeVar
+
+        K = TypeVar("K")
+        V = TypeVar("V")
+
+
+        class Box(Generic[V]):
+            def __init__(self, factory: Callable[[], V]) -> None:
+                self.factory = factory
+
+
+        class Table(Generic[K, V]):
+            def __init__(self, factory: Callable[[], V], /) -> None:
+                self.data: dict[K, V] = {}
+                self.factory = factory
+
+            def get(self, key: K) -> V:
+                if key not in self.data:
+                    self.data[key] = self.factory()
+                return self.data[key]
+
+
+        names: Box[set[str]] = Box(set)
+        items: Box[list[str]] = Box(list)
+        counts: Box[dict[str, int]] = Box(dict)
+        print(len(names.factory()), items.factory(), counts.factory())
+
+        first = items.factory()
+        first.append("a")
+        print(first, items.factory())
+
+        groups: Table[int, set[str]] = Table(set)
+        groups.get(1).add("x")
+        groups.get(1).add("y")
+        groups.get(2).add("z")
+        print(sorted(groups.get(1)), sorted(groups.get(2)), len(groups.data))
+    "#});
+}
+
+#[test]
 fn a_class_that_returns_a_bool_gives_an_int() {
     differential::compare(indoc! {r"
         from collections.abc import Callable
