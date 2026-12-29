@@ -142,6 +142,13 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::DictComp(comprehension) if comprehension.key.is_none() => {
             unsupported("dict unpacking in a comprehension", UNPLANNED)
         }
+        Expr::ListComp(ExprListComp { elt, .. })
+        | Expr::SetComp(ExprSetComp { elt, .. })
+        | Expr::Generator(ExprGenerator { elt, .. })
+            if elt.is_starred_expr() =>
+        {
+            unsupported("unpacking in a comprehension", UNPLANNED)
+        }
         Expr::Tuple(ExprTuple { elts, ctx, .. }) | Expr::List(ExprList { elts, ctx, .. })
             if ctx.is_store() =>
         {

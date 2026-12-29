@@ -36,6 +36,7 @@ per_release!(native_lists_like_cpython);
 per_release!(boolean_boundaries_like_cpython);
 per_release!(mutable_projections_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
+per_release!(["3.15" python_3_15]: unpacking_in_comprehensions_like_cpython);
 per_release!(emits_native_sources);
 per_release!(includes_like_cpython);
 per_release!(checks_includes_as_the_build);
@@ -653,6 +654,15 @@ fn boolean_boundaries_like_cpython(python: &str) {
 fn mutable_projections_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::from(include_str!("../fixtures/stale_mutable_projections.py"));
+    let (binary, _) = build(&dir, &program, python);
+    same_output(&dir, &binary, &program, python);
+}
+
+// A function that unpacks in a comprehension falls back to the interpreter,
+// which runs the four forms as CPython does.
+fn unpacking_in_comprehensions_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/comprehension_unpacking.py"));
     let (binary, _) = build(&dir, &program, python);
     same_output(&dir, &binary, &program, python);
 }

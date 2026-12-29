@@ -450,6 +450,33 @@ fn comprehension_reported_as_construct() {
 }
 
 #[test]
+fn unpacking_in_a_comprehension_is_rejected() {
+    let errors = report_on(
+        indoc! {"
+            def f(xs: list[list[int]]) -> None:
+                a = [*x for x in xs]
+                b = {*x for x in xs}
+                c = (*x for x in xs)
+                for y in (*x for x in xs):
+                    print(y)
+                print(sum((*x for x in xs)))
+                total: list[int] = []
+                total += (*x for x in xs)
+                print(a, b, total)
+        "},
+        "3.15",
+    );
+    insta::assert_snapshot!(errors, @"
+    input.py:2:9: error[unsupported-syntax] unpacking in a comprehension is not supported
+    input.py:3:9: error[unsupported-syntax] unpacking in a comprehension is not supported
+    input.py:4:9: error[unsupported-syntax] unpacking in a comprehension is not supported
+    input.py:5:14: error[unsupported-syntax] unpacking in a comprehension is not supported
+    input.py:7:15: error[unsupported-syntax] unpacking in a comprehension is not supported
+    input.py:9:14: error[unsupported-syntax] unpacking in a comprehension is not supported
+    ");
+}
+
+#[test]
 fn iter_with_sentinel_is_rejected_by_name() {
     let errors = report(indoc! {"
         def tick() -> int:
