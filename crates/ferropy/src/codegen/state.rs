@@ -6,6 +6,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
+use ruff_db::source;
 use ruff_python_ast::{ExprRef, PythonVersion, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{SemanticModel, types::Type};
@@ -444,13 +445,41 @@ impl<'db> Emitter<'_, 'db> {
         let ty = node
             .inferred_type(&self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;
-        // Only the parameters of an `__exit__` method can have such a type.
-        let in_class = self.defining.or(self.class).is_some();
-        if in_class && managers::opaque_type(&self.model, ty) {
+        if managers::opaque_type(&self.model, ty) && self.exit_parameter(node.range()) {
             return Ok(RustType::Exception.optional());
         }
         self.rust_type(ty)
             .with_context(|| self.location(node.start()))
+    }
+
+    // Report whether `range` is a parameter that holds the exception of an
+    // `__exit__` method in place of its class or traceback: its annotation, or a
+    // read of it in the method.
+    fn exit_parameter(&self, range: TextRange) -> bool {
+        let Some(class) = self.defining.or(self.class) else {
+            return false;
+        };
+        let class = &self.classes.entries[class];
+        if class.module != self.module {
+            return false;
+        }
+        let exit = class.statement.body.iter().find_map(|statement| {
+            statement
+                .as_function_def_stmt()
+                .filter(|def| def.name.as_str() == <&str>::from(Dunder::Exit))
+                .filter(|def| def.range().contains_range(range))
+        });
+        let Some(exit) = exit else {
+            return false;
+        };
+        let source = source::source_text(self.model.db(), self.model.file());
+        exit.parameters
+            .iter_non_variadic_params()
+            .filter_map(|param| Some((param.name(), param.annotation()?)))
+            .filter(|(_, annotation)| managers::opaque_annotation(&self.model, annotation))
+            .any(|(name, annotation)| {
+                annotation.range() == range || name.as_str() == &source[range]
+            })
     }
 
     pub(super) fn rust_type(&self, ty: Type<'db>) -> Result<RustType, UnsupportedType> {

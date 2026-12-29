@@ -301,6 +301,13 @@ fn comparisons_give_classes_to_methods_that_call_them() {
 }
 
 #[test]
+fn classes_hold_exception_classes() {
+    differential::compare(include_str!(
+        "../fixtures/class_value_exceptions_in_classes.py"
+    ));
+}
+
+#[test]
 fn a_held_type_gives_classes_to_call() {
     differential::compare(include_str!("../fixtures/class_value_types.py"));
 }
