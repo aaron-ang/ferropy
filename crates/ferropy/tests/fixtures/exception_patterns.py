@@ -124,3 +124,24 @@ try:
     print(b"a\xff".decode())
 except ValueError as e:
     print(odd(e), len(e.args))
+
+
+# A pattern compares the value of a `StopIteration` as Python does.
+class Done(StopIteration):
+    pass
+
+
+def finished(e: Exception) -> str:
+    match e:
+        case Done(value=1):
+            return "one"
+        case Done(value=str()):
+            return "text"
+        case Done(value=[2, _]):
+            return "list"
+        case Done(value=None):
+            return "nothing"
+    return "none"
+
+
+print([finished(e) for e in (Done(1), Done("a"), Done([2, 3]), Done(), Done(2.5), StopIteration(1))])
