@@ -291,8 +291,8 @@ impl Function {
     }
 }
 
-// Call `function` with `object` as its first argument, where `function` is
-// a builtin that Python does not bind, the object is left out.
+// Call `function` with `object` as its first argument, or without it if Python
+// does not bind `function`.
 fn call_with_object(function: &Function, object: Value, passed: &mut Passed<'_>) -> Result<Value> {
     let mut values: Vec<Value> = iter::once(object)
         .chain(passed.values.iter_mut().map(mem::take))
@@ -333,7 +333,13 @@ impl PartialEq for Function {
                     function: second_function,
                     object: second_object,
                 },
-            ) => first_function == second_function && compare::same(first_object, second_object),
+            ) => {
+                let same = match (first_object, second_object) {
+                    (Value::Class(first), Value::Class(second)) => first == second,
+                    (first, second) => compare::same(first, second),
+                };
+                same && first_function == second_function
+            }
             _ => false,
         }
     }

@@ -244,6 +244,15 @@ fn bound_methods_are_unequal_for_equal_but_different_objects() {
 }
 
 #[test]
+fn functions_bound_to_a_class_are_equal_for_the_same_class() {
+    let function = pair();
+    let bound = function.bind(Class::Int.into());
+    assert_eq!(bound, function.bind(Class::Int.into()));
+    assert_eq!(hash_of(&bound), hash_of(&function.bind(Class::Int.into())));
+    assert_ne!(bound, function.bind(Class::Str.into()));
+}
+
+#[test]
 fn bound_methods_are_unequal_for_other_functions() {
     let object = list();
     assert_ne!(pair().bind(object.clone()), pair().bind(object));
