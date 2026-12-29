@@ -149,6 +149,24 @@ clause there that iterates over the finishing generator raises `ValueError`,
 which skips the rest of the clause. In CPython the finishing generator has
 no more items.
 
+## Values that a generator receives and returns
+
+Native code checks values that Python does not. If the send type of a
+generator's annotation leaves out `None`, reading a `yield` that `next` or a
+`for` loop resumes raises `TypeError`, because it gives `None`. The type checker
+knows no type for the `value` of a `StopIteration`, so native code reads it only
+in an assignment to a variable with an annotation, such as
+`total: int = stop.value`, and raises `TypeError` if the value has another type.
+The value of `yield from` over a generator that has already finished is `None`,
+which raises `TypeError` where its annotation leaves out `None`. An
+`enumerate`, `zip`, `map` or `filter` over a generator ends without the value
+that the generator returns.
+
+A `StopIteration` thrown into a generator whose `yield from` iterates over
+anything but a generator is raised there. From Python 3.12, CPython ends the
+`yield from` instead. Throwing one into a generator that has not started raises
+it on every release, where Python 3.11 raises `RuntimeError`.
+
 In a program built without CPython, `except`, `finally` and the `__exit__` of
 a `with` statement do not run when the stack overflows, when the allocator
 runs out of memory, when Ctrl-C interrupts the program, or when `print` cannot

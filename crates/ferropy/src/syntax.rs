@@ -157,9 +157,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         Expr::TString(_) => unsupported("t-string", UNPLANNED),
         Expr::EllipsisLiteral(_) => unsupported("`...` literal", UNPLANNED),
         Expr::Await(_) => unsupported("`await` expression", UNPLANNED),
-        Expr::Yield(_) | Expr::YieldFrom(_) => {
-            unsupported("value of a `yield` expression", UNPLANNED)
-        }
         Expr::Attribute(attr) if !matches!(attr.attr.as_str(), "real" | "imag") => {
             unsupported("attribute access", PLANNED)
         }

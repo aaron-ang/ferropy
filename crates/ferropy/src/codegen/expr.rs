@@ -657,6 +657,8 @@ impl Emitter<'_, '_> {
             Expr::Compare(cmp) => self.comparison(cmp)?,
             Expr::If(choice) => return self.choice(expr, choice, inferred),
             Expr::FString(fstring) => self.fstring(fstring)?,
+            Expr::Yield(item) => return self.sent(item, inferred),
+            Expr::YieldFrom(delegation) => return self.delegated(delegation, inferred),
             _ => bail!("{}: unsupported expression", self.location(expr.start())),
         };
         Ok((code, inferred))

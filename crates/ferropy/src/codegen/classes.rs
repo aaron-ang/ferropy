@@ -2318,7 +2318,10 @@ impl Emitter<'_, '_> {
         if key == "__slots__" {
             return Ok(());
         }
-        let value = self.expr(value)?;
+        let value = match stmt {
+            Stmt::AnnAssign(assign) => self.annotated(value, &assign.annotation)?,
+            _ => self.expr(value)?,
+        };
         self.write_class(name, class, &key, value)
     }
 

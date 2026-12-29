@@ -1,0 +1,121 @@
+//! Emit what a generator's body and the code that drives it hand to each other.
+
+use anyhow::Result;
+use proc_macro2::TokenStream;
+use quote::quote;
+use ruff_python_ast::{Expr, ExprAttribute, ExprYield, ExprYieldFrom};
+use ruff_text_size::Ranged;
+
+use super::{
+    Emitter, Unsupported, exceptions,
+    expr::{self, Typed},
+    stmt::ungroup,
+};
+use crate::{analysis::exceptions::Attribute, rust_type::RustType};
+
+impl Emitter<'_, '_> {
+    pub(super) fn yield_item(&mut self, expr: &ExprYield) -> Result<()> {
+        let item = self.yielded(expr)?;
+        self.yield_value(&item);
+        Ok(())
+    }
+
+    // The tagged item that a `yield` hands to the consumer.
+    fn yielded(&mut self, expr: &ExprYield) -> Result<TokenStream> {
+        match &expr.value {
+            Some(value) => Ok(ungroup(self.boxed(value)?)),
+            None => Ok(quote!(Value::None)),
+        }
+    }
+
+    // Suspend the generator's body, once the temporary values of `item` are
+    // dropped.
+    pub(super) fn yield_value(&mut self, item: &TokenStream) {
+        let item = ungroup(item.clone());
+        self.push(quote!(let item = #item; yields.item(item).await?;));
+    }
+
+    pub(super) fn yield_from(&mut self, expr: &ExprYieldFrom) -> Result<()> {
+        let delegate = self.delegate(expr)?;
+        self.push(quote!(let items = #delegate; yields.all(items).await?;));
+        Ok(())
+    }
+
+    // The iterable whose items a `yield from` hands to the consumer.
+    fn delegate(&mut self, expr: &ExprYieldFrom) -> Result<TokenStream> {
+        let iterable = self.iterable(&expr.value)?;
+        self.converted(iterable, RustType::Iterable, expr.value.start())
+    }
+
+    // The value of a `yield`, which is what the consumer sends. A generator
+    // whose annotation leaves out `None` still receives it from `next`, which
+    // the conversion rejects.
+    pub(super) fn sent(&mut self, expr: &ExprYield, inferred: RustType) -> Result<Typed> {
+        let item = self.yielded(expr)?;
+        expr::checked(
+            quote!(({ let item = #item; yields.sent(item).await? })),
+            inferred,
+        )
+    }
+
+    // The value of a `yield from`, which is what the subgenerator returns.
+    pub(super) fn delegated(&mut self, expr: &ExprYieldFrom, inferred: RustType) -> Result<Typed> {
+        let delegate = self.delegate(expr)?;
+        expr::checked(
+            quote!(({ let items = #delegate; yields.all(items).await? })),
+            inferred,
+        )
+    }
+
+    // Emit `send`, `throw` or `close` of a generator.
+    pub(super) fn generator_method(
+        &mut self,
+        attr: &ExprAttribute,
+        args: &[Expr],
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let (generator, _) = self.borrowed(&attr.value)?;
+        let result = match (attr.attr.as_str(), args) {
+            ("send", [value]) => {
+                let value = self.boxed(value)?;
+                quote!(#generator.send(#value)?)
+            }
+            ("throw", [exception]) => {
+                let made = self.exception(exception)?;
+                if matches!(self.class_of(exception)?, Some((_, true))) {
+                    // The generator receives what creating the exception
+                    // raises.
+                    quote!(#generator.throw(
+                        (|| -> rt::Result<_> { Ok(#made) })().unwrap_or_else(|error| error)
+                    )?)
+                } else {
+                    quote!(#generator.throw(#made)?)
+                }
+            }
+            ("close", []) if inferred == RustType::None => {
+                return Ok((quote!(({ #generator.close()?; })), inferred));
+            }
+            ("close", []) => quote!(#generator.close()?),
+            (name, _) => {
+                return Err(Unsupported::operation(
+                    attr,
+                    format!("this call of method `{name}` of a generator"),
+                ));
+            }
+        };
+        expr::checked(result, inferred)
+    }
+
+    // The value that an assignment gives a variable with `annotation`. ty knows
+    // no type for the `value` of a `StopIteration`, so the conversion to the
+    // declared type checks it.
+    pub(super) fn annotated(&mut self, value: &Expr, annotation: &Expr) -> Result<Typed> {
+        if let Expr::Attribute(attr) = value
+            && let Some((exception, Attribute::Value)) = self.exception_attribute(attr)?
+        {
+            let (value, _) = exceptions::read(&exception, Attribute::Value);
+            return expr::checked(value, self.ty(annotation)?);
+        }
+        self.expr(value)
+    }
+}

@@ -75,11 +75,7 @@ impl Emitter<'_, '_> {
             .returns
             .as_deref()
             .and_then(|annotation| self.return_type(annotation).ok());
-        self.returns = Some(if analysis::yields(def) {
-            RustType::None
-        } else {
-            returns.map_or(RustType::Value, boundary)
-        });
+        self.returns = Some(body_returns(def, returns.map_or(RustType::Value, boundary)));
         self.declared = rebinding::declared_globals(def);
         let body = self.block(&def.body);
         self.declared.clear();
@@ -235,7 +231,8 @@ impl Emitter<'_, '_> {
             }
         }
         let yields = analysis::yields(def);
-        self.returns = Some(if yields { RustType::None } else { returns });
+        let result = body_returns(def, returns);
+        self.returns = Some(result);
         self.declared = rebinding::declared_globals(def);
         let widened = self.widen_objects(&names);
         let cells = self.share_parameters(&names);
@@ -243,7 +240,9 @@ impl Emitter<'_, '_> {
         body = quote!(#(#cells)* #body);
         if !flow::always_returns(&self.model, &def.body) {
             // Falling off the end returns `None`, when the annotation allows it.
-            body.extend(if yields {
+            body.extend(if yields && result == RustType::Value {
+                quote!(Ok(Value::None))
+            } else if yields {
                 quote!(Ok(()))
             } else if let Some(none) = expr::convert((quote!(()), RustType::None), returns)
                 .filter(|_| self.returns_none(def))
@@ -293,7 +292,7 @@ impl Emitter<'_, '_> {
         self.declared.clear();
         self.returns = None;
         if yields {
-            body = suspended(&body, returns);
+            body = suspended(&body, returns, result);
         }
         Ok(quote! {
             #visibility fn #id(#(#args),*) -> rt::Result<#returns> {
@@ -465,9 +464,27 @@ pub(super) fn wide_id(sig: &Signature) -> Ident {
     format_ident!("f{}_wide", sig.index)
 }
 
-// Make the body of a function that yields the generator that a call returns.
-fn suspended(body: &TokenStream, returns: RustType) -> TokenStream {
-    let generator = quote!(rt::Generator::suspended(move |yields| async move { #body }));
+// The type of the values that the `return` statements of `def` give, where a
+// call returns `returns`. A generator hands its value over as a tagged one.
+fn body_returns(def: &StmtFunctionDef, returns: RustType) -> RustType {
+    if !analysis::yields(def) {
+        returns
+    } else if analysis::returns_value(def) {
+        RustType::Value
+    } else {
+        RustType::None
+    }
+}
+
+// Make the body of a function that yields, whose `return` statements give
+// `result`, the generator that a call returns.
+fn suspended(body: &TokenStream, returns: RustType, result: RustType) -> TokenStream {
+    let constructor = if result == RustType::Value {
+        quote!(returning)
+    } else {
+        quote!(suspended)
+    };
+    let generator = quote!(rt::Generator::#constructor(move |yields| async move { #body }));
     if returns == RustType::Iterable {
         quote!(Ok(rt::Iterable::from(#generator)))
     } else {

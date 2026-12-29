@@ -127,13 +127,15 @@ pub(crate) fn instance_of(model: &SemanticModel, ty: Type, class: &str) -> bool 
     iter::successors(found, |name| known[name].base).any(|name| name == class)
 }
 
-/// An attribute of every exception, of every `SystemExit`, or of every
-/// exception group, that the emitter translates.
+/// An attribute of every exception, or of every one of a built-in class, that
+/// the emitter translates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attribute {
     Args,
     Cause,
     Code,
+    // The `value` of a `StopIteration`.
+    Value,
     // Only groups have these, and they can only be read.
     Message,
     Exceptions,
@@ -145,6 +147,7 @@ impl Attribute {
             "args" => Some(Self::Args),
             "__cause__" => Some(Self::Cause),
             "code" => Some(Self::Code),
+            "value" => Some(Self::Value),
             "message" => Some(Self::Message),
             "exceptions" => Some(Self::Exceptions),
             _ => None,
@@ -239,8 +242,8 @@ pub(crate) fn builtin_line(model: &SemanticModel, expr: &Expr) -> Option<Vec<&'s
     Some(iter::successors(Some(found), |name| known[name].base).collect())
 }
 
-/// Report whether `suite` names the built-in `StopIteration` or calls the
-/// built-in `next`, which raises it at the end of a generator. Only then can
+/// Report whether `suite` names the built-in `StopIteration`, or `next`, `send`
+/// or `throw`, which raise it at the end of a generator. Only then can
 /// a program raise it, so the emitter keeps the generators that it can
 /// interrupt apart from the loops that it cannot.
 pub(crate) fn names_stop_iteration(model: &SemanticModel, suite: &[Stmt]) -> bool {
@@ -251,7 +254,9 @@ pub(crate) fn names_stop_iteration(model: &SemanticModel, suite: &[Stmt]) -> boo
     impl<'a> Visitor<'a> for Names<'_, '_> {
         fn visit_expr(&mut self, expr: &'a Expr) {
             self.found |= analysis::builtin(self.model, expr, "StopIteration")
-                || analysis::builtin(self.model, expr, "next");
+                || analysis::builtin(self.model, expr, "next")
+                || matches!(expr, Expr::Attribute(attr)
+                    if matches!(attr.attr.as_str(), "send" | "throw"));
             visitor::walk_expr(self, expr);
         }
     }

@@ -3,15 +3,25 @@
 use std::mem;
 
 use ruff_python_ast::{
-    Expr, ExprGenerator, ExprName,
+    Expr, ExprAttribute, ExprCall, ExprGenerator, ExprName, StmtAnnAssign, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
+use ty_python_core::definition::DefinitionKind;
+use ty_python_semantic::types::{KnownClass, Type};
 
 use super::Validator;
 use crate::{
-    analysis::{self, aliases::InferredType, closure, literals::Uses},
-    rust_type::RustType,
+    analysis::{
+        self,
+        aliases::InferredType,
+        classes::{Lookup, Role},
+        closure,
+        dunder::Dunder,
+        exceptions,
+        literals::Uses,
+    },
+    rust_type::{self, RustType},
     syntax::{self, Unsupported},
 };
 
@@ -152,15 +162,215 @@ impl<'a> Validator<'a, '_> {
             .filter(|ty| matches!(ty, RustType::Generator | RustType::Iterable))
     }
 
+    // The method of a generator that `callee` names, if the emitter calls it.
+    pub(super) fn generator_method(&self, callee: &'a Expr) -> Option<&'a str> {
+        let Expr::Attribute(attr) = callee else {
+            return None;
+        };
+        let name = attr.attr.as_str();
+        let found = matches!(name, "send" | "throw" | "close")
+            && self.receiver(attr) == Some(RustType::Generator)
+            && !self.ty_errors.contains(&attr.range());
+        found.then_some(name)
+    }
+
+    // Report whether `call` calls the `throw` of a generator.
+    pub(super) fn throws(&self, call: &'a ExprCall) -> bool {
+        self.generator_method(&call.func) == Some("throw")
+    }
+
+    // Check the arguments of a call of `throw`.
+    pub(super) fn visit_thrown(&mut self, call: &'a ExprCall) {
+        if let [exception] = call.arguments.args.as_ref() {
+            self.visit_raised(exception);
+        } else {
+            let construct = "`throw` with several arguments";
+            self.unsupported(call.range(), &Unsupported::new(construct, false));
+        }
+    }
+
+    // Check the iterable that a `yield from` delegates to.
+    pub(super) fn visit_delegate(&mut self, value: &'a Expr) {
+        self.check_iterated(value);
+        if let Some(class) = self.forwarding(value) {
+            let construct = format!(
+                "`yield from` over a value that may be an object of `{}`, which has `send`, `throw` or `close`",
+                self.classes.entries[class].statement.name
+            );
+            self.unsupported(value.range(), &Unsupported::new(construct, false));
+        }
+        self.holders.insert(value.range());
+        if !self.visit_iterable_source(value) {
+            self.visit_expr(value);
+        }
+    }
+
+    // Find a class of the program whose objects `value` may give as iterators
+    // and that has a method to which `yield from` forwards what the consumer
+    // sends. The runtime forwards only to generators.
+    fn forwarding(&self, value: &Expr) -> Option<usize> {
+        if let Expr::Call(call) = value {
+            // The iterators of these builtins have none of the methods.
+            let plain = ["enumerate", "zip", "map", "filter"]
+                .iter()
+                .any(|name| analysis::builtin(self.model, &call.func, name));
+            if plain || self.makes_generator(&call.func) {
+                return None;
+            }
+            if let [iterable] = call.arguments.args.as_ref()
+                && analysis::builtin(self.model, &call.func, "iter")
+            {
+                return self.forwarding(iterable);
+            }
+        }
+        self.forwarding_type(value.inferred_type(self.model)?)
+    }
+
+    fn forwarding_type(&self, ty: Type) -> Option<usize> {
+        let mut parts = rust_type::elements(self.model.db(), ty).into_iter();
+        parts.find_map(|part| self.forwarding_part(part))
+    }
+
+    fn forwarding_part(&self, ty: Type) -> Option<usize> {
+        let forwards = |class: usize| {
+            self.classes.defined(class, Dunder::Next).is_some()
+                && ["send", "throw", "close"]
+                    .iter()
+                    .any(|name| self.classes.sharing(class, name).next().is_some())
+        };
+        let any = || (0..self.classes.entries.len()).find(|&class| forwards(class));
+        match self.rust_type(ty).ok()? {
+            found @ (RustType::Object(_) | RustType::Union(_)) => {
+                let concrete = self.program.classes.concrete(found.receivers()?);
+                concrete
+                    .into_iter()
+                    .filter_map(|concrete| self.classes.defined(concrete, Dunder::Iter))
+                    .filter(|(_, iter)| !analysis::yields(iter))
+                    .find_map(|(owner, iter)| match self.iterator_class(owner, iter) {
+                        Some(iterator) => {
+                            let mut family = self.program.classes.family(iterator);
+                            family.find(|&class| forwards(class))
+                        }
+                        None => any(),
+                    })
+            }
+            RustType::Generator if self.is_generator(ty) => None,
+            // A type variable is a tagged value.
+            RustType::Generator | RustType::Iterable | RustType::Value => any(),
+            _ => None,
+        }
+    }
+
+    // Report whether `ty` is a generator rather than another iterator.
+    fn is_generator(&self, ty: Type) -> bool {
+        let db = self.model.db();
+        let environment = self.model.program_environment();
+        [KnownClass::Generator, KnownClass::GeneratorType]
+            .into_iter()
+            .any(|class| ty.known_specialization(db, &environment, class).is_some())
+    }
+
+    // Report whether `callee` names a function of the program that yields, or a
+    // method that yields in every class that the receiver can have.
+    fn makes_generator(&self, callee: &Expr) -> bool {
+        if let Expr::Attribute(attr) = callee
+            && let Some((class, _)) = attr
+                .value
+                .inferred_type(self.model)
+                .and_then(|ty| self.classes.exact(self.model, ty, self.class))
+        {
+            let name = self.classes.mangled(self.class, &attr.attr);
+            return self.program.classes.family(class).all(|concrete| {
+                matches!(
+                    self.classes.lookup(concrete, &name),
+                    Lookup::Function {
+                        def,
+                        role: Role::Method | Role::Static | Role::Class,
+                        ..
+                    } if analysis::yields(def)
+                )
+            });
+        }
+        let db = self.model.db();
+        let Some(ty @ Type::FunctionLiteral(_)) = callee.inferred_type(self.model) else {
+            return false;
+        };
+        let definition = ty
+            .definition(db, &self.environment)
+            .and_then(|found| found.definition());
+        definition.is_some_and(|definition| {
+            let DefinitionKind::Function(def) = definition.kind(db) else {
+                return false;
+            };
+            self.own_function(callee)
+                && self
+                    .program
+                    .module_index(definition.file(db))
+                    .is_some_and(|module| {
+                        analysis::yields(def.node(&self.program.modules[module].parsed))
+                    })
+        })
+    }
+
+    // The class of the program whose objects, or those of its subclasses, the
+    // `__iter__` in the body of the class `owner` returns by its annotation.
+    fn iterator_class(&self, owner: usize, iter: &StmtFunctionDef) -> Option<usize> {
+        let entry = &self.classes.entries[owner];
+        let model = &self.program.modules[entry.module].model;
+        let ty = iter.returns.as_deref()?.inferred_type(model)?;
+        let (class, on_class) = self.classes.exact(model, ty, Some(owner))?;
+        (!on_class).then_some(class)
+    }
+
+    // Report whether `attr` is the `value` of a `StopIteration`.
+    pub(super) fn reads_stop_value(&self, attr: &ExprAttribute) -> bool {
+        &attr.attr == "value"
+            && match self.receiver(attr) {
+                Some(RustType::Exception) => attr
+                    .value
+                    .inferred_type(self.model)
+                    .is_some_and(|ty| exceptions::instance_of(self.model, ty, "StopIteration")),
+                Some(RustType::Object(class)) => matches!(
+                    self.classes.lookup(class.index, "value"),
+                    Lookup::Exception(_)
+                ),
+                _ => false,
+            }
+    }
+
+    // Check an assignment of the `value` of a `StopIteration` to a variable
+    // with an annotation, and report whether `assign` is one. ty knows no type
+    // for the value, so the program converts it to the declared one.
+    pub(super) fn stop_value(&mut self, assign: &'a StmtAnnAssign) -> bool {
+        let Expr::Name(target) = assign.target.as_ref() else {
+            return false;
+        };
+        let Some(Expr::Attribute(attr)) = assign.value.as_deref() else {
+            return false;
+        };
+        if !self.reads_stop_value(attr) || analysis::is_final(self.model, target) {
+            return false;
+        }
+        if matches!(
+            self.handle(&assign.annotation),
+            Some(RustType::Generator | RustType::Iterable)
+        ) {
+            let construct = "`value` of a `StopIteration` as a generator or an `Iterable`";
+            self.unsupported(attr.range(), &Unsupported::new(construct, false));
+        }
+        self.visit_expr(&attr.value);
+        true
+    }
+
     // Check a returned value, which a function that returns an `Iterable`
     // may give as a `range` or a dict view.
     pub(super) fn visit_returned(&mut self, value: &'a Expr) {
-        if !value.is_none_literal_expr()
-            && let Some((def, _)) = self.enclosing.last()
+        if let Some((def, _)) = self.enclosing.last()
             && analysis::yields(def)
         {
-            let construct = "returning a value from a function that yields";
-            self.unsupported(value.range(), &Unsupported::new(construct, false));
+            // The annotation describes the generator, not this value.
+            self.visit_expr(value);
+            return;
         }
         self.holders.insert(value.range());
         let returns = self

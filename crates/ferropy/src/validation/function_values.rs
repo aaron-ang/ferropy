@@ -103,6 +103,11 @@ impl<'a> Validator<'a, '_> {
             self.unsupported(lambda.range(), &Unsupported::new(construct, false));
             typed = false;
         }
+        if analysis::yields_in(&lambda.body) {
+            let construct = "lambda that yields";
+            self.unsupported(lambda.range(), &Unsupported::new(construct, false));
+            typed = false;
+        }
         if typed {
             self.visit_expr(&lambda.body);
         } else {

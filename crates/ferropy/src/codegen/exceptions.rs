@@ -130,7 +130,7 @@ impl Emitter<'_, '_> {
     }
 
     // The exception that `raise` makes of `expr`, which can be a class.
-    fn exception(&mut self, expr: &Expr) -> Result<TokenStream> {
+    pub(super) fn exception(&mut self, expr: &Expr) -> Result<TokenStream> {
         if let Expr::Call(call) = expr
             && let Some(made) = self.builtin_exception(&call.func, &call.arguments.args)?
         {
@@ -337,11 +337,11 @@ impl Emitter<'_, '_> {
         let (setter, ty) = match attribute {
             Attribute::Args => (quote!(set_args), RustType::Tuple),
             Attribute::Cause => (quote!(set_cause), RustType::Exception.optional()),
-            Attribute::Code => (quote!(set_kept), RustType::Value),
-            // ty rejects assignments to the attributes of a group.
+            Attribute::Code | Attribute::Value => (quote!(set_kept), RustType::Value),
+            // The gate rejects assignments to these.
             Attribute::Message | Attribute::Exceptions => {
                 bail!(
-                    "{}: assignment to a group attribute",
+                    "{}: assignment to a read-only attribute",
                     self.location(attr.start())
                 )
             }
@@ -877,7 +877,7 @@ pub(super) fn read(exception: &Typed, attribute: Attribute) -> Typed {
     match attribute {
         Attribute::Args => (quote!(#state.args()), RustType::Tuple),
         Attribute::Cause => (quote!(#state.cause()), RustType::Exception.optional()),
-        Attribute::Code => (quote!(#state.kept()), RustType::Value),
+        Attribute::Code | Attribute::Value => (quote!(#state.kept()), RustType::Value),
         Attribute::Message => (quote!(#code.group_message()?), RustType::String),
         Attribute::Exceptions => (quote!(#code.exceptions()?), RustType::Tuple),
     }

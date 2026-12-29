@@ -105,8 +105,8 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Visit an expression that names or makes the exception that a `raise`
-    // statement raises or gives as the cause.
-    fn visit_raised(&mut self, exception: &'a Expr) {
+    // statement raises or gives as the cause, or that `throw` raises.
+    pub(super) fn visit_raised(&mut self, exception: &'a Expr) {
         if let Some([class, ..]) = exceptions::builtin_line(self.model, exception).as_deref() {
             if let Some(planned) = exceptions::uncreatable(class) {
                 let construct = format!("raising `{class}`");

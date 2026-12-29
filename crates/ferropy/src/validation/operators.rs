@@ -9,7 +9,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{HasDefinition, ResolvedDefinition, types::Type};
 
-use super::{Validator, items::Access};
+use super::{Validator, classes::unread_value, items::Access};
 use crate::{
     analysis::{
         aliases::InferredType,
@@ -171,6 +171,11 @@ impl<'a, 'db> Validator<'a, 'db> {
             if !read {
                 self.check_item(&assign.target, sub, Access::Set, stored);
             }
+        }
+        if let Expr::Attribute(attr) = assign.target.as_ref()
+            && self.reads_stop_value(attr)
+        {
+            self.unsupported(attr.range(), &unread_value());
         }
         let Some(target) = self.operand_type(&assign.target) else {
             return;
