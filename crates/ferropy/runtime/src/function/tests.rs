@@ -265,3 +265,31 @@ fn a_long_chain_of_bound_methods_drops_without_recursing() {
     }
     drop(function);
 }
+
+#[test]
+fn class_methods_compare_by_identity_and_bind_to_themselves() {
+    let method = || Function::class_method("size", |_| Ok(int(3)));
+    let first = method();
+    assert_eq!(first, first.clone());
+    assert_eq!(hash_of(&first), hash_of(&first.clone()));
+    assert_ne!(first, method());
+    assert_eq!(first.bind(int(0)), first);
+    assert_eq!(first.class_of(), Class::Method);
+    assert_eq!(first.repr(), "<bound method size>");
+}
+
+#[test]
+fn calls_through_a_class_leave_out_the_object_of_a_class_method() {
+    let value = Function::class_method("value", |arguments| {
+        let [value] = function::exact("value", ["value"], arguments)?;
+        Ok(value)
+    });
+    assert_eq!(
+        value
+            .call_bound(&mut [int(0), int(7)])
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "7"
+    );
+}

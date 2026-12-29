@@ -89,6 +89,8 @@ enum Origin {
     Class(Class),
     // A Python function bound to `object`, which a call passes first.
     Bound { function: Function, object: Value },
+    // A method that knows its class, which only identity tells apart.
+    Method,
 }
 
 impl Function {
@@ -99,6 +101,22 @@ impl Function {
         Self(Some(Rc::new(Named {
             name,
             origin: Origin::Python,
+            code,
+        })))
+    }
+
+    /// A method that already knows its class, such as one a class holds as a
+    /// value of its own. It has the type `method`, equals only itself, and
+    /// binding it gives it again. A call through a class leaves out the object,
+    /// as it does for a builtin.
+    #[must_use]
+    pub fn class_method(
+        name: &'static str,
+        code: impl Fn(Passed<'_>) -> Result<Value> + 'static,
+    ) -> Self {
+        Self(Some(Rc::new(Named {
+            name,
+            origin: Origin::Method,
             code,
         })))
     }
@@ -218,7 +236,7 @@ impl Function {
     pub(crate) fn class(&self) -> Option<Class> {
         match &self.object().origin {
             Origin::Class(class) => Some(*class),
-            Origin::Python | Origin::Builtin | Origin::Bound { .. } => None,
+            Origin::Python | Origin::Builtin | Origin::Bound { .. } | Origin::Method => None,
         }
     }
 
@@ -227,7 +245,7 @@ impl Function {
         match &self.object().origin {
             Origin::Python => Class::Function,
             Origin::Builtin => Class::BuiltinFunction,
-            Origin::Bound { .. } => Class::Method,
+            Origin::Bound { .. } | Origin::Method => Class::Method,
             Origin::Class(_) => Class::Type,
         }
     }
@@ -237,7 +255,7 @@ impl Function {
     pub fn repr(&self) -> String {
         match &self.object().origin {
             Origin::Class(class) => class.repr(),
-            Origin::Bound { .. } => format!("<bound method {}>", self.name()),
+            Origin::Bound { .. } | Origin::Method => format!("<bound method {}>", self.name()),
             Origin::Python | Origin::Builtin => format!("<function {}>", self.name()),
         }
     }
@@ -294,7 +312,7 @@ impl Hash for Function {
     fn hash<H: Hasher>(&self, state: &mut H) {
         let object = self.object();
         match &object.origin {
-            Origin::Python => Rc::as_ptr(object).cast::<()>().hash(state),
+            Origin::Python | Origin::Method => Rc::as_ptr(object).cast::<()>().hash(state),
             Origin::Builtin => object.name.hash(state),
             Origin::Class(class) => class.hash(state),
             Origin::Bound {
