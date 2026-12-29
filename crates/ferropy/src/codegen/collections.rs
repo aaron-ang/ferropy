@@ -1,7 +1,7 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprDict, ExprSlice, ExprStarred, ExprSubscript};
+use ruff_python_ast::{Expr, ExprDict, ExprSlice, ExprStarred};
 use ruff_text_size::Ranged;
 
 use super::{
@@ -121,27 +121,6 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    // Evaluate the container, then the key, as Python does.
-    pub(super) fn subscript(
-        &mut self,
-        sub: &ExprSubscript,
-    ) -> Result<(TokenStream, RustType, TokenStream)> {
-        if matches!(*sub.slice, Expr::Slice(_)) {
-            bail!("{}: slicing is unsupported", self.location(sub.start()));
-        }
-        let (container, ty) = self.borrowed(&sub.value)?;
-        let key = match ty {
-            RustType::String | RustType::Bytes | List | Tuple => self.index(&sub.slice)?,
-            Dict => self.boxed(&sub.slice)?,
-            _ => bail!(
-                "{}: unsupported subscript of {}",
-                self.location(sub.start()),
-                ty
-            ),
-        };
-        Ok((container, ty, key))
-    }
-
     // Evaluate the bounds of a slice that an augmented assignment reads and then
     // stores to, and return the code of the slice. CPython converts the bounds
     // for the read and again for the store.
@@ -173,21 +152,6 @@ impl Emitter<'_, '_> {
         let bounds = [&slice.lower, &slice.upper, &slice.step].map(|bound| bound.as_deref());
         let (sequence, values) = self.integer_operands(&bounds, true, &[2, 0, 1])?;
         Ok(sequence.block(quote!(rt::Slice::new(#(#values),*)?)))
-    }
-
-    // Evaluate the container, then the bounds, and copy what they select.
-    pub(super) fn sliced(&mut self, sub: &ExprSubscript, slice: &ExprSlice) -> Result<TokenStream> {
-        let (container, ty) = self.borrowed(&sub.value)?;
-        let slice = self.slice(slice)?;
-        Ok(match ty {
-            RustType::String => quote!(rt::strings::slice(&#container, #slice)),
-            RustType::Bytes | List | Tuple => quote!(#container.slice(#slice)),
-            _ => bail!(
-                "{}: unsupported slice of {}",
-                self.location(sub.start()),
-                ty
-            ),
-        })
     }
 
     // Python evaluates each key before its value.
