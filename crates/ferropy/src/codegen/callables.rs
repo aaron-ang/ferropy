@@ -218,6 +218,9 @@ impl Emitter<'_, '_> {
                 // The caller converts the result to `returns`, as below.
                 self.builtin(function, &name.id, &args, RustType::Value)
             }
+            Expr::Attribute(_) if strings::class_method(&self.model, function) => {
+                self.str_maketrans(function, &operands.collect::<Vec<_>>())
+            }
             Expr::Attribute(attr) => {
                 let Some(Operand::Value((code, ty), _)) = operands.next() else {
                     return Err(Unsupported::operation(

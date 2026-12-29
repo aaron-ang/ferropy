@@ -77,20 +77,23 @@ pub(crate) fn class_method(model: &SemanticModel, callee: &Expr) -> bool {
 
 impl Emitter<'_, '_> {
     // Emit `str.maketrans` with one dict, or with two or three strings.
-    pub(super) fn str_maketrans(&mut self, call: &ExprCall) -> Result<Typed> {
-        self.check_no_keywords(call)?;
-        let operands = call
-            .arguments
-            .args
-            .iter()
-            .map(Operand::Expr)
-            .collect::<Vec<_>>();
-        let code = match operands.as_slice() {
+    pub(super) fn str_maketrans(
+        &mut self,
+        node: &impl Ranged,
+        operands: &[Operand],
+    ) -> Result<Typed> {
+        let code = match operands {
             [table] => {
+                let at = table.start();
                 let (table, ty) = self.borrowed_operand(table)?;
-                if ty != RustType::Dict {
-                    return Err(unsupported(call, "`str.maketrans` of this argument".into()));
-                }
+                let table = match ty {
+                    RustType::Dict => table,
+                    RustType::Value => self.converted((table, ty), RustType::Dict, at)?,
+                    _ => {
+                        let construct = "`str.maketrans` of this argument";
+                        return Err(unsupported(node, construct.into()));
+                    }
+                };
                 quote!(rt::strings::maketrans_dict(&#table)?)
             }
             [from, to] | [from, to, _] => {
@@ -101,7 +104,7 @@ impl Emitter<'_, '_> {
             }
             _ => {
                 return Err(unsupported(
-                    call,
+                    node,
                     "`str.maketrans` with these arguments".into(),
                 ));
             }
@@ -114,7 +117,9 @@ impl Emitter<'_, '_> {
         let receiver = self.borrowed(&attr.value)?;
         if attr.attr.as_str() == "maketrans" {
             let (text, _) = receiver;
-            let (table, ty) = self.str_maketrans(call)?;
+            self.check_no_keywords(call)?;
+            let args = call.arguments.args.iter().map(Operand::Expr);
+            let (table, ty) = self.str_maketrans(call, &args.collect::<Vec<_>>())?;
             return Ok((quote!({ let _ = &#text; #table }), ty));
         }
         let args = call.arguments.args.iter().map(Operand::Expr).collect();

@@ -545,6 +545,16 @@ fn str_translate_booleans_and_maketrans_of_an_instance() {
 }
 
 #[test]
+fn str_maketrans_as_a_function_value() {
+    differential::compare(indoc! {"
+        print(list(map(str.maketrans, ['a', 'bc'], ['b', 'de'])))
+        print(list(map(str.maketrans, ['a'], ['b'], ['c'])))
+        tables: list[dict[str, str]] = [{'a': 'b'}, {'c': 'dd'}]
+        print(list(map(str.maketrans, tables)))
+    "});
+}
+
+#[test]
 fn str_translate_value_errors() {
     differential::compare_error(indoc! {r"
         print('a'.translate({97: 0x110000}))

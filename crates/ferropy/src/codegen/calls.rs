@@ -63,7 +63,9 @@ impl Emitter<'_, '_> {
                 return self.bytes_class_method(attr, args);
             }
             if strings::class_method(&self.model, &call.func) {
-                return self.str_maketrans(call);
+                self.check_no_keywords(call)?;
+                let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
+                return self.str_maketrans(call, &args);
             }
             if bytes::method(self.ty(attr.value.as_ref())?, &attr.attr) {
                 return self.bytes_method(call, attr);
