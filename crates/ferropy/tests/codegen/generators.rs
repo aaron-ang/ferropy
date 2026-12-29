@@ -37,6 +37,11 @@ fn delegation_forwards_to_generators() {
 }
 
 #[test]
+fn generators_keep_the_arguments_that_they_do_not_read() {
+    differential::compare(include_str!("../fixtures/generator_arguments.py"));
+}
+
+#[test]
 fn delegation_ignores_unrelated_classes() {
     differential::compare(include_str!("../fixtures/generator_closable.py"));
 }

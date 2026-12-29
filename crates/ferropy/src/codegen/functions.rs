@@ -292,6 +292,15 @@ impl Emitter<'_, '_> {
         self.declared.clear();
         self.returns = None;
         if yields {
+            // The body captures only what it uses, and Python keeps every
+            // argument until the generator finishes.
+            let kept = places
+                .iter()
+                .zip(params)
+                .skip(sig.captures.len())
+                .filter(|(_, ty)| !ty.is_copy() && !matches!(ty, RustType::Callable(_)))
+                .map(|(place, _)| place);
+            body = quote!(#(_ = &#kept;)* #body);
             body = suspended(&body, returns, result);
         }
         Ok(quote! {
