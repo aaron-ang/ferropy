@@ -71,7 +71,7 @@ impl Class {
                     function::exact(name, ["object"], function::unnamed(name, arguments)?)?;
                 value.class_of().into()
             }
-            Self::Function | Self::BuiltinFunction => {
+            Self::Function | Self::BuiltinFunction | Self::Method => {
                 return Err(raise!(TypeError, "cannot create '{name}' instances"));
             }
             Self::Bool => optional(arguments)?

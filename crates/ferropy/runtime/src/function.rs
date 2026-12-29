@@ -5,14 +5,14 @@ use std::{
     cell::RefCell,
     fmt,
     hash::{Hash, Hasher},
-    mem,
+    iter, mem,
     rc::Rc,
 };
 
 use crate::{
     Class, Result, Value,
     arguments::{self, Arguments},
-    raise,
+    compare, raise,
 };
 
 /// A function that a variable or a container holds, or that a function
@@ -80,7 +80,6 @@ struct Named<F: ?Sized> {
 }
 
 // What a function object stands for, which decides what it equals.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Origin {
     // A `def` or a lambda.
     Python,
@@ -88,6 +87,8 @@ enum Origin {
     Builtin,
     // A class, which a call makes an instance of.
     Class(Class),
+    // A Python function bound to `object`, which a call passes first.
+    Bound { function: Function, object: Value },
 }
 
 impl Function {
@@ -174,7 +175,7 @@ impl Function {
     ///
     /// Raises what [`Function::call`] raises.
     pub fn call_bound_named(&self, arguments: &mut [Value], names: &[&str]) -> Result<Value> {
-        let first = usize::from(self.object().origin != Origin::Python);
+        let first = usize::from(!matches!(self.object().origin, Origin::Python));
         self.call_named(&mut arguments[first..], names)
     }
 
@@ -185,25 +186,48 @@ impl Function {
     ///
     /// Raises what [`Function::call`] raises.
     pub fn call_bound_unpacked(&self, object: Value, mut arguments: Arguments) -> Result<Value> {
-        if self.object().origin == Origin::Python {
+        if matches!(self.object().origin, Origin::Python) {
             arguments.prepend(object);
         }
         self.call_unpacked(arguments)
     }
 
+    /// The value that reading the function through `object` gives. A function
+    /// written in Python gives a bound method, which passes `object` first.
+    /// Python does not bind a builtin, a class or a bound method, so those
+    /// give themselves.
+    #[must_use]
+    pub fn bind(&self, object: Value) -> Self {
+        if !matches!(self.object().origin, Origin::Python) {
+            return self.clone();
+        }
+        let (function, bound) = (self.clone(), object.clone());
+        Self(Some(Rc::new(Named {
+            name: self.name(),
+            origin: Origin::Bound {
+                function: self.clone(),
+                object,
+            },
+            code: move |mut passed: Passed<'_>| {
+                call_with_object(&function, bound.clone(), &mut passed)
+            },
+        })))
+    }
+
     /// The class that the function calls, if it was made from one.
     pub(crate) fn class(&self) -> Option<Class> {
-        match self.object().origin {
-            Origin::Class(class) => Some(class),
-            Origin::Python | Origin::Builtin => None,
+        match &self.object().origin {
+            Origin::Class(class) => Some(*class),
+            Origin::Python | Origin::Builtin | Origin::Bound { .. } => None,
         }
     }
 
     /// The class of the function, as `type` gives it.
     pub(crate) fn class_of(&self) -> Class {
-        match self.object().origin {
+        match &self.object().origin {
             Origin::Python => Class::Function,
             Origin::Builtin => Class::BuiltinFunction,
+            Origin::Bound { .. } => Class::Method,
             Origin::Class(_) => Class::Type,
         }
     }
@@ -211,9 +235,21 @@ impl Function {
     /// The text of the function.
     #[must_use]
     pub fn repr(&self) -> String {
-        self.class()
-            .map_or_else(|| format!("<function {}>", self.object().name), Class::repr)
+        match &self.object().origin {
+            Origin::Class(class) => class.repr(),
+            Origin::Bound { .. } => format!("<bound method {}>", self.name()),
+            Origin::Python | Origin::Builtin => format!("<function {}>", self.name()),
+        }
     }
+}
+
+// Call `function` with `object` as its first argument, where `function` is
+// a builtin that Python does not bind, the object is left out.
+fn call_with_object(function: &Function, object: Value, passed: &mut Passed<'_>) -> Result<Value> {
+    let mut values: Vec<Value> = iter::once(object)
+        .chain(passed.values.iter_mut().map(mem::take))
+        .collect();
+    function.call_bound_named(&mut values, passed.names)
 }
 
 impl From<Class> for Function {
@@ -226,10 +262,29 @@ impl From<Class> for Function {
     }
 }
 
+// Bound methods are equal when their functions are equal and their objects are
+// the same object. Comparing identity runs no user code.
 impl PartialEq for Function {
     fn eq(&self, other: &Self) -> bool {
-        let (a, b) = (self.object(), other.object());
-        Rc::ptr_eq(a, b) || a.origin != Origin::Python && a.origin == b.origin && a.name == b.name
+        let (left, right) = (self.object(), other.object());
+        if Rc::ptr_eq(left, right) {
+            return true;
+        }
+        match (&left.origin, &right.origin) {
+            (Origin::Builtin, Origin::Builtin) => left.name == right.name,
+            (Origin::Class(first), Origin::Class(second)) => first == second,
+            (
+                Origin::Bound {
+                    function: first_function,
+                    object: first_object,
+                },
+                Origin::Bound {
+                    function: second_function,
+                    object: second_object,
+                },
+            ) => first_function == second_function && compare::same(first_object, second_object),
+            _ => false,
+        }
     }
 }
 
@@ -238,10 +293,21 @@ impl Eq for Function {}
 impl Hash for Function {
     fn hash<H: Hasher>(&self, state: &mut H) {
         let object = self.object();
-        match object.origin {
+        match &object.origin {
             Origin::Python => Rc::as_ptr(object).cast::<()>().hash(state),
             Origin::Builtin => object.name.hash(state),
             Origin::Class(class) => class.hash(state),
+            Origin::Bound {
+                function,
+                object: bound,
+            } => {
+                function.hash(state);
+                // Only an object has an identity that a hash can take. Other
+                // values hash alike, which equal bound methods still do.
+                if let Value::Object(bound) = bound {
+                    bound.id().hash(state);
+                }
+            }
         }
     }
 }

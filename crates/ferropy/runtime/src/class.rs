@@ -24,6 +24,8 @@ pub enum Class {
     Function,
     /// `builtin_function_or_method`, the class of builtins such as `abs`.
     BuiltinFunction,
+    /// `method`, the class of a function bound to an object.
+    Method,
     /// `bool`.
     Bool,
     /// `int`, which `bool` subclasses.
@@ -80,6 +82,7 @@ impl Class {
             Self::Type => "type",
             Self::Function => "function",
             Self::BuiltinFunction => "builtin_function_or_method",
+            Self::Method => "method",
             Self::Bool => "bool",
             Self::Int => "int",
             Self::Float => "float",
