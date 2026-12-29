@@ -209,14 +209,26 @@ impl Generator {
         step
     }
 
-    // Take the next item, or the `StopIteration` with which a function that the
-    // iterator calls ends it.
+    // Take the next item, or the `StopIteration` with which the iterator's
+    // `__next__`, or a function that the iterator calls, ends it.
     fn advance(&self) -> Option<Result<Value>> {
-        let step = match &*self.0.borrow() {
-            State::Lazy(step) => Some(Rc::clone(step)),
-            _ => None,
-        };
-        step.map_or_else(|| self.clone().next(), |step| step())
+        let state = self.0.borrow();
+        match &*state {
+            State::Stepping(iterator) => {
+                let iterator = iterator.clone();
+                drop(state);
+                Some(iterator.next_item())
+            }
+            State::Lazy(step) => {
+                let step = Rc::clone(step);
+                drop(state);
+                step()
+            }
+            _ => {
+                drop(state);
+                self.clone().next()
+            }
+        }
     }
 
     // Resume what is no generator of the program, or has finished.

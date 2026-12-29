@@ -233,6 +233,10 @@ struct Feed {
 impl Instance for Feed {
     const CLASS: &'static Description = &FEED;
 
+    fn iter(object: &Object<Self>) -> Result<Option<Generator>> {
+        Ok(Some(Generator::stepping(AnyObject::from(object.clone()))))
+    }
+
     fn next(object: &Object<Self>) -> Result<Option<Value>> {
         if object.fail.replace(false) {
             return Err(raise!(ValueError, "feed failed"));
@@ -490,6 +494,15 @@ fn delegation_forwards_to_a_generator_and_returns_its_value() {
     assert!(is_int(Some(outer.send(int(5))), 5));
     assert!(is_int(Some(outer.throw(raise!(ValueError, "x"))), -1));
     assert!(is_int(Some(outer.next_item()), 2));
+}
+
+#[test]
+fn delegation_to_an_object_returns_the_value_of_its_stop_iteration() {
+    let (_, items) = feed(1);
+    let outer =
+        Generator::returning(|yields| async move { yields.all(Iterable::from(items)).await });
+    assert!(is_int(Some(outer.next_item()), 0));
+    assert!(matches!(stop_value(outer.next_item()), Value::Str(value) if &*value == "done"));
 }
 
 #[test]
