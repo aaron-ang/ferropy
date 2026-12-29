@@ -247,3 +247,45 @@ def main() -> None:
 
 
 main()
+
+
+class Flicker:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.tests = 0
+
+    def __bool__(self) -> bool:
+        self.tests += 1
+        print("test", self.name, self.tests)
+        return self.tests % 2 == 0
+
+
+def branches_and_values(a: Flicker, b: Flicker, n: int) -> None:
+    print(bool(a and b))
+    print(bool(a or b))
+    print(not (a and b))
+    print(bool(a and n), not (n and b))
+    print(bool(not (a and b)), not not (a or b))
+    print(bool(0 or a), not (1 and a), bool(0 or a or b))
+    print(bool((c := a) and c.tests), c.name, bool(None or a or "x"))
+    if a and b:
+        print("and")
+    if not (a and b):
+        print("not and")
+    if not (n and not (a or b)):
+        print("not or")
+    if bool(a or b) and not (a and b):
+        print("value in a branch")
+    print("some" if not (a or b) else "none")
+    print([i for i in range(3) if not (a and b)])
+
+
+branches_and_values(Flicker("a"), Flicker("b"), 3)
+
+
+class Certain:
+    def __bool__(self) -> bool:
+        return True
+
+
+print(bool(0 or Certain()), not (0 or Certain()), not (1 and Certain()), bool(Certain() and Flicker("c")))

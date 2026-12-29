@@ -602,12 +602,20 @@ impl Emitter<'_, '_> {
         })
     }
 
+    // Emit the truth of an expression that decides a branch, where Python tests
+    // each operand of `and` and `or` once.
     pub(super) fn truth(&mut self, expr: &Expr) -> Result<TokenStream> {
         if analysis::unreachable(&self.model, expr.range()) {
             return Ok(mismatch());
         }
         if let Expr::BoolOp(boolean) = expr {
             return self.boolean(expr, boolean, BooleanContext::Condition);
+        }
+        if let Expr::UnaryOp(unary) = expr
+            && unary.op == UnaryOp::Not
+        {
+            let test = self.truth(&unary.operand)?;
+            return Ok(quote!((!#test)));
         }
         if let Some(test) = self.iterable_truth(expr)? {
             return Ok(test);
@@ -617,6 +625,66 @@ impl Emitter<'_, '_> {
             return Ok(code);
         }
         self.truth_of(expr.range(), &code, ty)
+    }
+
+    // Emit the truth of the value of an expression. Python tests the operand
+    // that `and` or `or` gives a second time, which only an object can observe.
+    pub(super) fn value_truth(&mut self, expr: &Expr) -> Result<TokenStream> {
+        if analysis::unreachable(&self.model, expr.range()) {
+            return Ok(mismatch());
+        }
+        match expr {
+            Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
+                let test = self.value_truth(&unary.operand)?;
+                Ok(quote!((!#test)))
+            }
+            Expr::BoolOp(boolean) if self.runs_truth(self.ty(expr)?) => {
+                self.repeated_truth(expr, boolean)
+            }
+            _ => self.truth(expr),
+        }
+    }
+
+    // Test the operand that decides an `and` or `or` again, without converting
+    // the operands to the type of the result.
+    fn repeated_truth(&mut self, expr: &Expr, boolean: &ExprBoolOp) -> Result<TokenStream> {
+        let before = self.bound.clone();
+        let or = boolean.op == BoolOp::Or;
+        let mut operands = Vec::new();
+        for (index, value) in boolean.values.iter().enumerate() {
+            let reached = self.bound.clone();
+            let last = index + 1 == boolean.values.len();
+            let repeats = !last
+                && !value.is_bool_op_expr()
+                && !analysis::unreachable(&self.model, value.range())
+                && self.runs_truth(self.ty(value)?);
+            operands.push(if repeats {
+                let mut sequence = Sequence::default();
+                let (code, ty) = self.expr(value)?;
+                let held = sequence.bind(&format!("operand{index}"), code);
+                let test = self.truth_of(value.range(), &held, ty)?;
+                (test, Some((sequence, held)))
+            } else {
+                (self.value_truth(value)?, None)
+            });
+            self.bind_named(&reached, value, Some(!or));
+        }
+        self.bind_named(&before, expr, None);
+
+        let (mut truth, _) = operands.pop().expect("a boolean operation has operands");
+        for (test, held) in operands.into_iter().rev() {
+            truth = match held {
+                Some((sequence, held)) if or => sequence.value(quote! {
+                    if #test { #test } else { drop(#held); #truth }
+                }),
+                Some((sequence, held)) => sequence.value(quote! {
+                    if #test { drop(#held); #truth } else { #test }
+                }),
+                None if or => quote!((#test || #truth)),
+                None => quote!((#test && #truth)),
+            };
+        }
+        Ok(truth)
     }
 
     // Produce a tagged value for a runtime test, borrowing a tagged local.
@@ -762,7 +830,7 @@ impl Emitter<'_, '_> {
                 });
             }
             Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
-                let test = self.truth(&unary.operand)?;
+                let test = self.value_truth(&unary.operand)?;
                 quote!((!#test))
             }
             Expr::UnaryOp(unary) => return self.unary(expr, unary, inferred),

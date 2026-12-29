@@ -620,7 +620,7 @@ impl Emitter<'_, '_> {
             ("int", [] | [_] | [_, _]) => (self.int_call(node, args)?, RustType::Int),
             ("float", [] | [_]) => (self.float_call(node, args)?, RustType::F64),
             ("bool", []) => (quote!(false), Bool),
-            ("bool", [Operand::Expr(arg)]) => (self.truth(arg)?, Bool),
+            ("bool", [Operand::Expr(arg)]) => (self.value_truth(arg)?, Bool),
             ("bool", [arg]) => {
                 let (value, ty) = self.borrowed_operand(arg)?;
                 (self.truth_of(arg.range(), &value, ty)?, Bool)

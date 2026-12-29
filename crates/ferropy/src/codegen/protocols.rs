@@ -64,6 +64,15 @@ impl Emitter<'_, '_> {
         })
     }
 
+    // Report whether the truth of a value of type `ty` can run a method.
+    pub(super) fn runs_truth(&self, ty: RustType) -> bool {
+        match ty {
+            RustType::Object(class) => self.family_defines_truth(Receivers::Class(class)),
+            RustType::Optional(inner) => self.runs_truth(*inner),
+            _ => fallible(ty) && self.program_defines_truth(),
+        }
+    }
+
     // Report whether a class that `receivers` hold, or one of its subclasses,
     // defines `__bool__` or `__len__`.
     fn family_defines_truth(&self, receivers: Receivers) -> bool {

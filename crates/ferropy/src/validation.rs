@@ -726,7 +726,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_call_arguments(call, print);
             }
             Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
-                self.visit_tested(&unary.operand);
+                self.visit_measured(&unary.operand);
             }
             Expr::If(choice) => self.visit_choice(choice),
             Expr::Starred(starred) => {

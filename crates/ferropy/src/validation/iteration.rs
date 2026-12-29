@@ -1,7 +1,7 @@
 //! Check loops and the other code that iterates a value.
 
 use ruff_python_ast::{
-    Expr, ExprCall, ExprContext, ExprGenerator, ExprIf, StmtFor, StmtIf, visitor::Visitor,
+    Expr, ExprCall, ExprContext, ExprGenerator, ExprIf, StmtFor, StmtIf, UnaryOp, visitor::Visitor,
 };
 use ruff_text_size::Ranged;
 
@@ -259,36 +259,37 @@ impl<'a> Validator<'a, '_> {
     // Visit the argument of a `len` or `bool` call, and report whether `call` is
     // one.
     pub(super) fn visit_measurement(&mut self, call: &ExprCall, value: &'a Expr) -> bool {
-        if analysis::builtin(self.model, &call.func, "len") {
+        let measured = ["len", "bool"]
+            .iter()
+            .any(|name| analysis::builtin(self.model, &call.func, name));
+        if measured {
             self.visit_measured(value);
-        } else if analysis::builtin(self.model, &call.func, "bool") {
-            self.visit_tested(value);
-        } else {
-            return false;
         }
-        true
+        measured
     }
 
     // Visit an expression whose length or truth the code takes, which a `range`
     // and a dict view have without a representation.
-    fn visit_measured(&mut self, value: &'a Expr) {
+    pub(super) fn visit_measured(&mut self, value: &'a Expr) {
         if !self.visit_iterable_source(value) {
             self.visit_expr(value);
         }
     }
 
-    // Visit an expression whose truth the code tests. `and` and `or` then test
-    // each operand, and make no value.
+    // Visit an expression that decides a branch. `and` and `or` then test each
+    // operand, and make no value.
     pub(super) fn visit_tested(&mut self, value: &'a Expr) {
         if analysis::unreachable(self.model, value.range()) {
             return;
         }
-        if let Expr::BoolOp(boolean) = value {
-            for operand in &boolean.values {
-                self.visit_tested(operand);
+        match value {
+            Expr::BoolOp(boolean) => {
+                for operand in &boolean.values {
+                    self.visit_tested(operand);
+                }
             }
-        } else {
-            self.visit_measured(value);
+            Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => self.visit_tested(&unary.operand),
+            _ => self.visit_measured(value),
         }
     }
 
