@@ -12,8 +12,8 @@ use std::collections::HashSet;
 
 use ruff_db::files::File;
 use ruff_python_ast::{
-    CmpOp, Comprehension, ExceptHandler, Expr, ExprAttribute, ExprCall, ExprName, ExprSubscript,
-    Identifier, Pattern, PatternMatchAs, Singleton, Stmt, StmtMatch,
+    CmpOp, Comprehension, ExceptHandler, Expr, ExprAttribute, ExprCall, ExprName, ExprRef,
+    ExprSubscript, Identifier, Pattern, PatternMatchAs, Singleton, Stmt, StmtMatch,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -109,7 +109,7 @@ struct Tests<'t, 'a, 'db> {
     found: Vec<TextRange>,
 }
 
-impl Tests<'_, '_, '_> {
+impl<'db> Tests<'_, '_, 'db> {
     // The key of a name that the code around it binds.
     fn local(&self, name: &str) -> Stale {
         let file = self.module.model.file();
@@ -167,8 +167,8 @@ impl Tests<'_, '_, '_> {
         })
     }
 
-    // Report whether the type of a list's or dictionary's item leaves out a
-    // value that the container can hold.
+    // Report whether the type of an item leaves out a value that the list or
+    // dictionary can hold, or that the object's `__getitem__` can return.
     fn narrowed_item(&self, item: &ExprSubscript) -> bool {
         let model = &self.module.model;
         let (db, environment) = (model.db(), model.program_environment());
@@ -176,9 +176,20 @@ impl Tests<'_, '_, '_> {
             return false;
         };
         let read = item.inferred_type(model);
+        let covers = |held: Type<'db>| {
+            read.is_some_and(|read| held.is_assignable_to(db, &environment, read))
+        };
         rust_type::elements(db, container)
             .into_iter()
             .any(|container| {
+                let returned = self
+                    .classes
+                    .item_type(self.program, model, container, self.class);
+                if let Some((returned, generic)) = returned {
+                    // ty exposes the declared type only with its type variables.
+                    // Without them, a test shows in a type that decides another.
+                    return !covers(returned) && (!generic || self.outcome(item.into()).is_some());
+                }
                 [(KnownClass::List, 0), (KnownClass::Dict, 1)]
                     .into_iter()
                     .filter_map(|(class, position)| {
@@ -186,9 +197,7 @@ impl Tests<'_, '_, '_> {
                             rust_type::specialization(db, &environment, container, class)?;
                         specialization.types(db).get(position).copied()
                     })
-                    .any(|held| {
-                        read.is_none_or(|read| !held.is_assignable_to(db, &environment, read))
-                    })
+                    .any(|held| !covers(held))
             })
     }
 
@@ -226,7 +235,7 @@ impl Tests<'_, '_, '_> {
     }
 
     // The outcome that ty finds for a test, if it finds one.
-    fn outcome(&self, test: &Expr) -> Option<bool> {
+    fn outcome(&self, test: ExprRef) -> Option<bool> {
         let model = &self.module.model;
         let (db, environment) = (model.db(), model.program_environment());
         let ty = test.inferred_type(model)?;
@@ -238,7 +247,7 @@ impl Tests<'_, '_, '_> {
 
     // `guards` tells whether the test decides if a binding or a jump runs.
     fn test(&mut self, test: &Expr, guards: bool) {
-        if self.outcome(test).is_some()
+        if self.outcome(test.into()).is_some()
             && (guards || analysis::prunes(&self.module.model, self.scope))
             && !self
                 .found
@@ -298,7 +307,7 @@ impl Tests<'_, '_, '_> {
     fn matches(&self, stmt: &StmtMatch) -> bool {
         let patterns = stmt.cases.iter().filter(|case| {
             let guard = case.guard.as_deref();
-            guard.is_none_or(|guard| self.outcome(guard) == Some(true))
+            guard.is_none_or(|guard| self.outcome(guard.into()) == Some(true))
         });
         self.covers(patterns.map(|case| &case.pattern).collect(), &stmt.subject)
     }

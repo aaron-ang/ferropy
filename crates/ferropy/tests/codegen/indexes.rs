@@ -18,6 +18,11 @@ fn unions_of_containers_and_objects_have_items() {
 }
 
 #[test]
+fn unions_of_containers_have_items_of_unrelated_classes() {
+    differential::compare(include_str!("../fixtures/items_of_unrelated_classes.py"));
+}
+
+#[test]
 fn rejects_items_that_a_union_does_not_support() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         class Bag:
@@ -105,6 +110,61 @@ fn rejects_stale_tests_of_the_items_of_a_union() {
     input.py:12:12: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
     input.py:27:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
     ");
+}
+
+#[test]
+fn objects_can_return_another_item_after_a_test() {
+    differential::compare(include_str!("../fixtures/changing_items.py"));
+}
+
+#[test]
+fn rejects_stale_items_of_an_object_where_code_needs_their_type() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Generic, TypeVar
+
+        T = TypeVar('T')
+
+
+        class Flip(Generic[T]):
+            def __init__(self) -> None:
+                self.on = False
+
+            def __getitem__(self, key: int) -> int | str:
+                self.on = not self.on
+                return 1 if self.on else 'changed'
+
+
+        def run(x: Flip[int]) -> None:
+            if isinstance(x[0], int):
+                print(x[0] * 2)
+
+
+        run(Flip())
+    "}), @"input.py:17:15: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported");
+}
+
+#[test]
+fn rejects_stale_tests_of_the_items_of_an_object() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Flip:
+            def __init__(self) -> None:
+                self.on = False
+
+            def __getitem__(self, key: int) -> bool:
+                self.on = not self.on
+                return self.on
+
+
+        def run(x: Flip) -> int:
+            if x[0]:
+                if x[0]:
+                    return 1
+                return 2
+            return 3
+
+
+        print(run(Flip()))
+    "}), @"input.py:12:12: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported");
 }
 
 #[test]
