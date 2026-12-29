@@ -6,7 +6,7 @@
 //! Each method takes the object as its receiver, as
 //! [`operators`](super::operators) does.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_python_ast::{Expr, ExprSubscript, StmtAugAssign};
@@ -21,8 +21,8 @@ use super::{
     functions, iteration,
 };
 use crate::{
-    analysis::{classes::Role, dunder::Dunder, iterables::Form},
-    rust_type::{Receivers, RustType},
+    analysis::{aliases::InferredType, classes::Role, dunder::Dunder, iterables::Form},
+    rust_type::{self, Receivers, RustType, Union},
 };
 
 // Report whether a value of `ty` can hold an object whose methods can raise.
@@ -158,11 +158,26 @@ impl Emitter<'_, '_> {
                 Form::Generator(_) | Form::Value => {}
             }
         }
-        if self.operand_type(arg)?.receivers().is_some() {
+        let declared = self.operand_type(arg)?;
+        if declared.receivers().is_some() {
             let object = self.value_operand(arg)?;
             return self.object_length(range, object);
         }
-        self.check_unknown_object(arg, Dunder::Len)?;
+        // Code that suppresses ty's error can pass a value without a length, for
+        // which the runtime raises `TypeError`.
+        if matches!(
+            declared,
+            RustType::Optional(_)
+                | RustType::None
+                | RustType::Bool
+                | RustType::Int
+                | RustType::F64
+                | RustType::Number
+                | RustType::Complex
+        ) {
+            let value = self.tagged_operand(arg)?;
+            return Ok(quote!(#value.length()?));
+        }
         let (value, ty) = self.borrowed_operand(arg)?;
         Ok(match ty {
             RustType::String => quote!(rt::strings::length(&#value)),
@@ -173,7 +188,12 @@ impl Emitter<'_, '_> {
             | RustType::Set
             | RustType::FrozenSet => quote!(#value.length()),
             RustType::Value | RustType::Union(_) => quote!(#value.length()?),
-            _ => bail!("{}: unsupported len argument", self.location(arg.start())),
+            _ => {
+                return Err(Unsupported::operation(
+                    &TextRange::empty(arg.start()),
+                    "`len` of a value that has no length",
+                ));
+            }
         })
     }
 
@@ -233,10 +253,12 @@ impl Emitter<'_, '_> {
             return self.iterated_membership(needle, expr);
         }
         let ty = self.operand_type(haystack)?;
-        if ty.receivers().is_some() {
+        if let Some(searched) = self.searched_objects(haystack, ty) {
             let needle = self.value_operand(needle)?;
             let haystack = self.value_operand(haystack)?;
-            return self.object_membership(range, needle, haystack);
+            // `self` can have a type narrower than ty gives it.
+            let receivers = haystack.1.receivers().unwrap_or(searched);
+            return self.object_membership(range, needle, haystack, receivers);
         }
         if ty == RustType::String {
             let needle = self.string_operand(needle)?;
@@ -245,13 +267,13 @@ impl Emitter<'_, '_> {
         }
         if !matches!(
             ty,
-            RustType::Bytes | RustType::List | RustType::Dict | RustType::Tuple
+            RustType::Bytes | RustType::List | RustType::Dict | RustType::Tuple | RustType::Value
         ) && !ty.is_set()
         {
-            bail!(
-                "{}: unsupported membership test",
-                self.location(range.start())
-            );
+            return Err(Unsupported::operation(
+                &range,
+                "`in` on a value that is not a container",
+            ));
         }
         let needle = self.boxed_operand(needle)?;
         // Reading a local in place has no side effects, so it can follow the
@@ -292,10 +314,10 @@ impl Emitter<'_, '_> {
             iteration::Kind::View("items") => quote!(#place.contains_item(&#needle)?),
             kind => {
                 let Some(pass) = self.pass(kind, place)? else {
-                    bail!(
-                        "{}: unsupported membership test",
-                        self.location(haystack.start())
-                    );
+                    return Err(Unsupported::operation(
+                        &TextRange::empty(haystack.start()),
+                        "`in` on a value that is not a container",
+                    ));
                 };
                 let values = pass.values();
                 quote!(rt::object::search(#values, &#needle)?)
@@ -304,42 +326,113 @@ impl Emitter<'_, '_> {
         Ok(sequence.value(test))
     }
 
-    // Emit a membership test in an object: its class's `__contains__` receives
-    // the needle, or a class without one is searched by iteration.
+    // Emit a membership test in a haystack that can be an object of `receivers`,
+    // or in a tagged one a value of another type.
     fn object_membership(
         &mut self,
         range: TextRange,
         (needle, needle_ty): Typed,
         (haystack, haystack_ty): Typed,
+        receivers: Receivers,
     ) -> Result<TokenStream> {
-        let Some(receivers) = haystack_ty.receivers() else {
-            unreachable!("only an object has a `__contains__` to call")
-        };
         let mut sequence = Sequence::default();
-        let needle = sequence.bind("needle", needle);
+        let needle = (sequence.bind("needle", needle), needle_ty);
         let haystack = sequence.bind("haystack", haystack);
+        let test = self.object_contains(range, &needle, &haystack, receivers)?;
+        if haystack_ty != RustType::Value {
+            return Ok(sequence.value(test));
+        }
+        let needle = expr::boxed(needle);
+        Ok(sequence.value(quote! {
+            if let Value::Object(_) = &#haystack {
+                #test
+            } else {
+                #haystack.contains(&#needle)?
+            }
+        }))
+    }
+
+    // Test whether the variable `needle` is in the object that the variable
+    // `haystack` holds: its class's `__contains__` receives the needle, or a
+    // class without one is searched by iteration.
+    fn object_contains(
+        &mut self,
+        range: TextRange,
+        (needle, needle_ty): &Typed,
+        haystack: &TokenStream,
+        receivers: Receivers,
+    ) -> Result<TokenStream> {
         let (test, _) = self.dispatch(
             range.start(),
-            &haystack,
+            haystack,
             receivers,
             |scope, concrete, handle| {
-                let arguments = vec![(needle.clone(), needle_ty)];
+                scope.check_searched(range, concrete)?;
+                let argument = (needle.clone(), *needle_ty);
                 let defined = scope.method_result(
                     range,
                     Dunder::Contains,
                     concrete,
                     &handle,
-                    arguments,
+                    vec![argument.clone()],
                     RustType::Bool,
                 )?;
                 let test = defined.unwrap_or_else(|| {
-                    let needle = expr::boxed((needle.clone(), needle_ty));
+                    let needle = expr::boxed(argument);
                     quote!(rt::object::contains(Value::from(#handle.clone()), &#needle)?)
                 });
                 Ok((test, RustType::Bool))
             },
         )?;
-        Ok(sequence.value(test))
+        Ok(test)
+    }
+
+    // Reject a `__contains__` that borrows a function as its needle, because `in`
+    // passes a stored one. Only the signature tells, which the body can widen.
+    fn check_searched(&mut self, range: TextRange, concrete: usize) -> Result<()> {
+        let dunder = Dunder::Contains;
+        let Some((owner, _)) = self.classes.defined(concrete, dunder) else {
+            return Ok(());
+        };
+        let borrows = self
+            .method_signature(owner, concrete, dunder.into(), Role::Method)
+            .is_some_and(|sig| matches!(sig.params.get(1), Some(RustType::Callable(_))));
+        if !borrows {
+            return Ok(());
+        }
+        let name = self.classes.entries[concrete].statement.name.as_str();
+        Err(Unsupported::operation(
+            &range,
+            format!("`in` that passes a function to `{name}.__contains__`"),
+        ))
+    }
+
+    // The classes of the objects that a haystack can be, also as members of a
+    // union with other types.
+    fn searched_objects(&self, haystack: &Operand, ty: RustType) -> Option<Receivers> {
+        if ty != RustType::Value {
+            return ty.receivers();
+        }
+        let (Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr)) = haystack
+        else {
+            return None;
+        };
+        let members = rust_type::elements(self.model.db(), expr.inferred_type(&self.model)?);
+        let classes: Vec<_> = members
+            .into_iter()
+            .filter_map(|member| match self.rust_type(member) {
+                Ok(RustType::Object(class)) => Some(class),
+                _ => None,
+            })
+            .collect();
+        if classes.is_empty() {
+            return None;
+        }
+        Some(match rust_type::of_classes(classes) {
+            RustType::Object(class) => Receivers::Union(Union::intern(vec![class])),
+            RustType::Union(union) => Receivers::Union(union),
+            _ => unreachable!("classes make an object or a union"),
+        })
     }
 
     // Call the method `dunder` of an object of the class `concrete` and convert

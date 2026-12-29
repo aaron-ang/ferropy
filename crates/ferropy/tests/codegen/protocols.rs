@@ -18,6 +18,71 @@ fn ranges_and_views_have_a_length_and_a_truth() {
 }
 
 #[test]
+fn unions_with_objects_have_a_length_and_a_membership_test() {
+    differential::compare(include_str!("../fixtures/protocols_unions.py"));
+}
+
+#[test]
+fn rejects_searches_and_lengths_that_values_do_not_support() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable
+        from typing import TypeVar
+
+        T = TypeVar('T', bound='list[int] | set[int]')
+
+
+        class Plain:
+            pass
+
+
+        class Narrow:
+            def __contains__(self, item: str) -> bool:
+                return True
+
+
+        class Calls:
+            def __contains__(self, item: Callable[[int], int]) -> bool:
+                return item(1) == 1
+
+
+        def double(n: int) -> int:
+            return n * 2
+
+
+        def plain(value: list[int] | Plain) -> bool:
+            return 1 in value  # type: ignore
+
+
+        def narrow(value: list[int] | Narrow) -> bool:
+            return 1 in value  # type: ignore
+
+
+        def calls(value: list[Callable[[int], int]] | Calls) -> bool:
+            return double in value or double in Calls()
+
+
+        def variable(value: T) -> bool:
+            return 1 in value
+
+
+        def neither(value: int, function: Callable[[], int]) -> None:
+            print(1 in value, len(function))  # type: ignore
+
+
+        print(plain([1]), narrow([1]), calls([]), variable([1]))
+        neither(1, lambda: 1)
+    "}), @"
+    input.py:26:12: error[unsupported-syntax] `in` on an object of `Plain`, which has no `__contains__` or `__iter__` is not supported
+    input.py:30:12: error[unsupported-syntax] `in` that can call `Narrow.__contains__` with a type that it does not accept is not supported
+    input.py:34:12: error[unsupported-operation] `in` that passes a function to `Calls.__contains__` is not supported
+    input.py:34:31: error[unsupported-operation] `in` that passes a function to `Calls.__contains__` is not supported
+    input.py:38:17: error[unsupported-union] `value` has type variable type T@variable where it needs one type
+    input.py:42:11: error[unsupported-operation] `in` on a value that is not a container is not supported
+    input.py:42:27: error[unsupported-operation] `len` of a value that has no length is not supported
+    ");
+}
+
+#[test]
 fn temporaries_of_a_class_with_subclasses_call_their_methods() {
     differential::compare(include_str!("../fixtures/protocols_temporaries.py"));
 }

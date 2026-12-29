@@ -16,7 +16,7 @@ use crate::{
         dunder::Dunder,
         operators::{self, Attempt, Operation, Side},
     },
-    rust_type::RustType,
+    rust_type::{self, RustType},
     syntax::Unsupported,
 };
 
@@ -149,8 +149,10 @@ impl<'a, 'db> Validator<'a, 'db> {
                 // A generator expression makes no object of the program's classes.
                 (_, Some(RustType::Generator)) if haystack.is_generator_expr() => None,
                 (_, Some(RustType::Generator)) => self.iterator_membership_error(),
-                (Some(needle), haystack) => Self::object_classes(haystack)
+                (Some(needle), Some(_)) => self
+                    .searched_classes(haystack)
                     .into_iter()
+                    .flatten()
                     .find_map(|class| self.membership_error(class, needle)),
                 _ => None,
             };
@@ -159,6 +161,38 @@ impl<'a, 'db> Validator<'a, 'db> {
                 self.unsupported(range, &Unsupported::new(construct, false));
             }
         }
+    }
+
+    // The classes of the program that an object which `in` searches can have, or
+    // `None` for a value of several types that ty does not list.
+    pub(super) fn searched_classes(&self, haystack: &Expr) -> Option<Vec<usize>> {
+        let ty = haystack.inferred_type(self.model)?;
+        let found = self.rust_type(ty).ok()?;
+        if matches!(found, RustType::Optional(_)) {
+            return None;
+        }
+        if found != RustType::Value {
+            return Some(Self::object_classes(Some(found)));
+        }
+        let members = rust_type::elements(self.model.db(), ty);
+        let classes = members
+            .into_iter()
+            .map(|member| match self.rust_type(member) {
+                Ok(
+                    RustType::None
+                    | RustType::String
+                    | RustType::Bytes
+                    | RustType::List
+                    | RustType::Dict
+                    | RustType::Tuple
+                    | RustType::Set
+                    | RustType::FrozenSet,
+                ) => Some(None),
+                Ok(RustType::Object(class)) => Some(Some(class.index)),
+                _ => None,
+            });
+        let classes: Option<Vec<_>> = classes.collect();
+        Some(classes?.into_iter().flatten().collect())
     }
 
     // Check the methods that an augmented assignment calls, whose result is
@@ -440,27 +474,26 @@ impl<'a, 'db> Validator<'a, 'db> {
     // of the class `class` with a needle of type `needle`, or `None`.
     fn membership_error(&self, class: usize, needle: RustType) -> Option<String> {
         let general = self.special_method(class, Dunder::Contains);
-        if general.is_some_and(|general| self.takes_anything(general, 1)) {
-            // Every class that inherits from this one has the method too.
-            return None;
-        }
+        let anything = general.is_some_and(|general| self.takes_anything(general, 1));
         for concrete in self.program.classes.family(class) {
+            let name = self.classes.entries[concrete].statement.name.as_str();
             let Some(method) = self.special_method(concrete, Dunder::Contains) else {
                 // Without `__contains__`, `in` searches the items of `__iter__`.
                 if self.classes.defined(concrete, Dunder::Iter).is_some() {
                     continue;
                 }
-                let name = self.classes.entries[concrete].statement.name.as_str();
                 return Some(format!(
                     "`in` on an object of `{name}`, which has no `__contains__` or `__iter__`"
                 ));
             };
+            if anything {
+                continue;
+            }
             let parameter = self.parameter_type(method, 1);
             for other in self.concrete(needle) {
                 let other = other.map_or(needle, |class| self.program.classes.exact(class));
                 let accepts = parameter.is_none_or(|param| operators::accepts(param, other));
                 if !accepts {
-                    let name = self.classes.entries[concrete].statement.name.as_str();
                     return Some(format!(
                         "`in` that can call `{name}.__contains__` with a type that it does not accept"
                     ));

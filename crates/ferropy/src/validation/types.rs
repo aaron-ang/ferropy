@@ -153,7 +153,8 @@ impl<'db> Validator<'_, 'db> {
                         .into_iter()
                         .flatten()
                         .any(|op| matches!(op, CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE));
-                    if ordered || matches!(left, Some(CmpOp::In | CmpOp::NotIn)) {
+                    let searched = matches!(left, Some(CmpOp::In | CmpOp::NotIn));
+                    if ordered || searched && self.searched_classes(operand).is_none() {
                         self.check_union(operand);
                     }
                 }
@@ -163,7 +164,7 @@ impl<'db> Validator<'_, 'db> {
             Expr::Subscript(subscript) => self.check_union(&subscript.value),
             Expr::Attribute(attribute) => self.check_union(&attribute.value),
             Expr::Call(call)
-                if ["len", "abs", "round", "complex"]
+                if ["abs", "round", "complex"]
                     .iter()
                     .any(|name| analysis::builtin(self.model, &call.func, name)) =>
             {

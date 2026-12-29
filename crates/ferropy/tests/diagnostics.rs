@@ -495,9 +495,7 @@ fn union_operands_need_narrowing() {
         show('a')
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:2:16: error[unsupported-union] `x` has union type str | list[int] where it needs one type
     input.py:5:11: error[unsupported-union] `x` has union type str | list[str] where it needs one type
-    input.py:8:19: error[unsupported-union] `xs` has union type list[str] | str where it needs one type
     input.py:10:43: error[unsupported-class] `type(None)` is not a class that isinstance supports
     ");
 }

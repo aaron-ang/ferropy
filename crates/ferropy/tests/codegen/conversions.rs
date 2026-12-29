@@ -54,9 +54,6 @@ fn builtins_as_function_values_that_can_receive_any_object() {
 
 
         class A:
-            def __len__(self) -> int:
-                return 1
-
             def __index__(self) -> int:
                 return 1
 
@@ -73,14 +70,12 @@ fn builtins_as_function_values_that_can_receive_any_object() {
 
 
         print(call(round, A()), call(complex, A()), call(int, A()), pop(list.pop, A()))
-        stored: Callable[[A], int] = len
-        print(stored(A()), sorted([A()], key=float))
+        print(sorted([A()], key=float))
     "}), @"
-    input.py:23:12: error[unsupported-operation] a builtin as a function value that can receive an object with a `__round__` is not supported
-    input.py:23:30: error[unsupported-operation] a builtin as a function value that can receive an object with a `__index__` is not supported
-    input.py:23:50: error[unsupported-operation] `int` of a value that is not known to be a number, `str` or `bytes` is not supported
-    input.py:23:65: error[unsupported-operation] a builtin as a function value that can receive an object with a `__index__` is not supported
-    input.py:24:30: error[unsupported-operation] a builtin as a function value that can receive an object with a `__len__` is not supported
-    input.py:25:20: error[unsupported-operation] ordering by the keys that `float` returns with `sorted` is not supported
+    input.py:20:12: error[unsupported-operation] a builtin as a function value that can receive an object with a `__round__` is not supported
+    input.py:20:30: error[unsupported-operation] a builtin as a function value that can receive an object with a `__index__` is not supported
+    input.py:20:50: error[unsupported-operation] `int` of a value that is not known to be a number, `str` or `bytes` is not supported
+    input.py:20:65: error[unsupported-operation] a builtin as a function value that can receive an object with a `__index__` is not supported
+    input.py:21:7: error[unsupported-operation] ordering by the keys that `float` returns with `sorted` is not supported
     ");
 }

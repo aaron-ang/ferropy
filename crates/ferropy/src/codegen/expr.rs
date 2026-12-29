@@ -100,7 +100,8 @@ fn is_unit(code: &TokenStream) -> bool {
 
 // Aliases can invalidate ty's narrowed container item types. Check them
 // when unboxing, and retain numeric tags, including bool. No value holds a
-// generator, but the emitter still visits the statements the gate rejects.
+// generator or a `Callable`, but the emitter still visits the statements the
+// gate rejects.
 pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
     let accessor = |ty: RustType| -> Result<(TokenStream, RustType)> {
         let (name, ty) = match ty {
@@ -117,7 +118,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::Optional(_) | RustType::Value | RustType::Union(_) => {
                 unreachable!("unions have no accessor")
             }
-            RustType::Callable(_) => unreachable!("no value holds a function"),
+            RustType::Callable(_) => bail!("no value holds a function as a `Callable`"),
             RustType::Generator => bail!("no value holds a generator"),
             RustType::Iterable => ("iterable", ty),
             RustType::Exception => ("exception", ty),
