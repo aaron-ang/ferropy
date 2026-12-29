@@ -235,9 +235,10 @@ A call that makes a built-in exception through a variable of a wider type, such 
 `type[Exception]`, raises `NotImplementedError` for the arguments that native code
 rejects where it knows the class: several arguments of an `OSError` or a
 `SyntaxError`, the keyword arguments of an `AttributeError`, an `ImportError` or a
-`NameError`, and those of a `UnicodeDecodeError` or a `UnicodeEncodeError`. So do
-two other calls through a variable: `dict` with an object whose `keys` is not a
-method, and `type` with three arguments, which creates a class.
+`NameError`, and the five positional arguments of a `UnicodeDecodeError` or a
+`UnicodeEncodeError`. So do two other calls through a variable: `dict` with an
+object whose `keys` is not a method, and `type` with three arguments, which
+creates a class.
 
 Native code has no cycle collector. It never frees a nested function or a
 lambda that a variable or a container it reads also holds.
