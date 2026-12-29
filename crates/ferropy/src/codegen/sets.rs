@@ -179,11 +179,9 @@ impl Emitter<'_, '_> {
             ("pop", []) if !frozen => unbox(quote!(#value.pop()?), inferred)?,
             ("clear", []) if !frozen => (quote!(#value.clear()), RustType::None),
             _ => {
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     attr,
-                    "unsupported-operation",
                     format!("method `{name}` of `{}`", self.python_type(&attr.value)),
-                    false,
                 ));
             }
         })
@@ -236,14 +234,12 @@ pub(super) fn typed_source(
             rt::strings::characters(#code).map(Value::from)
         ))),
         RustType::Bytes => Ok(quote!(Source::values(#code.integers().map(Value::from)))),
-        _ => Err(Unsupported::error(
+        _ => Err(Unsupported::operation(
             &node,
-            "unsupported-operation",
             python.map_or_else(
                 || "iterating over a value whose type is not proven".to_owned(),
                 |python| format!("iterating over a value of type `{python}`"),
             ),
-            false,
         )),
     }
 }

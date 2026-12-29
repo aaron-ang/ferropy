@@ -145,24 +145,20 @@ impl Emitter<'_, '_> {
                 && let Some(Binding::Block(module)) = binding
             {
                 let module = &self.program.modules[module].name;
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     alias,
-                    "unsupported-operation",
                     format!(
                         "importing `{}`, which `{module}` binds in a block",
                         alias.name
                     ),
-                    false,
                 ));
             }
             let type_name = ty.is_some_and(|ty| aliases::is_type_object(&self.model, ty))
                 || source.is_some_and(|source| self.program.names_alias(source, &alias.name));
             if type_name && self.returns.is_none() && self.stores_value(name) {
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     alias,
-                    "unsupported-operation",
                     format!("importing the type variable or alias `{name}` over a value"),
-                    false,
                 ));
             }
             let marker =
@@ -286,11 +282,9 @@ impl Emitter<'_, '_> {
                 checks.extend(quote!(#check;));
             } else if let Binding::Block(owner) = self.program.binding(module, name) {
                 let owner = &self.program.modules[owner].name;
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     attr,
-                    "unsupported-operation",
                     format!("reading `{name}`, which `{owner}` binds in a block"),
-                    false,
                 ));
             }
         }
@@ -416,14 +410,12 @@ impl Emitter<'_, '_> {
         let submodule = format!("{}.{}", package.name, step.attr);
         let target = self.program.module_of(self.module, expr);
         if target.is_some_and(|target| self.program.modules[target].name != submodule) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::unbound(
                 step,
-                "possibly-unbound",
                 format!(
                     "reading `{dotted}` before every path of `{}` binds it",
                     package.name
                 ),
-                false,
             ));
         }
         let covers = |name: &str| {
@@ -460,11 +452,9 @@ impl Emitter<'_, '_> {
         if imported {
             return Ok(());
         }
-        Err(Unsupported::error(
+        Err(Unsupported::unbound(
             step,
-            "possibly-unbound",
             format!("reading submodule `{dotted}` before every path imports it"),
-            false,
         ))
     }
 
@@ -525,12 +515,7 @@ impl Emitter<'_, '_> {
                 }
                 Binding::Other => format!("{verb} `{}`, which is not a function", name.id),
             };
-            return Err(Unsupported::error(
-                call,
-                "unsupported-operation",
-                construct,
-                false,
-            ));
+            return Err(Unsupported::operation(call, construct));
         }
         let signature = found
             .and_then(|(source, name)| self.shared.signatures[source].get(name.as_str()).cloned());
@@ -538,11 +523,9 @@ impl Emitter<'_, '_> {
             if found.is_some() {
                 bail!("{}: undeclared function", self.location(call.start()));
             }
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 call,
-                "unsupported-operation",
                 format!("{verb} `{}`, which is not a function", name.id),
-                false,
             ));
         };
         let guard = self.guard(name)?;
@@ -566,11 +549,9 @@ impl Emitter<'_, '_> {
         if self.bound.contains(key) {
             return Ok(None);
         }
-        Err(Unsupported::error(
+        Err(Unsupported::unbound(
             name,
-            "possibly-unbound",
             format!("reading `{key}` before every path assigns it"),
-            false,
         ))
     }
 }

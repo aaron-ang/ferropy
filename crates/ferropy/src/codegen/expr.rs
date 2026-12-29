@@ -440,21 +440,17 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         let found = value.1;
         if target.is_tagged() && matches!(found, RustType::Generator | RustType::Iterable) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 &TextRange::empty(at),
-                "unsupported-operation",
                 "type variable or `object` that stands for a generator or an `Iterable`",
-                false,
             ));
         }
         if matches!(target, RustType::Callable(_) | RustType::Function)
             && matches!(found, RustType::Object(_))
         {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 &TextRange::empty(at),
-                "unsupported-operation",
                 "an object where a `Callable` is expected",
-                false,
             ));
         }
         convert(value, target).ok_or_else(|| {
@@ -464,13 +460,11 @@ impl Emitter<'_, '_> {
                 } else {
                     "bool | None"
                 };
-                Unsupported::error(
+                Unsupported::operation(
                     &TextRange::empty(at),
-                    "unsupported-operation",
                     format!(
                         "implicitly converting a value with an unproven runtime kind to `{target}`"
                     ),
-                    false,
                 )
             } else {
                 Mismatch::error(format!(
@@ -652,14 +646,12 @@ impl Emitter<'_, '_> {
                     BoolOp::And => "and",
                     BoolOp::Or => "or",
                 };
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     expr,
-                    "unsupported-operation",
                     format!(
                         "`{op}` with a result of type `{}` instead of `bool`",
                         self.python_type(expr)
                     ),
-                    false,
                 ));
             }
             Expr::Compare(cmp) => self.comparison(cmp)?,
@@ -772,11 +764,9 @@ impl Emitter<'_, '_> {
                 (quote!((!#value)), RustType::Int)
             }
             (UnaryOp::Invert, _) => {
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     expr,
-                    "unsupported-operation",
                     format!("`~` on `{}`", self.python_type(&unary.operand)),
-                    false,
                 ));
             }
             _ => bail!(
@@ -947,16 +937,14 @@ impl Emitter<'_, '_> {
         }
         if !supports_binary(l, op, r) {
             let range = operands[0].range().cover(operands[1].range());
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 &range,
-                "unsupported-operation",
                 format!(
                     "`{}` between `{}` and `{}`",
                     op.as_str(),
                     self.python_type(operands[0]),
                     self.python_type(operands[1])
                 ),
-                false,
             ));
         }
         if (l, r, op) == (Complex, Complex, Mult) {

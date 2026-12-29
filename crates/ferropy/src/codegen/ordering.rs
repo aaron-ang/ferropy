@@ -109,14 +109,12 @@ impl<'db> Emitter<'_, 'db> {
         if proven {
             return Ok(());
         }
-        Err(Unsupported::error(
+        Err(Unsupported::operation(
             left,
-            "unsupported-operation",
             format!(
                 "ordering `{}` values with `{op}`",
                 both.display(db, &environment)
             ),
-            false,
         ))
     }
 
@@ -543,11 +541,9 @@ impl<'db> Emitter<'_, 'db> {
             }
             RustType::Value if types.is_some() => Source::Boxed,
             _ => {
-                return Err(Unsupported::error(
+                return Err(Unsupported::planned(
                     iterable,
-                    "unsupported-operation",
                     format!("`{name}` over `{}`", self.python_type(iterable)),
-                    true,
                 ));
             }
         };
@@ -570,11 +566,9 @@ impl<'db> Emitter<'_, 'db> {
         let db = self.model.db();
         let environment = self.model.program_environment();
         let Some(types) = types else {
-            return Err(Unsupported::error(
+            return Err(Unsupported::planned(
                 iterable,
-                "unsupported-operation",
                 format!("`{name}` over `{}`", self.python_type(iterable)),
-                true,
             ));
         };
         // `max` asks `>`, which checks the same two methods as `<`.
@@ -582,14 +576,12 @@ impl<'db> Emitter<'_, 'db> {
         let Some(ty) = types.into_iter().find(|&ty| !self.orderable(op, ty)) else {
             return Ok(());
         };
-        Err(Unsupported::error(
+        Err(Unsupported::operation(
             call,
-            "unsupported-operation",
             format!(
                 "ordering `{}` values with `{name}`",
                 ty.display(db, &environment)
             ),
-            false,
         ))
     }
 
@@ -663,11 +655,9 @@ impl<'db> Emitter<'_, 'db> {
                     Expr::Name(name) => name.id.to_string(),
                     _ => bail!("{}: expected a builtin", self.location(key.start())),
                 };
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     call,
-                    "unsupported-operation",
                     format!("ordering by the keys that `{function}` returns with `{name}`"),
-                    false,
                 ));
             }
             return Ok((setup, Some(closure)));
@@ -677,22 +667,15 @@ impl<'db> Emitter<'_, 'db> {
             _ => self.returned_type(key).map(|ty| vec![ty]),
         }
         .ok_or_else(|| {
-            Unsupported::error(
-                key,
-                "unsupported-operation",
-                "a `key` function whose return type is not known",
-                true,
-            )
+            Unsupported::planned(key, "a `key` function whose return type is not known")
         })?;
         if let Some(ty) = types.into_iter().find(|&ty| !self.orderable(CmpOp::Lt, ty)) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 call,
-                "unsupported-operation",
                 format!(
                     "ordering by `{}` keys with `{name}`",
                     ty.display(db, &environment)
                 ),
-                false,
             ));
         }
         Ok((setup, Some(closure)))
@@ -784,11 +767,9 @@ impl<'db> Emitter<'_, 'db> {
             types
         };
         let Some(types) = types else {
-            return Err(Unsupported::error(
+            return Err(Unsupported::planned(
                 function,
-                "unsupported-operation",
                 format!("`{name}` as a function of values whose types are not known"),
-                true,
             ));
         };
         if let Some(ty) = self.unordered(&types) {
@@ -796,11 +777,9 @@ impl<'db> Emitter<'_, 'db> {
             let ty = ty
                 .display(db, &self.model.program_environment())
                 .to_string();
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 function,
-                "unsupported-operation",
                 format!("ordering `{ty}` values with `{name}`"),
-                false,
             ));
         }
         if name == "sorted" {

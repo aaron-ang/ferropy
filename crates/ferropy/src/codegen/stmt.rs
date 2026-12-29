@@ -620,11 +620,9 @@ impl Emitter<'_, '_> {
         if ty == RustType::List {
             return Ok(());
         }
-        Err(Unsupported::error(
+        Err(Unsupported::operation(
             sub,
-            "unsupported-operation",
             format!("{action} a slice of `{}`", self.python_type(&sub.value)),
-            false,
         ))
     }
 

@@ -139,16 +139,14 @@ impl Emitter<'_, '_> {
             return Ok(quote!(#a.compare(&#b, rt::Order::#order)?));
         }
         if !supports_comparison(*op, l, r) {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 cmp,
-                "unsupported-operation",
                 format!(
                     "comparing `{}` with `{}` using `{}`",
                     self.python_type(&cmp.operands[index]),
                     self.python_type(&cmp.operands[index + 1]),
                     op.as_str()
                 ),
-                false,
             ));
         }
         let op = comparator(*op);

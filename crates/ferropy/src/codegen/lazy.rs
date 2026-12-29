@@ -24,14 +24,8 @@ impl Emitter<'_, '_> {
     pub(super) fn lazy_builtin(&mut self, call: &ExprCall, name: &str) -> Result<Typed> {
         let args = call.arguments.args.as_ref();
         let keywords = call.arguments.keywords.as_ref();
-        let unsupported = || {
-            Unsupported::error(
-                &call.range(),
-                "unsupported-operation",
-                format!("`{name}` with these arguments"),
-                false,
-            )
-        };
+        let unsupported =
+            || Unsupported::operation(&call.range(), format!("`{name}` with these arguments"));
         match name {
             "enumerate" => {
                 let positional = ["iterable", "start"].into_iter().zip(args);
@@ -227,11 +221,9 @@ impl Emitter<'_, '_> {
                 let value = expr::boxed((code, ty));
                 Ok((quote!(rt::lazy::reversed(#value)?), RustType::Generator))
             }
-            _ => Err(Unsupported::error(
+            _ => Err(Unsupported::operation(
                 &iterable.range(),
-                "unsupported-operation",
                 "`reversed` of a value whose type the emitter cannot reverse",
-                false,
             )),
         }
     }
@@ -283,11 +275,9 @@ impl Emitter<'_, '_> {
     fn callable(&mut self, function: &Expr, iterables: &[Expr]) -> Result<TokenStream> {
         if self.builtin_function(function) {
             if iterables.is_empty() {
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     function,
-                    "unsupported-operation",
                     "a builtin function that takes no iterable",
-                    false,
                 ));
             }
             let items = (0..iterables.len()).map(|index| quote!(args[#index].clone()));
@@ -313,11 +303,9 @@ impl Emitter<'_, '_> {
             None => self.expr(function)?,
         };
         let (code, RustType::Function) = value else {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 function,
-                "unsupported-operation",
                 "a function that is not a value the emitter can call",
-                false,
             ));
         };
         Ok(quote!({

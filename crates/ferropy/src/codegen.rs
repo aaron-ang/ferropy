@@ -763,6 +763,19 @@ struct Unsupported {
 
 impl Unsupported {
     // Recorded by `checked`, with a message in the strict gate's form.
+    fn operation(node: &impl Ranged, construct: impl Into<String>) -> anyhow::Error {
+        Self::error(node, "unsupported-operation", construct, false)
+    }
+
+    fn planned(node: &impl Ranged, construct: impl Into<String>) -> anyhow::Error {
+        Self::error(node, "unsupported-operation", construct, true)
+    }
+
+    // Reading a name that some path does not bind.
+    fn unbound(node: &impl Ranged, construct: impl Into<String>) -> anyhow::Error {
+        Self::error(node, "possibly-unbound", construct, false)
+    }
+
     fn error(
         node: &impl Ranged,
         code: &'static str,

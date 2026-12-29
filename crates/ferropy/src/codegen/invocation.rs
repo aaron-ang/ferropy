@@ -281,11 +281,9 @@ impl Emitter<'_, '_> {
                 Err(_) | Ok(RustType::Generator | RustType::Iterable)
             )
         {
-            return Err(Unsupported::error(
+            return Err(Unsupported::planned(
                 arg,
-                "unsupported-operation",
                 "passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument",
-                true,
             ));
         }
         self.boxed(arg)
@@ -436,10 +434,8 @@ pub(super) type Binding<'c> = (Bound<'c>, Vec<bool>);
 
 // Reject the value that `at` passes for a type variable.
 pub(super) fn unrepresented(at: &impl Ranged) -> anyhow::Error {
-    Unsupported::error(
+    Unsupported::operation(
         at,
-        "unsupported-operation",
         "type variable or `object` that stands for a class, a generator, a `range` or a dict view",
-        false,
     )
 }

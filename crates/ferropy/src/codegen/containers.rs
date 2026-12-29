@@ -246,11 +246,9 @@ impl Emitter<'_, '_> {
                 })
             }
             _ => {
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     call,
-                    "unsupported-operation",
                     "`dict.fromkeys` with other arguments",
-                    false,
                 ));
             }
         };
@@ -262,11 +260,9 @@ impl Emitter<'_, '_> {
         match call.arguments.args.as_ref() {
             [] => Ok(None),
             [arg] if !arg.is_starred_expr() => Ok(Some(arg)),
-            _ => Err(Unsupported::error(
+            _ => Err(Unsupported::operation(
                 call,
-                "unsupported-operation",
                 "a dict call with other positional arguments",
-                false,
             )),
         }
     }
@@ -352,11 +348,9 @@ impl Emitter<'_, '_> {
                 let (dict, _) = self.borrowed(mapping)?;
                 merges.extend(quote!(rest.unpack(&#dict)?;));
             } else {
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     mapping,
-                    "unsupported-operation",
                     "`**` of a value that is not a dict or an object",
-                    false,
                 ));
             }
         }

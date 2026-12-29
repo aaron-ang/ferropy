@@ -91,5 +91,5 @@ fn float_of(node: &impl Ranged, (value, ty): Typed) -> Result<TokenStream> {
 }
 
 fn unsupported(node: &impl Ranged, construct: &str) -> anyhow::Error {
-    Unsupported::error(node, "unsupported-operation", construct, false)
+    Unsupported::operation(node, construct)
 }

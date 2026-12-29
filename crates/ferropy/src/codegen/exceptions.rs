@@ -696,11 +696,9 @@ impl Emitter<'_, '_> {
                 self.push(quote!(unreachable!();));
                 return Ok(());
             }
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 &item.context_expr,
-                "unsupported-operation",
                 "a `with` statement over a value that is not an object of the program's classes",
-                false,
             ));
         };
         let manager_code = stmt::ungroup(manager);

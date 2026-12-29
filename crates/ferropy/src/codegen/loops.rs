@@ -475,11 +475,6 @@ impl Emitter<'_, '_> {
             Some(0) => "`range` step of zero",
             _ => "`range` step other than a nonzero integer literal",
         };
-        Err(Unsupported::error(
-            expr,
-            "unsupported-operation",
-            construct,
-            false,
-        ))
+        Err(Unsupported::operation(expr, construct))
     }
 }

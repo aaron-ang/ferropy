@@ -146,12 +146,7 @@ impl Emitter<'_, '_> {
                 ),
                 _ => format!("{verb} `{}`, which is not a function", attr.attr),
             };
-            return Err(Unsupported::error(
-                node,
-                "unsupported-operation",
-                construct,
-                false,
-            ));
+            return Err(Unsupported::operation(node, construct));
         };
         let mut guard = self.guard_module(&attr.value)?;
         if self.program.modules[module].cyclic || (sig.block && sig.module == module) {
@@ -202,11 +197,9 @@ impl Emitter<'_, '_> {
         if self.locals.contains_key(name.id.as_str())
             || self.comprehension_variable(name.id.as_str()).is_some()
         {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 node,
-                "unsupported-operation",
                 format!("{verb} `{}` where a local variable shadows it", name.id),
-                false,
             ));
         }
         Ok(Some((sig, guard)))
@@ -227,11 +220,9 @@ impl Emitter<'_, '_> {
             {
                 bail!("{}: undeclared function", self.location(call.start()));
             }
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 call,
-                "unsupported-operation",
                 format!("{verb} `{}`, which this module does not define", name.id),
-                false,
             ));
         };
         // Python binds the name to a signature until the implementation runs.
@@ -405,21 +396,17 @@ impl Emitter<'_, '_> {
                 return Ok((quote!(rt::strings::split(&#value, #separator)?), List));
             }
             (Dict, "keys" | "values" | "items", []) => {
-                return Err(Unsupported::error(
+                return Err(Unsupported::operation(
                     node,
-                    "unsupported-operation",
                     format!("`dict.{name}()` outside a `for` loop iterable"),
-                    false,
                 ));
             }
             _ => match self.dict_item_method(receiver, &value, ty, name, args, inferred)? {
                 Some(found) => found,
                 None => {
-                    return Err(Unsupported::error(
+                    return Err(Unsupported::operation(
                         node,
-                        "unsupported-operation",
                         format!("method `{name}` of `{python}`"),
-                        false,
                     ));
                 }
             },
@@ -559,12 +546,7 @@ impl Emitter<'_, '_> {
         inferred: RustType,
     ) -> Result<Typed> {
         match (name, args) {
-            ("iter", [_, _]) => Err(Unsupported::error(
-                node,
-                "unsupported-operation",
-                "`iter` with a sentinel",
-                false,
-            )),
+            ("iter", [_, _]) => Err(Unsupported::operation(node, "`iter` with a sentinel")),
             ("iter", [arg]) => {
                 let value = match arg {
                     Operand::Expr(expr) => self.iterable_value(expr)?,
@@ -592,11 +574,9 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let (generator, ty) = self.borrowed_operand(arg)?;
         if ty != RustType::Generator {
-            return Err(Unsupported::error(
+            return Err(Unsupported::operation(
                 &arg.range(),
-                "unsupported-operation",
                 "`next` of a value that is neither a generator nor an object",
-                false,
             ));
         }
         let item = match default {
@@ -703,12 +683,7 @@ impl Emitter<'_, '_> {
                 (quote!({ #statements rt::print!("\n"); }), RustType::None)
             }
             _ => {
-                return Err(Unsupported::error(
-                    node,
-                    "unsupported-operation",
-                    format!("builtin `{name}`"),
-                    true,
-                ));
+                return Err(Unsupported::planned(node, format!("builtin `{name}`")));
             }
         };
         Ok(result)
@@ -770,10 +745,8 @@ pub(super) fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed
 // Reject `verb` applied to the function or class `name` where some path may
 // not have run its definition.
 fn unrun(name: &ExprName, verb: &str) -> anyhow::Error {
-    Unsupported::error(
+    Unsupported::unbound(
         name,
-        "possibly-unbound",
         format!("{verb} `{}` where its definition may not have run", name.id),
-        false,
     )
 }
