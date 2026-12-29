@@ -191,6 +191,72 @@ fn objects_of_generic_and_exception_classes_stand_for_functions() {
 }
 
 #[test]
+fn methods_of_built_in_types_are_values() {
+    differential::compare(include_str!("../fixtures/builtin_method_values.py"));
+}
+
+#[test]
+fn held_methods_of_built_in_types_convert_objects() {
+    differential::compare(include_str!("../fixtures/builtin_method_indices.py"));
+}
+
+#[test]
+fn held_methods_of_built_in_types_check_their_arguments() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def attempt(f: Callable[..., object], *args: object, **named: object) -> None:
+            try:
+                f(*args, **named)
+            except (TypeError, IndexError, ValueError, KeyError) as error:
+                print(type(error).__name__)
+
+
+        xs = [1]
+        d = {"a": 1}
+        attempt(xs.append)
+        attempt(xs.append, 1, 2)
+        attempt(xs.append, object=1)
+        attempt(xs.insert, "a", 2)
+        attempt(xs.remove, 5)
+        attempt([].pop)
+        attempt(d.pop, "b")
+        attempt(d.get)
+        attempt({1}.add, [])
+        attempt({1}.update, 3)
+        attempt(b"a".startswith, 1)
+        print(xs, d)
+    "#});
+}
+
+#[test]
+fn rejects_methods_of_built_in_types_that_a_held_value_cannot_call() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        s = "a b"
+        xs = [1]
+        d = {"a": 1}
+        split = s.split
+        encode = s.encode
+        sort = xs.sort
+        update = d.update
+        keys = d.keys
+        item = d.__getitem__
+        upper = s.upper
+        print(sorted(d, key=d.__getitem__))
+    "#}), @r#"
+    input.py:4:9: error[unsupported-operation] method `split` of `Literal["a b"]` as a value that a variable or a container holds is not supported
+    input.py:5:10: error[unsupported-operation] method `encode` of `Literal["a b"]` as a value that a variable or a container holds is not supported
+    input.py:6:8: error[unsupported-operation] method `sort` of `list[int]` as a value that a variable or a container holds is not supported
+    input.py:7:10: error[unsupported-operation] method `update` of `dict[str, int]` as a value that a variable or a container holds is not supported
+    input.py:8:8: error[unsupported-operation] `dict.keys()` outside a `for` loop iterable is not supported
+    input.py:9:8: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
+    input.py:10:9: error[unsupported-operation] method `upper` of `Literal["a b"]` is not supported
+    input.py:11:21: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
+    "#);
+}
+
+#[test]
 fn rejects_an_object_whose_call_makes_a_generator_as_a_function() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Callable, Iterator
@@ -248,6 +314,29 @@ fn unsupported_method_reads_are_rejected() {
 }
 
 #[test]
+fn rejects_methods_that_super_or_a_class_body_reads() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class A:
+            def one(self, n: int) -> int:
+                return n
+
+            two = one
+
+
+        class B(A):
+            def go(self) -> object:
+                return super().one
+
+
+        print(A().two(1))
+    "}), @"
+    input.py:5:11: error[unsupported-operation] reading `one`, which this module does not define is not supported
+    input.py:10:16: error[unsupported-syntax] method `one` as a value is not supported yet
+    input.py:13:7: error[unsupported-syntax] reading `two`, which a class can set to a function, through an object is not supported yet
+    ");
+}
+
+#[test]
 fn generator_method_values_are_rejected() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Iterator
@@ -294,4 +383,71 @@ fn async_method_values_are_rejected() {
     input.py:14:39: error[unsupported-syntax] method `two` as a value is not supported yet
     input.py:14:46: error[unsupported-syntax] method `three` as a value is not supported yet
     ");
+}
+
+#[test]
+fn held_set_methods_keep_what_they_consumed_before_an_error() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable, Iterator
+
+
+        class Items:
+            def __init__(self, items: list[int]) -> None:
+                self.items = items
+
+            def __iter__(self) -> Iterator[int]:
+                print("iter", self.items)
+                return iter(self.items)
+
+
+        def attempt(f: Callable[..., object], *args: object) -> None:
+            try:
+                f(*args)
+            except TypeError:
+                print("TypeError")
+
+
+        s = {1, 2, 3}
+        attempt(s.update, [4], 5, [6])
+        print(sorted(s))
+        attempt(s.difference_update, [1], 5, [2])
+        print(sorted(s))
+        attempt(s.intersection_update, [2], 5)
+        print(sorted(s))
+        attempt(s.update, Items([7]), Items([8]), 9)
+        print(sorted(s))
+        empty: set[int] = set()
+        attempt(empty.union, 1)
+        attempt(empty.intersection, [], 1)
+        attempt(empty.difference, 1)
+    "#});
+}
+
+#[test]
+fn methods_of_an_immutable_value_are_equal_for_the_same_value() {
+    differential::compare(indoc! {r#"
+        b = b"hello"
+        same = b
+        starts = b.startswith
+        print(starts == b.startswith, starts == same.startswith)
+        print(starts == b"world".startswith, len({starts, b.startswith}))
+        n = 5
+        print(n.conjugate == n.conjugate)
+    "#});
+}
+
+#[test]
+fn a_function_value_of_a_built_in_type_adds_nothing_to_classes_with_call() {
+    let rust = differential::translation(indoc! {"
+        class Count:
+            def __call__(self, n: int) -> int:
+                return n + 1
+
+
+        xs: list[int] = []
+        add = xs.append
+        add(Count()(1))
+        print(xs)
+    "});
+    assert!(!rust.contains("fn callable"), "{rust}");
 }

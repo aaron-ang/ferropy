@@ -715,7 +715,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         if self.generator(expr) || self.module_attribute(expr) || self.own_attribute(expr) {
             return;
         }
-        if self.named_function(expr) {
+        if self.named_function(expr) || self.builtin_method(expr) {
             return;
         }
         if let Expr::Lambda(lambda) = expr {

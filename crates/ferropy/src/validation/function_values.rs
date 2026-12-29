@@ -9,6 +9,7 @@ use super::Validator;
 use crate::{
     analysis::{self, aliases::InferredType},
     program::FunctionRead,
+    rust_type,
     syntax::Unsupported,
 };
 
@@ -50,6 +51,24 @@ impl<'a> Validator<'a, '_> {
         if expr.is_lambda_expr() || !self.function_value(expr) {
             self.visit_expr(expr);
         }
+    }
+
+    // Check a method that `expr` reads from a value of a built-in type, which the
+    // emitter binds to the value, and report whether `expr` is one.
+    pub(super) fn builtin_method(&mut self, expr: &'a Expr) -> bool {
+        let Expr::Attribute(attr) = expr else {
+            return false;
+        };
+        let receiver = attr
+            .value
+            .inferred_type(self.model)
+            .and_then(|ty| self.rust_type(ty).ok());
+        let reads = attr.ctx.is_load()
+            && receiver.is_some_and(|ty| rust_type::builtin_method(self.model, ty, attr));
+        if reads {
+            self.visit_expr(&attr.value);
+        }
+        reads
     }
 
     // Check a name or an attribute that reads a function by the name its

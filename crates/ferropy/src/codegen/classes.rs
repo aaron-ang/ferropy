@@ -243,9 +243,9 @@ fn run(sig: &Signature, shared: &Shared, other: Option<&Ident>) -> TokenStream {
 }
 
 // Emit the `__call__` of the class at `index` as a function that takes the
-// object first, when code calls objects through functions.
+// object first, when code calls its objects through functions.
 fn callable(classes: &Classes, shared: &Shared, index: usize) -> Option<TokenStream> {
-    if !shared.calls_objects {
+    if !shared.called.contains(&index) {
         return None;
     }
     let (defining, _) = classes.defined(index, Dunder::Call)?;
@@ -2523,7 +2523,7 @@ impl Emitter<'_, '_> {
         let Some(own) = self.method_signature(class, class, name, role) else {
             return Ok(());
         };
-        let called = self.shared.calls_objects && name == CALL;
+        let called = name == CALL && self.shared.called.contains(&class);
         if !own.stored && !called {
             return Ok(());
         }

@@ -556,7 +556,7 @@ impl<'db> Emitter<'_, 'db> {
             return Ok((TokenStream::new(), Some(closure)));
         }
         let (setup, closure, returns) = self.key_function(key, item.unwrap_or(RustType::Value))?;
-        if self.builtin_function(key) {
+        if self.builtin_function(key) || self.builtin_method_read(key).is_some() {
             if !self.orders_builtin_keys(key, returns, items) {
                 let function = match key {
                     Expr::Attribute(attr) => match attr.value.as_ref() {

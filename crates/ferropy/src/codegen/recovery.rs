@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -92,6 +92,8 @@ impl<'a> Visitor<'a> for PartialTypes<'_, '_, '_> {
 struct Expressions<'a, 'b> {
     // Each expression, and whether the code only tests its truth.
     found: Vec<(&'a Expr, bool)>,
+    // What the calls among them call.
+    called: HashSet<TextRange>,
     gated: &'b [TextRange],
 }
 
@@ -135,6 +137,10 @@ impl<'a> Expressions<'a, '_> {
                 self.condition(&choice.test);
                 self.visit_expr(&choice.body);
                 self.visit_expr(&choice.orelse);
+            }
+            Expr::Call(call) => {
+                self.called.insert(call.func.range());
+                visitor::walk_expr(self, expr);
             }
             _ => visitor::walk_expr(self, expr),
         }
@@ -316,17 +322,22 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn independent_rejections(&mut self, stmt: &Stmt) {
         let mut expressions = Expressions {
             found: Vec::new(),
+            called: HashSet::new(),
             gated: &self.shared.gated[self.module],
         };
         expressions.statement(stmt);
         // Each probe owns its transient state: collecting diagnostics cannot
         // widen signatures or change ownership decisions in normal emission.
         let mut checked: Vec<TextRange> = Vec::new();
-        for (expression, condition) in expressions.found {
+        let Expressions { found, called, .. } = expressions;
+        for (expression, condition) in found {
             if checked
                 .iter()
                 .any(|range| range.contains_range(expression.range()))
                 || expression.is_name_expr()
+                // The call that calls a method of a built-in type reports it.
+                || called.contains(&expression.range())
+                    && self.builtin_method_read(expression).is_some()
                 || matches!(
                     expression.inferred_type(&self.model),
                     Some(Type::FunctionLiteral(_))

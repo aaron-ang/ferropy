@@ -220,9 +220,10 @@ depth at which they do can differ.
 ## Functions and classes as values in native code
 
 Native code prints a function without the address that CPython shows, such as
-`<function name>` or `<function outer.<locals>.name>`. It prints a builtin the
-same way, and every lambda as `<function <lambda>>`. It prints a method read from
-an object as `<bound method Class.name>`, without the object.
+`<function name>` or `<function outer.<locals>.name>`. It prints a builtin, and
+a method of a built-in type, the same way, and every lambda as
+`<function <lambda>>`. It prints a method read from an object as
+`<bound method Class.name>`, without the object.
 
 A call of a function or a class that a variable or a container holds converts the
 arguments to the types that its native code takes. A type checker already proves

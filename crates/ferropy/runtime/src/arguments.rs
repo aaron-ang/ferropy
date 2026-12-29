@@ -392,6 +392,21 @@ pub(crate) fn mismatched(qualname: &str, parameters: &[&str], passed: usize) -> 
     }
 }
 
+/// The error of a call that passes `passed` positional arguments to
+/// `function`, which takes from `least` to `most`.
+#[cold]
+#[must_use]
+pub fn miscounted(function: &str, least: usize, most: usize, passed: usize) -> Exception {
+    if passed > most {
+        return excess_arguments(function, most, passed);
+    }
+    let plural = if least == 1 { "" } else { "s" };
+    raise!(
+        TypeError,
+        "{function}() takes at least {least} positional argument{plural} but {passed} given"
+    )
+}
+
 #[cold]
 fn excess_arguments(qualname: &str, positions: usize, passed: usize) -> Exception {
     let plural = if positions == 1 { "" } else { "s" };

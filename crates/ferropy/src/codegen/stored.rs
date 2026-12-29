@@ -129,6 +129,9 @@ impl Emitter<'_, '_> {
             Expr::Name(_) | Expr::Attribute(_) => expr.inferred_type(&self.model),
             _ => return Ok(None),
         };
+        if let Some(attr) = self.builtin_method_read(expr) {
+            return self.stored_builtin_method(attr).map(Some);
+        }
         if self.builtin_function(expr) {
             return match name {
                 // `class_reference` reads a built-in class.

@@ -15,7 +15,7 @@ use super::invocation;
 use super::operands::Operand;
 use super::state::Kind;
 use super::unpacking::unpacks;
-use super::{Emitter, Mismatch, Signature, Unsupported, bytes, projection::Consumption, strings};
+use super::{Emitter, Mismatch, Signature, Unsupported, strings};
 use crate::analysis;
 use crate::rust_type::{Callable, RustType};
 
@@ -165,7 +165,7 @@ impl Emitter<'_, '_> {
         key: &Expr,
         item: RustType,
     ) -> Result<(TokenStream, TokenStream, RustType)> {
-        let arg = if self.builtin_function(key) {
+        let arg = if self.builtin_function(key) || self.builtin_method_read(key).is_some() {
             expr::unbox(quote!(item.clone()), item)?
         } else {
             (quote!(item.clone()), RustType::Value)
@@ -227,28 +227,27 @@ impl Emitter<'_, '_> {
                 "builtin function value that takes a generator or an `Iterable`",
             ));
         }
+        let mut args = args.into_iter();
         if let Some(runtime) = self.program.library_function(self.module, function) {
-            let operands = args
-                .into_iter()
-                .map(|arg| Operand::Value(arg, at))
-                .collect::<Vec<_>>();
-            return self.library_call(function, runtime, &operands);
+            let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
+            return self.library_call(function, runtime, &args);
         }
-        let mut operands = args.into_iter().map(|arg| Operand::Value(arg, at));
         match function {
             Expr::Name(name) if name.id.as_str() == "bytes" => {
-                self.bytes_constructor(function, operands.collect(), &[])
+                let args = args.map(|arg| Operand::Value(arg, at)).collect();
+                self.bytes_constructor(function, args, &[])
             }
             Expr::Name(name) => {
-                let args = operands.collect::<Vec<_>>();
-                // The caller converts the result to `returns`, as below.
+                let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
+                // The caller converts the result to `returns`.
                 self.builtin(function, &name.id, &args, RustType::Value)
             }
             Expr::Attribute(_) if strings::class_method(&self.model, function) => {
-                self.str_maketrans(function, &operands.collect::<Vec<_>>())
+                let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
+                self.str_maketrans(function, &args)
             }
             Expr::Attribute(attr) => {
-                let Some(Operand::Value((code, ty), _)) = operands.next() else {
+                let Some((code, ty)) = args.next() else {
                     return Err(Unsupported::operation(
                         function,
                         format!("method `{}` without a receiver", attr.attr),
@@ -260,6 +259,8 @@ impl Emitter<'_, '_> {
                     Some("List") => RustType::List,
                     Some("Dict") => RustType::Dict,
                     Some("Tuple") => RustType::Tuple,
+                    Some("Set") => RustType::Set,
+                    Some("FrozenSet") => RustType::FrozenSet,
                     _ => RustType::Number,
                 };
                 let receiver = if ty.is_tagged() {
@@ -271,33 +272,13 @@ impl Emitter<'_, '_> {
                     Expr::Name(class) => class.id.to_string(),
                     _ => bail!("{}: expected a builtin class", self.location(at)),
                 };
-                if bytes::method(receiver.1, &attr.attr) {
-                    let args = operands.collect();
-                    return self.bytes_method_of(
-                        function,
-                        receiver,
-                        &python,
-                        &attr.attr,
-                        args,
-                        &[],
-                    );
-                }
-                if strings::method(receiver.1, &attr.attr) {
-                    let args = operands.collect();
-                    return self.str_method_of(function, receiver, &python, &attr.attr, args, &[]);
-                }
-                let args = operands.collect::<Vec<_>>();
-                let receiver = Operand::Value(receiver, at);
-                // The caller converts the result to `returns`, checking an
-                // item's kind.
-                self.method_of(
+                self.builtin_method(
                     function,
-                    &receiver,
+                    receiver,
                     &python,
                     &attr.attr,
-                    &args,
+                    args.collect(),
                     returns,
-                    Consumption::Tagged,
                 )
             }
             _ => bail!("{}: expected a builtin", self.location(at)),
@@ -342,6 +323,17 @@ impl Emitter<'_, '_> {
                 setup: self.library_guard(function)?.unwrap_or_default(),
                 bindings: TokenStream::new(),
                 value: self.builtin_value(function, args, returns)?,
+            });
+        }
+        if let Some(attr) = self.builtin_method_read(function) {
+            let (setup, receiver) = self.held_receiver(attr)?;
+            let python = self.python_type(&attr.value);
+            let value =
+                self.builtin_method(function, receiver, &python, &attr.attr, args, returns)?;
+            return Ok(Body {
+                setup,
+                bindings: TokenStream::new(),
+                value,
             });
         }
         if !self.direct(function)? {
@@ -401,9 +393,8 @@ impl Emitter<'_, '_> {
         name: &str,
         args: &[Typed],
     ) -> Result<Option<Body>> {
-        let receivers = match self.ty(object)?.receivers() {
-            Some(receivers) => receivers,
-            None => return Ok(None),
+        let Some(receivers) = self.ty(object)?.receivers() else {
+            return Ok(None);
         };
         let Some(targets) = self.receiver_targets(receivers, name) else {
             return Ok(None);

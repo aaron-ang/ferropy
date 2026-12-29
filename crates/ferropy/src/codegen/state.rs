@@ -48,9 +48,9 @@ pub(super) struct Shared {
     // The classes whose objects a call of `dict` through a value can read as
     // mappings, which needs the function that adds their entries to a dict.
     pub(super) mappings: HashSet<usize>,
-    // Whether code reads a value as a function. The value can hold an object,
-    // so each class with a `__call__` then stores it as a function.
-    pub(super) calls_objects: bool,
+    // The classes whose `__call__` a function runs, as it does once code reads
+    // a value, which can hold an object, as a function.
+    pub(super) called: HashSet<usize>,
     // Whether a module names something that raises `StopIteration`. Only then can a
     // program raise it, so a loop over a generator expression stores it.
     pub(super) stop_iteration: bool,
@@ -86,7 +86,7 @@ impl Shared {
             inherited: HashSet::new(),
             constructed: HashSet::new(),
             mappings: HashSet::new(),
-            calls_objects: false,
+            called: HashSet::new(),
             stop_iteration: program.modules.iter().any(|module| {
                 exceptions::names_stop_iteration(&module.model, module.parsed.suite())
             }),
