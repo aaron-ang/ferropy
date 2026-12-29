@@ -1079,3 +1079,65 @@ fn augmented_assignment_restarts_a_custom_iterator() {
         merge(Pairs())
     "});
 }
+
+#[test]
+fn dict_merges_every_double_star_argument_before_a_non_string_key_raises() {
+    differential::compare(indoc! {"
+        def g() -> int:
+            print('g')
+            return 1
+
+        class M:
+            def keys(self) -> list[int]:
+                print('keys')
+                return [1]
+
+            def __getitem__(self, key: int) -> int:
+                print('get', key)
+                raise ValueError
+
+        class N:
+            def keys(self) -> list[int]:
+                print('keys')
+                return [1]
+
+            def __getitem__(self, key: int) -> int:
+                print('get', key)
+                return 2
+
+        try:
+            print(dict(**M()))  # ty: ignore
+        except ValueError:
+            print('value')
+        try:
+            print(dict(**{1: 2}, **{'a': g()}))  # ty: ignore
+        except TypeError:
+            print('type')
+        try:
+            print(dict(**{1: 2}, **N()))  # ty: ignore
+        except TypeError:
+            print('type')
+    "});
+}
+
+#[test]
+fn unpacking_a_dict_uses_its_stored_hashes() {
+    differential::compare(indoc! {r#"
+        class Key:
+            def __init__(self) -> None:
+                self.fail = False
+
+            def __hash__(self) -> int:
+                if self.fail:
+                    raise ValueError
+                return 1
+
+        key = Key()
+        entries = {key: 0}
+        key.fail = True
+        try:
+            dict(**entries)  # ty: ignore
+        except TypeError:
+            print("not a string")
+    "#});
+}

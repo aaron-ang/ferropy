@@ -364,7 +364,7 @@ impl Emitter<'_, '_> {
         Ok(quote!({
             let mut rest = rt::arguments::Arguments::new("dict");
             #merges
-            rest.into_keywords()
+            rest.into_keywords()?
         }))
     }
 }

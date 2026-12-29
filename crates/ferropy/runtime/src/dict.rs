@@ -330,7 +330,7 @@ impl PyDict {
         self.store(key_of(key)?, value)
     }
 
-    fn store(&self, key: Key, value: Value) -> Result<()> {
+    pub(crate) fn store(&self, key: Key, value: Value) -> Result<()> {
         let mut entries = self.0.entries.borrow_mut();
         let spread = entries.hasher.hash_one(key.hash());
         match entries.find_spread(spread, &key) {

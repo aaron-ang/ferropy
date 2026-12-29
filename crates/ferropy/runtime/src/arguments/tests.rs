@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use crate::{Exception, ExceptionKind, PyDict, PyInt, PyList, PyTuple, Value, raise};
 
 use super::{Arguments, Bound, Kind, Parameter};
@@ -105,11 +107,80 @@ fn errors_name_the_arguments() {
 fn rejects_values_that_do_not_unpack() {
     let mut arguments = Arguments::new("m.f");
     assert!(arguments.extend(int(1)).is_err());
+}
+
+#[test]
+fn a_non_string_key_raises_when_the_call_binds() {
+    // CPython merges every `**` argument before it reports the key.
+    let mut arguments = Arguments::new("m.f");
     let mapping = PyDict::from_pairs(vec![(int(1), int(2))]).unwrap();
+    arguments.unpack(&mapping).unwrap();
+    arguments.keyword("b", int(3)).unwrap();
     assert_eq!(
-        arguments.unpack(&mapping).unwrap_err(),
+        arguments
+            .bind("f", &COLLECTING, &[false; 4], 0)
+            .unwrap_err(),
         raise!(TypeError, "keywords must be strings")
     );
+}
+
+#[test]
+fn a_non_string_key_raises_when_the_arguments_pass() {
+    let mut arguments = Arguments::new("m.f");
+    arguments
+        .unpack(&PyDict::from_pairs(vec![(int(1), int(2))]).unwrap())
+        .unwrap();
+    assert_eq!(
+        arguments.passed(|_| Ok(())).unwrap_err(),
+        raise!(TypeError, "keywords must be strings")
+    );
+    let mut arguments = Arguments::new("m.f");
+    arguments
+        .unpack(&PyDict::from_pairs(vec![(int(1), int(2))]).unwrap())
+        .unwrap();
+    assert!(arguments.into_keywords().is_err());
+}
+
+#[test]
+fn a_repeated_non_string_key_raises_before_its_value_is_read() {
+    let mut arguments = Arguments::new("m.f");
+    arguments
+        .unpack(&PyDict::from_pairs(vec![(int(1), int(2))]).unwrap())
+        .unwrap();
+    assert_eq!(
+        arguments
+            .unpack(&PyDict::from_pairs(vec![(int(1), int(3))]).unwrap())
+            .unwrap_err(),
+        raise!(
+            TypeError,
+            "m.f got multiple values for keyword argument '1'"
+        )
+    );
+}
+
+#[test]
+fn an_object_key_is_read_once_and_a_repeat_raises_before_the_read() {
+    let reads = Cell::new(0);
+    let read = |_: Value| {
+        reads.set(reads.get() + 1);
+        Ok(int(2))
+    };
+    let mut arguments = Arguments::new("m.f");
+    let keys = PyList::new(vec![int(1), int(1)]);
+    assert_eq!(
+        arguments.unpack_object(keys, read).unwrap_err(),
+        raise!(
+            TypeError,
+            "m.f got multiple values for keyword argument '1'"
+        )
+    );
+    assert_eq!(reads.get(), 1);
+
+    let mut arguments = Arguments::new("m.f");
+    let unhashable = PyList::new(vec![Value::List(PyList::new(vec![int(1)]))]);
+    let error = arguments.unpack_object(unhashable, read).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::TypeError);
+    assert_eq!(reads.get(), 1);
 }
 
 #[test]
@@ -138,12 +209,10 @@ fn collects_what_no_parameter_takes() {
 }
 
 #[test]
-fn an_object_with_repeated_or_non_string_keys_raises() {
+fn an_object_with_repeated_string_keys_raises() {
     let repeated = vec![Value::Str("a".into()), Value::Str("a".into())];
-    for keys in [repeated, vec![int(1)]] {
-        let error = Arguments::new("m.f")
-            .unpack_object(PyList::new(keys), Ok)
-            .unwrap_err();
-        assert_eq!(error.kind(), ExceptionKind::TypeError);
-    }
+    let error = Arguments::new("m.f")
+        .unpack_object(PyList::new(repeated), Ok)
+        .unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::TypeError);
 }

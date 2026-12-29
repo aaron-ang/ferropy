@@ -123,7 +123,8 @@ impl Function {
     ///
     /// # Errors
     ///
-    /// Raises what [`Function::call`] raises.
+    /// Raises a type error for a `**` key that is not a string, and what
+    /// [`Function::call`] raises.
     pub fn call_unpacked(&self, arguments: Arguments) -> Result<Value> {
         arguments.passed(|passed| (self.object().code)(passed))
     }
