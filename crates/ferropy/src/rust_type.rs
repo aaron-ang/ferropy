@@ -955,8 +955,9 @@ pub(crate) fn of_classes(mut classes: Vec<&'static Class>) -> RustType {
 
 /// Report whether `ty` is a class that a runtime class value can hold: a class
 /// or a `type[...]` of the program's, of a built-in class, or of an exception,
-/// or the `type` instance that holds any class. A generic alias such as
-/// `list[int]` is an object, not a class, so it is not one.
+/// or the `type` instance that holds any class. ty also gives the name of a
+/// generic class the type of an alias such as `Box[int]` where the code around
+/// it expects one, so validation tells the class from the alias object.
 pub(crate) fn is_class<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -971,11 +972,12 @@ pub(crate) fn is_class<'db>(
             .any(|item| is_class(db, environment, classes, item));
     }
     match ty {
-        Type::ClassLiteral(_) | Type::SubclassOf(_) => {}
+        Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_) => {}
         _ => return ty == KnownClass::Type.to_instance(db, environment),
     }
     classes.defined(db, environment, ty).is_some()
         || (classes.enclosing.is_some() && self_class(db, environment, ty))
+        || variable_class(db, environment, ty)
         || builtin_class(db, environment, ty, BUILTIN_CLASSES)
         || ty.is_assignable_to(
             db,
@@ -996,6 +998,19 @@ pub(crate) fn self_class<'db>(
             .display(db, environment)
             .to_string()
             .starts_with("type[Self@")
+}
+
+// Report whether `ty` is `type[T]` for a type variable `T` of a function, which
+// ty exposes only as text. A call that passes a class checks the class itself.
+fn variable_class<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> bool {
+    matches!(ty, Type::SubclassOf(_)) && {
+        let text = ty.display(db, environment).to_string();
+        text.contains('@') && !text.starts_with("type[Self@")
+    }
 }
 
 // The built-in classes that a runtime class value holds, by name and module.
@@ -1280,8 +1295,8 @@ pub(crate) fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
 }
 
 /// Report whether every value of `ty` is one the runtime can hash: `None`,
-/// a number, a string, bytes, a function, a frozenset, an exception, an object
-/// of the program's classes, or a tuple of such values.
+/// a number, a string, bytes, a function, a class, a frozenset, an exception,
+/// an object of the program's classes, or a tuple of such values.
 pub(crate) fn hashable<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -1292,7 +1307,10 @@ pub(crate) fn hashable<'db>(
     if contains_dynamic(db, ty) || matches!(ty, Type::Never) {
         return false;
     }
-    if is_function(db, ty) || classes.instance(db, environment, ty).is_some() {
+    if is_function(db, ty)
+        || classes.instance(db, environment, ty).is_some()
+        || to_rust_type(db, environment, classes, ty) == Ok(RustType::Class)
+    {
         return true;
     }
     match ty {

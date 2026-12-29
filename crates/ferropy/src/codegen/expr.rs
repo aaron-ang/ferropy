@@ -241,6 +241,7 @@ impl Emitter<'_, '_> {
                         .map(classes::description);
                     quote!(rt::Class::Function #(, rt::Class::Program(&#callable))*)
                 }
+                RustType::Class => quote!(rt::Class::Type),
                 RustType::Object(class) => {
                     let description = classes::description(class.index);
                     quote!(rt::Class::Program(&#description))
@@ -383,6 +384,10 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
             if class.exception =>
         {
             quote!(#code.map(rt::Exception::from))
+        }
+        (RustType::Class, RustType::Function) => quote!(rt::Function::from(#code)),
+        (RustType::Optional(RustType::Class), RustType::Optional(RustType::Function)) => {
+            quote!(#code.map(rt::Function::from))
         }
         (RustType::Optional(_), _) => return None,
         (_, RustType::Optional(inner)) => {
@@ -578,18 +583,13 @@ impl Emitter<'_, '_> {
                 "type variable or `object` that stands for a generator or an `Iterable`",
             ));
         }
-        if matches!(target, RustType::Callable(_) | RustType::Function) {
-            let what = match found {
-                RustType::Object(_) => "an object",
-                RustType::Class => "a class",
-                _ => "",
-            };
-            if !what.is_empty() {
-                return Err(Unsupported::operation(
-                    &TextRange::empty(at),
-                    format!("{what} where a `Callable` is expected"),
-                ));
-            }
+        if matches!(target, RustType::Callable(_) | RustType::Function)
+            && matches!(found, RustType::Object(_))
+        {
+            return Err(Unsupported::operation(
+                &TextRange::empty(at),
+                "an object where a `Callable` is expected",
+            ));
         }
         convert(value, target).ok_or_else(|| {
             if target == Bool || target == Bool.optional() {
@@ -1030,6 +1030,7 @@ impl Emitter<'_, '_> {
             return Ok(value);
         }
         if attr.attr.as_str() == "__name__" && self.ty(attr.value.as_ref())? == RustType::Class {
+            self.only_inspects([attr.value.as_ref()]);
             let class = self.expected(&attr.value, RustType::Class)?;
             return Ok((quote!(#class.name().to_owned()), RustType::String));
         }

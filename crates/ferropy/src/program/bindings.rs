@@ -180,106 +180,138 @@ impl<'db> Program<'db> {
     }
 
     /// Report whether `expr`, in the module at `module`, names a class of the
-    /// program statically: a class statement, an import of one, or an attribute
-    /// of a module that names one. A variable does not count, even one that
-    /// holds a class, because code reads its value at run time.
+    /// program statically: a class statement, an import or an alias of one, or
+    /// an attribute of a module that names one. So does an alias of a built-in
+    /// class. A variable does not count, even one that holds a class, because
+    /// code reads its value at run time.
     pub(crate) fn names_class_statically(&self, module: usize, expr: &Expr) -> bool {
         let model = &self.modules[module].model;
         let statements = match expr {
-            Expr::Name(name) => model.reaching_definitions(name).is_some_and(|reaching| {
-                let db = model.db();
-                reaching.definitions().iter().all(|definition| {
-                    matches!(
-                        definition.kind(db),
-                        DefinitionKind::Class(_) | DefinitionKind::ImportFrom(_)
-                    )
-                })
-            }),
+            Expr::Name(name) => {
+                self.reads_alias_name(module, name)
+                    || model.reaching_definitions(name).is_some_and(|reaching| {
+                        let db = model.db();
+                        reaching.definitions().iter().all(|definition| {
+                            matches!(
+                                definition.kind(db),
+                                DefinitionKind::Class(_) | DefinitionKind::ImportFrom(_)
+                            )
+                        })
+                    })
+            }
             Expr::Attribute(_) => true,
             _ => false,
         };
         statements && self.reads_class(module, expr, &mut HashSet::new())
     }
 
-    // Report whether `name` is an alias of a class of the program, which
-    // `names_class_statically` leaves out.
-    pub(crate) fn reads_alias_name_class(&self, module: usize, name: &ExprName) -> bool {
-        self.reads_alias_name(module, name)
-            && self.reads_class(module, &Expr::Name(name.clone()), &mut HashSet::new())
+    /// Return the name of a built-in class that `expr`, in the module at
+    /// `module`, reads through aliases and imports of them, with its module.
+    pub(crate) fn aliased_builtin<'a>(
+        &'a self,
+        module: usize,
+        expr: &'a Expr,
+    ) -> Option<(usize, &'a Expr)> {
+        self.builtin_source(module, expr)
+            .filter(|(owner, name)| name.range() != expr.range() || *owner != module)
     }
 
-    // Report whether `expr`, in the module at `module`, reads a class of the
-    // program, by its own name or by aliases and imports that lead to it. Each
-    // of those must be the only definition of its name and stand at module
-    // level, so that no code sees another value.
+    /// Return the name of a built-in class that `expr` is or reads, with its
+    /// module.
+    pub(crate) fn builtin_source<'a>(
+        &'a self,
+        module: usize,
+        expr: &'a Expr,
+    ) -> Option<(usize, &'a Expr)> {
+        match self.class_source(module, expr, &mut HashSet::new())? {
+            ClassSource::Builtin(owner, name) => Some((owner, name)),
+            ClassSource::Program => None,
+        }
+    }
+
+    // Report whether `expr`, in the module at `module`, reads a class.
     fn reads_class<'a>(
         &'a self,
         module: usize,
         expr: &'a Expr,
         seen: &mut HashSet<(usize, &'a str)>,
     ) -> bool {
+        self.class_source(module, expr, seen).is_some()
+    }
+
+    // The class that `expr`, in the module at `module`, reads by its own name or
+    // by aliases and imports that lead to it. Each of those must be the only
+    // definition of its name and stand at module level, so that no code sees
+    // another value.
+    fn class_source<'a>(
+        &'a self,
+        module: usize,
+        expr: &'a Expr,
+        seen: &mut HashSet<(usize, &'a str)>,
+    ) -> Option<ClassSource<'a>> {
         let model = &self.modules[module].model;
-        if !matches!(expr.inferred_type(model), Some(Type::ClassLiteral(_))) {
-            return false;
+        if analysis::names_builtin_class(model, expr) {
+            return Some(ClassSource::Builtin(module, expr));
+        }
+        if !matches!(
+            expr.inferred_type(model),
+            Some(Type::ClassLiteral(_) | Type::GenericAlias(_))
+        ) {
+            return None;
         }
         match expr {
-            Expr::Name(name) => model.reaching_definitions(name).is_some_and(|reaching| {
-                match reaching.definitions() {
-                    [definition] => self.defines_class(*definition, &name.id, seen),
-                    _ => false,
-                }
-            }),
-            Expr::Attribute(attr) => self
-                .module_of(module, &attr.value)
-                .is_some_and(|owner| self.names_class(owner, &attr.attr, seen)),
-            _ => false,
+            Expr::Name(name) => {
+                let reaching = model.reaching_definitions(name)?;
+                let [definition] = reaching.definitions() else {
+                    return None;
+                };
+                self.defined_class(*definition, &name.id, seen)
+            }
+            Expr::Attribute(attr) => {
+                self.global_class(self.module_of(module, &attr.value)?, &attr.attr, seen)
+            }
+            _ => None,
         }
     }
 
-    fn names_class<'a>(
+    fn global_class<'a>(
         &'a self,
         module: usize,
         name: &'a str,
         seen: &mut HashSet<(usize, &'a str)>,
-    ) -> bool {
+    ) -> Option<ClassSource<'a>> {
         match analysis::global_definitions(&self.modules[module].model, name).as_slice() {
-            [definition] => self.defines_class(*definition, name, seen),
-            _ => false,
+            [definition] => self.defined_class(*definition, name, seen),
+            _ => None,
         }
     }
 
-    fn defines_class<'a>(
+    fn defined_class<'a>(
         &'a self,
         definition: Definition<'db>,
         name: &'a str,
         seen: &mut HashSet<(usize, &'a str)>,
-    ) -> bool {
+    ) -> Option<ClassSource<'a>> {
         let db = self.modules[0].model.db();
-        let Some(module) = self.module_index(definition.file(db)) else {
-            return false;
-        };
+        let module = self.module_index(definition.file(db))?;
         let Module { model, parsed, .. } = &self.modules[module];
         if !definition.file_scope(db).is_global() || !seen.insert((module, name)) {
-            return false;
+            return None;
         }
-        let alone = || analysis::global_definitions(model, name).len() == 1;
+        let alone = analysis::global_definitions(model, name).len() == 1;
         match definition.kind(db) {
-            DefinitionKind::Class(_) => true,
-            DefinitionKind::ImportFrom(import) => {
-                let source = self.source_index(module, import.import(parsed));
-                alone()
-                    && source.is_some_and(|source| {
-                        self.names_class(source, &import.alias(parsed).name, seen)
-                    })
+            DefinitionKind::Class(_) => Some(ClassSource::Program),
+            DefinitionKind::ImportFrom(import) if alone => {
+                let source = self.source_index(module, import.import(parsed))?;
+                self.global_class(source, &import.alias(parsed).name, seen)
             }
-            DefinitionKind::Assignment(assignment) => {
-                alone() && self.reads_class(module, assignment.value(parsed), seen)
+            DefinitionKind::Assignment(assignment) if alone => {
+                self.class_source(module, assignment.value(parsed), seen)
             }
-            DefinitionKind::AnnotatedAssignment(assignment) => {
-                let value = assignment.value(parsed);
-                alone() && value.is_some_and(|value| self.reads_class(module, value, seen))
+            DefinitionKind::AnnotatedAssignment(assignment) if alone => {
+                self.class_source(module, assignment.value(parsed)?, seen)
             }
-            _ => false,
+            _ => None,
         }
     }
 
@@ -343,7 +375,7 @@ impl<'db> Program<'db> {
                 aliases::declares_alias(model, assignment.annotation(parsed))
             }
             DefinitionKind::Assignment(assignment) => {
-                aliases::is_alias(model, assignment.value(parsed))
+                aliases::is_alias(model, assignment.target(parsed), assignment.value(parsed))
             }
             DefinitionKind::ImportFrom(import) => self
                 .source_index(module, import.import(parsed))
@@ -495,6 +527,14 @@ impl<'db> Program<'db> {
         }
         Binding::Other
     }
+}
+
+// Where the class that an expression names comes from.
+enum ClassSource<'a> {
+    // A class statement of the program.
+    Program,
+    // A name of a built-in class, in the module at the index.
+    Builtin(usize, &'a Expr),
 }
 
 /// The code that binds a name, for a `def`, a `class` or an import.

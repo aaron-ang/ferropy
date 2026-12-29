@@ -11,13 +11,19 @@ use ty_python_semantic::types::{KnownClass, Type};
 use super::Validator;
 use super::functions::ParameterKind;
 use crate::{
-    analysis::{self, CallableAnnotation, aliases::InferredType, managers},
+    analysis::{self, CallableAnnotation, aliases::InferredType, classes::specializes, managers},
     rust_type::{self, RustType, UnsupportedType},
 };
 
 impl<'db> Validator<'_, 'db> {
     // Return the code and reason for a value whose type has no Rust mapping.
     pub(super) fn type_error(&self, expr: &Expr) -> Option<(&'static str, String)> {
+        if specializes(self.model, expr) {
+            return Some((
+                "unsupported-type",
+                "is an alias object of a class, which is not a value yet".to_owned(),
+            ));
+        }
         self.type_error_of(expr.inferred_type(self.model))
     }
 
@@ -30,11 +36,6 @@ impl<'db> Validator<'_, 'db> {
                 Err(UnsupportedType::Dynamic) => (
                     "dynamic-type",
                     format!("has type {}", ty.display(db, &self.environment)),
-                ),
-                // A subscripted class is an alias object, not a class.
-                Err(UnsupportedType::NotMapped(_)) if matches!(ty, Type::GenericAlias(_)) => (
-                    "unsupported-type",
-                    "is an alias object of a class, which is not a value yet".to_owned(),
                 ),
                 Err(UnsupportedType::NotMapped(name)) => {
                     ("unsupported-type", format!("has type {name}"))

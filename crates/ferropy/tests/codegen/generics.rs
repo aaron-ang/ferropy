@@ -154,12 +154,12 @@ fn variadic_parameters_of_type_variables() {
         each(*(1,), range(3))
         count(*range(3))
     "}), @"
-    input.py:27:7: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:29:7: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:30:13: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:31:9: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:33:15: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:35:13: error[unsupported-operation] passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:27:7: error[unsupported-operation] passing an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:29:7: error[unsupported-operation] passing an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:30:13: error[unsupported-operation] passing an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:31:9: error[unsupported-operation] passing an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:33:15: error[unsupported-operation] passing an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
+    input.py:35:13: error[unsupported-operation] passing an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
     input.py:36:7: error[unsupported-type] `*range(3)` has type range
     input.py:36:8: error[unsupported-type] `range(3)` has type range
     ");
@@ -977,7 +977,7 @@ fn rejects_generic_classes_used_as_values() {
     input.py:21:15: error[unsupported-syntax] a type argument that runs code is not supported
     input.py:26:7: error[unsupported-type] `Box[int]` is an alias object of a class, which is not a value yet
     input.py:26:17: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:27:21: error[unsupported-class] `Box[int]` is not a class that isinstance supports
+    input.py:27:21: error[unsupported-type] `Box[int]` is an alias object of a class, which is not a value yet
     input.py:28:7: error[unsupported-syntax] attribute `n` of a class with type arguments is not supported
     input.py:28:19: error[unsupported-syntax] attribute `_make` of a class with type arguments is not supported
     input.py:28:37: error[missing-attribute] Class `Box` has no attribute `__parameters__`
@@ -986,7 +986,6 @@ fn rejects_generic_classes_used_as_values() {
     input.py:31:15: error[invalid-type-form] Function calls are not allowed in type expressions
     input.py:31:15: error[unsupported-syntax] a type argument that runs code is not supported
     input.py:32:8: error[invalid-exception-caught] Invalid object caught in an exception handler: Object has type `<class 'Box[int]'>`
-    input.py:32:8: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
     ");
 }
 

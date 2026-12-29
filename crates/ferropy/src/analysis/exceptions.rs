@@ -239,11 +239,17 @@ pub(crate) fn builtin_line(model: &SemanticModel, expr: &Expr) -> Option<Vec<&'s
     if !analysis::builtin(model, expr, &name.id) {
         return None;
     }
-    let mut known = HashMap::new();
     let ty = expr.inferred_type(model)?;
     // A generic class that an argument specializes is a `GenericAlias`.
     let class = matches!(ty, Type::ClassLiteral(_) | Type::GenericAlias(_));
-    let found = hierarchy(model, ty, &mut known).filter(|_| class)?;
+    line(model, ty).filter(|_| class)
+}
+
+/// The built-in exception class that `ty` is or is an instance of, followed by
+/// those it derives from.
+pub(crate) fn line(model: &SemanticModel, ty: Type) -> Option<Vec<&'static str>> {
+    let mut known = HashMap::new();
+    let found = hierarchy(model, ty, &mut known)?;
     Some(iter::successors(Some(found), |name| known[name].base).collect())
 }
 

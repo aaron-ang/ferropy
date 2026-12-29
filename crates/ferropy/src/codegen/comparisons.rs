@@ -13,6 +13,7 @@ use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
     pub(super) fn comparison(&mut self, cmp: &ExprCompare) -> Result<TokenStream> {
+        self.only_inspects(&cmp.operands);
         let first = Operand::Expr(&cmp.operands[0]);
         if cmp.ops.len() == 1 {
             return self.compared(cmp, 0, &first, &Operand::Expr(&cmp.operands[1]));
@@ -102,8 +103,10 @@ impl Emitter<'_, '_> {
         if ordering && (l.receivers().is_some() || r.receivers().is_some()) {
             return self.ordered_objects(cmp, index, left, right);
         }
+        // A class can equal a function value that calls it.
+        let class = l != r && (l == RustType::Class || r == RustType::Class);
         if !ordering
-            && (union(l) || union(r))
+            && (union(l) || union(r) || class)
             && (self.compares(l) || !same_object(l, left, r, right))
         {
             let a = self.tagged_operand(left)?;

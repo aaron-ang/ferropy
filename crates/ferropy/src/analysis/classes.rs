@@ -67,13 +67,21 @@ pub(crate) fn defers(
 /// The class that `expr` names before any type arguments: `Box` in `Box[int]`.
 pub(crate) fn origin<'e>(model: &SemanticModel, expr: &'e Expr) -> &'e Expr {
     match expr {
-        Expr::Subscript(subscript)
-            if matches!(expr.inferred_type(model), Some(Type::GenericAlias(_))) =>
-        {
-            &subscript.value
-        }
+        Expr::Subscript(subscript) if specializes(model, expr) => &subscript.value,
         _ => expr,
     }
+}
+
+/// Report whether `expr` gives a class type arguments, as `Box[int]` does. That
+/// makes an alias object, while a subscript of a container reads a class.
+pub(crate) fn specializes(model: &SemanticModel, expr: &Expr) -> bool {
+    let is_class = |expr: &Expr| {
+        matches!(
+            expr.inferred_type(model),
+            Some(Type::ClassLiteral(_) | Type::GenericAlias(_))
+        )
+    };
+    matches!(expr, Expr::Subscript(subscript) if is_class(expr) && is_class(&subscript.value))
 }
 
 /// Report whether `expr` is `Generic[...]`, which only declares the type
@@ -754,6 +762,38 @@ impl<'a, 'db> Classes<'a, 'db> {
         };
         // A test for a class that `Self` does not inherit from fails.
         most(&self.of_type(model, ty, enclosing)).or_else(|| most(&self.of_type(model, ty, None)))
+    }
+
+    /// The classes of the program that a value of type `ty`, which is a class,
+    /// can be, starting with one that ty checks its uses against. `None` when
+    /// it can be anything else.
+    pub(crate) fn held(
+        &self,
+        table: &ClassTable,
+        model: &SemanticModel<'db>,
+        ty: Type<'db>,
+        enclosing: Option<usize>,
+    ) -> Option<Vec<usize>> {
+        let ty = aliases::expand(model.db(), ty);
+        if let Type::Union(union) = ty {
+            let mut found = Vec::new();
+            for &item in union.elements(model.db()) {
+                for class in self.held(table, model, item, enclosing)? {
+                    if !found.contains(&class) {
+                        found.push(class);
+                    }
+                }
+            }
+            return Some(found);
+        }
+        let (class, true) = self.exact(model, ty, enclosing)? else {
+            return None;
+        };
+        if matches!(ty, Type::ClassLiteral(_) | Type::GenericAlias(_)) {
+            return Some(vec![class]);
+        }
+        let subclasses = table.family(class).filter(|&other| other != class);
+        Some(iter::once(class).chain(subclasses).collect())
     }
 
     // The classes whose attribute an assignment to an attribute of `ty` binds,

@@ -176,6 +176,14 @@ pub(crate) fn builtin_class(model: &SemanticModel, expr: &Expr) -> Option<&'stat
         .map(|(_, class)| *class)
 }
 
+/// Report whether `expr` names a built-in class that the runtime can hold.
+pub(crate) fn names_builtin_class(model: &SemanticModel, expr: &Expr) -> bool {
+    builtin_class(model, expr).is_some()
+        || builtin(model, expr, "object")
+        || builtin(model, expr, "type")
+        || exceptions::builtin_line(model, expr).is_some()
+}
+
 // Report whether ty declares `name` with the `Final` qualifier, which it
 // enforces by rejecting every other binding of the name.
 pub(crate) fn is_final(model: &SemanticModel, name: &ExprName) -> bool {

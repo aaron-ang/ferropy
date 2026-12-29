@@ -319,6 +319,7 @@ impl Dunder {
             | Kind::Ordering
             | Kind::Truth
             | Kind::Index
+            | Kind::Convert
             | Kind::Format
             | Kind::Iteration => true,
             Kind::Init
@@ -327,7 +328,6 @@ impl Dunder {
             | Kind::Unary
             | Kind::Contains
             | Kind::Item
-            | Kind::Convert
             | Kind::Round
             | Kind::Call
             | Kind::Context => false,

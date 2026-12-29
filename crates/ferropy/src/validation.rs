@@ -666,15 +666,18 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         // The emitter replaces an operand that never runs with `unreachable!()`.
-        if analysis::unreachable(self.model, expr.range()) || self.reads_alias(expr) {
+        if analysis::unreachable(self.model, expr.range()) {
             return;
         }
         // A built-in exception class that the runtime lacks is not a value.
-        if let Some([name, ..]) = analysis::exceptions::builtin_line(self.model, expr).as_deref()
+        if let Some([name, ..]) = self.exception_line(expr).as_deref()
             && let Some(planned) = analysis::exceptions::missing(name)
         {
-            let construct = format!("matching an exception with `{name}`");
+            let construct = format!("the exception class `{name}` as a value");
             self.unsupported(expr.range(), &Unsupported::new(construct, planned));
+            return;
+        }
+        if self.reads_alias(expr) {
             return;
         }
         // An unpacking target has no type of its own. Check each element instead.
@@ -751,10 +754,12 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_target(&named.target, Some(&named.value));
             }
             Expr::Call(call)
-                if analysis::builtin(self.model, &call.func, "isinstance")
+                if let Some(test) = ["isinstance", "issubclass"]
+                    .into_iter()
+                    .find(|name| analysis::builtin(self.model, &call.func, name))
                     && let [value, classes] = call.arguments.args.as_ref() =>
             {
-                self.visit_isinstance(value, classes);
+                self.visit_class_test(test, value, classes);
             }
             // The check of the whole reports the class.
             Expr::Subscript(_) if self.generic_class(expr).is_some() => {}

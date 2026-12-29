@@ -16,8 +16,8 @@ use super::loops::Exits;
 use super::scope::Local;
 use super::{Crate, Unsupported, classes, finals, functions};
 use crate::analysis::{
-    self, aliases::InferredType, classes::Classes, managers, ownership::Operations,
-    rebinding::Rebound,
+    self, aliases::InferredType, classes::Classes, dunder::Dunder, exceptions, managers,
+    ownership::Operations, rebinding::Rebound,
 };
 use crate::diagnostics;
 use crate::program::{Module, Program};
@@ -41,6 +41,12 @@ pub(super) struct Shared {
     pub(super) attributes: HashMap<(usize, String), (usize, RustType)>,
     // The copies of inherited methods that code calls, by module and key.
     pub(super) inherited: HashSet<(usize, String)>,
+    // The classes that code can call through a class value, which needs the
+    // function that builds an object from tagged arguments.
+    pub(super) constructed: HashSet<usize>,
+    // The classes whose objects a call of `dict` through a value can read as
+    // mappings, which needs the function that adds their entries to a dict.
+    pub(super) mappings: HashSet<usize>,
     // Whether a module names something that raises `StopIteration`. Only then can a
     // program raise it, so a loop over a generator expression stores it.
     pub(super) stop_iteration: bool,
@@ -58,6 +64,34 @@ pub(super) struct Shared {
 pub(super) type FunctionKey = (usize, String);
 
 impl Shared {
+    pub(super) fn new(
+        program: &Program,
+        classes: &Classes,
+        gated: Vec<Vec<TextRange>>,
+        kind: Crate,
+    ) -> Self {
+        Self {
+            signatures: Vec::new(),
+            constants: HashMap::new(),
+            globals: HashMap::new(),
+            slots: HashMap::new(),
+            retry: false,
+            gated,
+            undeclared: Vec::new(),
+            attributes: HashMap::new(),
+            inherited: HashSet::new(),
+            constructed: HashSet::new(),
+            mappings: HashSet::new(),
+            stop_iteration: program.modules.iter().any(|module| {
+                exceptions::names_stop_iteration(&module.model, module.parsed.suite())
+            }),
+            next_method: (0..classes.entries.len())
+                .any(|class| classes.defined(class, Dunder::Next).is_some()),
+            awaits: HashMap::new(),
+            kind,
+        }
+    }
+
     pub(super) fn rejected(&self) -> bool {
         self.gated.iter().any(|ranges| !ranges.is_empty())
     }
@@ -252,6 +286,9 @@ pub(super) struct Emitter<'a, 'db> {
     // The name of the class method's `cls` in the function being emitted. It
     // has no Rust parameter: it reads as the class being emitted.
     pub(super) class_parameter: Option<String>,
+    // The expressions whose class value the code around them only compares,
+    // tests or names, so that no call reaches the class through it.
+    pub(super) uncalled: HashSet<TextRange>,
     pub(super) functions: HashMap<String, Signature>,
     // The keys of the functions defined in the function being emitted and
     // in the functions around it, by name, including those that did not
@@ -334,6 +371,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             defining: None,
             class_body: None,
             class_parameter: None,
+            uncalled: HashSet::new(),
             functions,
             nested: HashMap::new(),
             defined: HashSet::new(),

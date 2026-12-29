@@ -8,49 +8,66 @@ use ty_python_semantic::types::Type;
 use super::Validator;
 use super::function_values::simple_parameters;
 use crate::{
-    analysis::{self, aliases::InferredType, exceptions, narrowing},
+    analysis::{self, aliases::InferredType, classes::specializes, exceptions, narrowing},
     codegen::{arguments, bytes, containers, strings},
     library,
     program::FunctionRead,
-    rust_type::{self, RustType},
+    rust_type::RustType,
     syntax::{self, Unsupported},
 };
 
 impl<'a> Validator<'a, '_> {
-    // The emitter resolves the classes an `isinstance` call names.
-    pub(super) fn visit_isinstance(&mut self, value: &'a Expr, classes: &'a Expr) {
+    // Check a call of `isinstance` or `issubclass`, named `test`. A class that
+    // the call names needs no check as a value.
+    pub(super) fn visit_class_test(&mut self, test: &str, value: &'a Expr, classes: &'a Expr) {
         for arg in [value, classes] {
             if arg.is_starred_expr() {
                 self.unsupported(arg.range(), &syntax::starred_argument());
             }
         }
         self.visit_expr(value);
-        let names: Vec<_> = match classes {
-            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
-            Expr::Starred(_) => Vec::new(),
-            _ => vec![classes],
-        };
-        if let Some(unsupported) = narrowing::unproven(self.model, value, &names) {
+        if classes.is_starred_expr() {
+            return;
+        }
+        let names = exceptions::named(classes);
+        if test == "isinstance"
+            && let Some(unsupported) = narrowing::unproven(self.model, value, names)
+        {
             self.unsupported(value.range(), &unsupported);
         }
         for name in names {
-            if let Some([class, ..]) = exceptions::builtin_line(self.model, name).as_deref() {
+            if let Some([class, ..]) = self.exception_line(name).as_deref() {
                 if let Some(planned) = exceptions::missing(class) {
-                    let construct = format!("`isinstance` with `{class}`");
+                    let construct = format!("`{test}` with `{class}`");
                     self.unsupported(name.range(), &Unsupported::new(construct, planned));
                 }
-            } else if self.typed
-                && analysis::builtin_class(self.model, name).is_none()
+            } else if !analysis::names_builtin_class(self.model, name)
                 && self.named_class(name).is_none()
                 && !self.reads_alias(name)
             {
-                self.add(
-                    name,
-                    "unsupported-class",
-                    "is not a class that isinstance supports",
-                );
+                if self.takes_classes(name) {
+                    self.visit_expr(name);
+                } else {
+                    let construct = format!("`{test}` with a value other than a class or a tuple");
+                    self.unsupported(name.range(), &Unsupported::new(construct, true));
+                }
             }
         }
+    }
+
+    // Report whether `expr` gives a class or a tuple, which can hold classes, or
+    // has an error of its own.
+    pub(super) fn takes_classes(&self, expr: &Expr) -> bool {
+        if !self.typed || self.ty_errors.contains(&expr.range()) {
+            return true;
+        }
+        let ty = expr.inferred_type(self.model);
+        ty.is_some_and(|ty| {
+            matches!(
+                self.rust_type(ty),
+                Ok(RustType::Class | RustType::Tuple | RustType::Value)
+            )
+        })
     }
 
     // The Rust type of the value whose attribute `attr` reads.
@@ -64,16 +81,6 @@ impl<'a> Validator<'a, '_> {
     // module, such as `__import__("m")`.
     pub(super) fn visit_callee(&mut self, callee: &'a Expr) {
         match callee {
-            _ if self.held_class(callee) => {
-                let construct = match callee {
-                    Expr::Name(name) => {
-                        format!("calling `{}`, a class held in a variable", name.id)
-                    }
-                    _ => "calling a class held in a container, an attribute or a call result"
-                        .to_owned(),
-                };
-                self.unsupported(callee.range(), &Unsupported::new(construct, true));
-            }
             Expr::Name(_) => {}
             Expr::Subscript(_) if self.generic_class(callee).is_some() => {}
             Expr::Attribute(attr) if library::module_of(self.model, &attr.value).is_some() => {
@@ -140,6 +147,7 @@ impl<'a> Validator<'a, '_> {
     // `flush`, and reports the others.
     pub(super) fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
         let own = self.own_function(&call.func);
+        self.check_type_call(call);
         let raisable = self.check_exception_call(call);
         let matches = self.check_group_call(call);
         // A function that a parameter, a variable or a container holds receives
@@ -150,7 +158,8 @@ impl<'a> Validator<'a, '_> {
                 && call
                     .func
                     .inferred_type(self.model)
-                    .is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Function)));
+                    .is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Function)))
+            || self.held_class(&call.func);
         // A decorated method takes keywords and unpacked arguments as a stored
         // function does.
         let decorated =
@@ -260,21 +269,22 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
+    fn check_type_call(&mut self, call: &ExprCall) {
+        if analysis::builtin(self.model, &call.func, "type") && call.arguments.len() > 1 {
+            let construct = Unsupported::new("creating a class with `type`", false);
+            self.unsupported(call.range(), &construct);
+        }
+    }
+
     // Report whether `callee` is a class that the emitter cannot name statically,
     // because a variable, an item, an attribute or a call result holds it.
-    fn held_class(&self, callee: &Expr) -> bool {
+    pub(super) fn held_class(&self, callee: &Expr) -> bool {
         let Some(ty) = callee.inferred_type(self.model) else {
             return false;
         };
-        let named = match callee {
-            Expr::Name(name) => self.program.reads_alias_name_class(self.module, name),
-            _ => false,
-        };
-        self.rust_type(ty).is_ok_and(|ty| ty == RustType::Class)
-            && !self.reads_alias(callee)
-            && !rust_type::self_class(self.model.db(), &self.environment, ty)
+        self.rust_type(ty) == Ok(RustType::Class)
+            && !specializes(self.model, callee)
             && !self.program.names_class_statically(self.module, callee)
-            && !named
             && !self.builtin_callee(callee)
     }
 

@@ -1,6 +1,9 @@
 use indoc::indoc;
 
-use crate::differential;
+use crate::{
+    differential,
+    support::{self, Program},
+};
 
 #[test]
 fn classes_read_as_values() {
@@ -70,27 +73,6 @@ fn classes_read_as_values() {
 }
 
 #[test]
-fn rejects_calls_of_classes_that_variables_hold() {
-    insta::assert_snapshot!(differential::rejected(indoc! {r#"
-        class Point:
-            def tag(self) -> str:
-                return "p"
-
-
-        class Sub(Point):
-            def tag(self) -> str:
-                return "s"
-
-
-        def make(cls: type[Point]) -> Point:
-            return cls()
-
-
-        print(make(Sub).tag())
-    "#}), @"input.py:12:12: error[unsupported-syntax] calling `cls`, a class held in a variable is not supported yet");
-}
-
-#[test]
 fn narrowed_optional_classes_keep_their_class() {
     differential::compare(indoc! {"
         class A:
@@ -125,7 +107,7 @@ fn classes_passed_to_exception_and_object_parameters() {
 fn rejects_exception_classes_that_the_runtime_lacks() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         print(KeyboardInterrupt, ValueError)
-    "}), @"input.py:1:7: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported");
+    "}), @"input.py:1:7: error[unsupported-syntax] the exception class `KeyboardInterrupt` as a value is not supported");
 }
 
 #[test]
@@ -136,39 +118,22 @@ fn rejects_subscripted_classes_as_values() {
 }
 
 #[test]
-fn rejects_classes_where_a_callable_is_expected() {
+fn rejects_subscripted_classes_where_a_class_is_expected() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Callable
+        X = list[int]
 
 
-        def make() -> Callable[[str], int]:
-            return int
+        def pick(kind: type[list[int]]) -> None:
+            print(kind)
 
 
-        print(make() is None)
-    "}), @"input.py:5:12: error[unsupported-operation] a class where a `Callable` is expected is not supported");
-}
-
-#[test]
-fn rejects_calls_of_classes_that_containers_and_attributes_hold() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        class A:
-            def __init__(self, n: int) -> None:
-                self.n = n
-
-
-        class Holder:
-            c: type[A] = A
-
-            def go(self) -> A:
-                return self.c(1)
-
-
-        cs = [A]
-        print(cs[0](2).n, Holder().go().n)
+        kinds: list[type[list[int]]] = [list[int]]
+        pick(list[int])
+        pick(X)
     "}), @"
-    input.py:10:16: error[unsupported-syntax] calling a class held in a container, an attribute or a call result is not supported yet
-    input.py:14:7: error[unsupported-syntax] calling a class held in a container, an attribute or a call result is not supported yet
+    input.py:8:33: error[unsupported-type] `list[int]` is an alias object of a class, which is not a value yet
+    input.py:9:6: error[unsupported-type] `list[int]` is an alias object of a class, which is not a value yet
+    input.py:10:6: error[unsupported-syntax] a type alias used as a value is not supported
     ");
 }
 
@@ -241,6 +206,7 @@ fn rejects_type_of_functions_and_three_argument_type() {
     "#}), @r#"
     input.py:5:7: error[unsupported-type] `type(f)` has type <class 'FunctionType'>
     input.py:5:7: error[unsupported-syntax] attribute access is not supported yet
+    input.py:6:7: error[unsupported-syntax] creating a class with `type` is not supported
     input.py:6:7: error[unsupported-type] `type("A", (), {})` has type <class 'A'>
     input.py:6:7: error[unsupported-syntax] attribute access is not supported yet
     "#);
@@ -278,4 +244,285 @@ fn identity_tests_compare_classes() {
         values = [A, B, None]
         print([v is A for v in values])
     "#});
+}
+
+#[test]
+fn held_classes_make_objects() {
+    differential::compare(include_str!("../fixtures/class_value_calls.py"));
+}
+
+#[test]
+fn held_classes_give_their_attributes() {
+    differential::compare(include_str!("../fixtures/class_value_attributes.py"));
+}
+
+#[test]
+fn held_classes_run_their_methods() {
+    differential::compare(include_str!("../fixtures/class_value_methods.py"));
+}
+
+#[test]
+fn class_tests_take_held_classes() {
+    differential::compare(include_str!("../fixtures/class_value_tests.py"));
+}
+
+#[test]
+fn containers_attributes_and_closures_hold_classes() {
+    differential::compare(include_str!("../fixtures/class_value_storage.py"));
+}
+
+#[test]
+fn names_of_generic_classes_are_classes() {
+    differential::compare(include_str!("../fixtures/class_value_generics.py"));
+}
+
+#[test]
+fn sequences_hold_classes() {
+    differential::compare(include_str!("../fixtures/class_value_sequences.py"));
+}
+
+#[test]
+fn held_text_classes_look_codecs_up_when_they_need_them() {
+    differential::compare(include_str!("../fixtures/class_value_codecs.py"));
+}
+
+#[test]
+fn a_held_type_gives_classes_to_call() {
+    differential::compare(include_str!("../fixtures/class_value_types.py"));
+}
+
+#[test]
+fn a_held_dict_reads_mappings_and_pairs() {
+    differential::compare(include_str!("../fixtures/class_value_mappings.py"));
+}
+
+support::per_release!(a_held_dict_refuses_keys_that_are_not_a_method);
+
+fn a_held_dict_refuses_keys_that_are_not_a_method(python: &str) {
+    differential::native_fails(
+        indoc! {"
+            from collections.abc import Callable, Iterator
+
+
+            class Pairs:
+                def __init__(self) -> None:
+                    self.keys = 1
+
+                def __iter__(self) -> Iterator[tuple[str, int]]:
+                    yield ('p', 1)
+
+
+            def held(make: Callable[..., object]) -> None:
+                print(make(Pairs()))
+
+
+            held(dict)
+        "},
+        python,
+        "NotImplementedError: a dict from a 'Pairs' object, whose `keys` is not a method, is not supported",
+    );
+}
+
+#[test]
+fn exceptions_through_held_classes() {
+    differential::compare(include_str!("../fixtures/class_value_exceptions.py"));
+}
+
+#[test]
+fn built_in_exceptions_through_held_classes_and_aliases() {
+    differential::compare(include_str!("../fixtures/class_value_exception_kinds.py"));
+}
+
+#[test]
+fn modules_share_held_classes() {
+    differential::compare(Program::fixture("class_value_modules", "input.py"));
+}
+
+#[test]
+fn classes_stand_for_functions() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+        conv: Callable[[str], int] = int
+        print(conv("3"))
+        table: dict[str, Callable[[str], int]] = {"a": int, "b": len}
+        print(table["a"]("4"), table["b"]("xyz"))
+
+
+        def use(f: Callable[[str], int]) -> int:
+            return f("5")
+
+
+        print(use(int), use(table["a"]))
+        g: Callable[[int], str] | None = str
+        if g is not None:
+            print(g(3))
+        xs: list[Callable[[int], str]] = [str, repr]
+        print([x(3) for x in xs])
+    "#});
+}
+
+#[test]
+fn a_class_that_returns_a_bool_gives_an_int() {
+    differential::compare(indoc! {r"
+        from collections.abc import Callable
+        def call(f: Callable[[object], int]) -> int:
+            return f(3) + 1
+        def call2(f: Callable[[object], float]) -> float:
+            return f(3)
+        def same(a: object) -> bool:
+            return a == 3
+        print(call(bool), call(same), call2(same))
+        fs: list[Callable[[object], int]] = [bool, same]
+        print([f(3) for f in fs], fs[0](0))
+        total: int = fs[0](5)
+        print(total, total + 1, [total])
+    "});
+}
+
+#[test]
+fn patterns_match_aliases_of_built_in_classes() {
+    differential::compare(indoc! {r#"
+        N = int
+        Err = ValueError
+
+
+        def f(v: object) -> str:
+            match v:
+                case bool():
+                    return "bool"
+                case N(n):
+                    return "int" + str(n)
+                case Err(args=(1,)):
+                    return "err1"
+                case Err():
+                    return "err"
+                case type():
+                    return "cls"
+                case object():
+                    return "any"
+
+
+        print(f(True), f(3), f(ValueError(1)), f(ValueError(2)), f(int), f("x"))
+    "#});
+}
+
+#[test]
+fn rejects_uses_of_held_classes_without_a_translation() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class A:
+            count: int = 0
+
+            def name(self) -> str:
+                return "a"
+
+            @classmethod
+            def make(cls) -> "A":
+                return cls()
+
+
+        class B(A):
+            def name(self) -> str:
+                return "b"
+
+
+        class C(A):
+            pass
+
+
+        def use(kind: type[A], a: A) -> None:
+            print(kind.name(a))
+            kind.count = 3
+            print(kind.__mro__)
+            make = kind.make
+
+
+        def generic[T: A](kind: type[T]) -> int:
+            return kind.count
+    "#}), @"
+    input.py:22:11: error[unsupported-syntax] calling `name`, which subclasses override, through a class that a value holds is not supported
+    input.py:23:5: error[unsupported-syntax] assigning attribute `count` of a class that can inherit it is not supported yet
+    input.py:24:11: error[unsupported-syntax] attribute `__mro__` of a class that a value holds is not supported yet
+    input.py:25:12: error[unsupported-syntax] method `make` as a value is not supported yet
+    input.py:29:12: error[unsupported-syntax] attribute `count` of a class that a value holds is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_attributes_of_held_built_in_classes() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        def show(number: type[int], error: type[ValueError]) -> None:
+            print(number.from_bytes(b"a"), error.__doc__)
+    "#}), @"
+    input.py:2:11: error[unsupported-syntax] attribute `from_bytes` of a class that a value holds is not supported yet
+    input.py:2:36: error[unsupported-syntax] attribute `__doc__` of a class that a value holds is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_arguments_that_held_exceptions_keep_apart() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        Alias = OSError
+        Alias(2, "x")
+
+
+        class Own(OSError):
+            pass
+
+
+        def make(
+            system: type[OSError],
+            name: type[NameError],
+            decode: type[UnicodeDecodeError],
+            leave: type[SystemExit],
+            own: type[Own],
+        ) -> None:
+            print(system(2, "x"), name("a", name="b"), decode("a", b"", 0, 1, "c"))
+            print(leave(1, 2), own(1, 2))
+    "#}), @"
+    input.py:2:10: error[unsupported-syntax] creating `OSError` with several arguments is not supported yet
+    input.py:16:21: error[unsupported-syntax] creating `OSError` with several arguments is not supported yet
+    input.py:16:37: error[unsupported-syntax] keyword argument of a built-in exception is not supported yet
+    input.py:16:48: error[unsupported-syntax] creating `UnicodeDecodeError` is not supported yet
+    input.py:17:20: error[unsupported-syntax] creating `SystemExit` with several arguments is not supported yet
+    input.py:17:31: error[unsupported-syntax] creating `Own` with several arguments is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_a_class_that_takes_a_generator_as_a_value() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r"
+        from collections.abc import Generator
+
+
+        class Reader:
+            def __init__(self, items: Generator[int]) -> None:
+                self.total = sum(items)
+
+
+        kinds = [Reader]
+        print(kinds)
+    "}), @"input.py:9:10: error[unsupported-operation] the class `Reader`, whose `__init__` takes a generator, as a value is not supported yet");
+}
+
+#[test]
+fn rejects_aliases_of_exceptions_that_the_runtime_lacks() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r"
+        K = KeyboardInterrupt
+        L = list[int]
+        try:
+            print(1)
+        except K:
+            pass
+        print(isinstance(3, K))
+        print(K)
+        match 3:
+            case K():
+                pass
+    "}), @"
+    input.py:5:8: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
+    input.py:7:21: error[unsupported-syntax] `isinstance` with `KeyboardInterrupt` is not supported
+    input.py:8:7: error[unsupported-syntax] the exception class `KeyboardInterrupt` as a value is not supported
+    input.py:10:10: error[unsupported-syntax] class pattern for `KeyboardInterrupt` is not supported
+    ");
 }

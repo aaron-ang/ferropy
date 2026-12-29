@@ -410,13 +410,14 @@ impl Emitter<'_, '_> {
             }
             return Ok(());
         }
-        let (classes, guard) = self.classes(&pattern.cls)?;
-        let instance = quote!(#place.is_instance(&[#(#classes),*]));
-        test.conditions.push(match guard {
-            Some(guard) => quote!({ #guard #instance }),
-            None => instance,
+        let classes = self.classes(&pattern.cls)?;
+        test.conditions
+            .push(quote!(#place.is_instance(&[#(#classes),*])));
+        let builtin = self.program.builtin_source(self.module, &pattern.cls);
+        let positional = builtin.is_some_and(|(module, class)| {
+            analysis::builtin_class(&self.program.modules[module].model, class).is_some()
         });
-        if analysis::builtin_class(&self.model, &pattern.cls).is_some() {
+        if positional {
             // The one positional pattern tests the subject itself.
             return pattern
                 .arguments

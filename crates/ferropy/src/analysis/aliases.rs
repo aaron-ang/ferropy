@@ -1,11 +1,15 @@
 //! Recognize the statements that name a type, and read types through the
 //! names that they bind.
 
+use ruff_db::parsed;
 use ruff_python_ast::{Expr, ExprName, Stmt};
+use ruff_text_size::Ranged;
 use ty_python_semantic::{
     Db, HasType, SemanticModel,
     types::{KnownInstanceType, SpecialFormType, Type, TypeVarKind},
 };
+
+use crate::analysis;
 
 /// The type of a node, with an alias that names it replaced by its value.
 ///
@@ -60,7 +64,7 @@ pub(crate) fn type_name<'a>(model: &SemanticModel, stmt: &'a Stmt) -> Option<Typ
                 let ty = InferredType::inferred_type(value, model)?;
                 is_type_variable(model, ty).then_some(TypeName { name, value: None })
             } else {
-                is_alias(model, value).then_some(TypeName {
+                is_alias(model, &assign.targets[0], value).then_some(TypeName {
                     name,
                     value: Some(value),
                 })
@@ -86,12 +90,36 @@ pub(crate) fn is_annotated(model: &SemanticModel, expr: &Expr) -> bool {
     )
 }
 
-/// Report whether assigning `value` to a name makes the name a type alias.
-pub(crate) fn is_alias(model: &SemanticModel, value: &Expr) -> bool {
-    matches!(
-        value,
-        Expr::Name(_) | Expr::Attribute(_) | Expr::Subscript(_) | Expr::BinOp(_)
-    ) && InferredType::inferred_type(value, model).is_some_and(is_alias_object)
+/// Report whether assigning `value` to `target` makes it a type alias. A name
+/// that code can bind to another class is a variable that holds the class.
+pub(crate) fn is_alias(model: &SemanticModel, target: &Expr, value: &Expr) -> bool {
+    let plain = matches!(value, Expr::Name(_) | Expr::Attribute(_));
+    if !plain && !matches!(value, Expr::Subscript(_) | Expr::BinOp(_)) {
+        return false;
+    }
+    let Some(ty) = InferredType::inferred_type(value, model) else {
+        return false;
+    };
+    let class = plain
+        && (matches!(ty, Type::ClassLiteral(_)) || analysis::names_builtin_class(model, value));
+    is_alias_object(ty) && (!class || fixed(model, target))
+}
+
+// Report whether an assignment to `target` is a statement of the module's own
+// code, the only one that binds its name, and that no `del` undoes.
+fn fixed(model: &SemanticModel, target: &Expr) -> bool {
+    let Expr::Name(name) = target else {
+        return false;
+    };
+    let parsed = parsed::parsed_module(model.db(), model.python_file()).load(model.db());
+    let suite = parsed.suite();
+    let assigned = suite.iter().any(|stmt| {
+        matches!(stmt, Stmt::Assign(assign)
+            if matches!(assign.targets.as_slice(), [only] if only.range() == name.range()))
+    });
+    assigned
+        && analysis::global_definitions(model, &name.id).len() == 1
+        && !analysis::deletions::within(suite).contains(name.id.as_str())
 }
 
 /// Report whether `ty` is that of a type variable or a type alias itself, not

@@ -1,7 +1,7 @@
 //! The methods that change or copy a list or a dict, and the `dict` constructor.
 
 use anyhow::Result;
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::{Ranged, TextRange};
@@ -9,7 +9,7 @@ use ty_python_semantic::SemanticModel;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
-use super::{Emitter, Unsupported};
+use super::{Emitter, Unsupported, classes, state::Shared};
 use crate::{
     analysis::{
         self,
@@ -28,6 +28,26 @@ pub(crate) fn dict_class_method(model: &SemanticModel, callee: &Expr) -> bool {
     callee.as_attribute_expr().is_some_and(|attr| {
         attr.attr.as_str() == "fromkeys"
             && analysis::builtin_class(model, &attr.value) == Some("Dict")
+    })
+}
+
+// The name of the function that adds the entries of an object of `class` to a
+// dict.
+fn merger_id(class: usize) -> Ident {
+    format_ident!("merge{class}")
+}
+
+// Emit the method that the runtime calls to add the entries of an object of
+// `class`, in the module at `module`, to a dict, if a value can hold `dict`.
+pub(super) fn merge_hook(shared: &Shared, module: usize, class: usize) -> Option<TokenStream> {
+    shared.mappings.contains(&class).then(|| {
+        let path = shared.path(module, &merger_id(class));
+        quote! {
+            fn merge(object: &rt::Object<Self>, dict: &PyDict) -> rt::Result<bool> {
+                #path(object, dict)?;
+                Ok(true)
+            }
+        }
     })
 }
 
@@ -193,6 +213,44 @@ impl Emitter<'_, '_> {
         let key = (quote!(key), RustType::Value);
         let item = expr::boxed(self.object_get(range, receivers, &key, RustType::Value)?);
         Ok((keys, quote!(|key| Ok(#item))))
+    }
+
+    // Note that code can call `dict` through the value that `at` gives, unless
+    // the code around it cannot. That call can read any object as a mapping.
+    pub(super) fn dict_called_later(&mut self, at: &impl Ranged) {
+        if self.uncalled.contains(&at.range()) {
+            return;
+        }
+        for class in 0..self.classes.entries.len() {
+            if self.classes.mapping(class) != Some(false) && self.shared.mappings.insert(class) {
+                self.shared.retry = true;
+            }
+        }
+    }
+
+    // Emit the function that adds the entries of an object of `class` to a
+    // dict, as a call of `dict` through a value does.
+    pub(super) fn merger(&mut self, class: usize) -> Result<TokenStream> {
+        let id = merger_id(class);
+        let instance = classes::path(class);
+        let body = if self.classes.mapping(class) == Some(true) {
+            let receivers = self.program.classes.exact(class).receivers();
+            let receivers = receivers.expect("the type of an object of a class");
+            let range = self.classes.entries[class].statement.name.range();
+            let (keys, item) = self.mapping_entries(range, receivers)?;
+            quote!({ let target = object.clone(); receiver.update_mapping(#keys, #item) })
+        } else {
+            quote!({
+                let _ = (object, receiver);
+                Err(rt::object::unsupported_keys(<#instance as rt::Instance>::CLASS))
+            })
+        };
+        let visibility = (self.module != 0).then(|| quote!(pub(crate)));
+        Ok(quote! {
+            #visibility fn #id(object: &rt::Object<#instance>, receiver: &PyDict) -> rt::Result<()> {
+                #body
+            }
+        })
     }
 
     // Emit `dict |= other`, which updates the dict `target` in place with the

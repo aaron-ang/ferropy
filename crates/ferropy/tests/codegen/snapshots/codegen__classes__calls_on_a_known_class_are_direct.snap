@@ -8,6 +8,7 @@ mod classes {
         name: "Base",
         module: "__main__",
         bases: &[],
+        construct: None,
     };
     /// `__main__.Base`
     #[derive(Default)]
@@ -81,6 +82,7 @@ mod classes {
         name: "Leaf",
         module: "__main__",
         bases: &[&D0],
+        construct: None,
     };
     /// `__main__.Leaf`
     #[derive(Default)]

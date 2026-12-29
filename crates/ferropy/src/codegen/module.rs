@@ -44,6 +44,12 @@ pub(super) fn emit_module<'db>(
                 })?);
                 items.extend(emitter.inherited(owner, def, &key)?);
             }
+            if emitter.shared.constructed.contains(&owner) {
+                items.extend(emitter.scope(|scope| scope.constructor(owner))?);
+            }
+            if emitter.shared.mappings.contains(&owner) {
+                items.extend(emitter.scope(|scope| scope.merger(owner))?);
+            }
         }
         for def in analysis::scope_functions(&emitter.model, slice::from_ref(stmt)) {
             items.extend(emit_functions(

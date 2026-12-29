@@ -4,13 +4,14 @@ use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_python_ast::{Expr, ExprCall};
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextSize};
 
 use super::sequence::Sequence;
 use super::{
-    Emitter, Mismatch, Signature, Unsupported, classes,
+    Emitter, Mismatch, Signature, Unsupported, class_values, classes,
     expr::{self, Typed},
     state::Kind,
+    stmt,
 };
 use crate::analysis;
 
@@ -19,6 +20,40 @@ use super::unpacking::{Items, Step, steps, unpacks};
 use crate::rust_type::{Receivers, RustType};
 
 impl Emitter<'_, '_> {
+    // Emit `emit` for each class that `selector` can find through `value`, an
+    // object or a class, given the class and the handle of the object.
+    pub(super) fn select(
+        &mut self,
+        at: TextSize,
+        value: &TokenStream,
+        selector: Selector,
+        mut emit: impl FnMut(&mut Self, usize, TokenStream) -> Result<Typed>,
+    ) -> Result<Typed> {
+        let classes = match selector {
+            Selector::Object(receivers) => return self.dispatch(at, value, receivers, emit),
+            Selector::Class(classes) => classes,
+        };
+        let mut arms = Vec::new();
+        for &class in classes {
+            arms.push((class, emit(self, class, TokenStream::new())?));
+        }
+        let ty = arms
+            .iter()
+            .map(|(_, (_, ty))| *ty)
+            .reduce(RustType::join)
+            .expect("a value holds a class");
+        let mut statements = Sequence::default();
+        statements.bind("class", value.clone());
+        let mut chain = TokenStream::new();
+        for (class, arm) in arms {
+            let class = class_values::program_class(class);
+            let arm = stmt::ungroup(self.converted(arm, ty, at)?);
+            chain.extend(quote!(if class == #class { #arm } else));
+        }
+        let mismatch = expr::mismatch();
+        Ok((statements.value(quote!(#chain { #mismatch })), ty))
+    }
+
     // Bind the arguments to the parameters of every method in `targets`, the
     // one at `general` among them. Each method binds with its own `passed`.
     // The binding is `None` for a class that fixes a `ParamSpec` to parameters
@@ -53,10 +88,10 @@ impl Emitter<'_, '_> {
         &mut self,
         call: &ExprCall,
         name: &str,
-        (object, (value, receivers)): (&Expr, (TokenStream, Receivers)),
+        (object, (value, selector)): (&Expr, (TokenStream, Selector)),
         targets: &[Callee],
     ) -> Result<Typed> {
-        let general = general_position(targets, receivers);
+        let general = general_position(targets, selector);
         let Some(bindings) = self.bind_targets(call, targets, name, general)? else {
             return Ok((quote!(unreachable!()), targets[0].sig.returns));
         };
@@ -64,16 +99,16 @@ impl Emitter<'_, '_> {
         let object = self.hold_code(&mut statements, "object", object, value);
         if unpacks(call) {
             let (code, ty) =
-                self.unpack_dispatched(call, (&object, receivers), targets, &bindings)?;
+                self.unpack_dispatched(call, (&object, selector), targets, &bindings)?;
             return Ok((statements.value(code), ty));
         }
         let given = usize::from(targets[general].passed == Passed::Explicit);
         let values =
             self.argument_values(targets, &bindings, general, name, given, &mut statements)?;
-        let (code, ty) = self.dispatch(
+        let (code, ty) = self.select(
             call.start(),
             &object,
-            receivers,
+            selector,
             |scope, concrete, object| {
                 let position = target_position(targets, concrete);
                 let target = &targets[position];
@@ -172,7 +207,7 @@ impl Emitter<'_, '_> {
     fn unpack_dispatched(
         &mut self,
         call: &ExprCall,
-        (object, receivers): (&TokenStream, Receivers),
+        (object, selector): (&TokenStream, Selector),
         targets: &[Callee],
         bindings: &[Option<Binding>],
     ) -> Result<Typed> {
@@ -185,34 +220,29 @@ impl Emitter<'_, '_> {
                 "argument unpacking after an explicit object in a call that can run several methods",
             ));
         }
-        let general_position = general_position(targets, receivers);
+        let general_position = general_position(targets, selector);
         let general_bound = &bound_arguments(bindings, general_position)?.0;
         let general = &targets[general_position].sig;
         let collects = general.variadic(Kind::Variadic).is_some();
-        self.dispatch(
-            call.start(),
-            object,
-            receivers,
-            |scope, concrete, object| {
-                let position = target_position(targets, concrete);
-                let target = &targets[position];
-                let sig = target.sig.clone();
-                let Some(binding) = &bindings[position] else {
-                    return scope.refuse_unpacked(call, general, general_bound);
-                };
-                let receiver = if target.passed == Passed::Unused {
-                    Receiver::None
+        self.select(call.start(), object, selector, |scope, concrete, object| {
+            let position = target_position(targets, concrete);
+            let target = &targets[position];
+            let sig = target.sig.clone();
+            let Some(binding) = &bindings[position] else {
+                return scope.refuse_unpacked(call, general, general_bound);
+            };
+            let receiver = if target.passed == Passed::Unused {
+                Receiver::None
+            } else {
+                let object = if sig.borrowed[0] {
+                    object
                 } else {
-                    let object = if sig.borrowed[0] {
-                        object
-                    } else {
-                        quote!(#object.clone())
-                    };
-                    Receiver::This((object, scope.program.classes.exact(concrete)))
+                    quote!(#object.clone())
                 };
-                scope.invoke_unpacking(call, sig, binding, &receiver, collects)
-            },
-        )
+                Receiver::This((object, scope.program.classes.exact(concrete)))
+            };
+            scope.invoke_unpacking(call, sig, binding, &receiver, collects)
+        })
     }
 
     // Evaluate the arguments of a call that the method of the object's class
@@ -246,6 +276,15 @@ impl Emitter<'_, '_> {
     }
 }
 
+// What selects the method that a call runs.
+#[derive(Clone, Copy)]
+pub(super) enum Selector<'a> {
+    // The class of an object.
+    Object(Receivers),
+    // A class that a value holds, one of these.
+    Class(&'a [usize]),
+}
+
 // A method that a call of an object can run: the class whose object it binds,
 // its signature, and how the call passes the object to it.
 pub(super) struct Callee {
@@ -271,14 +310,16 @@ fn refused(ty: RustType) -> Typed {
     (quote!(Err::<#ty, _>(rt::Exception::MISMATCH)?), ty)
 }
 
-// The target whose parameters bind the arguments of a call on `receivers`: the
-// class of an object, or a union's first member, which ty checks the call
-// against.
-fn general_position(targets: &[Callee], receivers: Receivers) -> usize {
-    match receivers {
-        Receivers::Class(class) => target_position(targets, class.index),
-        Receivers::Union(union) => target_position(targets, union.members[0].index),
-    }
+// The target whose parameters bind the arguments of a call: that of the class
+// of an object, or of the first class of a union or a held class, which ty
+// checks the call against.
+fn general_position(targets: &[Callee], selector: Selector) -> usize {
+    let class = match selector {
+        Selector::Object(Receivers::Class(class)) => class.index,
+        Selector::Object(Receivers::Union(union)) => union.members[0].index,
+        Selector::Class(classes) => classes[0],
+    };
+    target_position(targets, class)
 }
 
 fn target_position(targets: &[Callee], class: usize) -> usize {

@@ -255,14 +255,14 @@ impl Emitter<'_, '_> {
                 (setup, (function, sig.params[index]))
             }
             RustType::Iterable => (TokenStream::new(), self.iterable(arg)?),
-            RustType::Function if self.builtin_function(arg) => {
-                let function = match self.builtin_class_function(arg)? {
-                    Some(function) => function,
-                    None => self.expr(arg)?,
-                };
-                (TokenStream::new(), function)
+            RustType::Function if matches!(self.ty(arg), Ok(RustType::Class)) => {
+                let function = self.expected(arg, RustType::Function)?;
+                (TokenStream::new(), (function, RustType::Function))
             }
-            // Classes, `range` objects and dict views have no representation,
+            RustType::Function if self.builtin_function(arg) => {
+                (TokenStream::new(), self.expr(arg)?)
+            }
+            // `range` objects and dict views have no representation,
             // and ty passes one only to a type variable.
             _ if self.ty(arg).is_err() => return Err(unrepresented(arg)),
             _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
@@ -280,7 +280,7 @@ impl Emitter<'_, '_> {
         {
             return Err(Unsupported::planned(
                 arg,
-                "passing a class, an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument",
+                "passing an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument",
             ));
         }
         self.boxed(arg)

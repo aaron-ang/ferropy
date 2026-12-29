@@ -3,7 +3,8 @@
 use std::{collections::HashSet, mem, slice};
 
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprContext, Stmt, StmtClassDef, StmtFunctionDef, TypeParam,
+    Expr, ExprAttribute, ExprCall, ExprContext, ExprName, Stmt, StmtClassDef, StmtFunctionDef,
+    TypeParam,
     visitor::{self, Visitor},
 };
 use ruff_python_stdlib::identifiers;
@@ -20,6 +21,7 @@ use crate::{
         aliases::{self, InferredType},
         classes::{
             Action, Base, Classes, Lookup, Member, MemberKind, Role, Scope, generic_base, origin,
+            specializes,
         },
         decorators,
         dunder::Dunder,
@@ -199,7 +201,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Check a method of an exception group that `call` calls, and report
     // whether the argument is a class or classes, which the caller must not
     // visit as a value.
-    pub(super) fn check_group_call(&mut self, call: &ExprCall) -> bool {
+    pub(super) fn check_group_call(&mut self, call: &'a ExprCall) -> bool {
         let Expr::Attribute(attr) = call.func.as_ref() else {
             return false;
         };
@@ -240,6 +242,14 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Check the arguments of a call that makes an exception or runs its
     // `__init__`, and report whether `call` is one.
     pub(super) fn check_exception_call(&mut self, call: &ExprCall) -> bool {
+        let alias = self
+            .program
+            .aliased_builtin(self.module, &call.func)
+            .is_some();
+        if alias || self.held_class(&call.func) {
+            self.check_held_exception(call);
+            return false;
+        }
         let classes = self.classes;
         let mut args = &call.arguments.args[..];
         // The built-in classes whose `__init__` can run, if any, with those that
@@ -295,6 +305,39 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.unsupported(range, &unsupported);
         }
         raisable
+    }
+
+    // Check the arguments of `call`, whose callee holds a class, where its type
+    // is a class that takes those of a built-in exception.
+    fn check_held_exception(&mut self, call: &ExprCall) {
+        let Some(made) = call.inferred_type(self.model) else {
+            return;
+        };
+        let (name, line) = if let Some(line) = exceptions::line(self.model, made) {
+            if let Some(planned) = exceptions::uncreatable(line[0]) {
+                let construct = format!("creating `{}`", line[0]);
+                self.unsupported(call.func.range(), &Unsupported::new(construct, planned));
+                return;
+            }
+            (line[0].to_owned(), line)
+        } else if let Some((class, _)) = self.classes.exact(self.model, made, self.class)
+            && matches!(self.classes.lookup(class, "__init__"), Lookup::Exception(_))
+        {
+            let name = &self.classes.entries[class].statement.name;
+            (name.to_string(), self.classes.exceptions(class))
+        } else {
+            return;
+        };
+        let arguments = &call.arguments;
+        if let Some((range, unsupported)) = exceptions::untranslated(
+            self.model,
+            &name,
+            &line,
+            &arguments.args,
+            &arguments.keywords,
+        ) {
+            self.unsupported(range, &unsupported);
+        }
     }
 
     // The program's class whose object `class.__init__(object, ...)` changes,
@@ -1159,7 +1202,13 @@ impl<'a, 'db> Validator<'a, 'db> {
     pub(super) fn named_class(&self, expr: &Expr) -> Option<usize> {
         let ty = expr.inferred_type(self.model)?;
         match self.classes.exact(self.model, ty, self.class)? {
-            (class, true) if matches!(expr, Expr::Name(_)) => Some(class),
+            (class, true)
+                if let Expr::Name(name) = expr
+                    && (self.program.names_class_statically(self.module, expr)
+                        || self.names_class_parameter(name)) =>
+            {
+                Some(class)
+            }
             (class, true)
                 if let Expr::Attribute(attr) = expr
                     && self.program.module_of(self.module, &attr.value).is_some() =>
@@ -1168,6 +1217,21 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
             _ => None,
         }
+    }
+
+    // Report whether `name` is the `cls` of a class method around it, which
+    // means the class that the method runs for.
+    fn names_class_parameter(&self, name: &ExprName) -> bool {
+        let Some(class) = self.class else {
+            return false;
+        };
+        let names = |def: &StmtFunctionDef| {
+            let first = def.parameters.iter().next();
+            self.classes.role_of(class, def).1 == Role::Class
+                && first.is_some_and(|parameter| parameter.name().as_str() == name.id.as_str())
+        };
+        self.enclosing.iter().any(|(def, _)| names(def))
+            && matches!(name.inferred_type(self.model), Some(Type::SubclassOf(_)))
     }
 
     // The class that `expr` names, which can have type arguments.
@@ -1179,6 +1243,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // class, and report whether `expr` is such code. `called` tells whether
     // a call calls the attribute.
     pub(super) fn object_attribute(&mut self, attr: &'a ExprAttribute, called: bool) -> bool {
+        let calls = called;
         // A call of a function that an attribute holds reads it first.
         let called = called && !self.holds_function(attr) && !self.is_object_instance(attr);
         if let Expr::Call(call) = attr.value.as_ref()
@@ -1212,11 +1277,33 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
         let found = self.classes.of_type(self.model, ty, self.class);
         if found.is_empty() {
-            return false;
+            let held = matches!(self.rust_type(ty), Ok(RustType::Class))
+                && !specializes(self.model, &attr.value)
+                && !self
+                    .program
+                    .names_class_statically(self.module, &attr.value)
+                && !self.ty_errors.contains(&attr.range());
+            if held {
+                self.visit_expr(&attr.value);
+                let construct = held_attribute(&attr.attr);
+                self.unsupported(attr.range(), &construct);
+            }
+            return held;
         }
         let named = self.generic_class(&attr.value);
         if named.is_none() {
             self.visit_expr(&attr.value);
+        }
+        if named.is_none()
+            && !self
+                .program
+                .names_class_statically(self.module, &attr.value)
+            && let Some(classes) =
+                self.classes
+                    .held(&self.program.classes, self.model, ty, self.class)
+        {
+            self.held_attribute(attr, &classes, calls);
+            return true;
         }
         let Some((class, on_class)) = self.classes.exact(self.model, ty, self.class) else {
             if let Ok(RustType::Union(union)) = self.rust_type(ty) {
@@ -1227,21 +1314,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             return true;
         };
         if on_class && named.is_none() {
-            // Visiting the value reported it. A class that a variable holds has
-            // attributes that Python looks up at run time, which the emitter
-            // does not read yet.
-            if !self
-                .program
-                .names_class_statically(self.module, &attr.value)
-            {
-                self.unsupported(
-                    attr.range(),
-                    &Unsupported::new(
-                        format!("attribute `{}` of a class held in a variable", attr.attr),
-                        true,
-                    ),
-                );
-            }
+            // Visiting the value reported it.
             return true;
         }
         let name = self.classes.mangled(self.class, &attr.attr);
@@ -1260,6 +1333,46 @@ impl<'a, 'db> Validator<'a, 'db> {
         true
     }
 
+    // Check an attribute of a class that a value holds, one of `classes`, with
+    // the check for each of them.
+    fn held_attribute(&mut self, attr: &ExprAttribute, classes: &[usize], called: bool) {
+        let name = self.classes.mangled(self.class, &attr.attr);
+        let methods: HashSet<_> = classes
+            .iter()
+            .map(|&class| match self.classes.lookup(class, &name) {
+                Lookup::Function {
+                    owner,
+                    role: Role::Method,
+                    ..
+                } => Some(owner),
+                _ => None,
+            })
+            .collect();
+        let error = if special(&name) {
+            Some(held_attribute(&name))
+        } else if called && methods.len() > 1 {
+            // The object can be of a class that the held class does not have.
+            Some(Unsupported::new(
+                format!(
+                    "calling `{}`, which subclasses override, through a class that a value holds",
+                    attr.attr
+                ),
+                false,
+            ))
+        } else {
+            classes.iter().find_map(|&class| {
+                let lookup = self.classes.lookup(class, &name);
+                let called = called && matches!(lookup, Lookup::Function { .. });
+                self.attribute_error(attr, class, true, &name, called)
+            })
+        };
+        if let Some(construct) = error {
+            self.unsupported(attr.range(), &construct);
+        } else if attr.ctx.is_load() && !called {
+            self.check_attribute(attr);
+        }
+    }
+
     // In a class method, `cls` can be a class that inherits from the one that
     // defines the method, and `cls.method(object)` runs that class's method. ty
     // accepts an object of the defining class, which the method may not take.
@@ -1270,6 +1383,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Some(ty @ Type::SubclassOf(_)) = attr.value.inferred_type(self.model) else {
             return;
         };
+        if self.generic_class(&attr.value).is_none() {
+            return;
+        }
         let Some((class, _)) = self.classes.exact(self.model, ty, self.class) else {
             return;
         };
@@ -1314,9 +1430,10 @@ impl<'a, 'db> Validator<'a, 'db> {
             && self
                 .found(attr)
                 .is_some_and(|lookup| !matches!(lookup, Lookup::Function { .. }))
-            && attr
-                .inferred_type(self.model)
-                .is_some_and(|ty| rust_type::is_function(self.model.db(), ty))
+            && attr.inferred_type(self.model).is_some_and(|ty| {
+                rust_type::is_function(self.model.db(), ty)
+                    || self.rust_type(ty) == Ok(RustType::Class)
+            })
     }
 
     // Report whether `expr` is an object of the program's classes. A call
@@ -1506,7 +1623,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 (format!("deleting the class attribute `{name}`"), false)
             }
             (Lookup::Value { owner, .. }, ExprContext::Store)
-                if on_class && (*owner != class || self.subclassed(&attr.value, class)) =>
+                if on_class && (*owner != class || self.inherited(&attr.value, class, name)) =>
             {
                 (
                     format!("assigning attribute `{name}` of a class that can inherit it"),
@@ -1566,10 +1683,13 @@ fn bound_function(name: &str) -> String {
 }
 
 impl Validator<'_, '_> {
-    // Report whether `expr` is a `cls` that can be a subclass of `class`.
-    fn subclassed(&self, expr: &Expr, class: usize) -> bool {
+    // Report whether `expr` can hold a subclass of `class` that inherits the
+    // attribute `name`.
+    fn inherited(&self, expr: &Expr, class: usize, name: &str) -> bool {
         matches!(expr.inferred_type(self.model), Some(Type::SubclassOf(_)))
-            && self.program.classes.family(class).count() > 1
+            && self.program.classes.family(class).any(|class| {
+                !matches!(self.classes.lookup(class, name), Lookup::Value { owner, .. } if owner == class)
+            })
     }
 
     // The construct that keeps the emitter from using what `super()` finds.
@@ -1858,4 +1978,9 @@ impl Visitor<'_> for Variables<'_, '_> {
         }
         visitor::walk_expr(self, expr);
     }
+}
+
+fn held_attribute(name: &str) -> Unsupported {
+    let construct = format!("attribute `{name}` of a class that a value holds");
+    Unsupported::new(construct, true)
 }
