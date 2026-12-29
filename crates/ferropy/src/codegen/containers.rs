@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::SemanticModel;
@@ -220,10 +220,31 @@ impl Emitter<'_, '_> {
 
     // Emit `dict.fromkeys` with its iterable of keys and its value, which is
     // `None` when the call gives none.
+    // Python evaluates the value before it calls `iter` on the keys.
     pub(super) fn dict_from_keys(&mut self, call: &ExprCall, args: &[Operand]) -> Result<Typed> {
-        let (keys, value) = match args {
-            [keys] => (self.source_operand(keys)?, quote!(Value::None)),
-            [keys, value] => (self.source_operand(keys)?, self.boxed_operand(value)?),
+        let code = match args {
+            [keys] => {
+                let keys = self.source_operand(keys)?;
+                quote!(PyDict::from_keys(#keys, &Value::None)?)
+            }
+            [Operand::Expr(keys), value] => {
+                let (keys_value, keys) =
+                    self.iterable_source(keys, &format_ident!("keys"), false)?;
+                let value = self.boxed_operand(value)?;
+                quote!({
+                    let keys = #keys_value;
+                    let value = #value;
+                    PyDict::from_keys(#keys, &value)?
+                })
+            }
+            [keys, value] => {
+                let value = self.boxed_operand(value)?;
+                let keys = self.source_operand(keys)?;
+                quote!({
+                    let value = #value;
+                    PyDict::from_keys(#keys, &value)?
+                })
+            }
             _ => {
                 return Err(Unsupported::error(
                     call,
@@ -233,7 +254,7 @@ impl Emitter<'_, '_> {
                 ));
             }
         };
-        Ok((quote!(PyDict::from_keys(#keys, &#value)?), Dict))
+        Ok((code, Dict))
     }
 
     // The one positional argument of a `dict` call or `dict.update`, if any.
@@ -273,9 +294,10 @@ impl Emitter<'_, '_> {
                 let (keys, item) = self.mapping_entries(arg.range(), class)?;
                 apply.extend(quote!(receiver.update_mapping(#keys, #item)?;));
             } else {
-                let source = self.source(arg)?;
-                code.extend(quote!(let source = #source;));
-                apply.extend(quote!(receiver.update_pairs(source)?;));
+                let (value, source) =
+                    self.iterable_source(arg, &format_ident!("iterable"), false)?;
+                code.extend(quote!(let iterable = #value;));
+                apply.extend(quote!(receiver.update_pairs(#source)?;));
             }
         }
         if !keywords.is_empty() {

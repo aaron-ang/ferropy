@@ -933,3 +933,29 @@ fn list_sort_sees_a_key_that_clears_or_repeats_the_list() {
         print(zs)
     "});
 }
+
+#[test]
+fn dict_evaluates_its_arguments_before_it_iterates_the_source() {
+    differential::compare(indoc! {"
+        from collections.abc import Iterator
+
+        def mark() -> int:
+            print('mark')
+            return 1
+
+        class K:
+            def __iter__(self) -> Iterator[tuple[str, int]]:
+                print('iter')
+                return iter([('a', 1)])
+
+        print(dict(K(), b=mark()))
+        d = {'z': 1}
+        d.update(K(), b=mark())
+        print(d)
+        print(dict.fromkeys(K(), mark()))
+        iterable = 2
+        keys = 3
+        value = 4
+        print(dict(K(), b=iterable), dict.fromkeys(K(), keys), dict.fromkeys(K(), value))
+    "});
+}
