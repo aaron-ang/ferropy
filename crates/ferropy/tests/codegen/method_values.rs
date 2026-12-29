@@ -171,6 +171,11 @@ fn method_values_of_generic_exception_and_variadic_classes_match_cpython() {
 }
 
 #[test]
+fn decorated_methods_are_values() {
+    differential::compare(include_str!("../fixtures/decorated_method_reads.py"));
+}
+
+#[test]
 fn annotations_that_allow_a_callable_admit_methods() {
     differential::compare(include_str!("../fixtures/method_value_annotations.py"));
 }

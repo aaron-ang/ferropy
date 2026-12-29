@@ -1800,7 +1800,7 @@ impl Emitter<'_, '_> {
                 let Some(item) = self.method_item(node, owner, class.index, name, role)? else {
                     return self.undeclared_class(node, narrowed);
                 };
-                if role == Role::Method {
+                if matches!(role, Role::Method | Role::Decorated) {
                     let object = (quote!(#receiver.clone()), RustType::Object(class));
                     let object = self.converted(object, RustType::Value, node.start())?;
                     (quote!(#item.bind(#object)), RustType::Function)
@@ -2580,6 +2580,11 @@ impl Emitter<'_, '_> {
         name: &str,
         role: Role,
     ) -> Result<Option<TokenStream>> {
+        // The class holds what the decorators returned.
+        if role == Role::Decorated {
+            let (path, _) = self.class_value(owner, name, RustType::Function);
+            return Ok(Some(quote!(rt::Global::get(&#path))));
+        }
         let module = self.classes.entries[owner].module;
         let key = method_key(&self.classes.entries[owner].statement.name, name, role);
         let Some(sig) = self.method_signature(owner, owner, name, role) else {
@@ -2718,7 +2723,10 @@ enum Target {
 
 // Report whether code can read a method of `role` as a value.
 fn reads_as_value(role: Role) -> bool {
-    matches!(role, Role::Method | Role::Static | Role::Class)
+    matches!(
+        role,
+        Role::Method | Role::Static | Role::Class | Role::Decorated
+    )
 }
 
 // The place of the field `id` of an object of `class`.

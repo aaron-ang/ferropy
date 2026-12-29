@@ -1659,13 +1659,15 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn reads_method(&self, owner: usize, role: Role, name: &str) -> bool {
         let entry = &self.classes.entries[owner];
         let model = &self.program.modules[entry.module].model;
+        let readable = matches!(
+            role,
+            Role::Method | Role::Static | Role::Class | Role::Decorated
+        );
         let is_async = entry.members.iter().any(|member| {
             member.name == name
                 && matches!(member.kind, MemberKind::Function(def, _) if def.is_async)
         });
-        matches!(role, Role::Method | Role::Static | Role::Class)
-            && !is_async
-            && !decorators::overloaded_method(model, entry.statement, name)
+        readable && !is_async && !decorators::overloaded_method(model, entry.statement, name)
     }
 
     // Report whether a class can hold a function as the attribute `name` of
