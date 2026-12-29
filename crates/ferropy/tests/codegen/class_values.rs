@@ -245,3 +245,37 @@ fn rejects_type_of_functions_and_three_argument_type() {
     input.py:6:7: error[unsupported-syntax] attribute access is not supported yet
     "#);
 }
+
+#[test]
+fn identity_tests_compare_classes() {
+    differential::compare(indoc! {r#"
+        class A:
+            pass
+
+
+        class B(A):
+            pass
+
+
+        def same(d: type[A], e: type[A] | None) -> str:
+            if e is None:
+                return "none"
+            return str(d is A) + str(e is d) + str(d is not B) + str(A is None)
+
+
+        def pick(flag: bool) -> type[A] | None:
+            return A if flag else None
+
+
+        def mixed(x: object, c: type[A]) -> bool:
+            return x is c
+
+
+        print(same(A, B), same(B, None), same(A, A))
+        print(pick(True) is A, pick(False) is None, B is not A, A is A)
+        print(type(A()) is A, type(B()) is A, type(A()) is not B)
+        print(mixed(A(), A), mixed(A, A))
+        values = [A, B, None]
+        print([v is A for v in values])
+    "#});
+}

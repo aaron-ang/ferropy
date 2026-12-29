@@ -228,8 +228,7 @@ fn attributes() {
     input.py:21:1: error[invalid-assignment] Cannot assign to read-only property `p` on object of type `Base`: Attempted assignment to `Base.p` here
     input.py:37:12: error[unsupported-union] `v` has union type Base | None where it needs one type
     input.py:37:12: error[missing-union-attribute] Attribute `m` is not defined on `None` in union `Base | None`
-    input.py:40:7: error[unsupported-syntax] identity comparison where neither operand is known to be an object or `None` is not supported yet
-    input.py:41:15: error[unsupported-syntax] identity comparison where neither operand is known to be an object or `None` is not supported yet
+    input.py:41:15: error[unsupported-syntax] identity comparison where neither operand is known to be an object, a class or `None` is not supported yet
     ");
 }
 
@@ -2112,7 +2111,7 @@ fn union_rejections() {
     input.py:16:12: error[missing-union-attribute] Attribute `x` is not defined on `str` in union `A | str`
     input.py:24:12: error[unsupported-union] `v` has union type X@type_variable | A where it needs one type
     input.py:24:12: error[missing-union-attribute] Attribute `x` is not defined on `X@type_variable` in union `X@type_variable | A`
-    input.py:28:12: error[unsupported-syntax] identity comparison where neither operand is known to be an object or `None` is not supported yet
+    input.py:28:12: error[unsupported-syntax] identity comparison where neither operand is known to be an object, a class or `None` is not supported yet
     ");
 }
 

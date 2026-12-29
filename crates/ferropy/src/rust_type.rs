@@ -678,8 +678,9 @@ pub(crate) fn contains_dynamic<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
 }
 
 /// Report whether `ty` can only be an object of the program's classes, an
-/// exception, or `None`, where a union must hold only such members. An identity
-/// test against such a type needs no other type, so it compares objects.
+/// exception, a class, or `None`, where a union must hold only such members. An
+/// identity test against such a type needs no other type, so it compares values
+/// that have identity.
 pub(crate) fn holds_only_objects<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -698,7 +699,7 @@ pub(crate) fn holds_only_objects<'db>(
         }
         matches!(
             to_rust_type(db, environment, classes, element),
-            Ok(RustType::Object(_) | RustType::Exception)
+            Ok(RustType::Object(_) | RustType::Exception | RustType::Class)
         )
     })
 }
