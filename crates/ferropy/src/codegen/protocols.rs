@@ -607,16 +607,43 @@ impl Emitter<'_, '_> {
         }
     }
 
+    // Report whether a value of type `ty` can be an object, which `object_index`
+    // or `optional_index` converts where the program needs an integer. The
+    // values of any other type convert without a call.
+    pub(super) fn converts_index(&self, ty: RustType) -> bool {
+        match ty {
+            RustType::Value => self.defines(Dunder::Index),
+            RustType::Optional(inner) => inner.receivers().is_some(),
+            _ => ty.receivers().is_some(),
+        }
+    }
+
+    // As `object_index`, for a bound that `None` leaves open.
+    pub(super) fn optional_index(
+        &mut self,
+        range: TextRange,
+        (code, ty): Typed,
+    ) -> Result<TokenStream> {
+        if ty.receivers().is_some() {
+            let index = self.object_index(range, (code, ty))?;
+            return Ok(quote!(Some(#index)));
+        }
+        let value = expr::boxed((code, ty));
+        Ok(quote!(#value.optional_index()?))
+    }
+
     // Convert an object to the integer that an index, a slice bound or a
     // repeat count takes, by calling its `__index__`. A class without one
-    // raises `TypeError`.
+    // raises `TypeError`. The runtime tells an object from an `int` in a value
+    // that can be either.
     pub(super) fn object_index(
         &mut self,
         range: TextRange,
         (code, ty): Typed,
     ) -> Result<TokenStream> {
         let Some(receivers) = ty.receivers() else {
-            unreachable!("only an object has an `__index__` to call")
+            let value = expr::boxed((code, ty));
+            return Ok(quote!(#value.index()?));
         };
         let (value, _) = self.dispatch(
             range.start(),

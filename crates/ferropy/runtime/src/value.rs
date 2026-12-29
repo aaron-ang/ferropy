@@ -2,7 +2,7 @@
 
 use std::{array, mem};
 
-use crate::object::{no_length, object_items};
+use crate::object::{no_index, no_length, object_items};
 use crate::{
     AnyObject, Complex64, Description, Exception, Function, Handle, Iterable, PyBytes, PyDict,
     PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, compare, error,
@@ -230,6 +230,35 @@ impl Value {
             Self::Int(n) => Ok(PyNumber::Int(n)),
             Self::Float(f) => Ok(PyNumber::Float(f)),
             other => Err(other.mismatch("float")),
+        }
+    }
+
+    /// Convert an `int`, or an object with its `__index__`, to the integer that
+    /// an index, a bound or a count takes.
+    ///
+    /// # Errors
+    /// Raises what `__index__` raises, and a type error for any other kind.
+    pub fn index(&self) -> Result<PyInt> {
+        match self {
+            Self::Bool(b) => Ok(PyInt::from(i64::from(*b))),
+            Self::Int(n) => Ok(n.clone()),
+            Self::Object(object) => match object.index()? {
+                Some(index) => Ok(index),
+                None => no_index(self.type_name()),
+            },
+            other => no_index(other.type_name()),
+        }
+    }
+
+    /// Convert a bound as [`index`](Self::index) does, where `None` leaves the
+    /// bound open.
+    ///
+    /// # Errors
+    /// Raises what `index` raises.
+    pub fn optional_index(&self) -> Result<Option<PyInt>> {
+        match self {
+            Self::None => Ok(None),
+            bound => bound.index().map(Some),
         }
     }
 

@@ -16,7 +16,7 @@ impl Emitter<'_, '_> {
                 return Ok(quote!(&#value));
             }
         }
-        if self.ty(expr)?.receivers().is_some() {
+        if self.converts_index(self.ty(expr)?) {
             let object = self.expr(expr)?;
             let index = self.object_index(expr.range(), object)?;
             return Ok(quote!(&{ #index }));
@@ -29,7 +29,7 @@ impl Emitter<'_, '_> {
     // does, then convert each object among them with `__index__`, in the
     // order that `conversions` lists their positions. An absent operand is
     // `None` and needs `optional`. Returns the statements that the values need,
-    // which are empty unless an operand is an object.
+    // which are empty unless an operand can be an object.
     pub(super) fn integer_operands(
         &mut self,
         operands: &[Option<&Expr>],
@@ -45,7 +45,7 @@ impl Emitter<'_, '_> {
         }
         let objects = types
             .iter()
-            .any(|ty| matches!(ty, Some(ty) if ty.receivers().is_some()));
+            .any(|ty| matches!(ty, Some(ty) if self.converts_index(*ty)));
         let target = if optional {
             RustType::Int.optional()
         } else {
@@ -67,7 +67,7 @@ impl Emitter<'_, '_> {
         for (index, operand) in operands.iter().copied().enumerate() {
             let value = match (operand, types[index]) {
                 (None, _) => quote!(None),
-                (Some(operand), Some(RustType::Object(_) | RustType::Union(_))) => {
+                (Some(operand), Some(ty)) if self.converts_index(ty) => {
                     // The code can have a narrower class than ty gives.
                     let (object, ty) = self.expr(operand)?;
                     types[index] = Some(ty);
@@ -83,12 +83,14 @@ impl Emitter<'_, '_> {
             };
             let value = &values[index];
             if let Some(ty) = types[index]
-                && ty.receivers().is_some()
+                && self.converts_index(ty)
             {
-                let mut converted = self.object_index(operand.range(), (value.clone(), ty))?;
-                if optional {
-                    converted = quote!(Some(#converted));
-                }
+                let object = (value.clone(), ty);
+                let converted = if optional {
+                    self.optional_index(operand.range(), object)?
+                } else {
+                    self.object_index(operand.range(), object)?
+                };
                 sequence.bind(&format!("operand{index}"), converted);
             }
             // A step of zero raises before the bounds convert.

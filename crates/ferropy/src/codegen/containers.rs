@@ -56,7 +56,7 @@ impl Emitter<'_, '_> {
                 // Python evaluates the index and the item before `__index__`
                 // converts the index. One `let` evaluates them before any of
                 // the names that the block binds exist.
-                let (index_code, convert) = if self.has_index(index_ty) {
+                let (index_code, convert) = if self.converts_index(index_ty) {
                     let (object, _) = self.value_operand(index)?;
                     let convert = self.object_index(index.range(), (quote!(index), index_ty))?;
                     (object, convert)

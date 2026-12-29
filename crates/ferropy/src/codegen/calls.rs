@@ -367,7 +367,7 @@ impl Emitter<'_, '_> {
             (List | Tuple, "index", [item, bounds @ ..]) if bounds.len() <= 2 => {
                 let item = self.boxed_operand(item)?;
                 if let [Operand::Expr(start), Operand::Expr(stop)] = bounds
-                    && self.has_index(self.ty(*start)?)
+                    && self.converts_index(self.ty(*start)?)
                 {
                     // Both bounds are evaluated before `__index__` runs.
                     let bounds = [Some(*start), Some(*stop)];
