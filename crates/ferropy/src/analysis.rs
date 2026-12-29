@@ -397,6 +397,31 @@ pub(crate) fn names_parameter(
     })
 }
 
+/// Report whether `name` can read the parameter that `parameter` names, or also
+/// another binding. The bindings that a loop repeats can include it.
+pub(crate) fn can_read_parameter(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    name: &ExprName,
+    parameter: &Identifier,
+) -> bool {
+    let db: &dyn ty_python_core::Db = model.db();
+    name.id == parameter.id
+        && model.reaching_definitions(name).is_none_or(|reaching| {
+            reaching.definitions().iter().any(|definition| {
+                let kind = definition.kind(db);
+                definition.file(db) == model.file()
+                    && match kind {
+                        DefinitionKind::Parameter(_) => {
+                            kind.target_range(parsed) == parameter.range
+                        }
+                        DefinitionKind::LoopHeader(_) => true,
+                        _ => false,
+                    }
+            })
+        })
+}
+
 pub(crate) fn module_level(model: &SemanticModel, name: &ExprName) -> bool {
     let db: &dyn ty_python_core::Db = model.db();
     model.reaching_definitions(name).is_some_and(|reaching| {

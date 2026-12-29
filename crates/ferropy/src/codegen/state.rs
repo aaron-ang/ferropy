@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_db::source;
-use ruff_python_ast::{ExprRef, PythonVersion, StmtFunctionDef};
+use ruff_python_ast::{ExprRef, Identifier, PythonVersion, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{SemanticModel, types::Type};
 
@@ -299,9 +299,8 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) defining: Option<usize>,
     // The class whose own statements are being emitted.
     pub(super) class_body: Option<usize>,
-    // Where the function being emitted names its `cls`, if it is a class
-    // method. It has no Rust parameter: it reads as the class being emitted.
-    pub(super) class_parameter: Option<TextRange>,
+    // The `cls` of the function being emitted, if it is a class method. It has no Rust parameter: it reads as the class being emitted.
+    pub(super) class_parameter: Option<Identifier>,
     // The expressions whose class value the code around them only compares,
     // tests or names, so that no call reaches the class through it.
     pub(super) uncalled: HashSet<TextRange>,

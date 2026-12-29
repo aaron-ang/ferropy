@@ -10,7 +10,7 @@ use ruff_text_size::Ranged;
 
 use ty_python_semantic::types::Type;
 
-use super::{Emitter, Signature, expr, scope::Storage, state::Kind};
+use super::{Emitter, Signature, class_values::program_class, expr, scope::Storage, state::Kind};
 use crate::analysis::{
     self, aliases::InferredType, classes::Role, closure, decorators, dunder::Dunder, flow,
     rebinding,
@@ -64,7 +64,7 @@ impl Emitter<'_, '_> {
                     continue;
                 }
                 Implicit::Class if index == 0 => {
-                    self.class_parameter = Some(param.name().range());
+                    self.class_parameter = Some(param.name().clone());
                     self.bound.insert(param.name().to_string());
                     continue;
                 }
@@ -209,7 +209,7 @@ impl Emitter<'_, '_> {
         self.class_parameter = match (self.implicit_parameter(def), def.parameters.iter().next()) {
             (Implicit::Class, Some(param)) => {
                 self.bound.insert(param.name().to_string());
-                Some(param.name().range())
+                Some(param.name().clone())
             }
             _ => None,
         };
@@ -237,8 +237,9 @@ impl Emitter<'_, '_> {
         self.declared = rebinding::declared_globals(def);
         let widened = self.widen_objects(&names);
         let cells = self.share_parameters(&names);
+        let class = self.rebound_class(def)?;
         let mut body = self.block(&def.body)?;
-        body = quote!(#(#cells)* #body);
+        body = quote!(#(#cells)* #class #body);
         if !flow::always_returns(&self.model, &def.body) {
             // Falling off the end returns `None`, when the annotation allows it.
             body.extend(if yields && result == RustType::Value {
@@ -328,6 +329,23 @@ impl Emitter<'_, '_> {
             })
             .map(|capture| capture.local.clone())
             .collect()
+    }
+
+    // Store the class in the variable that a class method makes of its `cls` when
+    // it assigns the name, for a read that a path without the assignment reaches.
+    fn rebound_class(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
+        let Some(name) = self.class_parameter.clone() else {
+            return Ok(TokenStream::new());
+        };
+        let stores = |stmt| analysis::stored_names(stmt).contains(&name.as_str());
+        if !def.body.iter().any(stores) {
+            return Ok(TokenStream::new());
+        }
+        let class = self.class.expect("a class method runs for a class");
+        self.capture(|scope| {
+            let value = program_class(class);
+            scope.bind(name.as_str(), name.range, value, RustType::Class)
+        })
     }
 
     // The names of the locals that the parameters of a function start with.

@@ -34,6 +34,13 @@ impl Emitter<'_, '_> {
             self.call_later([class], name)?;
             return Ok(Some((program_class(class), RustType::Class)));
         }
+        // A variable made of `cls` can still hold the class.
+        let parsed = &self.program.modules[self.module].parsed;
+        if let Some((parameter, class)) = self.class_parameter.as_ref().zip(self.class)
+            && analysis::can_read_parameter(&self.model, parsed, name, parameter)
+        {
+            self.call_later([class], name)?;
+        }
         self.class_expr_value(&Expr::Name(name.clone()))
     }
 
@@ -86,8 +93,8 @@ impl Emitter<'_, '_> {
     // which means the class whose copy of the method this is.
     fn names_class_parameter(&self, name: &ExprName) -> bool {
         let parsed = &self.program.modules[self.module].parsed;
-        self.class_parameter.is_some_and(|parameter| {
-            analysis::names_parameter(&self.model, parsed, name, parameter)
+        self.class_parameter.as_ref().is_some_and(|parameter| {
+            analysis::names_parameter(&self.model, parsed, name, parameter.range)
         })
     }
 

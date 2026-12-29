@@ -424,6 +424,78 @@ fn variables_named_cls_hide_the_class_of_the_method() {
 }
 
 #[test]
+fn a_method_that_reassigns_cls_starts_with_its_class() {
+    differential::compare(include_str!("../fixtures/class_value_reassigned_cls.py"));
+}
+
+#[test]
+fn a_reassigned_cls_makes_its_class_only_where_it_can_be_read() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class Reader:
+            def __init__(self, items: Iterator[int]) -> None:
+                self.total = sum(items)
+
+            @classmethod
+            def answer(cls) -> int:
+                cls = 3
+                return cls
+
+
+        class A:
+            @classmethod
+            def spin(cls, other: "type[A]") -> list[str]:
+                names: list[str] = []
+                while len(names) < 3:
+                    names.append(type(cls()).__name__)
+                    cls = other
+                return names
+
+            @classmethod
+            def pick(cls, other: "type[A]", replace: bool) -> "A":
+                if replace:
+                    cls = other
+                return cls()
+
+
+        class B(A):
+            pass
+
+
+        class C(A):
+            pass
+
+
+        print(C.spin(B), type(B.pick(A, False)).__name__)
+        print(Reader.answer())
+        for cls in [B, C]:
+            print(cls.__name__)
+    "#});
+}
+
+// Python reads the full-width letter as `c`.
+#[test]
+fn a_reassigned_cls_can_have_another_spelling() {
+    differential::compare(indoc! {r#"
+        class A:
+            @classmethod
+            def make(ｃls, other: "type[A]", flag: bool) -> "A":
+                if flag:
+                    cls = other
+                return cls()
+
+
+        class B(A):
+            pass
+
+
+        print(type(B.make(A, False)).__name__)
+    "#});
+}
+
+#[test]
 fn a_class_named_cls_is_not_the_class_of_a_method() {
     differential::compare(indoc! {r"
         class cls:
