@@ -18,7 +18,7 @@ use super::operands::Operand;
 use super::state::Kind;
 use super::{Emitter, Unsupported, bytes, projection::Consumption, sets, strings, unpacking};
 use crate::{
-    analysis::aliases::InferredType,
+    analysis::{self, aliases::InferredType},
     rust_type::{self, RustType},
 };
 
@@ -209,7 +209,12 @@ impl Emitter<'_, '_> {
             };
             let parsed = parsed::parsed_module(db, definition.python_file(db)).load(db);
             let model = SemanticModel::new(db, definition.program_file(db));
-            let parameters = positional(def.node(&parsed))?;
+            let def = def.node(&parsed);
+            // A declaration for other releases.
+            if analysis::unreachable(&model, def.range()) {
+                continue;
+            }
+            let parameters = positional(def)?;
             let taken: Vec<_> = parameters
                 .iter()
                 .map(|(_, parameter)| self.argument_type(&model, parameter))

@@ -64,3 +64,7 @@ for function in ["a\nb".splitlines, b"a\nb".splitlines]:
     for keep in [1, 0, -1, True, "yes", "", None, 1.5, 2**31, 2**70, [], Index(1), Index(0), Truth()]:
         held(function, keep)
         held(function, keepends=keep)
+# The count of `str.replace` has a name since Python 3.13.
+held(text.replace, ",", ";", count=1)
+held(text.replace, ",", new=";")
+held(data.replace, b",", b";", count=1)
