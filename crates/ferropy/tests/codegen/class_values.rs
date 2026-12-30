@@ -834,3 +834,13 @@ fn rejects_aliases_of_exceptions_that_the_runtime_lacks() {
     input.py:10:10: error[unsupported-syntax] class pattern for `KeyboardInterrupt` is not supported
     ");
 }
+
+#[test]
+fn annotations_admit_classes() {
+    differential::compare(include_str!("../fixtures/class_value_annotations.py"));
+}
+
+#[test]
+fn generators_yield_receive_and_throw_classes() {
+    differential::compare(include_str!("../fixtures/class_value_generators.py"));
+}

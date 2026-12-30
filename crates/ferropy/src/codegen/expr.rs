@@ -235,11 +235,11 @@ impl Emitter<'_, '_> {
                 RustType::FrozenSet => quote!(rt::Class::FrozenSet),
                 RustType::None => quote!(rt::Class::NoneType),
                 RustType::Function | RustType::Callable(_) => {
-                    // An object of a class with `__call__` is callable too.
+                    // A class, and an object of a class with `__call__`, are callable too.
                     let callable = (0..self.classes.entries.len())
                         .filter(|&class| self.classes.defined(class, Dunder::Call).is_some())
                         .map(classes::description);
-                    quote!(rt::Class::Function #(, rt::Class::Program(&#callable))*)
+                    quote!(rt::Class::Function, rt::Class::Type #(, rt::Class::Program(&#callable))*)
                 }
                 RustType::Class => quote!(rt::Class::Type),
                 RustType::Object(class) => {
