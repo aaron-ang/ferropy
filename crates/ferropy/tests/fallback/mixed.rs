@@ -39,6 +39,7 @@ per_release!(mutable_projections_like_cpython);
 per_release!(self_unions_like_cpython);
 per_release!(stale_attributes_like_cpython);
 per_release!(reflected_list_updates_like_cpython);
+per_release!(math_functions_like_cpython);
 per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: generics_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 per_release!(["3.15" python_3_15]: unpacking_in_comprehensions_like_cpython);
@@ -788,6 +789,14 @@ fn stale_attributes_like_cpython(python: &str) {
 fn reflected_list_updates_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::from(include_str!("../fixtures/list_reflected_add_rejected.py"));
+    let (binary, _) = build(&dir, &program, python);
+    same_output(&dir, &binary, &program, python);
+}
+
+// Native and interpreted code give each other functions of `math`.
+fn math_functions_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/math_values_rejected.py"));
     let (binary, _) = build(&dir, &program, python);
     same_output(&dir, &binary, &program, python);
 }

@@ -1388,10 +1388,10 @@ fn rejects_closures_over_rebound_names() {
 
 
         def imports() -> float:
-            import math
+            import cmath
 
             def root() -> float:
-                return math.sqrt(4)
+                return cmath.phase(4)
 
             return root()
 
@@ -1411,8 +1411,8 @@ fn rejects_closures_over_rebound_names() {
     "}), @"
     input.py:3:16: error[unsupported-syntax] closure over `h`, which `later` binds in a block or after the `def` is not supported
     input.py:19:9: error[unsupported-syntax] redefinition of function `g` is not supported
-    input.py:30:12: error[unsupported-syntax] importing `math` from outside the source root is not supported yet
-    input.py:33:16: error[unsupported-syntax] closure over `math`, which `imports` imports is not supported
+    input.py:30:12: error[unsupported-syntax] importing `cmath` from outside the source root is not supported yet
+    input.py:33:16: error[unsupported-syntax] closure over `cmath`, which `imports` imports is not supported
     input.py:42:5: error[native-marker] native marker on a function other than a top-level function or a method of a top-level class is not supported
     ");
 }

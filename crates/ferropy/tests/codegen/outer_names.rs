@@ -390,8 +390,8 @@ fn rejects_rebinding_functions_and_deleting_outer_names() {
             return 1
 
         def change() -> None:
-            global helper, math
-            import math
+            global helper, cmath
+            import cmath
 
         def outer() -> None:
             name = 1
@@ -406,9 +406,9 @@ fn rejects_rebinding_functions_and_deleting_outer_names() {
         change()
         outer()
     "}), @"
-    input.py:5:20: warning[unresolved-global] Invalid global declaration of `math`: `math` has no declarations or bindings in the global scope
-    input.py:5:20: error[unsupported-syntax] rebinding `math`, which a function, class or import binds, is not supported
-    input.py:6:12: error[unsupported-syntax] importing `math` from outside the source root is not supported yet
+    input.py:5:20: warning[unresolved-global] Invalid global declaration of `cmath`: `cmath` has no declarations or bindings in the global scope
+    input.py:5:20: error[unsupported-syntax] rebinding `cmath`, which a function, class or import binds, is not supported
+    input.py:6:12: error[unsupported-syntax] importing `cmath` from outside the source root is not supported yet
     input.py:13:13: error[unsupported-syntax] deleting `name`, which an outer function binds, is not supported
     ");
 }
