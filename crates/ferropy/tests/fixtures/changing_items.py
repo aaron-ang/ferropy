@@ -69,10 +69,38 @@ def same(x: Alt[bool], y: Named, expected: bool, number: int) -> None:
     print(x[0] == expected, y[0] == number)
 
 
+def other(x: Alt[int | None], y: Alt[int]) -> int:
+    v = x[0]
+    if v is not None and x[0] is None:
+        return v + y[0]
+    if y[0]:
+        return y[0] + 1
+    return 0
+
+
 show(Alt(1, 'b'))
+print(other(Alt(1, None), Alt(2, 3)), other(Alt(1, 2), Alt(0, 1)), other(Alt(None, 1), Alt(1, 0)))
 plain(Alt(1, 2), Alt(3, 4))
 plain(Named(1, 2), [9])
 same(Alt(True, False), Named(1, 2), True, 4)
 declared(Flip(), Flip())
 declared(Flip(), [5])
 concrete(Fixed(), Rows([1]), [1])
+
+
+def shadowed(x: Alt[int]) -> int:
+    return x[0] + sum([x[0] + 1 for x in [Alt(1, 2)]])
+
+
+x: Alt[str] = Alt('a', 'b')
+print(x[0], [x[0] for x in [Alt(1.5, 2.5)]], shadowed(Alt(1, 2)))
+
+
+def rebound(a: Alt[int], b: Alt[str]) -> None:
+    x = a
+    print(x[0] + 1)
+    x = b
+    print(x[0] + '!')
+
+
+rebound(Alt(1, 2), Alt('a', 'b'))

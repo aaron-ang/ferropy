@@ -284,14 +284,16 @@ impl Emitter<'_, '_> {
         let (container, (key, _)) = (&place.container, &place.key);
         match place.kind {
             Kind::Object(receivers) => {
-                let available = self.union_item_type(&sub.value, inferred, consumption)?;
+                let available =
+                    self.union_item_type(&sub.value, Some((sub, consumption)), inferred)?;
                 let ty = consumption.held(sub, inferred, available)?;
                 self.object_get(sub.range(), receivers, &place.key, ty)
             }
             Kind::Tagged(objects) => {
                 let key = expr::boxed(place.key.clone());
                 let code = quote!(#container.item(#key)?);
-                let available = self.union_item_type(&sub.value, inferred, consumption)?;
+                let available =
+                    self.union_item_type(&sub.value, Some((sub, consumption)), inferred)?;
                 let (code, ty) = consumption.project(sub, code, inferred, available)?;
                 let Some(objects) = objects else {
                     return Ok((code, ty));

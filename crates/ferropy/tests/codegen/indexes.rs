@@ -154,6 +154,58 @@ fn rejects_stale_items_of_an_object_where_code_needs_their_type() {
 }
 
 #[test]
+fn rejects_stale_items_whose_type_a_type_variable_gives() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import Generic, TypeVar
+
+        T = TypeVar('T')
+
+
+        class Alt(Generic[T]):
+            def __init__(self, a: T, b: T) -> None:
+                self.a = a
+                self.b = b
+
+            def __getitem__(self, key: int) -> T:
+                self.a, self.b = self.b, self.a
+                return self.b
+
+
+        def run(x: Alt[int | str]) -> None:
+            if isinstance(x[0], int):
+                print(x[0] * 2)
+                print([x[0] + 1 for _ in range(2)])
+            match x[1]:
+                case int():
+                    print(x[1] * 2)
+            if isinstance(x[+1], int):
+                print(x[True] * 2)
+
+
+        def bound(y: Alt[int | str] | list[int | str]) -> None:
+            if isinstance((x := y)[0], int):
+                print(x[0] * 2)
+
+
+        def rows(x: list[Alt[int | str]]) -> None:
+            if isinstance(x[+0][False], int):
+                print(x[0][0] * 2)
+
+
+        run(Alt(1, 'b'))
+        bound(Alt(1, 'b'))
+        rows([Alt(1, 'b')])
+    "}), @"
+    input.py:18:15: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    input.py:19:16: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    input.py:22:19: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    input.py:24:15: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    input.py:29:15: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    input.py:34:15: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    ");
+}
+
+#[test]
 fn rejects_stale_tests_of_the_items_of_an_object() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         class Flip:

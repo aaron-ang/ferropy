@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
-use ruff_python_ast::Expr;
+use ruff_python_ast::{Expr, ExprSubscript};
 use ruff_text_size::Ranged;
 use ty_python_semantic::types::{KnownClass, UnionType};
 
@@ -8,7 +8,7 @@ use super::{
     Emitter, Unsupported,
     expr::{self, Typed},
 };
-use crate::analysis::aliases::InferredType;
+use crate::analysis::{aliases::InferredType, narrowing};
 use crate::rust_type::{self, RustType};
 
 #[derive(Clone, Copy)]
@@ -74,7 +74,7 @@ impl Emitter<'_, '_> {
         };
         // A union of lists, or of dicts, has no type argument of its own.
         if item == RustType::Value {
-            return self.union_item_type(receiver, item, Consumption::Tagged);
+            return self.union_item_type(receiver, None, item);
         }
         Ok(item)
     }
@@ -82,12 +82,12 @@ impl Emitter<'_, '_> {
     // The type of the items that the members of `container` can give: what a list
     // or a dict holds, or what an object's `__getitem__` declares. An assignment,
     // or another call, can change the item after ty narrows it to `inferred`. A
-    // type variable stands for a type that only `inferred` tells.
+    // type variable stands for a type that only the reads of `item` tell.
     pub(super) fn union_item_type(
         &self,
         container: &Expr,
+        item: Option<(&ExprSubscript, Consumption)>,
         inferred: RustType,
-        consumption: Consumption,
     ) -> Result<RustType> {
         let db = self.model.db();
         let env = self.model.program_environment();
@@ -100,8 +100,12 @@ impl Emitter<'_, '_> {
                 .classes
                 .item_type(self.program, &self.model, member, self.defining);
             if let Some((declared, generic)) = returned {
-                if !generic || matches!(consumption, Consumption::Tagged) {
-                    items.push(declared);
+                match item {
+                    Some((item, Consumption::Typed)) if generic => {
+                        let suite = self.program.modules[self.module].parsed.suite();
+                        items.extend(narrowing::item_types(&self.model, suite, item));
+                    }
+                    _ => items.push(declared),
                 }
                 continue;
             }

@@ -27,6 +27,7 @@ use crate::{
         self,
         aliases::InferredType,
         classes::{Action, Classes, MemberKind},
+        narrowing,
     },
     diagnostics::Report,
     program::{Module, Program},
@@ -187,8 +188,13 @@ impl<'db> Tests<'_, '_, 'db> {
                     .item_type(self.program, model, container, self.class);
                 if let Some((returned, generic)) = returned {
                     // ty exposes the declared type only with its type variables.
-                    // Without them, a test shows in a type that decides another.
-                    return !covers(returned) && (!generic || self.outcome(item.into()).is_some());
+                    // The other reads of the item show what a test proved.
+                    let suite = self.module.parsed.suite();
+                    return !covers(returned)
+                        && (!generic
+                            || narrowing::item_types(model, suite, item)
+                                .into_iter()
+                                .any(|read| !covers(read)));
                 }
                 [(KnownClass::List, 0), (KnownClass::Dict, 1)]
                     .into_iter()
