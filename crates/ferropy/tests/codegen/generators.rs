@@ -586,9 +586,9 @@ fn rejects_narrowing_that_a_consumer_can_undo() {
             on = True
         outer()
     "}), @"
-    input.py:10:15: error[unsupported-syntax] function that yields and reads `limit`, which may hold another value when the function resumes is not supported yet
-    input.py:16:12: error[unsupported-syntax] function that yields and reads `on`, which may hold another value when the function resumes is not supported yet
-    input.py:26:19: error[unsupported-syntax] function that yields and reads `n`, which may hold another value when the function resumes is not supported yet
+    input.py:10:15: error[unsupported-syntax] function that suspends and reads `limit`, which may hold another value when the function resumes is not supported yet
+    input.py:16:12: error[unsupported-syntax] function that suspends and reads `on`, which may hold another value when the function resumes is not supported yet
+    input.py:26:19: error[unsupported-syntax] function that suspends and reads `n`, which may hold another value when the function resumes is not supported yet
     ");
 }
 

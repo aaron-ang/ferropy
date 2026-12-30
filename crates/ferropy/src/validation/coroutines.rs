@@ -7,7 +7,7 @@ use ty_python_semantic::types::Type;
 
 use super::Validator;
 use crate::{
-    analysis::{self, aliases::InferredType},
+    analysis::{self, aliases::InferredType, dunder::Dunder},
     rust_type::RustType,
     syntax::{self, Unsupported},
 };
@@ -48,12 +48,19 @@ impl<'a> Validator<'a, '_> {
 
     // Check the operand of an `await`.
     pub(super) fn visit_awaited(&mut self, value: &'a Expr) {
-        if !self.makes_coroutine(value) {
-            let construct = "`await` of anything but a call of an `async` function of the program";
+        if !self.makes_coroutine(value) && !self.awaitable(value) {
+            let construct = "`await` of anything but an object with an `__await__` or a call of an `async` function of the program";
             self.unsupported(value.range(), &Unsupported::new(construct, true));
         }
         self.driven.insert(value.range());
         self.visit_expr(value);
+    }
+
+    // Report whether every object that `value` may be has an `__await__`.
+    fn awaitable(&self, value: &Expr) -> bool {
+        let classes = Self::object_classes(self.representation(value));
+        let defines = |&class: &usize| self.classes.defined(class, Dunder::Await).is_some();
+        !classes.is_empty() && classes.iter().all(defines)
     }
 
     // Check a statement that calls a method of a new coroutine, and report

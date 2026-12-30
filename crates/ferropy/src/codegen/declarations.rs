@@ -14,7 +14,7 @@ use super::defaults::default_key;
 use super::functions::{held, kind};
 use super::{
     Emitter, Signature, classes,
-    state::{Capture, Kind},
+    state::{Capture, Coroutine, Kind},
 };
 use crate::analysis::{self, classes::Role, decorators, dunder::Dunder};
 use crate::exports;
@@ -279,7 +279,7 @@ impl Emitter<'_, '_> {
                 && top
                 && exports::selected(self.program, def),
             stored: false,
-            coroutine: def.is_async.then(|| classes::original(&key).to_owned()),
+            coroutine: Coroutine::of(def, &key),
         };
         self.functions.insert(key, signature);
         Ok(())

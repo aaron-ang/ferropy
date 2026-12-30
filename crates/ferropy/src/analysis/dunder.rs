@@ -147,6 +147,8 @@ pub(crate) enum Dunder {
     Enter,
     #[strum(serialize = "__exit__")]
     Exit,
+    #[strum(serialize = "__await__")]
+    Await,
 }
 
 /// What a method does, which the predicates of [`Dunder`] answer for.
@@ -192,8 +194,8 @@ enum Kind {
     Iteration,
     /// `__call__`, which a call of an object calls with the arguments of the call.
     Call,
-    /// `__enter__` and `__exit__`, which a `with` statement calls. The runtime
-    /// does not call them.
+    /// `__enter__` and `__exit__`, which a `with` statement calls, and
+    /// `__await__`, which an `await` calls. The runtime does not call them.
     Context,
 }
 
@@ -255,7 +257,7 @@ impl Dunder {
             Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
             Self::Iter | Self::Next | Self::Reversed => Kind::Iteration,
             Self::Call => Kind::Call,
-            Self::Enter | Self::Exit => Kind::Context,
+            Self::Enter | Self::Exit | Self::Await => Kind::Context,
         }
     }
 

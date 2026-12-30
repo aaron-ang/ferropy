@@ -646,6 +646,30 @@ impl Emitter<'_, '_> {
         )
     }
 
+    // Call the `__await__` of an object, which gives the generator that an
+    // `await` delegates to.
+    pub(super) fn object_await(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+        let Some(receivers) = ty.receivers() else {
+            return Err(Unsupported::operation(
+                &range,
+                "`await` of a value that is no object",
+            ));
+        };
+        self.dispatch(
+            range.start(),
+            &code,
+            receivers,
+            |scope, concrete, handle| {
+                let Some(called) =
+                    scope.method_call(range, Dunder::Await, concrete, &handle, Vec::new())?
+                else {
+                    return scope.undeclared_class(&range, RustType::Generator);
+                };
+                Ok(called)
+            },
+        )
+    }
+
     // Call the `__enter__` of the manager at `object`, which gives the value
     // that a `with` statement binds. Its type is `Value`, since the managers of a
     // family can enter with values of different types.

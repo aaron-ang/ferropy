@@ -69,7 +69,12 @@ impl Emitter<'_, '_> {
 
     // Unbox the value with which the body goes on. Only `None` can be there
     // against its declared type `ty`, so a type with `None` needs no check.
-    fn resumed(&self, value: TokenStream, ty: Option<Type>, inferred: RustType) -> Result<Typed> {
+    pub(super) fn resumed(
+        &self,
+        value: TokenStream,
+        ty: Option<Type>,
+        inferred: RustType,
+    ) -> Result<Typed> {
         let excludes_none = |&ty: &Type| {
             let parts = rust_type::elements(self.model.db(), ty);
             let mut parts = parts.into_iter().map(|part| self.rust_type(part));

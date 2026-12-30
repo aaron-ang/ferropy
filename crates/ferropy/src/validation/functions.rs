@@ -181,7 +181,7 @@ impl<'a> Validator<'a, '_> {
             self.visit_annotation(returns);
         }
         self.visit_body(&def.body);
-        if analysis::yields(def) {
+        if analysis::suspends(def) {
             self.check_resumed(def);
         }
         self.unproven(Some(&def.parameters), &def.body);

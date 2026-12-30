@@ -157,8 +157,8 @@ CPython's traceback, such as `ValueError: text`. For an exception group, it
 prints that line and then one line per nested exception, indented two spaces
 per level. Native code prints no source lines and no exceptions that the
 reported one was raised from. The exit status is the same. It reports an
-exception that leaves a generator in the same way when the program drops the
-generator before its last item, which runs its `finally` clauses.
+exception that leaves a generator or coroutine in the same way when the program
+drops it before it finishes, which runs its `finally` clauses.
 
 Native code closes a generator when the last variable that holds it goes
 away: at a `del`, or when the function returns. A `del` of a parameter has
@@ -189,10 +189,10 @@ in an assignment to a variable with an annotation, such as
 not admit the value, with the limits of
 [a call through `Callable[..., R]`](#functions-as-values-in-native-code). In
 both, a `float` annotation also admits an `int`, and a `complex` one admits both.
-The value of `yield from` over a generator that has already finished is `None`,
-which raises `TypeError` where its annotation leaves out `None`. An
-`enumerate`, `zip`, `map` or `filter` over a generator ends without the value
-that the generator returns.
+The value of `yield from` over a generator that has already finished, or of an
+`await` that such a generator answers, is `None`, which raises `TypeError` where
+its annotation leaves out `None`. An `enumerate`, `zip`, `map` or `filter` over
+a generator ends without the value that the generator returns.
 
 A `StopIteration` thrown into a generator whose `yield from` iterates over
 anything but a generator is raised there. From Python 3.12, CPython ends the

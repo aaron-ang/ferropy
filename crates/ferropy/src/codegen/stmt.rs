@@ -206,6 +206,10 @@ impl Emitter<'_, '_> {
             && let Some(driven) = self.drive(call)?
         {
             driven
+        } else if let Expr::Await(awaited) = expr
+            && let Some(code) = self.await_object(awaited)?
+        {
+            code
         } else if analysis::never(&self.model, expr) {
             let (value, _) = match expr {
                 Expr::Call(call) => self.call(call, RustType::None, Consumption::Typed)?,
