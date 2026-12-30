@@ -84,7 +84,7 @@ pub fn ceil_value(value: &Value) -> Result<Value> {
 ///
 /// Raises what `__trunc__` raises, `TypeError` for a value without a
 /// truncation, and the errors of [`trunc`].
-pub fn trunc_value(value: Value) -> Result<Value> {
+pub fn trunc_value(value: &Value) -> Result<Value> {
     let number = match value {
         Value::Object(object) => {
             return match object.trunc()? {
@@ -92,9 +92,9 @@ pub fn trunc_value(value: Value) -> Result<Value> {
                 None => Err(no_trunc(object.class().name)),
             };
         }
-        Value::Bool(b) => PyNumber::Bool(b),
-        Value::Int(n) => PyNumber::Int(n),
-        Value::Float(f) => PyNumber::Float(f),
+        Value::Bool(b) => PyNumber::Bool(*b),
+        Value::Int(n) => PyNumber::Int(n.clone()),
+        Value::Float(f) => PyNumber::Float(*f),
         other => return Err(no_trunc(other.type_name())),
     };
     Ok(Value::Int(trunc(number)?))

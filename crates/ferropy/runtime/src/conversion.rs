@@ -171,5 +171,35 @@ impl Real for Value {
     }
 }
 
+/// The integer of an argument that a function takes as an integer. Only an
+/// `int` or a `bool` gives one, and no other value converts.
+///
+/// # Errors
+///
+/// Raises `TypeError` for any other value, without calling its methods.
+pub fn exact_int(value: &Value) -> Result<PyInt> {
+    match value.int() {
+        Some(n) => Ok(n),
+        None => Err(raise!(
+            TypeError,
+            "'{}' object cannot be interpreted as an integer",
+            value.type_name()
+        )),
+    }
+}
+
+/// The integer of an optional argument that is a whole number, where a
+/// missing argument or `None` is `None`.
+///
+/// # Errors
+///
+/// Raises what [`Real::whole`] raises for any other value.
+pub fn optional_whole(value: Option<&Value>) -> Result<Option<PyInt>> {
+    match value {
+        Some(value) if !value.is_none() => value.whole().map(Some),
+        _ => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests;

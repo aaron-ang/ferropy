@@ -92,8 +92,8 @@ fn ceil_value_of_a_bool_is_the_bool_as_an_int() {
 
 #[test]
 fn trunc_value_refuses_an_object_without_the_hook() {
-    let error = trunc_value(floored(1)).unwrap_err();
+    let error = trunc_value(&floored(1)).unwrap_err();
     assert_eq!(error.kind(), ExceptionKind::TypeError);
-    let error = trunc_value(Value::Str("x".to_owned())).unwrap_err();
+    let error = trunc_value(&Value::Str("x".to_owned())).unwrap_err();
     assert_eq!(error.kind(), ExceptionKind::TypeError);
 }
