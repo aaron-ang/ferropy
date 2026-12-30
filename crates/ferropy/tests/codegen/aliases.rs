@@ -531,8 +531,9 @@ fn aliases_name_container_items_and_attributes() {
         fs(lambda x: x + 1, [lambda x: -x])
         opt([1, None], {"a": 4})
         c = C(1, [3, 1])
-        if isinstance(c.v, int):
-            print(c.v + 1)
+        held = c.v
+        if isinstance(held, int):
+            print(held + 1)
         c.w.append(5)
         print(sorted(c.w), c.w[0] + 1)
     "#},

@@ -19,10 +19,11 @@ class Node:
 
     async def total(self) -> int:
         result = self.value
-        if self.left is not None:
-            result += await self.left.total()
-        if self.right is not None:
-            result += await total(self.right)
+        left, right = self.left, self.right
+        if left is not None:
+            result += await left.total()
+        if right is not None:
+            result += await total(right)
         return result
 
 

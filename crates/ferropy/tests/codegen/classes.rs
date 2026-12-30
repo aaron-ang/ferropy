@@ -72,21 +72,26 @@ fn linked_objects() {
 
             def insert(self, key: int) -> None:
                 if key < self.key:
-                    if self.left is None:
+                    left = self.left
+                    if left is None:
                         self.left = Tree(key)
                     else:
-                        self.left.insert(key)
-                elif self.right is None:
-                    self.right = Tree(key)
+                        left.insert(key)
                 else:
-                    self.right.insert(key)
+                    right = self.right
+                    if right is None:
+                        self.right = Tree(key)
+                    else:
+                        right.insert(key)
 
             def walk(self, out: list[int]) -> None:
-                if self.left:
-                    self.left.walk(out)
+                left = self.left
+                if left:
+                    left.walk(out)
                 out.append(self.key)
-                if self.right is not None:
-                    self.right.walk(out)
+                right = self.right
+                if right is not None:
+                    right.walk(out)
 
 
         t = Tree(5)
@@ -246,9 +251,11 @@ fn class_attributes_and_declarations() {
 
             @property
             def late(self) -> int:
-                if self._late is None:
-                    self._late = 42
-                return self._late
+                late = self._late
+                if late is None:
+                    late = 42
+                    self._late = late
+                return late
 
             @property
             def ro(self) -> str:
@@ -259,7 +266,8 @@ fn class_attributes_and_declarations() {
                 self._late = None
 
             def name(self) -> str:
-                return self.maybe if self.maybe else "none"
+                maybe = self.maybe
+                return maybe if maybe else "none"
 
             def rec(self, n: int) -> int:
                 return 1 if n == 0 else n * self.rec(n - 1)
@@ -510,6 +518,89 @@ fn attributes_through_calls_and_checks() {
 }
 
 #[test]
+fn attributes_can_change_after_a_test() {
+    differential::compare(include_str!("../fixtures/changing_attributes.py"));
+}
+
+#[test]
+fn rejects_attributes_where_code_needs_the_type_a_test_or_an_assignment_gave() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Base:
+            def __init__(self) -> None:
+                self.number = 1
+
+
+        class Derived(Base):
+            pass
+
+
+        class Slot:
+            limit: int | None = None
+
+            def __init__(self) -> None:
+                self.value: int | str = 1
+                self.next: Slot | None = None
+                self.base = Base()
+                self.items: list[int] | list[str] = [1]
+
+            @property
+            def flipped(self) -> int | str:
+                self.change()
+                return self.value
+
+            def change(self) -> None:
+                self.value = 'changed'
+                self.next = None
+
+            def add(self) -> int:
+                self.value = 2
+                self.change()
+                return self.value
+
+
+        class Other:
+            def __init__(self) -> None:
+                self.value: str | None = None
+
+
+        def run(slot: Slot, either: Slot | Other, slots: list[Slot]) -> None:
+            slot.value = 5
+            slot.change()
+            print(slot.value * 2)
+            if slot.next is not None:
+                slot.change()
+                print(slot.next.value)
+            if isinstance(slot.flipped, int):
+                print(slot.flipped * 2)
+            if isinstance(slots[0].value, int):
+                slots[0].value += 1
+            if isinstance(either.value, str):
+                print(either.value + 'x')
+            slot.base = Derived()
+            derived: Derived = slot.base
+            if Slot.limit is not None:
+                print(Slot.limit + 1, derived.number)
+            slot.items = [2]
+            slot.change()
+            print(slot.items[0] * 2)
+
+
+        run(Slot(), Other(), [Slot()])
+        print(Slot().add())
+    "}), @"
+    input.py:31:16: error[unsupported-operation] narrowing the attribute `value`, which other code can change, without first storing it in a local variable is not supported
+    input.py:42:11: error[unsupported-operation] narrowing the attribute `value`, which other code can change, without first storing it in a local variable is not supported
+    input.py:45:15: error[unsupported-operation] narrowing the attribute `next`, which other code can change, without first storing it in a local variable is not supported
+    input.py:47:15: error[unsupported-operation] narrowing the attribute `flipped`, which other code can change, without first storing it in a local variable is not supported
+    input.py:49:9: error[unsupported-operation] narrowing the attribute `value`, which other code can change, without first storing it in a local variable is not supported
+    input.py:51:15: error[unsupported-operation] narrowing the attribute `value`, which other code can change, without first storing it in a local variable is not supported
+    input.py:53:24: error[unsupported-operation] narrowing the attribute `base`, which other code can change, without first storing it in a local variable is not supported
+    input.py:55:15: error[unsupported-operation] narrowing the attribute `limit`, which other code can change, without first storing it in a local variable is not supported
+    input.py:58:11: error[unsupported-operation] narrowing the attribute `items`, which other code can change, without first storing it in a local variable is not supported
+    ");
+}
+
+#[test]
 fn comparisons_of_an_attribute_just_set() {
     differential::compare(indoc! {r#"
         LIMIT = 10
@@ -521,8 +612,8 @@ fn comparisons_of_an_attribute_just_set() {
                 self.total = total
                 self.low = 0.0
                 self.high = 1.0
-                self.last: int | None = None
-                self.state: str | None = None
+                self.last = 0
+                self.state = ""
 
             def add(self, x: float) -> None:
                 self.total += x

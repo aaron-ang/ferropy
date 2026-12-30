@@ -260,8 +260,9 @@ holder.run(True)
 print(holder.error)
 holder.run(False)
 print(holder.error)
-if isinstance(holder.error, Held):
-    print(holder.error.holder is holder)
+held = holder.error
+if isinstance(held, Held):
+    print(held.holder is holder)
 
 for value in (Other("inner"), (1, 2)):
     try:

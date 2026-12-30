@@ -460,10 +460,12 @@ fn stale_values_that_narrow_a_variable() {
             def __init__(self) -> None:
                 self.done = False
                 self.best: int | None = None
+                self.count = 0
 
             def run(self) -> None:
                 self.done = True
                 self.best = 3
+                self.count = 3
 
 
         def equal_flag(flag: Flag, wanted: bool) -> str:
@@ -512,9 +514,9 @@ fn stale_values_that_narrow_a_variable() {
 
         # Comparing a variable of one class other than `bool` leaves its type.
         def plain(flag: Flag, number: int) -> None:
-            flag.best = 1
+            flag.count = 1
             flag.run()
-            if number == flag.best:
+            if number == flag.count:
                 print(number)
             flag.done = False
             flag.run()
@@ -525,11 +527,11 @@ fn stale_values_that_narrow_a_variable() {
                     print("not done")
     "#});
     insta::assert_snapshot!(errors, @"
-    input.py:14:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
-    input.py:24:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
-    input.py:31:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
-    input.py:41:14: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
-    input.py:49:22: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:16:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:26:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:33:8: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:43:14: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
+    input.py:51:22: error[unsupported-operation] test that ty decides from the last assignment to an attribute or item, which a call could change, is not supported
     ");
 }
 
@@ -725,7 +727,7 @@ fn attributes_that_an_early_exit_leaves_with_another_type() {
                     self.count += 1
                 finally:
                     if self.next is not None:
-                        print(self.next.count, self.count)
+                        print(self.count)
                     self.value = 2
                     print(self.value + 1)
     "#});

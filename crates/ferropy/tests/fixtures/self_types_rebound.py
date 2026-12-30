@@ -11,14 +11,14 @@ class A:
         return self.n
 
     def last(self) -> Self:
-        while self.next is not None:
-            self = self.next
+        while (following := self.next) is not None:
+            self = following
         return self
 
     def total(self) -> int:
         t = self.k()
-        while self.next is not None:
-            self = self.next
+        while (following := self.next) is not None:
+            self = following
             t += self.k()
         return t
 
@@ -27,31 +27,31 @@ class A:
         return o.k() < self.k()
 
     def __str__(self) -> str:
-        if self.next is not None:
-            self = self.next
+        if (following := self.next) is not None:
+            self = following
         return f"A{self.k()}"
 
     def __len__(self) -> int:
-        if self.next is not None:
-            self = self.next
+        if (following := self.next) is not None:
+            self = following
         return self.n
 
     @property
     def tail(self) -> Self:
-        if self.next is not None:
-            self = self.next
+        if (following := self.next) is not None:
+            self = following
         return self
 
     @tail.setter
     def tail(self, o: Self) -> None:
-        if self.next is not None:
-            self = self.next
+        if (following := self.next) is not None:
+            self = following
         self.next = o
 
     def deep(self) -> int:
         t = self.k()
-        if self.next is not None:
-            self = self.next
+        if (following := self.next) is not None:
+            self = following
         return t + self.k()
 
     def apply(self, f: Callable[[Self], int]) -> int:
@@ -130,14 +130,14 @@ class Item:
 
     def walk(self) -> Iterator[int]:
         yield self.n
-        while self.next is not None:
-            self = self.next
+        while (following := self.next) is not None:
+            self = following
             yield self.n
 
     def safe(self) -> int:
         try:
-            if self.next is not None:
-                self = self.next
+            if (following := self.next) is not None:
+                self = following
             if self.n == 2:
                 raise ValueError("x")
         except ValueError as e:

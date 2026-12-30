@@ -271,8 +271,12 @@ class Holder:
                 self.fail()
             self.k += 1
         finally:
-            if self.m is not None:
-                print(self.m.k + 1, self.k)
+            self.show()
+
+    def show(self) -> None:
+        made = self.m
+        if made is not None:
+            print(made.k + 1, self.k)
 
 
 s = Holder()

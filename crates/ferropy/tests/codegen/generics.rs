@@ -868,8 +868,9 @@ fn generic_classes_of_other_modules() {
 
 
                 s = Sub(1, Node(2, None))
-                if s.next is not None:
-                    print(s.next.value + 1)
+                following = s.next
+                if following is not None:
+                    print(following.value + 1)
                 k: "Node[int] | None" = Node(1, Node(2, Node(3, None)))
                 while k is not None:
                     print(k.value)

@@ -42,6 +42,7 @@ use ty_python_semantic::{SemanticModel, TypeQualifiers};
 
 use crate::db::TranspilerDb;
 use crate::python_version;
+use crate::rust_type;
 
 use self::aliases::InferredType;
 
@@ -210,6 +211,27 @@ pub(crate) fn attribute_type<'db>(
         .into_iter()
         .find(|member| member.name == attribute.attr.id)
         .map(|member| aliases::expand(model.db(), member.ty))
+}
+
+/// The types that a read of `attribute` has before any narrowing, one for each
+/// member of the union that the object's type is.
+pub(crate) fn attribute_types<'db>(
+    model: &SemanticModel<'db>,
+    attribute: &ExprAttribute,
+) -> Vec<Type<'db>> {
+    let read = attribute.inferred_type(model);
+    if read.is_some() && ide_support::static_member_type_for_attribute(model, attribute) == read {
+        return Vec::from_iter(read);
+    }
+    let (db, environment) = (model.db(), model.program_environment());
+    let object = attribute.value.inferred_type(model);
+    object
+        .into_iter()
+        .flat_map(|object| rust_type::elements(db, object))
+        .flat_map(|object| list_members::all_members(db, &environment, object))
+        .filter(|member| member.name == attribute.attr.id)
+        .map(|member| member.ty)
+        .collect()
 }
 
 // Report whether ty types `expr` as `Never`, as it does a `NoReturn`

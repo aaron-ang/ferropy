@@ -3,6 +3,9 @@ class Cell:
         self.v = v
         self.next: Cell | None = None
 
+    def following(self) -> "Cell | None":
+        return self.next
+
 
 class Chain:
     limit = 2
@@ -23,16 +26,18 @@ class Chain:
         self.head = cell
 
     def pop(self) -> int:
-        if self.head is None:
+        head = self.head
+        if head is None:
             return -1
-        v = self.head.v
-        self.head = self.head.next
-        return v
+        self.head = head.next
+        return head.v
 
     def drain(self) -> None:
-        while self.head is not None:
-            print("drain", self.head.v)
-            self.head = self.head.next
+        head = self.head
+        while head is not None:
+            print("drain", head.v)
+            self.head = head.next
+            head = self.head
 
     def make(self) -> int:
         self.items.append(100)
@@ -48,11 +53,13 @@ class Chain:
         self.items[self.make() - 1] += self.make()
 
     def inc(self) -> int:
-        if self.maybe is not None:
-            self.maybe += 1
-            return self.maybe + 1
+        maybe = self.maybe
+        if maybe is not None:
+            maybe += 1
+            self.maybe = maybe
+            return maybe + 1
         self.maybe = 0
-        return self.maybe
+        return 0
 
     def add(self, key: str, v: int) -> None:
         if key not in self.by:
@@ -81,7 +88,7 @@ c.ratio += 1
 print(c.ratio, c.ratio / 2)
 c.cells = [Cell(i) for i in range(4)]
 c.cells[1].next = c.cells[2]
-first = c.cells[1].next
+first = c.cells[1].following()
 if first is not None:
     first.v += 40
     first.next = first

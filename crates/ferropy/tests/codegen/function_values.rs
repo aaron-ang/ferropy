@@ -886,6 +886,9 @@ fn objects_keep_functions_in_attributes() {
                 self.fs: list[Callable[[int], int]] = [f]
                 self.table: dict[str, Callable[[int], int]] = {"a": f}
 
+            def held(self) -> Callable[[int], int] | None:
+                return self.g
+
             def run(self, x: int) -> int:
                 g = self.f
                 return g(x)
@@ -901,10 +904,10 @@ fn objects_keep_functions_in_attributes() {
         a.swap()
         print(a.run(5), a.fs[0](5))
         a.g = inc
-        g = a.g
+        g = a.held()
         if g is not None:
             print(g(5))
-        if a.g:
+        if a.held():
             print("set")
         del a.f
         try:
@@ -1003,12 +1006,17 @@ fn callable_parameters_take_functions_from_attributes() {
             def through(self, f: Callable[[int], int]) -> int:
                 return f(5)
 
+            def held(self) -> Callable[[int], int] | None:
+                return self.maybe
+
 
         h = Holder(inc)
         print(apply(h.f), apply(h.made), apply(Holder.shared), h.through(h.f))
         print(many(h.f, h.made), h.f_of(3))
         h.maybe = inc
-        print(apply(h.maybe))
+        maybe = h.held()
+        if maybe is not None:
+            print(apply(maybe))
         h.f = abs
         print(apply(h.f), h.through(h.made))
     "});
@@ -1091,8 +1099,9 @@ fn calls_reach_functions_through_attributes() {
                 return x
 
             def run(self) -> int:
-                if self.maybe is not None:
-                    return self.maybe(5)
+                maybe = self.maybe
+                if maybe is not None:
+                    return maybe(5)
                 return 0
 
             def ignore(self) -> None:
@@ -1128,7 +1137,7 @@ fn calls_reach_functions_through_attributes() {
         print(b.run())
         b.maybe = inc
         b.ignore()
-        print(b.run(), b.maybe(8), b.handler(2))
+        print(b.run(), b.handler(2))
         s = Sub(inc)
         print(s.twice(1), [b, s][1].on(2), Table.op(4))
         print(Node(4, lambda node: node.n * 2).go())
@@ -1188,9 +1197,10 @@ fn ordering_calls_functions_in_variables_and_attributes() {
                 self.key = key
 
             def sorted(self, xs: list[int]) -> list[int]:
-                if self.key is None:
+                key = self.key
+                if key is None:
                     return sorted(xs)
-                return sorted(xs, key=self.key)
+                return sorted(xs, key=key)
 
 
         def largest(xs: list[int], key: None | Callable[[int], int] = None) -> int:

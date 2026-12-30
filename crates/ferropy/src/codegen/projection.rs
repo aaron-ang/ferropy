@@ -1,14 +1,14 @@
 use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
-use ruff_python_ast::{Expr, ExprSubscript};
+use ruff_python_ast::{Expr, ExprAttribute, ExprSubscript};
 use ruff_text_size::Ranged;
-use ty_python_semantic::types::{KnownClass, UnionType};
+use ty_python_semantic::types::{KnownClass, Type, UnionType};
 
 use super::{
     Emitter, Unsupported,
     expr::{self, Typed},
 };
-use crate::analysis::{aliases::InferredType, narrowing};
+use crate::analysis::{self, aliases::InferredType, narrowing};
 use crate::rust_type::{self, RustType};
 
 #[derive(Clone, Copy)]
@@ -25,6 +25,13 @@ fn storage(ty: RustType) -> RustType {
     }
 }
 
+// Report whether a read as `inferred` takes every value of type `available`.
+fn covers(inferred: RustType, available: RustType) -> bool {
+    let inferred_storage = storage(inferred);
+    // Every value that ty lets an item hold is one an iterable takes.
+    inferred == RustType::Iterable || inferred_storage.join(storage(available)) == inferred_storage
+}
+
 impl Consumption {
     // The type to read an item as where ty gives it the type `inferred` and it
     // can hold a value of type `available`.
@@ -34,11 +41,7 @@ impl Consumption {
         inferred: RustType,
         available: RustType,
     ) -> Result<RustType> {
-        let inferred_storage = storage(inferred);
-        // Every value that ty lets an item hold is one an iterable takes.
-        if inferred == RustType::Iterable
-            || inferred_storage.join(storage(available)) == inferred_storage
-        {
+        if covers(inferred, available) {
             return Ok(inferred);
         }
         // ty narrows an item typed `Callable` to the class stored last, and the
@@ -67,6 +70,65 @@ impl Consumption {
 }
 
 impl Emitter<'_, '_> {
+    // Reject a read of `attr` at a type that only a test or an assignment before
+    // it gave, since other code can change the attribute.
+    pub(super) fn check_attribute(&self, attr: &ExprAttribute) -> Result<()> {
+        let held = analysis::attribute_types(&self.model, attr);
+        // `super()` has no members, and ty narrows no attribute of what a call gives.
+        if held.is_empty() || self.takes(attr, &held) {
+            return Ok(());
+        }
+        Err(Unsupported::operation(
+            attr,
+            format!(
+                "narrowing the attribute `{}`, which other code can change, without first \
+                 storing it in a local variable",
+                attr.attr
+            ),
+        ))
+    }
+
+    // Report whether a read of `place` as the type that ty gives it takes every
+    // value of the types `held`. The Rust type of a container or an object leaves
+    // out its type arguments, so those types must agree too.
+    fn takes(&self, place: &impl InferredType, held: &[Type]) -> bool {
+        let db = self.model.db();
+        let env = self.model.program_environment();
+        let Some(read) = place.inferred_type(&self.model) else {
+            return true;
+        };
+        let native = |ty: Type| self.rust_type(ty).unwrap_or(RustType::Value);
+        // ty also tells which tests of its truth the value passed.
+        let read: Vec<_> = rust_type::elements(db, read)
+            .into_iter()
+            .flat_map(|ty| match ty {
+                Type::Intersection(both) => both.iter_positive(db).collect(),
+                ty => vec![ty],
+            })
+            .collect();
+        let held = held.iter().flat_map(|&ty| rust_type::elements(db, ty));
+        let held: Vec<_> = held.collect();
+        held.iter().all(|&value| {
+            read.iter().any(|&read| {
+                value.is_assignable_to(db, &env, read)
+                    || covers(native(read), native(value))
+                        && match native(read) {
+                            RustType::Value
+                            | RustType::Union(_)
+                            | RustType::Tuple
+                            | RustType::FrozenSet => false,
+                            // These take values of one item type only.
+                            ty @ (RustType::List | RustType::Dict | RustType::Set) => held
+                                .iter()
+                                .all(|&other| other == value || native(other) != ty),
+                            // The object of `Self` has the class around the code.
+                            RustType::Object(_) => matches!(read, Type::TypeVar(_)),
+                            _ => true,
+                        }
+            })
+        })
+    }
+
     pub(super) fn mutable_item_type(
         &self,
         receiver: &Expr,
