@@ -1655,11 +1655,16 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     // Report whether code can read the method of `owner` that `attr` names as a
     // value: a method, a static method or a class method, which the emitter
-    // reads, but not a builtin's argument or an overload.
+    // reads, but not an `async` one, a builtin's argument or an overload.
     fn reads_method(&self, attr: &ExprAttribute, owner: usize, role: Role, name: &str) -> bool {
         let entry = &self.classes.entries[owner];
         let model = &self.program.modules[entry.module].model;
+        let is_async = entry.members.iter().any(|member| {
+            member.name == name
+                && matches!(member.kind, MemberKind::Function(def, _) if def.is_async)
+        });
         matches!(role, Role::Method | Role::Static | Role::Class)
+            && !is_async
             && self.builtin_argument != Some(attr.range())
             && !decorators::overloaded_method(model, entry.statement, name)
     }

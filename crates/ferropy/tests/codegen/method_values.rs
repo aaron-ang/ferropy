@@ -264,3 +264,29 @@ fn generator_method_values_are_rejected() {
     input.py:14:12: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
     ");
 }
+
+#[test]
+fn async_method_values_are_rejected() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class A:
+            async def one(self, n: int) -> int:
+                return n
+
+            @classmethod
+            async def two(cls) -> int:
+                return 2
+
+            @staticmethod
+            async def three() -> int:
+                return 3
+
+
+        held: list[object] = [A().one, A.one, A.two, A.three]
+        print(len(held))
+    "}), @"
+    input.py:14:23: error[unsupported-syntax] method `one` as a value is not supported yet
+    input.py:14:32: error[unsupported-syntax] method `one` as a value is not supported yet
+    input.py:14:39: error[unsupported-syntax] method `two` as a value is not supported yet
+    input.py:14:46: error[unsupported-syntax] method `three` as a value is not supported yet
+    ");
+}
