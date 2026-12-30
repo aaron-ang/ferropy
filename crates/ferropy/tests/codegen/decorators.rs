@@ -253,29 +253,6 @@ fn decorated_function_imported_from_another_module() {
 }
 
 #[test]
-fn rejects_registry_method_as_decorator() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from typing import Callable
-
-
-        class Registry:
-            def add(self, f: Callable[[int], int]) -> Callable[[int], int]:
-                return f
-
-
-        r = Registry()
-
-
-        @r.add
-        def one(x: int) -> int:
-            return x + 1
-
-
-        print(one(1))
-    "}), @"input.py:12:2: error[unsupported-syntax] method `add` as a value is not supported yet");
-}
-
-#[test]
 fn rejects_decorators_on_functions_with_generators() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import Callable, Iterable, Iterator

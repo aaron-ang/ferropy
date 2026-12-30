@@ -70,6 +70,22 @@ impl<'a> Validator<'a, '_> {
         })
     }
 
+    // Report whether `callee` is a function value that a name holds, or a method
+    // of a program class, which a call passes its keywords to. A method of a
+    // builtin type takes its own keywords, which the emitter checks.
+    fn holds_callable(&self, callee: &Expr) -> bool {
+        let ty = callee.inferred_type(self.model);
+        let function = ty.is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Function)));
+        function
+            && match callee {
+                Expr::Attribute(attr) => matches!(
+                    self.receiver(attr),
+                    Some(RustType::Object(_) | RustType::Union(_) | RustType::Class)
+                ),
+                _ => true,
+            }
+    }
+
     // The Rust type of the value whose attribute `attr` reads.
     pub(super) fn receiver(&self, attr: &ExprAttribute) -> Option<RustType> {
         let ty = attr.value.inferred_type(self.model)?;
@@ -155,10 +171,7 @@ impl<'a> Validator<'a, '_> {
         // those of its class.
         let passed = own && !raisable
             || self.program.function_read(self.module, &call.func) == FunctionRead::Stored
-                && call
-                    .func
-                    .inferred_type(self.model)
-                    .is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Function)))
+                && self.holds_callable(&call.func)
             || self.held_class(&call.func);
         // A decorated method takes keywords and unpacked arguments as a stored
         // function does.
@@ -210,7 +223,7 @@ impl<'a> Validator<'a, '_> {
                         if map && arg.is_starred_expr() {
                             self.unsupported(arg.range(), &syntax::starred_argument());
                         }
-                        self.visit_function_value(arg);
+                        self.visit_builtin_function(arg);
                         continue;
                     }
                     let consumes = self.consumes_argument(call, index);
@@ -334,7 +347,7 @@ impl<'a> Validator<'a, '_> {
     fn visit_key(&mut self, key: &'a Expr) {
         let Expr::Lambda(lambda) = key else {
             if !matches!(key, Expr::NoneLiteral(_)) {
-                self.visit_function_value(key);
+                self.visit_builtin_function(key);
             }
             return;
         };
@@ -348,7 +361,7 @@ impl<'a> Validator<'a, '_> {
             positional.count() >= 1 && required <= 1
         });
         if single || !simple_parameters(lambda) {
-            self.visit_function_value(key);
+            self.visit_builtin_function(key);
         } else {
             let construct = "`key` lambda without exactly one positional parameter";
             self.unsupported(key.range(), &Unsupported::new(construct, false));

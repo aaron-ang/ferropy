@@ -65,12 +65,16 @@ conversion!(PyDict, Dict);
 conversion!(PyTuple, Tuple);
 conversion!(Class, Class);
 
-// A function that calls a class is that class.
+// A function that calls a class is that class, and one that calls an object
+// is that object.
 impl From<Function> for Value {
     fn from(function: Function) -> Self {
-        match function.class() {
-            Some(class) => Self::Class(class),
-            None => Self::Function(function),
+        if let Some(class) = function.class() {
+            Self::Class(class)
+        } else if let Some(object) = function.held_object() {
+            Self::Object(object)
+        } else {
+            Self::Function(function)
         }
     }
 }
@@ -131,7 +135,7 @@ impl Value {
             Self::Set(_) => "set",
             Self::FrozenSet(_) => "frozenset",
             Self::Object(object) => object.class().name,
-            Self::Function(_) => "function",
+            Self::Function(function) => function.class_of().name(),
             Self::Class(_) => "type",
         }
     }
@@ -332,14 +336,20 @@ impl Value {
         "frozenset",
         FrozenSet
     );
-    /// Unbox a function. A class becomes the function that calls it.
+    /// Unbox a function. A class becomes the function that calls it, and an
+    /// object becomes the function that calls its `__call__`.
     ///
     /// # Errors
-    /// Raises a type error for any other kind.
+    /// Raises a type error for any other kind, and for an object whose class
+    /// has no `__call__`.
     pub fn function(self) -> Result<Function> {
         match self {
             Self::Function(function) => Ok(function),
             Self::Class(class) => Ok(class.into()),
+            Self::Object(object) => match object.callable() {
+                Some(function) => Ok(function),
+                None => Err(Self::Object(object).mismatch("a function")),
+            },
             other => Err(other.mismatch("a function")),
         }
     }

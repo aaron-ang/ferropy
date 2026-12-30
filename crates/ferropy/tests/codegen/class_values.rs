@@ -751,7 +751,6 @@ fn rejects_uses_of_held_classes_without_a_translation() {
     input.py:22:11: error[unsupported-syntax] calling `name`, which subclasses override, through a class that a value holds is not supported
     input.py:23:5: error[unsupported-syntax] assigning attribute `count` of a class that can inherit it is not supported yet
     input.py:24:11: error[unsupported-syntax] attribute `__mro__` of a class that a value holds is not supported yet
-    input.py:25:12: error[unsupported-syntax] method `make` as a value is not supported yet
     input.py:29:12: error[unsupported-syntax] attribute `count` of a class that a value holds is not supported yet
     ");
 }

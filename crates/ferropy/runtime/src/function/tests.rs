@@ -1,4 +1,9 @@
-use crate::{PyInt, PyTuple, Value, arguments::Arguments, function, raise};
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+};
+
+use crate::{Class, PyInt, PyList, PyTuple, Value, arguments::Arguments, function, raise};
 
 use super::Function;
 
@@ -163,6 +168,134 @@ fn bound_calls_skip_the_object_of_a_builtin() {
     assert_eq!(
         value()
             .call_bound_unpacked(int(0), arguments)
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "7"
+    );
+}
+
+fn hash_of(function: &Function) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    function.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn list() -> Value {
+    Value::List(PyList::new(Vec::new()))
+}
+
+#[test]
+fn binding_a_python_function_passes_the_object_first() {
+    let bound = pair().bind(int(1));
+    assert_eq!(bound.call(&mut [int(2)]).unwrap().repr().unwrap(), "(1, 2)");
+    // A bound method is not a descriptor, so a class that holds it does not bind it again.
+    assert_eq!(
+        bound
+            .call_bound(&mut [int(5), int(2)])
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "(1, 2)"
+    );
+}
+
+#[test]
+fn binding_a_builtin_gives_the_builtin() {
+    let value = Function::builtin("value", |arguments| {
+        let [value] = function::exact("value", ["value"], arguments)?;
+        Ok(value)
+    });
+    let bound = value.bind(int(0));
+    assert_eq!(bound, value);
+    assert_eq!(bound.class_of(), Class::BuiltinFunction);
+    assert_eq!(bound.call(&mut [int(7)]).unwrap().repr().unwrap(), "7");
+}
+
+#[test]
+fn binding_a_class_gives_the_class() {
+    let class = Function::from(Class::Int);
+    let bound = class.bind(int(0));
+    assert_eq!(bound, class);
+    assert_eq!(bound.repr(), "<class 'int'>");
+}
+
+#[test]
+fn binding_a_bound_method_gives_it_again() {
+    let bound = pair().bind(int(1));
+    let again = bound.bind(int(9));
+    assert_eq!(again, bound);
+    assert_eq!(again.call(&mut [int(2)]).unwrap().repr().unwrap(), "(1, 2)");
+}
+
+#[test]
+fn bound_methods_are_equal_for_the_same_object_and_function() {
+    let function = pair();
+    let object = list();
+    let bound = function.bind(object.clone());
+    assert_eq!(bound, function.bind(object.clone()));
+    assert_eq!(hash_of(&bound), hash_of(&function.bind(object)));
+}
+
+#[test]
+fn bound_methods_are_unequal_for_equal_but_different_objects() {
+    let function = pair();
+    assert_ne!(function.bind(list()), function.bind(list()));
+}
+
+#[test]
+fn functions_bound_to_a_class_are_equal_for_the_same_class() {
+    let function = pair();
+    let bound = function.bind(Class::Int.into());
+    assert_eq!(bound, function.bind(Class::Int.into()));
+    assert_eq!(hash_of(&bound), hash_of(&function.bind(Class::Int.into())));
+    assert_ne!(bound, function.bind(Class::Str.into()));
+}
+
+#[test]
+fn bound_methods_are_unequal_for_other_functions() {
+    let object = list();
+    assert_ne!(pair().bind(object.clone()), pair().bind(object));
+}
+
+#[test]
+fn a_bound_method_has_the_method_type_and_repr() {
+    let bound = pair().bind(int(1));
+    assert_eq!(bound.class_of(), Class::Method);
+    assert_eq!(Value::Function(bound.clone()).type_name(), "method");
+    assert_eq!(bound.repr(), "<bound method pair>");
+}
+
+#[test]
+fn a_long_chain_of_bound_methods_drops_without_recursing() {
+    let mut function = pair();
+    for _ in 0..1_000_000 {
+        function = pair().bind(Value::Function(function));
+    }
+    drop(function);
+}
+
+#[test]
+fn class_methods_compare_by_identity_and_bind_to_themselves() {
+    let method = || Function::class_method("size", |_| Ok(int(3)));
+    let first = method();
+    assert_eq!(first, first.clone());
+    assert_eq!(hash_of(&first), hash_of(&first.clone()));
+    assert_ne!(first, method());
+    assert_eq!(first.bind(int(0)), first);
+    assert_eq!(first.class_of(), Class::Method);
+    assert_eq!(first.repr(), "<bound method size>");
+}
+
+#[test]
+fn calls_through_a_class_leave_out_the_object_of_a_class_method() {
+    let value = Function::class_method("value", |arguments| {
+        let [value] = function::exact("value", ["value"], arguments)?;
+        Ok(value)
+    });
+    assert_eq!(
+        value
+            .call_bound(&mut [int(0), int(7)])
             .unwrap()
             .repr()
             .unwrap(),

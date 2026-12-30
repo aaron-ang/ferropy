@@ -240,7 +240,7 @@ impl Emitter<'_, '_> {
                         .filter(|&class| self.classes.defined(class, Dunder::Call).is_some())
                         .map(classes::description);
                     quote!(
-                        rt::Class::Function, rt::Class::BuiltinFunction,
+                        rt::Class::Function, rt::Class::BuiltinFunction, rt::Class::Method,
                         rt::Class::Type #(, rt::Class::Program(&#callable))*
                     )
                 }

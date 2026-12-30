@@ -1748,6 +1748,18 @@ impl Emitter<'_, '_> {
                 };
                 self.accessor(node.start(), sig, receiver, class.index, Vec::new())?
             }
+            Lookup::Function { owner, role, .. } if reads_as_value(role) => {
+                let Some(item) = self.method_item(node, owner, class.index, name, role)? else {
+                    return self.undeclared_class(node, narrowed);
+                };
+                if role == Role::Method {
+                    let object = (quote!(#receiver.clone()), RustType::Object(class));
+                    let object = self.converted(object, RustType::Value, node.start())?;
+                    (quote!(#item.bind(#object)), RustType::Function)
+                } else {
+                    (quote!({ let _ = &#receiver; #item }), RustType::Function)
+                }
+            }
             _ => return self.undeclared_class(node, narrowed),
         };
         narrow(stored, narrowed, consumption)
@@ -1818,6 +1830,12 @@ impl Emitter<'_, '_> {
         match self.classes.lookup(class, name) {
             Lookup::Value { owner, .. } => {
                 self.read_class_value(owner, name, narrowed, consumption)
+            }
+            Lookup::Function { owner, role, .. } if reads_as_value(role) => {
+                let Some(item) = self.method_item(node, owner, class, name, role)? else {
+                    return self.undeclared_class(node, narrowed);
+                };
+                narrow((item, RustType::Function), narrowed, consumption)
             }
             _ => self.undeclared_class(node, narrowed),
         }
@@ -2384,7 +2402,8 @@ impl Emitter<'_, '_> {
                 if role == Role::Decorated {
                     return self.decorated_method(class, def, &name, &key);
                 }
-                return self.store_defaults(def, &key);
+                self.store_defaults(def, &key)?;
+                return self.store_method_value(class, def, &name, role);
             }
             Stmt::Assign(assign) if let [target] = assign.targets.as_slice() => {
                 (target, &assign.value)
@@ -2442,6 +2461,102 @@ impl Emitter<'_, '_> {
         let (path, _) = self.class_value(class, name, RustType::Function);
         self.push(quote!(rt::Global::store(&#path, #value);));
         Ok(())
+    }
+
+    // Store the values that code reads a method of `class` as, when the body of
+    // the class runs its `def`. Reads set the flag, and the program emits again.
+    fn store_method_value(
+        &mut self,
+        class: usize,
+        def: &StmtFunctionDef,
+        name: &str,
+        role: Role,
+    ) -> Result<()> {
+        let Some(own) = self.method_signature(class, class, name, role) else {
+            return Ok(());
+        };
+        if !own.stored {
+            return Ok(());
+        }
+        let owner = &self.classes.entries[class].statement.name;
+        let key = method_key(owner, name, role);
+        let at = def.name.start();
+        let mut values = Vec::new();
+        match role {
+            Role::Method => {
+                let mut copies = Vec::new();
+                for concrete in self.program.classes.family(class).collect::<Vec<_>>() {
+                    // An undeclared method is rejected, and its rejection is reported.
+                    let Some(sig) = self.method_signature(class, concrete, name, role) else {
+                        return Ok(());
+                    };
+                    stored::check_storable(&sig, &def.name)?;
+                    copies.push((concrete, sig));
+                }
+                let RustType::Object(object) = self.program.classes.object(class) else {
+                    unreachable!("a class has objects");
+                };
+                values.push((key, self.stored_method(object, copies, at)?));
+            }
+            Role::Static => {
+                stored::check_storable(&own, &def.name)?;
+                values.push((key, self.stored_function(own, &def.name)?));
+            }
+            _ => {
+                for concrete in self.program.classes.family(class).collect::<Vec<_>>() {
+                    let Some(sig) = self.method_signature(class, concrete, name, role) else {
+                        return Ok(());
+                    };
+                    stored::check_storable(&sig, &def.name)?;
+                    let value = self.stored_class_method(sig, &def.name)?;
+                    values.push((copy_key(key.clone(), class, concrete), value));
+                }
+            }
+        }
+        for (key, value) in values {
+            let (path, _) = self.global(self.module, &stored::value_key(&key), RustType::Function);
+            self.push(quote!(rt::Global::store(&#path, #value);));
+        }
+        Ok(())
+    }
+
+    // The value that code reads the method `name` of `owner` as, for objects of
+    // the class `concrete`, which the body of `owner` stores. Return `None`
+    // when the method is not declared.
+    fn method_item(
+        &mut self,
+        node: &impl Ranged,
+        owner: usize,
+        concrete: usize,
+        name: &str,
+        role: Role,
+    ) -> Result<Option<TokenStream>> {
+        let module = self.classes.entries[owner].module;
+        let key = method_key(&self.classes.entries[owner].statement.name, name, role);
+        let Some(sig) = self.method_signature(owner, owner, name, role) else {
+            return Ok(None);
+        };
+        if decorators::overloaded_method(
+            &self.program.modules[module].model,
+            self.classes.entries[owner].statement,
+            name,
+        ) {
+            return Err(Unsupported::operation(
+                node,
+                "an overloaded method as a value",
+            ));
+        }
+        stored::check_storable(&sig, node)?;
+        if !sig.stored {
+            self.update_signature(module, &key, |sig| sig.stored = true);
+        }
+        let key = if role == Role::Class {
+            copy_key(key, owner, concrete)
+        } else {
+            key
+        };
+        let (path, _) = self.global(module, &stored::value_key(&key), RustType::Function);
+        Ok(Some(quote!(rt::Global::get(&#path))))
     }
 
     // Emit code from the body of the class `defining` with `Self` as the class
@@ -2550,6 +2665,11 @@ enum Target {
     Union(TokenStream, &'static Union),
     // The exception, with the attribute that a built-in class defines.
     Exception(Typed, Attribute),
+}
+
+// Report whether code can read a method of `role` as a value.
+fn reads_as_value(role: Role) -> bool {
+    matches!(role, Role::Method | Role::Static | Role::Class)
 }
 
 // The place of the field `id` of an object of `class`.

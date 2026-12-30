@@ -22,8 +22,8 @@ use std::{
 use num_traits::Zero;
 
 use crate::{
-    Class, Exception, ExceptionKind, Generator, Global, Order, PyDict, PyInt, PyNumber, Raisable,
-    Result, Value, compare, eprintln, error,
+    Class, Exception, ExceptionKind, Function, Generator, Global, Order, PyDict, PyInt, PyNumber,
+    Raisable, Result, Value, compare, eprintln, error,
     function::{self, Passed},
     hash,
     key::Refusal,
@@ -305,6 +305,15 @@ pub trait Instance: Sized + 'static {
         let _ = object;
         Ok(None)
     }
+
+    /// The class's `__call__` as a function that takes the object first, which
+    /// calls of the object use. `None` answers for a class without one, and its
+    /// objects are not callable.
+    #[must_use]
+    fn callable(object: &Object<Self>) -> Option<Function> {
+        let _ = object;
+        None
+    }
 }
 
 // The class of the objects that `object()` makes.
@@ -493,6 +502,7 @@ trait Erased: Any {
     fn not_equals(self: Rc<Self>, other: &Value) -> Result<Option<bool>>;
     fn order(self: Rc<Self>, other: &Value, op: Order) -> Result<Option<bool>>;
     fn hash(self: Rc<Self>) -> Result<Option<PyInt>>;
+    fn callable(self: Rc<Self>) -> Option<Function>;
     fn truth(self: Rc<Self>) -> Result<bool>;
     fn length(self: Rc<Self>) -> Result<Option<PyInt>>;
     fn index(self: Rc<Self>) -> Result<Option<PyInt>>;
@@ -559,6 +569,10 @@ impl<T: Instance> Erased for Body<T> {
         T::hash(&Object(self))
     }
 
+    fn callable(self: Rc<Self>) -> Option<Function> {
+        T::callable(&Object(self))
+    }
+
     fn truth(self: Rc<Self>) -> Result<bool> {
         T::truth(&Object(self))
     }
@@ -619,6 +633,12 @@ impl AnyObject {
 
     pub(crate) fn id(&self) -> *const () {
         Rc::as_ptr(&self.0).cast()
+    }
+
+    // The function that calls the object, if its class has a `__call__`.
+    pub(crate) fn callable(&self) -> Option<Function> {
+        let call = Rc::clone(&self.0).callable()?;
+        Some(Function::called(self.clone(), call))
     }
 
     pub(crate) fn own_repr(&self) -> Result<Option<String>> {

@@ -128,6 +128,7 @@ fn validate_module(
         enclosing: Vec::new(),
         supers: HashSet::new(),
         deferred: HashSet::new(),
+        builtin_argument: None,
         in_method: false,
         parameters: ParameterKind::Plain,
         functions: HashSet::new(),
@@ -186,6 +187,8 @@ struct Validator<'a, 'db> {
     // The calls of an overridden method that can defer whose result a method
     // returns.
     deferred: HashSet<TextRange>,
+    // The argument of a builtin such as `map`, which takes no method as a value.
+    builtin_argument: Option<TextRange>,
     // Whether the outermost enclosing function is a method, whose nested
     // functions the emitter does not lift.
     in_method: bool,

@@ -246,8 +246,29 @@ impl Emitter<'_, '_> {
     // defaults.
     pub(super) fn stored_function(
         &mut self,
+        sig: Signature,
+        at: &impl Ranged,
+    ) -> Result<TokenStream> {
+        self.stored_with(sig, at, &quote!(rt::Function::new))
+    }
+
+    // Make a class method of the class that `sig` is for, which knows its
+    // class, so it takes tagged arguments without the class.
+    pub(super) fn stored_class_method(
+        &mut self,
+        sig: Signature,
+        at: &impl Ranged,
+    ) -> Result<TokenStream> {
+        self.stored_with(sig, at, &quote!(rt::Function::class_method))
+    }
+
+    // Make the function that `constructor` builds from the tagged arguments
+    // of `sig`, as `stored_function` does.
+    fn stored_with(
+        &mut self,
         mut sig: Signature,
         at: &impl Ranged,
+        constructor: &TokenStream,
     ) -> Result<TokenStream> {
         self.hold_functions(&mut sig);
         for capture in &sig.captures {
@@ -276,7 +297,7 @@ impl Emitter<'_, '_> {
         let result = expr::boxed(self.call_copy(sig, arguments, &reachable, &[])?);
         Ok(quote!({
             #setup
-            rt::Function::new(#name, move |arguments| { #bindings Ok(#result) })
+            #constructor(#name, move |arguments| { #bindings Ok(#result) })
         }))
     }
 
@@ -816,8 +837,8 @@ fn value_id(sig: &Signature) -> Ident {
     format_ident!("f{}_value", sig.index)
 }
 
-// The module state or local that holds a function's value, under a name that
-// no Python name can spell.
-fn value_key(function: &str) -> String {
+// The module state that holds a function's value, under a name that no Python
+// name can spell.
+pub(super) fn value_key(function: &str) -> String {
     format!("the function `{function}`")
 }

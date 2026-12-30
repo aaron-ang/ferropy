@@ -66,6 +66,7 @@ fn builtin_classes_have_names_modules_and_reprs() {
         Class::BuiltinFunction.repr(),
         "<class 'builtin_function_or_method'>"
     );
+    assert_eq!(Class::Method.repr(), "<class 'method'>");
 }
 
 #[test]
