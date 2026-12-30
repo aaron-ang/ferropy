@@ -633,3 +633,8 @@ fn str_maketrans_key_errors() {
         print(str.maketrans({'ab': 'x'}))
     "});
 }
+
+#[test]
+fn str_methods_on_every_short_string() {
+    differential::compare(include_str!("../fixtures/exhaustive_str_methods.py"));
+}

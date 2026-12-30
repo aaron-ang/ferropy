@@ -330,3 +330,8 @@ fn mixed_complex() {
 fn complex_division_by_zero_raises() {
     differential::compare_error("print(1j / 0)\n");
 }
+
+#[test]
+fn integer_operations_on_edge_values() {
+    differential::compare(include_str!("../fixtures/exhaustive_integers.py"));
+}

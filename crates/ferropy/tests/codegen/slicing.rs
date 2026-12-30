@@ -150,3 +150,8 @@ fn augmented_slice_assignment_errors() {
         differential::compare_error(program);
     }
 }
+
+#[test]
+fn every_index_and_slice_of_short_sequences() {
+    differential::compare(include_str!("../fixtures/exhaustive_sequences.py"));
+}
