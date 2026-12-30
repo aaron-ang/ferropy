@@ -112,44 +112,55 @@ impl Emitter<'_, '_> {
             bail!("{}: expected direct call", self.location(call.start()))
         };
         if analysis::builtin(&self.model, &call.func, name.id.as_str()) {
-            if let Some(made) = self.builtin_exception(&call.func, args)? {
-                return Ok((quote!(#made.shared()), RustType::Exception));
-            }
-            if matches!(name.id.as_str(), "min" | "max") {
-                return self.extreme(call, name.id.as_str(), inferred);
-            }
-            if name.id.as_str() == "sorted" {
-                return self.sorted(call);
-            }
-            if name.id.as_str() == "print" {
-                let print = self.print(call)?;
-                return Ok((quote!({ #print }), RustType::None));
-            }
-            if name.id.as_str() == "bytes" {
-                let args = args.iter().map(Operand::Expr).collect();
-                return self.bytes_constructor(call, args, &call.arguments.keywords);
-            }
-            if name.id.as_str() == "sum" {
-                return self.sum(call);
-            }
-            if name.id.as_str() == "dict" {
-                return self.dict_constructor(call);
-            }
-            if matches!(
-                name.id.as_str(),
-                "enumerate" | "zip" | "map" | "filter" | "reversed"
-            ) {
-                return self.lazy_builtin(call, name.id.as_str());
-            }
-            self.check_no_keywords(call)?;
-            let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
-            return self.builtin(call, name.id.as_str(), &args, inferred);
+            return self.builtin_call(call, name, inferred);
         }
         let Some((sig, guard)) = self.named_function(call, name, "calling")? else {
             return Ok((quote!(unreachable!()), inferred));
         };
         let called = specialized(self.invoke(call, sig, &name.id)?, inferred)?;
         Ok(imports::guarded(guard, called))
+    }
+
+    // Call the builtin that `name` names.
+    fn builtin_call(
+        &mut self,
+        call: &ExprCall,
+        name: &ExprName,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let args = call.arguments.args.as_ref();
+        if let Some(made) = self.builtin_exception(&call.func, args)? {
+            return Ok((quote!(#made.shared()), RustType::Exception));
+        }
+        if matches!(name.id.as_str(), "min" | "max") {
+            return self.extreme(call, name.id.as_str(), inferred);
+        }
+        if name.id.as_str() == "sorted" {
+            return self.sorted(call);
+        }
+        if name.id.as_str() == "print" {
+            let print = self.print(call)?;
+            return Ok((quote!({ #print }), RustType::None));
+        }
+        if name.id.as_str() == "bytes" {
+            let args = args.iter().map(Operand::Expr).collect();
+            return self.bytes_constructor(call, args, &call.arguments.keywords);
+        }
+        if name.id.as_str() == "sum" {
+            return self.sum(call);
+        }
+        if name.id.as_str() == "dict" {
+            return self.dict_constructor(call);
+        }
+        if matches!(
+            name.id.as_str(),
+            "enumerate" | "zip" | "map" | "filter" | "reversed"
+        ) {
+            return self.lazy_builtin(call, name.id.as_str());
+        }
+        self.check_no_keywords(call)?;
+        let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
+        self.builtin(call, name.id.as_str(), &args, inferred)
     }
 
     // Find the first-party function that `attr` reads from a module, with
