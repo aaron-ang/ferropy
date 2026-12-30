@@ -3,6 +3,7 @@
 mod aliases;
 mod calls;
 mod classes;
+mod computed_modules;
 mod exceptions;
 mod exits;
 mod function_values;
@@ -148,6 +149,7 @@ fn validate_module(
         parsed.suite(),
         &mut validator.report,
     );
+    computed_modules::check(model, parsed, &mut validator.report);
     module_getattr::check(model, parsed, &mut validator.report);
     (validator.report, validator.tainted)
 }

@@ -228,7 +228,7 @@ fn rejects_unsupported_code_before_writing_output() {
         print(i)
     "}), @"input.py:3:7: error[unresolved-reference] Name `i` used when not defined");
     // A module value is rejected even where it only receives a method call.
-    insta::assert_snapshot!(differential::rejected("__import__('math').floor(1.5)\n"), @"input.py:1:1: error[unsupported-type] `__import__('math')` has type <module 'math'>");
+    insta::assert_snapshot!(differential::rejected("__import__('math').floor(1.5)\n"), @"input.py:1:1: error[unsupported-syntax] an attribute of a module that an expression computes is not supported");
 }
 
 #[test]

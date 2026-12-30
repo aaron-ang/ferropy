@@ -657,3 +657,44 @@ fn rejects_a_name_that_only_a_type_checking_block_binds() {
     input.py:4:13: error[unsupported-operation] calling `Imported`, which is not a function is not supported
     ");
 }
+
+#[test]
+fn a_module_that_an_expression_computes_is_rejected() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "main.py",
+            indoc! {"
+                import sys
+
+                import tools
+
+                print((tools if tools.ready() else tools).LIMIT)
+                print(list(map((tools if tools.ready() else tools).double, [1])))
+                print((sys if tools.ready() else sys).maxsize)
+                (tools if tools.ready() else tools).sys.exit(1)
+            "},
+        ),
+        (
+            "tools.py",
+            indoc! {"
+                import sys
+
+                LIMIT = 3
+
+
+                def ready() -> bool:
+                    print('ready')
+                    return True
+
+
+                def double(x: int) -> int:
+                    return x * 2
+            "},
+        ),
+    ]), @"
+    main.py:5:7: error[unsupported-syntax] an attribute of a module that an expression computes is not supported
+    main.py:6:16: error[unsupported-syntax] an attribute of a module that an expression computes is not supported
+    main.py:7:7: error[unsupported-syntax] an attribute of a module that an expression computes is not supported
+    main.py:8:1: error[unsupported-syntax] an attribute of a module that an expression computes is not supported
+    ");
+}
