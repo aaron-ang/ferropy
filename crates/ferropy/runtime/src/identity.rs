@@ -15,8 +15,11 @@ const QUIET_NAN: u64 = 0x7ff8_0000_0000_0000;
 // The payload bits below the quiet bit carry the identity.
 const ID: u64 = (1 << 51) - 1;
 
+// The identity of `math.nan`, which every call returns. Fresh objects never take it.
+const MATH_NAN: u64 = 1;
+
 // A plain static needs `Sync`. A relaxed atomic add compiles to an ordinary add.
-static NEXT: AtomicU64 = AtomicU64::new(1);
+static NEXT: AtomicU64 = AtomicU64::new(MATH_NAN + 1);
 
 fn tag(value: f64, id: u64) -> f64 {
     if value.is_nan() {
@@ -27,13 +30,19 @@ fn tag(value: f64, id: u64) -> f64 {
 }
 
 fn next_id() -> u64 {
-    // Zero marks an untagged NaN, so the counter skips it when it wraps.
+    // Zero marks an untagged NaN, and `MATH_NAN` is taken, so the counter skips
+    // both when it wraps.
     loop {
         let id = NEXT.fetch_add(1, Ordering::Relaxed) & ID;
-        if id != 0 {
+        if id > MATH_NAN {
             return id;
         }
     }
+}
+
+/// The NaN that `math.nan` returns, which is one object on every call.
+pub(crate) fn nan() -> f64 {
+    tag(f64::NAN, MATH_NAN)
 }
 
 /// Report whether two floats are the same Python object, as far as that is

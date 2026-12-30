@@ -294,6 +294,39 @@ pub trait Instance: Sized + 'static {
         Ok(None)
     }
 
+    /// Call the class's `__floor__`, which `None` answers for a class without
+    /// one. The result is returned as the method gives it.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__floor__` raises.
+    fn floor(object: &Object<Self>) -> Result<Option<Value>> {
+        let _ = object;
+        Ok(None)
+    }
+
+    /// Call the class's `__ceil__`, which `None` answers for a class without
+    /// one. The result is returned as the method gives it.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__ceil__` raises.
+    fn ceil(object: &Object<Self>) -> Result<Option<Value>> {
+        let _ = object;
+        Ok(None)
+    }
+
+    /// Call the class's `__trunc__`, which `None` answers for a class without
+    /// one. The result is returned as the method gives it.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__trunc__` raises.
+    fn trunc(object: &Object<Self>) -> Result<Option<Value>> {
+        let _ = object;
+        Ok(None)
+    }
+
     /// Call the class's `__hash__`. A class without one answers `None`, and its
     /// objects hash by identity.
     ///
@@ -508,6 +541,9 @@ trait Erased: Any {
     fn index(self: Rc<Self>) -> Result<Option<PyInt>>;
     fn int(self: Rc<Self>) -> Result<Option<PyInt>>;
     fn float(self: Rc<Self>) -> Result<Option<PyNumber>>;
+    fn floor(self: Rc<Self>) -> Result<Option<Value>>;
+    fn ceil(self: Rc<Self>) -> Result<Option<Value>>;
+    fn trunc(self: Rc<Self>) -> Result<Option<Value>>;
     fn iterate(self: Rc<Self>) -> Result<Option<Generator>>;
     fn next_item(self: Rc<Self>) -> Result<Option<Value>>;
     fn subscriptable(&self) -> bool;
@@ -591,6 +627,18 @@ impl<T: Instance> Erased for Body<T> {
 
     fn float(self: Rc<Self>) -> Result<Option<PyNumber>> {
         T::float(&Object(self))
+    }
+
+    fn floor(self: Rc<Self>) -> Result<Option<Value>> {
+        T::floor(&Object(self))
+    }
+
+    fn ceil(self: Rc<Self>) -> Result<Option<Value>> {
+        T::ceil(&Object(self))
+    }
+
+    fn trunc(self: Rc<Self>) -> Result<Option<Value>> {
+        T::trunc(&Object(self))
     }
 
     fn iterate(self: Rc<Self>) -> Result<Option<Generator>> {
@@ -689,6 +737,18 @@ impl AnyObject {
 
     pub(crate) fn float(&self) -> Result<Option<PyNumber>> {
         Rc::clone(&self.0).float()
+    }
+
+    pub(crate) fn floor(&self) -> Result<Option<Value>> {
+        Rc::clone(&self.0).floor()
+    }
+
+    pub(crate) fn ceil(&self) -> Result<Option<Value>> {
+        Rc::clone(&self.0).ceil()
+    }
+
+    pub(crate) fn trunc(&self) -> Result<Option<Value>> {
+        Rc::clone(&self.0).trunc()
     }
 
     // Call the class's `__iter__`, or return `None` for a class without one.

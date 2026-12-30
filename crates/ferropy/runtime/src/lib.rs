@@ -29,6 +29,7 @@ mod key;
 mod layout;
 pub mod lazy;
 mod list;
+pub mod math;
 mod module;
 mod number;
 pub mod object;
