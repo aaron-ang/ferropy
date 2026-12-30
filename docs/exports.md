@@ -34,8 +34,8 @@ implementation after it runs and is what a library exports. Native code
 [checks its results](differences.md#results-of-overloaded-functions-in-native-code).
 Other decorators run when their `def` runs, as in CPython, on top-level
 functions and methods that take no generator and return neither a generator nor
-an `Iterable`; the strict gate rejects them on nested functions, library exports
-and special methods. A decorated method can only be called, not read as a value.
+an `Iterable`; the strict gate rejects them on `async` functions, nested
+functions, library exports and special methods. A decorated method can only be called, not read as a value.
 A Python extension accepts no decorator on a top-level function but the export
 marker, and only the decorators listed under [Python extensions](#python-extensions)
 on a method.

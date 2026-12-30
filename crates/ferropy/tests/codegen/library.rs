@@ -222,6 +222,21 @@ fn library_rejections() {
     ");
 
     let error = check(
+        "tasks.py",
+        indoc! {"
+            async def _private() -> int:
+                return 1
+            async def exported() -> int:
+                return await _private()
+        "},
+        "tasks.py",
+    );
+    insta::assert_snapshot!(error, @"
+    tasks.py:3:11: error[unsupported-syntax] `async` function that a library build exports is not supported yet
+    tasks.py:3:11: info[fallback] `exported` needs the interpreter: it has an error
+    ");
+
+    let error = check(
         "mutation.py",
         indoc! {"
             import ferropy

@@ -46,8 +46,15 @@ pub(super) struct Shared {
     // Whether a class defines `__next__`. Only then can a generator step an
     // iterator object, whose `__iter__` a new pass over the generator calls.
     pub(super) next_method: bool,
+    // The calls that `async` functions await in place, by caller and callee,
+    // each with whether it boxes the callee's future. The others form no cycle,
+    // so that every future has a size.
+    pub(super) awaits: HashMap<(FunctionKey, FunctionKey), bool>,
     pub(super) kind: Crate,
 }
+
+// A function's module and its key there.
+pub(super) type FunctionKey = (usize, String);
 
 impl Shared {
     pub(super) fn rejected(&self) -> bool {
@@ -96,6 +103,9 @@ pub(super) struct Signature {
     pub(super) needs_wide: bool,
     // Whether code reads the function as a value.
     pub(super) stored: bool,
+    // The name of the coroutines that calls of an `async` function make, whose
+    // result is `returns`.
+    pub(super) coroutine: Option<String>,
 }
 
 // How a call can pass a parameter.
@@ -230,6 +240,8 @@ pub(super) struct Emitter<'a, 'db> {
     // which a call finds bound only on the paths that ran the def.
     pub(super) defined: HashSet<String>,
     pub(super) returns: Option<RustType>,
+    // Whether an `await` runs the innermost call being emitted in place.
+    pub(super) awaiting: bool,
     // The function whose signature the scope's parameters follow, while
     // they can still widen.
     pub(super) function: Option<String>,
@@ -304,6 +316,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             nested: HashMap::new(),
             defined: HashSet::new(),
             returns: None,
+            awaiting: false,
             function: None,
             wide_body: false,
             locals: HashMap::new(),

@@ -1,4 +1,4 @@
-use std::iter;
+use std::{iter, mem};
 
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
@@ -19,6 +19,29 @@ use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
     pub(super) fn call(
+        &mut self,
+        call: &ExprCall,
+        inferred: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
+        self.called(call, inferred, consumption, false)
+    }
+
+    // Emit a call, whose result an `await` takes if `awaiting`.
+    pub(super) fn called(
+        &mut self,
+        call: &ExprCall,
+        inferred: RustType,
+        consumption: Consumption,
+        awaiting: bool,
+    ) -> Result<Typed> {
+        let outer = mem::replace(&mut self.awaiting, awaiting);
+        let called = self.emit_call(call, inferred, consumption);
+        self.awaiting = outer;
+        called
+    }
+
+    fn emit_call(
         &mut self,
         call: &ExprCall,
         inferred: RustType,

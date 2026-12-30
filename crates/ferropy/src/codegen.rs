@@ -13,6 +13,7 @@ mod comparisons;
 mod comprehensions;
 pub(crate) mod containers;
 mod conversions;
+mod coroutines;
 mod declarations;
 mod decorators;
 mod defaults;
@@ -836,6 +837,13 @@ fn pretty(code: TokenStream) -> Result<String> {
     Ok(prettyplease::unparse(&file))
 }
 
+// Declare the release whose behavior the program follows.
+fn release(db: &TranspilerDb) -> TokenStream {
+    let (major, minor) = db.program().python_version(db).as_tuple();
+    let release = format_ident!("V{major}_{minor}");
+    quote!(const PYTHON: rt::Python = rt::Python::#release;)
+}
+
 fn emit<'db>(
     program: &Program<'db>,
     classes: &Classes<'_, 'db>,
@@ -858,6 +866,7 @@ fn emit<'db>(
         }),
         next_method: (0..classes.entries.len())
             .any(|class| classes.defined(class, Dunder::Next).is_some()),
+        awaits: HashMap::new(),
         kind,
     };
     for index in 0..program.modules.len() {
@@ -905,11 +914,7 @@ fn emit<'db>(
     let uses_python = bodies.iter().any(|(_, used)| used.contains("PYTHON"));
     // Operations whose results changed between releases read this constant.
     // A library's root holds only public items, so its entry module keeps it.
-    let python = uses_python.then(|| {
-        let (major, minor) = db.program().python_version(db).as_tuple();
-        let release = format_ident!("V{major}_{minor}");
-        quote!(const PYTHON: rt::Python = rt::Python::#release;)
-    });
+    let python = uses_python.then(|| release(db));
     let library = kind.is_library();
     let mut code = classes::define(program, classes, &shared)?;
     if library {

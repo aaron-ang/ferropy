@@ -172,6 +172,11 @@ clause there that iterates over the finishing generator raises `ValueError`,
 which skips the rest of the clause. In CPython the finishing generator has
 no more items.
 
+When the program drops a coroutine that never ran, native code prints CPython's
+warning, such as `RuntimeWarning: coroutine 'work' was never awaited`, to
+standard error without the line of the call. The `warnings` module does not
+control it.
+
 ## Values that a generator receives and returns
 
 Native code checks values that Python does not. If the send type of a
@@ -191,8 +196,7 @@ that the generator returns.
 
 A `StopIteration` thrown into a generator whose `yield from` iterates over
 anything but a generator is raised there. From Python 3.12, CPython ends the
-`yield from` instead. Throwing one into a generator that has not started raises
-it on every release, where Python 3.11 raises `RuntimeError`.
+`yield from` instead.
 
 In a program built without CPython, `except`, `finally` and the `__exit__` of a
 `with` statement do not run when the stack overflows, when the allocator runs

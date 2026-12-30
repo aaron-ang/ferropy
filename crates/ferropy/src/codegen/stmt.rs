@@ -196,11 +196,24 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    fn call_statement(&mut self, expr: &Expr, call: &ExprCall) -> Result<()> {
-        let code = if analysis::builtin(&self.model, &call.func, "print") {
+    // Emit a statement that calls a function or awaits its coroutine.
+    fn call_statement(&mut self, expr: &Expr) -> Result<()> {
+        let code = if let Expr::Call(call) = expr
+            && analysis::builtin(&self.model, &call.func, "print")
+        {
             self.print(call)?
+        } else if let Expr::Call(call) = expr
+            && let Some(driven) = self.drive(call)?
+        {
+            driven
         } else if analysis::never(&self.model, expr) {
-            let (value, _) = self.call(call, RustType::None, Consumption::Typed)?;
+            let (value, _) = match expr {
+                Expr::Call(call) => self.call(call, RustType::None, Consumption::Typed)?,
+                Expr::Await(awaited) => {
+                    self.awaited(awaited, RustType::None, Consumption::Typed)?
+                }
+                _ => bail!("{}: expected a call", self.location(expr.start())),
+            };
             quote!(#value; unreachable!();)
         } else {
             let (value, _) = self.expr(expr)?;
@@ -348,8 +361,8 @@ impl Emitter<'_, '_> {
             Stmt::Assert(assert) => self.assert(assert)?,
             Stmt::Try(clauses) => self.try_statement(clauses)?,
             Stmt::With(statement) => self.with_items(&statement.items, &statement.body)?,
-            Stmt::Expr(s) if let Expr::Call(call) = s.value.as_ref() => {
-                self.call_statement(&s.value, call)?;
+            Stmt::Expr(s) if s.value.is_call_expr() || s.value.is_await_expr() => {
+                self.call_statement(&s.value)?;
             }
             Stmt::Expr(s) if let Expr::Named(named) = s.value.as_ref() => {
                 let (value, ty) = self.expr(&named.value)?;

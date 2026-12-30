@@ -1256,7 +1256,7 @@ fn text_methods() {
     input.py:8:5: error[unsupported-syntax] binding `__repr__` in a class body is not supported yet
     input.py:12:9: error[missing-annotation] unannotated return for `__str__`
     input.py:17:9: error[missing-annotation] unannotated return for `__repr__`
-    input.py:22:15: error[unsupported-syntax] `async` function is not supported
+    input.py:22:15: error[unsupported-syntax] `async` method `__str__` is not supported yet
     input.py:22:15: error[incompatible-method-override] Invalid override of method `__str__`: Definition is incompatible with `object.__str__`
     input.py:28:9: error[incompatible-property-override] Invalid override of attribute `__str__`: Read type `str` is not assignable to inherited read type `() -> str`
     input.py:28:9: error[unsupported-syntax] decorator on `__str__` is not supported

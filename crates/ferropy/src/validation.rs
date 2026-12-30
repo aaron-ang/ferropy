@@ -4,6 +4,7 @@ mod aliases;
 mod calls;
 mod classes;
 mod computed_modules;
+mod coroutines;
 mod exceptions;
 mod exits;
 mod function_values;
@@ -136,6 +137,7 @@ fn validate_module(
         rebound,
         ty_errors,
         holders: HashSet::new(),
+        driven: HashSet::new(),
     };
     validator.lazy_modules(parsed);
     validator.visit_body(parsed.suite());
@@ -206,6 +208,9 @@ struct Validator<'a, 'db> {
     // iterates, assigns to a name or returns, and arguments that a consumer
     // iterates or the program's own function receives.
     holders: HashSet<TextRange>,
+    // The calls of `async` functions that an `await` or the statement around
+    // them runs.
+    driven: HashSet<TextRange>,
 }
 
 impl<'a, 'db> Validator<'a, 'db> {
@@ -338,6 +343,28 @@ impl<'a, 'db> Validator<'a, 'db> {
             .add(self.model.file(), node.range(), code, message);
     }
 
+    // Check a statement that calls or awaits a function that never returns, and
+    // report whether `value` does.
+    fn visit_never(&mut self, value: &'a Expr) -> bool {
+        if !analysis::never(self.model, value) {
+            return false;
+        }
+        match value {
+            Expr::Call(call)
+                if self.own_function(&call.func)
+                    || self
+                        .program
+                        .library_function(self.module, &call.func)
+                        .is_some() =>
+            {
+                self.visit_call_arguments(call, false);
+            }
+            Expr::Await(awaited) => self.visit_awaited(&awaited.value),
+            _ => return false,
+        }
+        true
+    }
+
     fn visit_expression_statement(&mut self, value: &'a Expr) {
         match value {
             Expr::Yield(item) => {
@@ -347,9 +374,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
             Expr::YieldFrom(delegation) => self.visit_delegate(&delegation.value),
             _ => {
-                // A generator that the program drops never starts.
-                if value.is_call_expr() {
+                // A generator or a coroutine that the program drops never
+                // starts.
+                if let Expr::Call(call) = value {
+                    if self.visit_driven(call) {
+                        return;
+                    }
                     self.holders.insert(value.range());
+                    self.driven.insert(value.range());
                 }
                 self.visit_expr(value);
             }
@@ -442,17 +474,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_call_arguments(call, true);
             }
             // A call that never returns has no result to represent.
-            Stmt::Expr(s)
-                if let Expr::Call(call) = s.value.as_ref()
-                    && analysis::never(self.model, &s.value)
-                    && (self.own_function(&call.func)
-                        || self
-                            .program
-                            .library_function(self.module, &call.func)
-                            .is_some()) =>
-            {
-                self.visit_call_arguments(call, false);
-            }
+            Stmt::Expr(s) if self.visit_never(&s.value) => {}
             Stmt::Expr(s) if syntax::inert(&s.value) => {}
             Stmt::For(s) => {
                 self.check_rebound_reads(s);
@@ -680,6 +702,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         {
             return;
         }
+        self.check_coroutine(expr);
         if self.generator(expr) || self.module_attribute(expr) || self.own_attribute(expr) {
             return;
         }
@@ -710,10 +733,8 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             // A slice object has no Rust type. Only its bounds are values.
             Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
                 self.visit_expr(&sub.value);
-                for bound in [&slice.lower, &slice.upper, &slice.step]
-                    .into_iter()
-                    .flatten()
-                {
+                let bounds = [&slice.lower, &slice.upper, &slice.step];
+                for bound in bounds.into_iter().flatten() {
                     self.visit_expr(bound);
                 }
             }
@@ -748,6 +769,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_haystack(&compare.operands[1]);
             }
             Expr::YieldFrom(delegation) => self.visit_delegate(&delegation.value),
+            Expr::Await(awaited) => self.visit_awaited(&awaited.value),
             _ => visitor::walk_expr(self, expr),
         }
     }

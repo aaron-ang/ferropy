@@ -10,7 +10,7 @@ use ruff_text_size::{Ranged, TextSize};
 
 use super::sequence::Sequence;
 use super::{
-    Emitter, Mismatch, Signature, Unsupported, classes,
+    Emitter, Mismatch, Signature, Unsupported, classes, coroutines,
     expr::{self, Typed},
     state::Kind,
 };
@@ -337,13 +337,14 @@ impl Emitter<'_, '_> {
                 _ => value,
             };
             let value = self.converted(value, ty, at)?;
-            values.push(if sig.borrowed[index] {
-                quote!(&#value)
-            } else {
-                value
-            });
+            values.push(value);
         }
         let id = sig.path(self.shared, self.module, wide);
+        if let Some(name) = &sig.coroutine {
+            return Ok(self.call_async(&sig, name, &id, &values));
+        }
+        let values = values.iter().zip(&sig.borrowed);
+        let values = values.map(|(value, &borrowed)| coroutines::pass(value, borrowed));
         Ok((quote!(#id(#(#values),*)?), sig.returns))
     }
 }

@@ -58,6 +58,8 @@ pub enum RustType {
     Function,
     /// A generator expression's iterator, shared by every name that holds it.
     Generator,
+    /// A call of an `async` function that the program drives itself.
+    Coroutine,
     /// An iterable that a parameter receives. Each pass over a container
     /// restarts it, while passes over a generator share its items.
     Iterable,
@@ -487,7 +489,10 @@ impl RustType {
             // A borrowed function, a generator or an iterable joins nothing else.
             // Code that converts one to this tagged value fails, since no
             // conversion exists.
-            RustType::Callable(_) | RustType::Generator | RustType::Iterable => {
+            RustType::Callable(_)
+            | RustType::Generator
+            | RustType::Coroutine
+            | RustType::Iterable => {
                 return RustType::Value;
             }
         })
@@ -570,6 +575,7 @@ impl fmt::Display for RustType {
             }
             RustType::Function => f.write_str("Function"),
             RustType::Generator => f.write_str("Generator"),
+            RustType::Coroutine => f.write_str("Coroutine"),
             RustType::Iterable => f.write_str("Iterable"),
             RustType::Object(class) => f.write_str(&class.name),
             RustType::Exception => f.write_str("Exception"),
@@ -603,6 +609,7 @@ impl ToTokens for RustType {
             }
             RustType::Function => quote!(rt::Function),
             RustType::Generator => quote!(rt::Generator),
+            RustType::Coroutine => quote!(rt::Coroutine),
             RustType::Iterable => quote!(rt::Iterable),
             RustType::Object(class) => {
                 let extended = class.extended;
@@ -733,27 +740,24 @@ pub fn to_rust_type<'db>(
     if holds_generator(db, environment, ty, &mut Vec::new()) {
         return Err(not_mapped());
     }
+    let specializes = |classes: &[KnownClass]| {
+        let mut classes = classes.iter();
+        classes.any(|&class| ty.known_specialization(db, environment, class).is_some())
+    };
     // Such a variable can stand for a container too, whose type a call
     // returns or passes on.
     if is_type_variable(db, ty)
-        && GENERATORS
-            .into_iter()
-            .chain([KnownClass::Iterable])
-            .any(|class| ty.known_specialization(db, environment, class).is_some())
+        && (specializes(&GENERATORS) || specializes(&[KnownClass::Iterable]))
     {
         return Err(not_mapped());
     }
-    if GENERATORS
-        .into_iter()
-        .any(|class| ty.known_specialization(db, environment, class).is_some())
-        || builtin_iterator(db, environment, ty)
-    {
+    if specializes(&GENERATORS) || builtin_iterator(db, environment, ty) {
         return Ok(RustType::Generator);
     }
-    if ty
-        .known_specialization(db, environment, KnownClass::Iterable)
-        .is_some()
-    {
+    if specializes(&COROUTINES) {
+        return Ok(RustType::Coroutine);
+    }
+    if specializes(&[KnownClass::Iterable]) {
         return Ok(RustType::Iterable);
     }
 
@@ -828,10 +832,15 @@ fn join_union<'db>(
         .iter()
         .filter(|&&element| !impossible(db, environment, classes, element));
     let types = elements.map(|&element| {
-        // No tagged value holds a generator or an iterable.
+        // No tagged value holds a generator, a coroutine or an iterable.
         to_rust_type(db, environment, classes, element)
             .ok()
-            .filter(|element| !matches!(element, RustType::Generator | RustType::Iterable))
+            .filter(|element| {
+                !matches!(
+                    element,
+                    RustType::Generator | RustType::Coroutine | RustType::Iterable
+                )
+            })
     });
     types
         .collect::<Option<Vec<_>>>()?
@@ -987,6 +996,8 @@ const GENERATORS: [KnownClass; 3] = [
     KnownClass::Iterator,
 ];
 
+const COROUTINES: [KnownClass; 2] = [KnownClass::CoroutineType, KnownClass::Coroutine];
+
 // The builtin iterators that ty has no `KnownClass` for. Each is a generator
 // at run time, so ty's class of the same name in the builtins module decides.
 const BUILTIN_ITERATORS: [&str; 5] = ["enumerate", "zip", "map", "filter", "reversed"];
@@ -1015,8 +1026,8 @@ fn builtin_iterator<'db>(
 }
 
 // Report whether `ty` is a container, generator or iterable whose items may
-// be generators or iterables. `enclosing` holds the types being walked, so that a recursive
-// alias ends the walk.
+// be generators, coroutines or iterables. `enclosing` holds the types being
+// walked, so that a recursive alias ends the walk.
 fn holds_generator<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -1030,6 +1041,7 @@ fn holds_generator<'db>(
     let holds = items(db, environment, ty).into_iter().any(|item| {
         GENERATORS
             .into_iter()
+            .chain(COROUTINES)
             .chain([KnownClass::Iterable])
             .any(|class| item.known_specialization(db, environment, class).is_some())
             || builtin_iterator(db, environment, item)

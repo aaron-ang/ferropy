@@ -1,14 +1,32 @@
-//! Bodies of generators, suspended between two items.
+//! Bodies of generators and coroutines, suspended until the code that drives
+//! them resumes them.
 
 use std::{
     cell::Cell,
     future,
-    pin::Pin,
+    pin::{Pin, pin},
     rc::Rc,
     task::{Context, Poll, Waker},
 };
 
+use super::{Coroutine, leaked};
 use crate::{Exception, ExceptionKind, Iterable, Result, Value, raise};
+
+/// What a body belongs to, for the messages of its errors.
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Generator,
+    Coroutine,
+}
+
+impl Kind {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Kind::Generator => "generator",
+            Kind::Coroutine => "coroutine",
+        }
+    }
+}
 
 /// How the consumer resumed the body.
 #[derive(Clone, Copy, Default)]
@@ -53,6 +71,21 @@ impl Channel {
             Signal::Throw => Err(value.exception().unwrap_or_else(|error| error)),
             Signal::Close => Err(Exception::new(ExceptionKind::GeneratorExit, "")),
         }
+    }
+
+    // Take the `GeneratorExit` with which the consumer resumes the body, if it
+    // sends one.
+    #[cold]
+    fn exit(&self) -> Option<Exception> {
+        if !matches!(self.signal.get(), Signal::Throw | Signal::Close) {
+            return None;
+        }
+        let exception = self.receive().err()?;
+        if exception.is(ExceptionKind::GeneratorExit) {
+            return Some(exception);
+        }
+        self.send(Signal::Throw, Some(exception.into()));
+        None
     }
 }
 
@@ -148,17 +181,102 @@ impl Yields {
                 }
                 Err(error) => return Err(error),
             };
-            resume = match self.sent(item).await {
-                Ok(Value::None) => Resume::Next,
-                Ok(value) => Resume::Send(value),
-                Err(exit) if exit.is(ExceptionKind::GeneratorExit) => {
-                    items.close()?;
-                    return Err(exit);
-                }
-                Err(exception) => Resume::Throw(exception),
-            };
+            resume = forwarded(self.sent(item).await, || items.close().map(drop))?;
         }
     }
+
+    /// Await a coroutine that the program holds, and return its result. The
+    /// code that drives this body receives what the coroutine suspends with,
+    /// and what that code sends and throws reaches the coroutine.
+    ///
+    /// # Errors
+    ///
+    /// Raises what the coroutine raises, and `RuntimeError` if it has finished
+    /// or something else has started it. Raises `ValueError` if it is running,
+    /// and `GeneratorExit` when this body closes, once the coroutine has.
+    pub async fn coroutine(&self, coroutine: Coroutine) -> Result<Value> {
+        let mut step = coroutine.start()?;
+        loop {
+            let item = match step {
+                Stop::Yielded(item) => item,
+                Stop::Returned(value) => return Ok(value),
+            };
+            let resume = forwarded(self.sent(item).await, || coroutine.close())?;
+            step = coroutine.step(resume)?;
+        }
+    }
+
+    /// Run the body of an awaited call in place, where that body can go on
+    /// after an exception. Closing a coroutine closes the one that it awaits
+    /// and then raises `GeneratorExit` in it, even if the inner one catches
+    /// its own.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `body` raises, with `RuntimeError` in place of a
+    /// `StopIteration`, and when this body closes, `GeneratorExit`,
+    /// or `RuntimeError` if `body` suspends again.
+    pub async fn awaited<T>(&self, body: impl Future<Output = Result<T>>) -> Result<T> {
+        let mut body = pin!(body);
+        future::poll_fn(|context| {
+            if !self.0.idle()
+                && let Some(exit) = self.0.exit()
+            {
+                return Poll::Ready(Err(self.exited(body.as_mut(), context, exit)));
+            }
+            body.as_mut().poll(context).map_err(Coroutine::raised)
+        })
+        .await
+    }
+
+    // Close `body` and give the exception to raise in the body that awaits it.
+    #[cold]
+    fn exited<T>(
+        &self,
+        mut body: Pin<&mut impl Future<Output = Result<T>>>,
+        context: &mut Context,
+        exit: Exception,
+    ) -> Exception {
+        let mut close = || {
+            self.0.send(Signal::Close, None);
+            let closed = body
+                .as_mut()
+                .poll(context)
+                .map(|result| result.err().map(Coroutine::raised));
+            closed.map(|error| error.filter(|error| !error.is(ExceptionKind::GeneratorExit)))
+        };
+        if let Poll::Ready(error) = close() {
+            return error.unwrap_or(exit);
+        }
+        // Dropping a coroutine that suspended again closes it once more.
+        let error = match close() {
+            Poll::Ready(error) => error,
+            Poll::Pending => Some(ignored(Kind::Coroutine)),
+        };
+        self.0.value.take();
+        if let Some(error) = error {
+            unhandled(Kind::Coroutine, &error);
+        }
+        ignored(Kind::Coroutine)
+    }
+}
+
+// What a consumer that resumed the outer body with `sent` asks of the generator
+// or coroutine to which that body forwards. An exit closes it through `close`.
+fn forwarded(sent: Result<Value>, close: impl FnOnce() -> Result<()>) -> Result<Resume> {
+    match sent {
+        Ok(Value::None) => Ok(Resume::Next),
+        Ok(value) => Ok(Resume::Send(value)),
+        Err(exit) if exit.is(ExceptionKind::GeneratorExit) => {
+            close()?;
+            Err(exit)
+        }
+        Err(exception) => Ok(Resume::Throw(exception)),
+    }
+}
+
+fn ignored(kind: Kind) -> Exception {
+    raise!(RuntimeError, "{} ignored GeneratorExit", kind.name())
 }
 
 /// What the code of a generator returns: a value, or `()` for none.
@@ -196,8 +314,9 @@ impl<F: Future<Output = Result<T>>, T: Output> Body for F {
     }
 }
 
-/// A generator's body and the state it keeps between items.
+/// A body and the state it keeps between items.
 pub(super) struct Suspended {
+    kind: Kind,
     channel: Rc<Channel>,
     // `None` once the body ends.
     body: Option<Pin<Box<dyn Body>>>,
@@ -205,13 +324,14 @@ pub(super) struct Suspended {
 }
 
 impl Suspended {
-    pub(super) fn new<F, T>(body: impl FnOnce(Yields) -> F) -> Self
+    pub(super) fn new<F, T>(kind: Kind, body: impl FnOnce(Yields) -> F) -> Self
     where
         F: Future<Output = Result<T>> + 'static,
         T: Output,
     {
         let channel = Rc::<Channel>::default();
         Self {
+            kind,
             body: Some(Box::pin(body(Yields(channel.clone())))),
             channel,
             started: false,
@@ -227,7 +347,7 @@ impl Suspended {
             Poll::Pending => self.channel.value.take().map(Ok),
             Poll::Ready(result) => {
                 self.body = None;
-                result.err().map(|error| Err(super::leaked(error)))
+                result.err().map(|error| Err(leaked(error, self.kind)))
             }
         }
     }
@@ -238,7 +358,8 @@ impl Suspended {
             Resume::Send(_) if !self.started => {
                 return Err(raise!(
                     TypeError,
-                    "a generator that has not started takes no value"
+                    "a {} that has not started takes no value",
+                    self.kind.name()
                 ));
             }
             Resume::Send(value) => self.channel.send(Signal::Send, Some(value)),
@@ -272,7 +393,7 @@ impl Suspended {
         }
         self.channel.send(Signal::Close, None);
         match self.next() {
-            Some(Ok(_)) => Err(raise!(RuntimeError, "generator ignored GeneratorExit")),
+            Some(Ok(_)) => Err(ignored(self.kind)),
             None => Ok(self.returned()),
             Some(Err(error)) if error.is(ExceptionKind::GeneratorExit) => Ok(Value::None),
             Some(Err(error)) => Err(error),
@@ -280,12 +401,17 @@ impl Suspended {
     }
 }
 
-// CPython closes a generator when its last reference goes away, where no code
-// can handle an exception.
+fn unhandled(kind: Kind, error: &Exception) {
+    let kind = kind.name();
+    crate::eprintln!("Exception ignored while closing a {kind}:\n{error}");
+}
+
+// CPython closes a generator or coroutine when its last reference goes away,
+// where no code can handle an exception.
 impl Drop for Suspended {
     fn drop(&mut self) {
         if let Err(error) = self.close() {
-            crate::eprintln!("Exception ignored while closing a generator:\n{error}");
+            unhandled(self.kind, &error);
         }
     }
 }

@@ -472,6 +472,16 @@ fn throw_finishes_a_generator_that_has_not_started() {
 }
 
 #[test]
+fn throw_replacing_stop_replaces_it_only_before_the_start() {
+    let generator = echo();
+    let stop = || raise!(StopIteration, "x");
+    let error = generator.throw_replacing_stop(stop()).unwrap_err();
+    assert!(error.is(ExceptionKind::RuntimeError));
+    let error = generator.throw_replacing_stop(stop()).unwrap_err();
+    assert_eq!(error, stop());
+}
+
+#[test]
 fn close_gives_what_the_body_returns() {
     let generator = Generator::returning(|yields| async move {
         Ok(match yields.sent(int(1)).await {

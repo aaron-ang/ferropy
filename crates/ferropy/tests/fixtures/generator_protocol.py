@@ -138,6 +138,23 @@ try:
 except RuntimeError as error:
     print("RuntimeError", error.__cause__ is None)
 
+# Python 3.11 replaces a `StopIteration` thrown before the start as well.
+fresh = raises_stop()
+for _ in range(2):
+    try:
+        fresh.throw(StopIteration("b"))
+    except StopIteration as stop:
+        print("StopIteration", stop.args)
+    except RuntimeError as error:
+        print("RuntimeError", error, repr(error.__cause__))
+expression: Generator[int] = (n for n in range(3))
+try:
+    expression.throw(StopIteration("c"))
+except StopIteration as stop:
+    print("StopIteration", stop.args)
+except RuntimeError as error:
+    print("RuntimeError", error, repr(error.__cause__))
+
 
 def bare() -> Generator[None, str]:
     while True:

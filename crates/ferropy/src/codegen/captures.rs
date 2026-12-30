@@ -23,7 +23,7 @@ impl Emitter<'_, '_> {
         nested: &StmtFunctionDef,
     ) -> Result<Vec<(Capture, RustType)>> {
         let parsed = &self.program.modules[self.module].parsed;
-        let yields = analysis::yields(nested);
+        let outlives = nested.is_async || analysis::yields(nested);
         let mut captures: Vec<(Capture, RustType)> = Vec::new();
         for free in closure::free_names(&self.model, parsed, nested) {
             let name = free.name.id.as_str();
@@ -71,7 +71,11 @@ impl Emitter<'_, '_> {
             };
             for (capture, ty) in found {
                 // A cell and a generator outlive the call.
-                let ty = if yields || capture.cell { held(ty) } else { ty };
+                let ty = if outlives || capture.cell {
+                    held(ty)
+                } else {
+                    ty
+                };
                 if let Some((known, _)) = captures
                     .iter_mut()
                     .find(|(known, _)| known.id == capture.id)

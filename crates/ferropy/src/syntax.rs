@@ -1,6 +1,7 @@
 //! Name the Python constructs the emitter never translates, whatever their
 //! types, and whether a milestone plans each one.
 
+use ruff_python_ast::helpers::any_over_expr;
 use ruff_python_ast::{
     CmpOp, Comprehension, Expr, ExprGenerator, ExprList, ExprListComp, ExprSetComp, ExprTuple,
     Keyword, Operator, Stmt, StmtFunctionDef, TypeParam, TypeParams, UnaryOp,
@@ -46,11 +47,15 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::Expr(s)
             if !matches!(
                 *s.value,
-                Expr::Call(_) | Expr::Named(_) | Expr::Yield(_) | Expr::YieldFrom(_)
+                Expr::Call(_)
+                    | Expr::Named(_)
+                    | Expr::Await(_)
+                    | Expr::Yield(_)
+                    | Expr::YieldFrom(_)
             ) && !inert(&s.value) =>
         {
             unsupported(
-                "expression statement other than a call or a `yield`",
+                "expression statement other than a call, an `await` or a `yield`",
                 UNPLANNED,
             )
         }
@@ -72,12 +77,7 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
 /// Name the construct a function's definition uses that the emitter never
 /// translates, other than its decorators.
 pub(crate) fn function(def: &StmtFunctionDef) -> Option<Unsupported> {
-    let unsupported = |construct: &str| Some(Unsupported::new(construct, UNPLANNED));
-    if def.is_async {
-        unsupported("`async` function")
-    } else {
-        type_parameters(def.type_params.as_deref())
-    }
+    type_parameters(def.type_params.as_deref())
 }
 
 /// Name a `TypeVarTuple` type parameter, which the emitter never translates.
@@ -125,6 +125,16 @@ fn misplaced(kind: &str) -> Unsupported {
     )
 }
 
+// A call of an `async` function anywhere but where its body runs in place or
+// the program drives the coroutine at once.
+pub(crate) fn misplaced_coroutine() -> Unsupported {
+    Unsupported::new(
+        "coroutine outside an `await`, an expression statement or a call of its `send`, `throw` \
+         or `close`",
+        PLANNED,
+    )
+}
+
 /// Name an unsupported expression, judged by its syntax alone.
 pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
@@ -135,6 +145,18 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
             if asynchronous(generators) =>
         {
             unsupported("asynchronous comprehension", UNPLANNED)
+        }
+        // Only the first iterable runs outside the generator.
+        Expr::Generator(ExprGenerator {
+            elt, generators, ..
+        }) if any_over_expr(elt, &Expr::is_await_expr)
+            || generators.iter().enumerate().any(|(index, clause)| {
+                let iterable = (index > 0).then_some(&clause.iter);
+                let mut parts = clause.ifs.iter().chain(iterable);
+                parts.any(|part| any_over_expr(part, &Expr::is_await_expr))
+            }) =>
+        {
+            unsupported("`await` in a generator expression", PLANNED)
         }
         Expr::DictComp(comprehension) if asynchronous(&comprehension.generators) => {
             unsupported("asynchronous comprehension", UNPLANNED)
@@ -156,7 +178,6 @@ pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
         }
         Expr::TString(_) => unsupported("t-string", UNPLANNED),
         Expr::EllipsisLiteral(_) => unsupported("`...` literal", UNPLANNED),
-        Expr::Await(_) => unsupported("`await` expression", UNPLANNED),
         Expr::Attribute(attr) if !matches!(attr.attr.as_str(), "real" | "imag") => {
             unsupported("attribute access", PLANNED)
         }
