@@ -698,3 +698,88 @@ fn a_module_that_an_expression_computes_is_rejected() {
     main.py:8:1: error[unsupported-syntax] an attribute of a module that an expression computes is not supported
     ");
 }
+
+#[test]
+fn a_cycle_lacks_a_module_until_its_import_runs() {
+    differential::compare([
+        ("main.py", "import first\n\nfirst.late()\n"),
+        (
+            "first.py",
+            indoc! {"
+                import second
+
+                second.go()
+                import tools
+
+
+                def late() -> None:
+                    second.go()
+            "},
+        ),
+        (
+            "second.py",
+            indoc! {r#"
+                def go() -> None:
+                    try:
+                        from first import tools
+
+                        print(tools.LIMIT)
+                    except ImportError:
+                        print("no tools")
+            "#},
+        ),
+        ("tools.py", "print(\"tools run\")\nLIMIT = 3\n"),
+    ]);
+}
+
+#[test]
+fn a_submodule_imports_a_module_from_its_package_after_the_package_does() {
+    differential::compare([
+        (
+            "main.py",
+            "import pkg\nimport pkg.child\n\npkg.child.go()\n",
+        ),
+        (
+            "pkg/__init__.py",
+            "import pkg.child as child\n\nchild.go()\nimport sys\n",
+        ),
+        (
+            "pkg/child.py",
+            indoc! {r#"
+                def go() -> None:
+                    try:
+                        from . import sys
+
+                        print(sys.maxsize)
+                    except ImportError:
+                        print("missing")
+            "#},
+        ),
+    ]);
+}
+
+#[test]
+fn a_module_that_only_a_type_checking_block_imports_is_missing() {
+    differential::compare([
+        (
+            "main.py",
+            indoc! {r#"
+                try:
+                    from bridge import sys
+
+                    print(sys.maxsize)
+                except ImportError:
+                    print("no sys")
+            "#},
+        ),
+        (
+            "bridge.py",
+            indoc! {"
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import sys
+            "},
+        ),
+    ]);
+}

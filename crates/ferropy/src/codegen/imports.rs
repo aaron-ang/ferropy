@@ -135,6 +135,9 @@ impl Emitter<'_, '_> {
         }
         self.run_imports(self.program.import_from(self.module, import));
         let source = self.program.source_index(self.module, import);
+        let package = self
+            .model
+            .resolve_module(import.module.as_deref(), import.level);
         for alias in &import.names {
             let name = alias.asname.as_ref().unwrap_or(&alias.name);
             let ty = alias.inferred_type(&self.model);
@@ -167,6 +170,14 @@ impl Emitter<'_, '_> {
                     format!("importing the type variable or alias `{name}` over a value"),
                 ));
             }
+            // Importing a submodule needs no name that the package binds.
+            // Another module needs a check unless the source always binds it.
+            let reexport = matches!(ty, Some(Type::ModuleLiteral(_)))
+                && package.is_some_and(|package| {
+                    program::submodule(&self.model, package, alias).is_none()
+                })
+                && (source.is_some_and(|source| self.program.modules[source].cyclic)
+                    || !matches!(binding, Some(Binding::Module | Binding::External)));
             let marker =
                 type_name || function || class || matches!(ty, Some(Type::ModuleLiteral(_)));
             match source {
@@ -178,6 +189,7 @@ impl Emitter<'_, '_> {
                 }
                 Some(source)
                     if type_name
+                        || reexport
                         || (self.program.modules[source].cyclic
                             || self.block_function(source, alias))
                             && (function || class) =>
@@ -519,7 +531,9 @@ impl Emitter<'_, '_> {
                 Binding::External => {
                     format!("{verb} `{}`, which this module does not define", name.id)
                 }
-                Binding::Other => format!("{verb} `{}`, which is not a function", name.id),
+                Binding::Module | Binding::Other => {
+                    format!("{verb} `{}`, which is not a function", name.id)
+                }
             };
             return Err(Unsupported::operation(call, construct));
         }

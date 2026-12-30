@@ -9,6 +9,7 @@ use ty_python_core::{
 };
 use ty_python_semantic::{DefinitionResolution, types::Type};
 
+use super::resolution::submodule;
 use super::{Module, Program};
 use crate::analysis::{
     self,
@@ -27,6 +28,8 @@ pub(crate) enum Binding<'a> {
     Block(usize),
     /// A function of the standard library that the runtime provides.
     Library(&'static Function),
+    /// A module that an import binds.
+    Module,
     /// A name imported from outside the program, such as `typing.cast`.
     External,
     /// No function or class: another value, or nothing.
@@ -439,12 +442,21 @@ impl<'db> Program<'db> {
                 DefinitionKind::ImportFrom(import) => {
                     let from = import.import(&current.parsed);
                     let alias = import.alias(&current.parsed).name.as_str();
+                    if model
+                        .resolve_module(from.module.as_deref(), from.level)
+                        .is_some_and(|package| {
+                            submodule(model, package, import.alias(&current.parsed)).is_some()
+                        })
+                    {
+                        return Binding::Module;
+                    }
                     let Some(source) = self.source_index(module, from) else {
                         return library::imported(model, from, alias)
                             .map_or(Binding::External, Binding::Library);
                     };
                     (module, name) = (source, alias);
                 }
+                DefinitionKind::Import(_) => return Binding::Module,
                 _ => return Binding::Other,
             }
         }
@@ -452,7 +464,7 @@ impl<'db> Program<'db> {
     }
 }
 
-/// The statement that binds a name, for a `def`, a `class` or an import of one.
+/// The code that binds a name, for a `def`, a `class` or an import.
 fn definition_range(
     db: &dyn ty_python_core::Db,
     definition: Definition<'_>,
@@ -462,6 +474,7 @@ fn definition_range(
         DefinitionKind::Function(function) => Some(function.node(parsed).range()),
         DefinitionKind::Class(class) => Some(class.node(parsed).range()),
         DefinitionKind::ImportFrom(import) => Some(import.import(parsed).range()),
+        DefinitionKind::Import(import) => Some(import.alias(parsed).range()),
         _ => None,
     }
 }
