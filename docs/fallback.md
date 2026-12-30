@@ -8,7 +8,7 @@ cannot be translated to Rust without rewriting CPython itself.
 ## C extensions have no Python source
 
 Packages such as numpy, pandas and OpenCV, and much of the standard library
-(`math`, `_json`, `_socket`, `_ssl`, `_decimal`, `_pickle` and others), are
+(`cmath`, `_json`, `_socket`, `_ssl`, `_decimal`, `_pickle` and others), are
 compiled C, C++ or Cython written against CPython's C API. Running them
 requires that API: CPython's object layout, reference counting, the global
 interpreter lock, exception state and type slots. Emulating it is a large

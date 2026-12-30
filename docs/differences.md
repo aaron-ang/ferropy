@@ -81,8 +81,9 @@ same, but other releases can skip the second test. The result differs only when
 ## Lengths that `list`, `tuple` and `bytes` ask for
 
 CPython calls the `__len__` or `__length_hint__` of an object that `list`,
-`tuple` or `bytes` reads, to reserve space, and raises its error. Python does not
-specify this, and native code does not call them.
+`tuple` or `bytes` reads, to reserve space, and raises its error. So does
+`math.dist` before Python 3.14. Python does not specify this, and native code
+does not call them.
 
 The iterator that `reversed` makes for an object with `__len__` and
 `__getitem__` calls `__len__` once, when `reversed` is called. CPython calls it
@@ -149,6 +150,13 @@ when the program starts as an empty one, where CPython raises `RuntimeError`.
 `sys.argv[0]` is the path that started the binary. When an argument is not valid
 Unicode, the first read of `sys.argv` raises `ValueError`, because a string
 cannot hold the surrogates that CPython uses.
+
+## The math module in native code
+
+Transcendental functions of `math`, such as `sin`, `exp`, `log`, `erf` and
+`gamma`, can differ from CPython's in the last digits, because CPython uses the
+platform's C library for them. `lgamma` can differ further near its zeros at 1
+and 2, where CPython's result is less accurate.
 
 ## Uncaught exceptions in native code
 
