@@ -14,6 +14,7 @@ mod cell;
 mod class;
 mod compare;
 pub mod complex;
+pub mod conversion;
 mod dict;
 mod error;
 mod float;
