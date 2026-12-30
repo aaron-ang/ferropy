@@ -7,8 +7,11 @@
 //! elsewhere.
 
 mod buffer;
+mod input;
 #[cfg(any(windows, test))]
 mod text;
+
+pub use self::input::input;
 
 use std::{
     cell::RefCell,
@@ -217,7 +220,7 @@ fn os_error(error: &io::Error, name: &str) -> Exception {
         } else {
             ExceptionKind::OSError
         };
-        return Exception::from_args(kind, format_args!("cannot write to {name}: {error}"));
+        return Exception::from_args(kind, format_args!("cannot use {name}: {error}"));
     };
     #[cfg(windows)]
     let (errno, text) = {

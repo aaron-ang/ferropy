@@ -92,6 +92,10 @@ impl<'db> Validator<'_, 'db> {
                     !self.function_value(operand)
                         && !self.iterable_source(operand)
                         && self.named_class(operand).is_none()
+                        && !matches!(
+                            operand.inferred_type(self.model),
+                            Some(Type::ModuleLiteral(_))
+                        )
                         && self
                             .type_error(operand)
                             .is_some_and(|(found, _)| found == code)

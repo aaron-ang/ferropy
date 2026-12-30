@@ -20,7 +20,7 @@ use crate::analysis::{
     aliases::{self, InferredType},
     decorators,
 };
-use crate::program::{self, Binding, bound_name};
+use crate::program::{self, Binding, Source, bound_name};
 use crate::rust_type::RustType;
 
 fn bound_names<'s>(stmts: impl IntoIterator<Item = &'s Stmt>) -> HashSet<String> {
@@ -127,8 +127,17 @@ impl Emitter<'_, '_> {
             }
             _ => return Ok(()),
         };
+        if let Source::Library(module) =
+            self.program
+                .source(self.module, import.module.as_deref(), import.level)
+        {
+            return self.library_import(import, &module);
+        }
         self.run_imports(self.program.import_from(self.module, import));
         let source = self.program.source_index(self.module, import);
+        let package = self
+            .model
+            .resolve_module(import.module.as_deref(), import.level);
         for alias in &import.names {
             let name = alias.asname.as_ref().unwrap_or(&alias.name);
             let ty = alias.inferred_type(&self.model);
@@ -161,6 +170,17 @@ impl Emitter<'_, '_> {
                     format!("importing the type variable or alias `{name}` over a value"),
                 ));
             }
+            // Importing a submodule needs no name that the package binds.
+            // Another module needs a check unless the source always binds it.
+            let reexport = matches!(ty, Some(Type::ModuleLiteral(_)))
+                && package.is_some_and(|package| {
+                    program::submodule(&self.model, package, alias).is_none()
+                })
+                && (source.is_some_and(|source| self.program.modules[source].cyclic)
+                    || !matches!(binding, Some(Binding::Module | Binding::External)));
+            if reexport && let Some(source) = source {
+                self.check_reexport(source, alias.name.as_str(), alias)?;
+            }
             let marker =
                 type_name || function || class || matches!(ty, Some(Type::ModuleLiteral(_)));
             match source {
@@ -172,6 +192,7 @@ impl Emitter<'_, '_> {
                 }
                 Some(source)
                     if type_name
+                        || reexport
                         || (self.program.modules[source].cyclic
                             || self.block_function(source, alias))
                             && (function || class) =>
@@ -194,6 +215,21 @@ impl Emitter<'_, '_> {
                 }
                 _ => self.bind_import(name.as_str()),
             }
+        }
+        Ok(())
+    }
+
+    // Reject a read at `node` of a module that `module` binds as `name` more
+    // than once in an import cycle, where the read can run between them. Uses
+    // of a module resolve to the last one.
+    fn check_reexport(&self, module: usize, name: &str, node: &impl Ranged) -> Result<()> {
+        let module = &self.program.modules[module];
+        if module.cyclic && analysis::global_definitions(&module.model, name).len() > 1 {
+            let module = &module.name;
+            return Err(Unsupported::operation(
+                node,
+                format!("reading the module `{name}`, which `{module}` binds more than once"),
+            ));
         }
         Ok(())
     }
@@ -364,20 +400,21 @@ impl Emitter<'_, '_> {
             let Some(parent) = self.program.module_of(self.module, &step.value) else {
                 continue;
             };
-            let Some(child) = self.program.module_of(self.module, expr) else {
-                continue;
-            };
             let package = &self.program.modules[parent].name;
-            let target = &self.program.modules[child];
             let attr = step.attr.as_str();
-            if target.name == format!("{package}.{attr}") {
-                if target.cyclic {
+            let submodule = self
+                .program
+                .module_of(self.module, expr)
+                .filter(|&child| self.program.modules[child].name == format!("{package}.{attr}"));
+            if let Some(child) = submodule {
+                if self.program.modules[child].cyclic {
                     let module = format_ident!("m{child}");
                     guard = Some(
                         quote! { #guard rt::Module::submodule(&crate::#module::MODULE, #package, #attr)?; },
                     );
                 }
             } else if self.program.modules[parent].cyclic {
+                self.check_reexport(parent, attr, step)?;
                 let (check, _) =
                     self.read_global(parent, attr, RustType::None, Access::Attribute)?;
                 guard = Some(quote! { #guard #check; });
@@ -502,7 +539,7 @@ impl Emitter<'_, '_> {
                     found = Some((module, defined));
                     continue;
                 }
-                Binding::Function(..) | Binding::Class(..) => format!(
+                Binding::Function(..) | Binding::Class(..) | Binding::Library(_) => format!(
                     "{verb} `{}`, which imports bind to different definitions",
                     name.id
                 ),
@@ -513,7 +550,9 @@ impl Emitter<'_, '_> {
                 Binding::External => {
                     format!("{verb} `{}`, which this module does not define", name.id)
                 }
-                Binding::Other => format!("{verb} `{}`, which is not a function", name.id),
+                Binding::Module | Binding::Other => {
+                    format!("{verb} `{}`, which is not a function", name.id)
+                }
             };
             return Err(Unsupported::operation(call, construct));
         }

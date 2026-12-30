@@ -30,6 +30,11 @@ impl<'a> Validator<'a, '_> {
             Expr::Attribute(attr) if analysis::builtin_class(self.model, &attr.value).is_some() => {
                 true
             }
+            Expr::Name(_) | Expr::Attribute(_)
+                if self.program.library_function(self.module, expr).is_some() =>
+            {
+                true
+            }
             _ => {
                 matches!(
                     expr.inferred_type(self.model),

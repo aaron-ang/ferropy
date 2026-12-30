@@ -3,6 +3,7 @@
 mod aliases;
 mod calls;
 mod classes;
+mod computed_modules;
 mod exceptions;
 mod exits;
 mod function_values;
@@ -148,6 +149,7 @@ fn validate_module(
         parsed.suite(),
         &mut validator.report,
     );
+    computed_modules::check(model, parsed, &mut validator.report);
     module_getattr::check(model, parsed, &mut validator.report);
     (validator.report, validator.tainted)
 }
@@ -441,7 +443,11 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Stmt::Expr(s)
                 if let Expr::Call(call) = s.value.as_ref()
                     && analysis::never(self.model, &s.value)
-                    && self.own_function(&call.func) =>
+                    && (self.own_function(&call.func)
+                        || self
+                            .program
+                            .library_function(self.module, &call.func)
+                            .is_some()) =>
             {
                 self.visit_call_arguments(call, false);
             }

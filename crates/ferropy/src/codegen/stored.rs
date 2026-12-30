@@ -505,6 +505,9 @@ impl Emitter<'_, '_> {
     // Make a builtin function or class a value. Every read of one gives the
     // same function.
     fn stored_builtin(&mut self, function: &Expr) -> Result<Typed> {
+        if let Some(runtime) = self.program.library_function(self.module, function) {
+            return self.stored_library(function, runtime);
+        }
         let name = function
             .as_name_expr()
             .map(|name| name.id.as_str())

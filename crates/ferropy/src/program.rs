@@ -23,7 +23,7 @@ pub(crate) use imports::{
     Reach, bound_name, import_statements, imports_type_checking, imports_with_doctests,
     is_type_checking, runtime_imports,
 };
-pub(crate) use resolution::{Source, stub, stubbed};
+pub(crate) use resolution::{Source, stub, stubbed, submodule};
 
 use crate::{
     analysis::{self, classes::Classes, dead::Dead},
@@ -181,7 +181,7 @@ impl<'db> Program<'db> {
             if let Some(root) = runtime_root {
                 // ty reserves names such as `typing_extensions` for its own
                 // stubs. CPython can still load a local file under that name.
-                for (module, _) in &named {
+                for resolution::Named { module, .. } in &named {
                     if module
                         .file(db)
                         .is_some_and(|source| source.path(db).is_vendored_path())
@@ -222,19 +222,27 @@ impl<'db> Program<'db> {
                     .is_some_and(|rest| rest.starts_with('.'));
                 if target != 0
                     && target != index
-                    && (!parent || named.iter().any(|(m, _)| m.file(db) == Some(file)))
+                    && (!parent
+                        || named
+                            .iter()
+                            .any(|named| named.module.file(db) == Some(file)))
                 {
                     graph.import(index, target);
                 }
             }
-            for (module, range) in named {
+            for resolution::Named {
+                module,
+                range,
+                reexport,
+            } in named
+            {
                 // Importing the entry module is rejected on its own.
                 let Some(&target) = module.file(db).and_then(|file| self.index.get(&file)) else {
                     continue;
                 };
                 if target == index && target != 0 {
                     graph.import(index, index);
-                } else if target != 0 && eager.contains(&stmt.range()) {
+                } else if target != 0 && !reexport && eager.contains(&stmt.range()) {
                     graph.eager_import(index, target, range);
                 }
             }

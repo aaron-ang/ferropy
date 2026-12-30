@@ -287,6 +287,31 @@ pub fn collect<'a>(function: &'static str, arguments: impl Into<Passed<'a>>) -> 
     Ok(bound)
 }
 
+/// Take the arguments of a builtin that takes at most `N` positional arguments
+/// and no keyword arguments. A missing argument is `None`.
+///
+/// # Errors
+///
+/// Raises a type error for a keyword argument and for more than `N` arguments.
+pub fn optional<'a, const N: usize>(
+    function: &str,
+    arguments: impl Into<Passed<'a>>,
+) -> Result<[Option<Value>; N]> {
+    let passed = unnamed(function, arguments)?;
+    let count = passed.values.len();
+    if count > N {
+        return Err(raise!(
+            TypeError,
+            "{function}() takes at most {N} arguments ({count} given)"
+        ));
+    }
+    let mut values: [Option<Value>; N] = array::from_fn(|_| None);
+    for (slot, value) in values.iter_mut().zip(passed.values.iter_mut()) {
+        *slot = Some(mem::take(value));
+    }
+    Ok(values)
+}
+
 /// Take the arguments of a builtin that takes none by name.
 ///
 /// # Errors

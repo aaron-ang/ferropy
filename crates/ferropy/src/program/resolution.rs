@@ -6,7 +6,7 @@ use ty_python_semantic::{SemanticModel, types::Type};
 
 use super::Program;
 
-use crate::analysis::aliases::InferredType;
+use crate::{analysis::aliases::InferredType, library};
 
 /// Where an import statement finds a module.
 pub(crate) enum Source {
@@ -20,6 +20,8 @@ pub(crate) enum Source {
     Stub(String),
     /// A first-party module that does not parse, which the program leaves out.
     Skipped(String),
+    /// A standard library module that the runtime provides names of.
+    Library(String),
     /// A module outside the source root, such as the standard library.
     External(String),
     /// ty reports the unresolved import.
@@ -80,7 +82,10 @@ impl<'db> Program<'db> {
             return Source::Inert;
         }
         if !first_party(db, resolved) {
-            return Source::External(resolved.name(db).to_string());
+            return library::standard(model, resolved).map_or_else(
+                || Source::External(resolved.name(db).to_string()),
+                Source::Library,
+            );
         }
         // ty types the program against a stub, not the code it describes.
         if let Some(module) = chain(model, resolved.name(db))
@@ -172,8 +177,7 @@ fn chain<'db>(model: &SemanticModel<'db>, name: &ModuleName) -> Vec<ResolvedModu
 }
 
 // The first-party modules that `stmt` initializes, each package before its
-// submodules. A name that `from` imports is a submodule when ty types it as
-// a module.
+// submodules.
 pub(super) fn initialized<'db>(
     model: &SemanticModel<'db>,
     stmt: &Stmt,
@@ -203,39 +207,63 @@ fn from_chain<'db>(
     };
     let mut found = chain(model, module.name(db));
     for alias in &import.names {
-        if let Some(Type::ModuleLiteral(literal)) = alias.inferred_type(model) {
-            found.extend(chain(model, literal.module(db).name(db)));
+        if let Some(submodule) = submodule(model, module, alias) {
+            found.extend(chain(model, submodule.name(db)));
         }
     }
     found
 }
 
-pub(super) fn named<'db>(
+/// Return the submodule of `package` that `from package import alias` runs.
+/// Any other module that it can name is a value that `package` binds.
+pub(crate) fn submodule<'db>(
     model: &SemanticModel<'db>,
-    stmt: &Stmt,
-) -> Vec<(ResolvedModule<'db>, TextRange)> {
+    package: ResolvedModule<'db>,
+    alias: &Alias,
+) -> Option<ResolvedModule<'db>> {
+    let db = model.db();
+    let Some(Type::ModuleLiteral(literal)) = alias.inferred_type(model) else {
+        return None;
+    };
+    let module = literal.module(db);
+    let name = format!("{}.{}", package.name(db), alias.name);
+    (module.name(db).as_str() == name).then_some(module)
+}
+
+/// A module that an import names.
+pub(super) struct Named<'db> {
+    pub(super) module: ResolvedModule<'db>,
+    pub(super) range: TextRange,
+    /// Whether the import takes another module that `module` binds. The
+    /// emitter checks that binding, so the import may be part of a cycle.
+    pub(super) reexport: bool,
+}
+
+pub(super) fn named<'db>(model: &SemanticModel<'db>, stmt: &Stmt) -> Vec<Named<'db>> {
     let mut found = Vec::new();
     match stmt {
         Stmt::Import(import) => {
             for alias in &import.names {
                 if let Some(module) = model.resolve_module(Some(&alias.name), 0) {
-                    found.push((module, alias.range()));
+                    found.push(Named {
+                        module,
+                        range: alias.range(),
+                        reexport: false,
+                    });
                 }
             }
         }
         Stmt::ImportFrom(import) => {
-            for alias in &import.names {
-                match alias.inferred_type(model) {
-                    Some(Type::ModuleLiteral(literal)) => {
-                        found.push((literal.module(model.db()), alias.range()));
-                    }
-                    _ => {
-                        if let Some(module) =
-                            model.resolve_module(import.module.as_deref(), import.level)
-                        {
-                            found.push((module, alias.range()));
-                        }
-                    }
+            if let Some(module) = model.resolve_module(import.module.as_deref(), import.level) {
+                for alias in &import.names {
+                    let submodule = submodule(model, module, alias);
+                    let literal = alias.inferred_type(model);
+                    found.push(Named {
+                        module: submodule.unwrap_or(module),
+                        range: alias.range(),
+                        reexport: submodule.is_none()
+                            && matches!(literal, Some(Type::ModuleLiteral(_))),
+                    });
                 }
             }
         }

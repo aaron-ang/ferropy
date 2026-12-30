@@ -10,6 +10,7 @@ use super::function_values::simple_parameters;
 use crate::{
     analysis::{self, aliases::InferredType, exceptions, narrowing},
     codegen::{arguments, bytes, containers, strings},
+    library,
     program::FunctionRead,
     rust_type::RustType,
     syntax::{self, Unsupported},
@@ -59,19 +60,21 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Direct callee names and module qualifiers don't need scalar
-    // mappings. Any other expression that yields a module, such as
-    // `__import__("m")`, is a module value and is checked.
+    // mappings. `computed_modules` checks any other expression that yields a
+    // module, such as `__import__("m")`.
     pub(super) fn visit_callee(&mut self, callee: &'a Expr) {
         match callee {
             Expr::Name(_) => {}
             Expr::Subscript(_) if self.generic_class(callee).is_some() => {}
+            Expr::Attribute(attr) if library::module_of(self.model, &attr.value).is_some() => {
+                self.library_attribute(callee, attr);
+            }
             Expr::Attribute(attr) if self.object_attribute(attr, true) => {}
             Expr::Attribute(attr) => {
-                let qualifier = matches!(attr.value.as_ref(), Expr::Name(_) | Expr::Attribute(_))
-                    && matches!(
-                        attr.value.inferred_type(self.model),
-                        Some(Type::ModuleLiteral(_))
-                    );
+                let qualifier = matches!(
+                    attr.value.inferred_type(self.model),
+                    Some(Type::ModuleLiteral(_))
+                );
                 if self.generator_method(callee).is_some() {
                     self.holders.insert(attr.value.range());
                 }

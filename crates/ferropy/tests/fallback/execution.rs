@@ -6,7 +6,7 @@ use std::{fs, process::Output};
 use indoc::formatdoc;
 use indoc::indoc;
 
-use crate::support::{self, Program, per_release};
+use crate::support::{self, Invocation, Program, per_release};
 
 use super::common::{assert_same, build, cpython, last_line, native, run};
 #[cfg(unix)]
@@ -17,6 +17,7 @@ per_release!(free_threaded:
     follows_interpreter_settings,
     exports_the_c_api,
     exits_like_cpython,
+    passes_arguments_and_standard_input,
     raises_like_cpython,
     runs_from_another_directory,
     reads_standard_library_resources,
@@ -190,12 +191,40 @@ fn exits_like_cpython(python: &str) {
         "exits.py",
         indoc! {"
             import sys
+
+            def leave(status):
+                sys.exit(status)
+
             print('bye')
-            sys.exit(3)
+            leave(3)
         "},
     )];
     let native = run(&mut native(&build(&dir, exits, python)));
     assert_same(python, &native, &cpython(python, &dir, exits[0].0, &[]));
+}
+
+fn passes_arguments_and_standard_input(python: &str) {
+    let dir = support::test_dir();
+    let program: &[(&str, &str)] = &[(
+        "program.py",
+        indoc! {"
+            import sys
+
+            print(sys.argv[1:], input())
+            for line in sys.stdin:
+                print(repr(line))
+        "},
+    )];
+    let invocation = Invocation {
+        args: &["one", "two words"],
+        stdin: b"first\nsecond\nlast",
+    };
+    let native = support::run_with(&mut native(&build(&dir, program, python)), invocation);
+    let expected = support::run_with(
+        support::cpython(python).current_dir(&dir).arg(program[0].0),
+        invocation,
+    );
+    assert_same(python, &native, &expected);
 }
 
 fn raises_like_cpython(python: &str) {
