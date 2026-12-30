@@ -182,6 +182,13 @@ impl Emitter<'_, '_> {
     // Report whether `function` names a builtin function or class, or a
     // method of a builtin class, which run as a call of them does.
     pub(super) fn builtin_function(&self, function: &Expr) -> bool {
+        if self
+            .program
+            .library_function(self.module, function)
+            .is_some()
+        {
+            return true;
+        }
         match function {
             Expr::Name(name) => analysis::builtin(&self.model, function, &name.id),
             Expr::Attribute(attr) => analysis::builtin_class(&self.model, &attr.value).is_some(),
@@ -207,6 +214,13 @@ impl Emitter<'_, '_> {
                 function,
                 "builtin function value that takes a generator or an `Iterable`",
             ));
+        }
+        if let Some(runtime) = self.program.library_function(self.module, function) {
+            let operands = args
+                .into_iter()
+                .map(|arg| Operand::Value(arg, at))
+                .collect::<Vec<_>>();
+            return self.library_call(function, runtime, &operands);
         }
         let mut operands = args.into_iter().map(|arg| Operand::Value(arg, at));
         match function {
@@ -306,7 +320,7 @@ impl Emitter<'_, '_> {
         }
         if self.builtin_function(function) {
             return Ok(Body {
-                setup: TokenStream::new(),
+                setup: self.library_guard(function)?.unwrap_or_default(),
                 bindings: TokenStream::new(),
                 value: self.builtin_value(function, args, returns)?,
             });

@@ -11,7 +11,7 @@ use proc_macro2::{Literal, TokenTree};
 use syn::{Item, LitStr};
 
 use super::native;
-use crate::support::{self, Program, RELEASES, SNAPSHOT_RELEASE};
+use crate::support::{self, Invocation, Program, RELEASES, SNAPSHOT_RELEASE};
 
 pub fn ferropy(dir: &Path, command: &str) -> Command {
     let mut ferropy = support::ferropy(dir);
@@ -42,14 +42,16 @@ pub fn check(dir: &Path, program: &Program, python: &str) -> Output {
 // across releases, so they share one native binary and a failing assertion
 // keeps the files.
 pub fn execute(dir: &Path, program: impl Into<Program>, python: &str) -> (String, Output, Output) {
-    execute_with(dir, &program.into(), python, cpython)
+    execute_with(dir, &program.into(), python, Invocation::default())
 }
 
+// As `execute`, with the arguments and standard input of `invocation` for
+// both the native binary and CPython.
 pub fn execute_with(
     dir: &Path,
     program: &Program,
     python: &str,
-    run_python: impl FnOnce(&str, &Path) -> Output,
+    invocation: Invocation,
 ) -> (String, Output, Output) {
     // Each release must write its own Rust, not leave the last release's.
     let entry = Path::new(program.entry());
@@ -64,17 +66,30 @@ pub fn execute_with(
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let expected = run_python(python, &dir.join(program.entry()));
+    let expected = support::run_with(
+        &mut cpython_command(python, dir.join(program.entry())),
+        invocation,
+    );
 
     let rust = support::generated_rust(dir, program.entry());
-    let native = native::native(dir, &rust, python).output().unwrap();
+    let native = support::run_with(&mut native::native(dir, &rust, python), invocation);
     (rust, expected, native)
 }
 
 // Run `program` natively without CPython, for behavior that differs from
 // CPython on purpose, and check what it prints.
 pub fn native_prints(program: impl Into<Program>, python: &str, expected: &str) {
-    run_native(&program.into(), python, |output| {
+    native_prints_with(program, python, Invocation::default(), expected);
+}
+
+// As `native_prints`, with the arguments and standard input of `invocation`.
+pub fn native_prints_with(
+    program: impl Into<Program>,
+    python: &str,
+    invocation: Invocation,
+    expected: &str,
+) {
+    run_native(&program.into(), python, invocation, |output| {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
@@ -86,7 +101,7 @@ pub fn native_prints(program: impl Into<Program>, python: &str, expected: &str) 
 // Run `program` as `native_prints` does, and check that it fails with
 // `fragment` in its standard error.
 pub fn native_fails(program: impl Into<Program>, python: &str, fragment: &str) {
-    run_native(&program.into(), python, |output| {
+    run_native(&program.into(), python, Invocation::default(), |output| {
         assert!(!output.status.success(), "{output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(fragment), "{stderr}");
@@ -96,7 +111,7 @@ pub fn native_fails(program: impl Into<Program>, python: &str, fragment: &str) {
 // Run `program` as `native_prints` does, and check that its standard error is
 // `expected` and that it exits with status 1, as an uncaught exception does.
 pub fn native_stderr(program: impl Into<Program>, python: &str, expected: &str) {
-    run_native(&program.into(), python, |output| {
+    run_native(&program.into(), python, Invocation::default(), |output| {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
@@ -107,12 +122,18 @@ pub fn native_stderr(program: impl Into<Program>, python: &str, expected: &str) 
 
 // The test directory lives until `check_output` returns, so a failed check keeps
 // the generated files.
-fn run_native(program: &Program, python: &str, check_output: impl FnOnce(&Output)) {
+fn run_native(
+    program: &Program,
+    python: &str,
+    invocation: Invocation,
+    check_output: impl FnOnce(&Output),
+) {
     let dir = support::test_dir();
     let checked = check(&dir, program, python);
     assert!(checked.status.success(), "{checked:?}");
     let rust = support::generated_rust(&dir, program.entry());
-    check_output(&native::native(&dir, &rust, python).output().unwrap());
+    let output = support::run_with(&mut native::native(&dir, &rust, python), invocation);
+    check_output(&output);
 }
 
 pub fn cpython(version: &str, script: &Path) -> Output {
@@ -135,11 +156,17 @@ pub fn cpython_command(version: &str, script: impl AsRef<OsStr>) -> Command {
 // has to match.
 #[track_caller]
 pub fn compare_error(program: impl Into<Program>) {
+    compare_error_with(program, Invocation::default());
+}
+
+// As `compare_error`, with the arguments and standard input of `invocation`.
+#[track_caller]
+pub fn compare_error_with(program: impl Into<Program>, invocation: Invocation) {
     let program = program.into();
     let dir = support::test_dir();
     let mut raised = false;
     for version in RELEASES {
-        let (_, python, native) = execute(&dir, &program, version);
+        let (_, python, native) = execute_with(&dir, &program, version, invocation);
         raised |= !python.status.success();
         assert_eq!(
             Ending::of(&native),
@@ -159,7 +186,7 @@ pub fn compare_report(program: impl Into<Program>) {
     let program = program.into();
     let dir = support::test_dir();
     for version in RELEASES {
-        let (_, python, native) = execute(&dir, &program, version);
+        let (_, python, native) = execute_with(&dir, &program, version, Invocation::default());
         let [python, native] = [python, native].map(|output| {
             let stderr = String::from_utf8_lossy(&output.stderr);
             (
@@ -214,7 +241,12 @@ impl Ending {
 // Run `program` natively and under CPython on every release, and require
 // both to succeed with the same stdout.
 pub fn compare(program: impl Into<Program>) {
-    compare_output(&program.into(), &RELEASES, ordered);
+    compare_output(&program.into(), &RELEASES, ordered, Invocation::default());
+}
+
+// As `compare`, with the arguments and standard input of `invocation`.
+pub fn compare_with(program: impl Into<Program>, invocation: Invocation) {
+    compare_output(&program.into(), &RELEASES, ordered, invocation);
 }
 
 // As `compare`, on `release` and later ones, for a program whose syntax or
@@ -222,19 +254,24 @@ pub fn compare(program: impl Into<Program>) {
 pub fn compare_since(release: &str, program: impl Into<Program>) {
     let first = RELEASES.iter().position(|&known| known == release);
     let releases = &RELEASES[first.expect("a supported release")..];
-    compare_output(&program.into(), releases, ordered);
+    compare_output(&program.into(), releases, ordered, Invocation::default());
 }
 
 // As `compare`, but sort each set display in the stdout, since sets print
 // in no fixed order.
 pub fn compare_unordered(program: impl Into<Program>) {
-    compare_output(&program.into(), &RELEASES, support::unordered);
+    compare_output(
+        &program.into(),
+        &RELEASES,
+        support::unordered,
+        Invocation::default(),
+    );
 }
 
 // As `compare`, and return the Rust for `SNAPSHOT_RELEASE`, without its
 // top-level imports, release constant, allocator and `main`.
 pub fn translation(program: impl Into<Program>) -> String {
-    let rust = compare_output(&program.into(), &RELEASES, ordered);
+    let rust = compare_output(&program.into(), &RELEASES, ordered, Invocation::default());
     let mut file = syn::parse_file(&rust).unwrap();
     let allocator = |item: &Item| matches!(item, Item::Static(item) if item.ident == "ALLOCATOR");
     // A program without it still prints the same, only slower.
@@ -261,11 +298,16 @@ fn ordered(stdout: &str) -> String {
     stdout.to_owned()
 }
 
-fn compare_output(program: &Program, releases: &[&str], canonical: fn(&str) -> String) -> String {
+fn compare_output(
+    program: &Program,
+    releases: &[&str],
+    canonical: fn(&str) -> String,
+    invocation: Invocation,
+) -> String {
     let mut rust = None;
     let dir = support::test_dir();
     for &version in releases {
-        let (code, python, native) = execute(&dir, program, version);
+        let (code, python, native) = execute_with(&dir, program, version, invocation);
         let [python, native] = [python, native].map(|output| {
             assert!(
                 output.status.success(),

@@ -15,6 +15,7 @@ use crate::analysis::{
     aliases::{self, InferredType},
     decorators,
 };
+use crate::library::{self, Function};
 
 /// What a module's namespace binds a name to once the module has run.
 pub(crate) enum Binding<'a> {
@@ -24,6 +25,8 @@ pub(crate) enum Binding<'a> {
     Class(usize, &'a StmtClassDef),
     /// A module whose binding is not proven to have one defined end-of-scope value.
     Block(usize),
+    /// A function of the standard library that the runtime provides.
+    Library(&'static Function),
     /// A name imported from outside the program, such as `typing.cast`.
     External,
     /// No function or class: another value, or nothing.
@@ -330,6 +333,50 @@ impl<'db> Program<'db> {
         model.definitions_for_module_global(resolved, name)
     }
 
+    /// Return the function of the standard library that `expr`, in the module
+    /// at `module`, names: a builtin, an attribute of a module, or a name that
+    /// imports bind on every path. The import can go through other modules of
+    /// the program.
+    pub(crate) fn library_function(&self, module: usize, expr: &Expr) -> Option<&'static Function> {
+        let Module { model, parsed, .. } = &self.modules[module];
+        let name = match expr {
+            Expr::Name(name) if analysis::builtin(model, expr, &name.id) => {
+                return library::function("builtins", &name.id);
+            }
+            Expr::Name(name) => name,
+            Expr::Attribute(attr) => {
+                return match self.module_of(module, &attr.value) {
+                    Some(owner) => match self.binding(owner, &attr.attr) {
+                        Binding::Library(function) => Some(function),
+                        _ => None,
+                    },
+                    None => library::function(&library::module_of(model, &attr.value)?, &attr.attr),
+                };
+            }
+            _ => return None,
+        };
+        let db = model.db();
+        let reaching = model.reaching_definitions(name)?;
+        let mut functions = reaching.definitions().iter().map(|definition| {
+            let DefinitionKind::ImportFrom(import) = definition.kind(db) else {
+                return None;
+            };
+            let from = import.import(parsed);
+            let alias = import.alias(parsed).name.as_str();
+            match self.source_index(module, from) {
+                Some(source) => match self.binding(source, alias) {
+                    Binding::Library(function) => Some(function),
+                    _ => None,
+                },
+                None => library::imported(model, from, alias),
+            }
+        });
+        let first = functions.next()??;
+        functions
+            .all(|function| function.is_some_and(|function| ptr::eq(function, first)))
+            .then_some(first)
+    }
+
     /// Return what `name` names in `module`'s namespace once the module has
     /// run, following top-level `from ... import` re-exports.
     pub(crate) fn binding(&self, module: usize, name: &str) -> Binding<'_> {
@@ -390,11 +437,13 @@ impl<'db> Program<'db> {
                     return Binding::Class(module, class.node(&current.parsed));
                 }
                 DefinitionKind::ImportFrom(import) => {
-                    let Some(source) = self.source_index(module, import.import(&current.parsed))
-                    else {
-                        return Binding::External;
+                    let from = import.import(&current.parsed);
+                    let alias = import.alias(&current.parsed).name.as_str();
+                    let Some(source) = self.source_index(module, from) else {
+                        return library::imported(model, from, alias)
+                            .map_or(Binding::External, Binding::Library);
                     };
-                    (module, name) = (source, import.alias(&current.parsed).name.as_str());
+                    (module, name) = (source, alias);
                 }
                 _ => return Binding::Other,
             }

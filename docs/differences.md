@@ -138,6 +138,18 @@ created with. For a group that contains itself through exceptions alone, it
 raises `RecursionError` if every group in the cycle shows a list. Otherwise it
 writes `(...)` where a tuple of exceptions contains itself.
 
+## Program input in native code
+
+`input()` decodes each line as UTF-8 when it reads it, and raises
+`UnicodeDecodeError` for other bytes. CPython decodes larger blocks, and its
+encoding and error handling depend on the release and the environment. Native
+code has no line editing on a terminal. It reads a standard input that is closed
+when the program starts as an empty one, where CPython raises `RuntimeError`.
+
+`sys.argv[0]` is the path that started the binary. When an argument is not valid
+Unicode, the first read of `sys.argv` raises `ValueError`, because a string
+cannot hold the surrogates that CPython uses.
+
 ## Uncaught exceptions in native code
 
 Native code reports an uncaught exception with only the last line of
@@ -182,13 +194,14 @@ anything but a generator is raised there. From Python 3.12, CPython ends the
 `yield from` instead. Throwing one into a generator that has not started raises
 it on every release, where Python 3.11 raises `RuntimeError`.
 
-In a program built without CPython, `except`, `finally` and the `__exit__` of
-a `with` statement do not run when the stack overflows, when the allocator
-runs out of memory, when Ctrl-C interrupts the program, or when `print` cannot
-write its output. The program ends instead. A sequence repetition whose result
-does not fit in memory raises `MemoryError`, which they do handle. Generators
-and objects with a `__next__` share the stack when one iterates over another,
-so a chain of 20,000 of them can overflow it where CPython has no such limit.
+In a program built without CPython, `except`, `finally` and the `__exit__` of a
+`with` statement do not run when the stack overflows, when the allocator runs
+out of memory, when Ctrl-C interrupts the program, or when `print` or `input`
+cannot write its output. The program ends instead. A sequence repetition whose
+result does not fit in memory raises `MemoryError`, which they do handle.
+Generators and objects with a `__next__` share the stack when one iterates over
+another, so a chain of 20,000 of them can overflow it where CPython has no such
+limit.
 
 ## Functions as values in native code
 

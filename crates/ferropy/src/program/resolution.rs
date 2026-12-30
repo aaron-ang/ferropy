@@ -6,7 +6,7 @@ use ty_python_semantic::{SemanticModel, types::Type};
 
 use super::Program;
 
-use crate::analysis::aliases::InferredType;
+use crate::{analysis::aliases::InferredType, library};
 
 /// Where an import statement finds a module.
 pub(crate) enum Source {
@@ -20,6 +20,8 @@ pub(crate) enum Source {
     Stub(String),
     /// A first-party module that does not parse, which the program leaves out.
     Skipped(String),
+    /// A standard library module that the runtime provides names of.
+    Library(String),
     /// A module outside the source root, such as the standard library.
     External(String),
     /// ty reports the unresolved import.
@@ -80,7 +82,10 @@ impl<'db> Program<'db> {
             return Source::Inert;
         }
         if !first_party(db, resolved) {
-            return Source::External(resolved.name(db).to_string());
+            return library::standard(model, resolved).map_or_else(
+                || Source::External(resolved.name(db).to_string()),
+                Source::Library,
+            );
         }
         // ty types the program against a stub, not the code it describes.
         if let Some(module) = chain(model, resolved.name(db))

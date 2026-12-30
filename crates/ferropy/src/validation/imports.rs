@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 
 use ruff_db::parsed::ParsedModuleRef;
-use ruff_python_ast::{Alias, Expr, PythonVersion, Stmt, StmtFunctionDef, StmtImportFrom};
+use ruff_python_ast::{
+    Alias, Expr, ExprAttribute, PythonVersion, Stmt, StmtFunctionDef, StmtImportFrom,
+};
 use ruff_text_size::{Ranged, TextRange};
 
 use ty_python_semantic::{SemanticModel, types::Type};
@@ -11,7 +13,7 @@ use ty_python_semantic::{SemanticModel, types::Type};
 use super::Validator;
 use crate::{
     analysis::{self, aliases::InferredType},
-    exports,
+    exports, library,
     program::{self, Source},
     syntax::Unsupported,
 };
@@ -52,7 +54,26 @@ impl<'a> Validator<'a, '_> {
                         self.check_inert(import, alias);
                     }
                 }
+                Source::Library(module) => self.library_import(import, &module),
                 _ => {}
+            }
+        }
+    }
+
+    // Report the names that `from module import` takes but the runtime does
+    // not provide, and taint them. A `*` import binds names that cannot be
+    // checked.
+    fn library_import(&mut self, import: &StmtImportFrom, module: &str) {
+        for alias in &import.names {
+            // The syntax check reports `import *`.
+            if alias.name.as_str() == "*" {
+                continue;
+            }
+            if library::item(module, &alias.name).is_none() {
+                let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                self.tainted.insert(name.range());
+                let construct = format!("`{module}.{}`", alias.name);
+                self.unsupported(alias.range(), &Unsupported::new(construct, true));
             }
         }
     }
@@ -81,6 +102,10 @@ impl<'a> Validator<'a, '_> {
         let Expr::Attribute(attr) = expr else {
             return false;
         };
+        if library::module_of(self.model, &attr.value).is_some() {
+            self.library_attribute(expr, attr);
+            return true;
+        }
         if self.program.module_of(self.module, &attr.value).is_none()
             && !exports::module(self.program, self.model, &attr.value)
         {
@@ -111,11 +136,25 @@ impl<'a> Validator<'a, '_> {
         true
     }
 
+    // Check an attribute of a standard library module that the runtime
+    // provides names of. Only a name the runtime provides can be read.
+    pub(super) fn library_attribute(&mut self, expr: &Expr, attr: &ExprAttribute) {
+        if !attr.ctx.is_load() {
+            let unsupported = Unsupported::new("assigning to another module's attribute", false);
+            self.unsupported(expr.range(), &unsupported);
+        } else if let Some(module) = library::module_of(self.model, &attr.value)
+            && library::item(&module, &attr.attr).is_none()
+        {
+            let construct = format!("`{module}.{}`", attr.attr);
+            self.unsupported(expr.range(), &Unsupported::new(construct, true));
+        }
+    }
+
     // Report an import the program cannot include, and whether it was
     // rejected.
     pub(super) fn import(&mut self, name: Option<&str>, level: u32, range: TextRange) -> bool {
         let unsupported = match self.program.source(self.module, name, level) {
-            Source::Inert | Source::FirstParty => return false,
+            Source::Inert | Source::FirstParty | Source::Library(_) => return false,
             Source::Unresolved => return true,
             Source::Entry => Unsupported::new("importing the entry module", false),
             Source::Stub(name) => {

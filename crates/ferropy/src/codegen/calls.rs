@@ -28,6 +28,9 @@ impl Emitter<'_, '_> {
         if let Some(called) = self.class_call(call, inferred)? {
             return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
+        if let Some(function) = self.program.library_function(self.module, &call.func) {
+            return self.library_function_call(call, function);
+        }
         let variable = match call.func.as_ref() {
             Expr::Name(name) => !analysis::builtin(&self.model, &call.func, &name.id),
             Expr::Attribute(attr) => {

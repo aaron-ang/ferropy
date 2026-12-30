@@ -275,6 +275,7 @@ impl Emitter<'_, '_> {
                     "a builtin function that takes no iterable",
                 ));
             }
+            let guard = self.library_guard(function)?;
             let items = (0..iterables.len()).map(|index| quote!(args[#index].clone()));
             let value = if let Some(name) = self.ordering_function(function) {
                 let types = iterables
@@ -291,7 +292,10 @@ impl Emitter<'_, '_> {
                 self.builtin_value(function, args, RustType::Value)?
             };
             let value = expr::boxed(value);
-            return Ok(quote!(Box::new(|args: &mut [Value]| -> rt::Result<Value> { Ok(#value) })));
+            return Ok(quote!({
+                #guard
+                Box::new(|args: &mut [Value]| -> rt::Result<Value> { Ok(#value) })
+            }));
         }
         let value = match self.function_value(function)? {
             Some(value) => value,

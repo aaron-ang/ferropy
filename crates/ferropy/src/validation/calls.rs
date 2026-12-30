@@ -10,6 +10,7 @@ use super::function_values::simple_parameters;
 use crate::{
     analysis::{self, aliases::InferredType, exceptions, narrowing},
     codegen::{arguments, bytes, containers, strings},
+    library,
     program::FunctionRead,
     rust_type::RustType,
     syntax::{self, Unsupported},
@@ -65,6 +66,9 @@ impl<'a> Validator<'a, '_> {
         match callee {
             Expr::Name(_) => {}
             Expr::Subscript(_) if self.generic_class(callee).is_some() => {}
+            Expr::Attribute(attr) if library::module_of(self.model, &attr.value).is_some() => {
+                self.library_attribute(callee, attr);
+            }
             Expr::Attribute(attr) if self.object_attribute(attr, true) => {}
             Expr::Attribute(attr) => {
                 let qualifier = matches!(attr.value.as_ref(), Expr::Name(_) | Expr::Attribute(_))

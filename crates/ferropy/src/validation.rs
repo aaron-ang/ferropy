@@ -441,7 +441,11 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Stmt::Expr(s)
                 if let Expr::Call(call) = s.value.as_ref()
                     && analysis::never(self.model, &s.value)
-                    && self.own_function(&call.func) =>
+                    && (self.own_function(&call.func)
+                        || self
+                            .program
+                            .library_function(self.module, &call.func)
+                            .is_some()) =>
             {
                 self.visit_call_arguments(call, false);
             }

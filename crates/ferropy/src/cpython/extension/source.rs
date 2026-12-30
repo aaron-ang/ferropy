@@ -367,7 +367,9 @@ fn imports(program: &Program, index: usize, report: &mut Report) {
                         _ => continue,
                     }
                 }
-                Source::Inert | Source::External(_) | Source::Unresolved => continue,
+                Source::Inert | Source::Library(_) | Source::External(_) | Source::Unresolved => {
+                    continue;
+                }
             };
             report.add(
                 model.file(),

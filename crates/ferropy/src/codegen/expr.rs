@@ -13,11 +13,12 @@ use ty_python_semantic::types::Type;
 use super::sequence::Sequence;
 use super::{
     Emitter, Mismatch, Unsupported, classes, functions, imports, operands::Operand,
-    operators::Operation, projection::Consumption, scope::Access, sets, stmt,
+    operators::Operation, projection::Consumption, scope::Access, sets, stdlib, stmt,
 };
 use crate::analysis::{
     self, aliases::InferredType, dunder::Dunder, exceptions, ownership::Operations,
 };
+use crate::library;
 use crate::rust_type::{
     self,
     RustType::{self, Bool, Complex, Dict, F64, List, Tuple},
@@ -1041,6 +1042,13 @@ impl Emitter<'_, '_> {
             let name = attr.attr.as_str();
             let read = self.read_global(module, name, inferred, Access::Attribute)?;
             return Ok(imports::guarded(guard, read));
+        }
+        if let Some(library::Item::Constant { ty, path, call }) =
+            library::module_of(&self.model, &attr.value)
+                .and_then(|module| library::item(&module, &attr.attr))
+        {
+            let guard = self.guard_module(&attr.value)?;
+            return Ok(imports::guarded(guard, stdlib::constant(*ty, path, *call)));
         }
         if let Some(read) = self.member(attr, inferred, consumption)? {
             return self.widened(read, inferred, attr.start());

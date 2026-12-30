@@ -20,7 +20,7 @@ use crate::analysis::{
     aliases::{self, InferredType},
     decorators,
 };
-use crate::program::{self, Binding, bound_name};
+use crate::program::{self, Binding, Source, bound_name};
 use crate::rust_type::RustType;
 
 fn bound_names<'s>(stmts: impl IntoIterator<Item = &'s Stmt>) -> HashSet<String> {
@@ -127,6 +127,12 @@ impl Emitter<'_, '_> {
             }
             _ => return Ok(()),
         };
+        if let Source::Library(module) =
+            self.program
+                .source(self.module, import.module.as_deref(), import.level)
+        {
+            return self.library_import(import, &module);
+        }
         self.run_imports(self.program.import_from(self.module, import));
         let source = self.program.source_index(self.module, import);
         for alias in &import.names {
@@ -364,14 +370,14 @@ impl Emitter<'_, '_> {
             let Some(parent) = self.program.module_of(self.module, &step.value) else {
                 continue;
             };
-            let Some(child) = self.program.module_of(self.module, expr) else {
-                continue;
-            };
             let package = &self.program.modules[parent].name;
-            let target = &self.program.modules[child];
             let attr = step.attr.as_str();
-            if target.name == format!("{package}.{attr}") {
-                if target.cyclic {
+            let submodule = self
+                .program
+                .module_of(self.module, expr)
+                .filter(|&child| self.program.modules[child].name == format!("{package}.{attr}"));
+            if let Some(child) = submodule {
+                if self.program.modules[child].cyclic {
                     let module = format_ident!("m{child}");
                     guard = Some(
                         quote! { #guard rt::Module::submodule(&crate::#module::MODULE, #package, #attr)?; },
@@ -502,7 +508,7 @@ impl Emitter<'_, '_> {
                     found = Some((module, defined));
                     continue;
                 }
-                Binding::Function(..) | Binding::Class(..) => format!(
+                Binding::Function(..) | Binding::Class(..) | Binding::Library(_) => format!(
                     "{verb} `{}`, which imports bind to different definitions",
                     name.id
                 ),

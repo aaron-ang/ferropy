@@ -42,6 +42,7 @@ mod scope;
 mod sequence;
 mod sets;
 mod state;
+mod stdlib;
 mod stmt;
 mod stored;
 pub(crate) mod strings;
