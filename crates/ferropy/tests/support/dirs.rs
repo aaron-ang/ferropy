@@ -7,6 +7,7 @@ use std::{
     thread,
 };
 
+use backon::{BlockingRetryable as _, ExponentialBuilder};
 use etcetera::BaseStrategy as _;
 use fs_mistrust::Mistrust;
 use tempfile::TempDir;
@@ -66,9 +67,14 @@ pub fn test_dir() -> TestDir {
     TestDir(dir)
 }
 
+// Windows reports this while another handle to a file forbids its removal.
+const ERROR_SHARING_VIOLATION: i32 = 32;
+
 // A test's directory, removed on drop unless the test is panicking. A
 // failure to remove it fails the test, since it means the test left a
-// process or file open.
+// process or file open. Windows can keep a file in use for a moment after
+// the processes that used it exit, so there a file in use fails the test
+// only if it stays so.
 pub struct TestDir(PathBuf);
 
 impl Deref for TestDir {
@@ -88,7 +94,13 @@ impl AsRef<Path> for TestDir {
 impl Drop for TestDir {
     fn drop(&mut self) {
         if !thread::panicking() {
-            fs::remove_dir_all(&self.0).unwrap();
+            (|| fs::remove_dir_all(&self.0))
+                .retry(ExponentialBuilder::default())
+                .when(|error| {
+                    cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                })
+                .call()
+                .unwrap();
         }
     }
 }

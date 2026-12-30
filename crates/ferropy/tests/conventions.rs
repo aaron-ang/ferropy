@@ -2,6 +2,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+#[cfg(windows)]
+use std::{fs::File, os::windows::fs::OpenOptionsExt as _, panic, thread, time::Duration};
+
+#[cfg(windows)]
+mod support;
 
 // The Rust sources of the integration tests, by path relative to `tests/`,
 // without the fixtures, which are inputs.
@@ -161,4 +166,34 @@ fn license_copies_match_the_repository() {
          root and copy it:\n{}",
         stale.join("\n")
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn only_a_lasting_open_file_fails_cleanup() {
+    let hold = |dir: &Path| {
+        File::options()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(dir.join("held"))
+            .unwrap()
+    };
+
+    let dir = support::test_dir();
+    let file = hold(&dir);
+    assert!(panic::catch_unwind(|| drop(dir)).is_err());
+    drop(file);
+
+    let dir = support::test_dir();
+    let path = dir.to_path_buf();
+    let file = hold(&dir);
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        drop(file);
+    });
+    drop(dir);
+    assert!(!path.exists());
+    release.join().unwrap();
 }
