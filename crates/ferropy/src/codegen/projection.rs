@@ -51,11 +51,15 @@ impl Consumption {
         }
         match self {
             Self::Tagged => Ok(RustType::Value),
-            Self::Typed => Err(Unsupported::operation(
-                node,
-                "narrowing a mutable container item without proving its current kind",
-            )),
+            Self::Typed => Err(Self::unproven(node)),
         }
+    }
+
+    fn unproven(node: &impl Ranged) -> anyhow::Error {
+        Unsupported::operation(
+            node,
+            "narrowing a mutable container item without proving its current kind",
+        )
     }
 
     pub(super) fn project(
@@ -146,16 +150,42 @@ impl Emitter<'_, '_> {
         Ok(item)
     }
 
-    // The type of the items that the members of `container` can give: what a list
-    // or a dict holds, or what an object's `__getitem__` declares. An assignment,
-    // or another call, can change the item after ty narrows it to `inferred`. A
-    // type variable stands for a type that only the reads of `item` tell.
+    // The type of the items that the members of `container` can give, or
+    // `inferred` where ty does not tell.
     pub(super) fn union_item_type(
         &self,
         container: &Expr,
         item: Option<(&ExprSubscript, Consumption)>,
         inferred: RustType,
     ) -> Result<RustType> {
+        let items = self.held_items(container, item)?;
+        if items.is_empty() {
+            return Ok(inferred);
+        }
+        let env = self.model.program_environment();
+        let item = UnionType::from_elements(self.model.db(), &env, items);
+        Ok(storage(self.rust_type(item).unwrap_or(RustType::Value)))
+    }
+
+    // Reject a read of `item` at a type that only a test or an assignment before
+    // it gave.
+    pub(super) fn check_item(&self, item: &ExprSubscript) -> Result<()> {
+        let held = self.held_items(&item.value, Some((item, Consumption::Typed)))?;
+        if held.is_empty() || self.takes(item, &held) {
+            return Ok(());
+        }
+        Err(Consumption::unproven(item))
+    }
+
+    // The types that the items of the members of `container` have: what a list
+    // or a dict holds, or what an object's `__getitem__` declares. An assignment,
+    // or another call, can change the item after ty narrows it. A type variable
+    // stands for a type that only the reads of `item` tell.
+    fn held_items(
+        &self,
+        container: &Expr,
+        item: Option<(&ExprSubscript, Consumption)>,
+    ) -> Result<Vec<Type<'_>>> {
         let db = self.model.db();
         let env = self.model.program_environment();
         let ty = container
@@ -181,11 +211,7 @@ impl Emitter<'_, '_> {
                 items.extend(found.map(|found| found.types(db)[position]));
             }
         }
-        if items.is_empty() {
-            return Ok(inferred);
-        }
-        let item = UnionType::from_elements(db, &env, items);
-        Ok(storage(self.rust_type(item).unwrap_or(RustType::Value)))
+        Ok(items)
     }
 
     pub(super) fn dict_key_type(&self, receiver: &Expr) -> Result<RustType> {

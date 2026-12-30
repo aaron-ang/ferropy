@@ -281,6 +281,9 @@ impl Emitter<'_, '_> {
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
+        if matches!(consumption, Consumption::Typed) && !matches!(place.kind, Kind::Slice(_)) {
+            self.check_item(sub)?;
+        }
         let (container, (key, _)) = (&place.container, &place.key);
         match place.kind {
             Kind::Object(receivers) => {
