@@ -498,6 +498,34 @@ fn prod_multiplies_objects_with_their_methods() {
 }
 
 #[test]
+fn sum_and_prod_reject_items_that_mix_integers_and_objects() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r"
+        import math
+
+
+        class Scale:
+            def __add__(self, other: 'Scale') -> 'Scale':
+                return self
+
+            def __radd__(self, other: int) -> 'Scale':
+                return self
+
+            def __mul__(self, other: 'Scale') -> 'Scale':
+                return self
+
+            def __rmul__(self, other: int) -> 'Scale':
+                return self
+
+
+        items: list[int | Scale] = [2, Scale()]
+        print(sum(items) == 2, math.prod(items) == 2)
+    "}), @"
+        input.py:19:7: error[unsupported-operation] `sum` of `int | Scale` values is not supported
+        input.py:19:24: error[unsupported-operation] `math.prod` of `int | Scale` values is not supported
+    ");
+}
+
+#[test]
 fn rounding_an_object_has_the_type_of_its_method() {
     differential::compare(indoc! {r#"
         import math

@@ -135,7 +135,11 @@ impl Emitter<'_, '_> {
             return Err(unsupported());
         };
         if kinds.iter().any(|ty| ty.receivers().is_some()) {
-            // ty adds the default start to the result, for an empty iterable.
+            // The result alone does not tell an item that is an `int` from the
+            // default start, which ty adds to it for an empty iterable.
+            if start.is_none() && self.item_type(iterable).receivers().is_none() {
+                return Err(unsupported());
+            }
             let mut rest = kinds;
             if start.is_none()
                 && let Some(index) = rest.iter().position(|ty| *ty == RustType::Int)
