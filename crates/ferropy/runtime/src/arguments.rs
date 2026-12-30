@@ -452,6 +452,16 @@ impl Bound {
         self.take(index)
             .expect("binding reports a missing argument")
     }
+
+    /// The values up to the last one that the call binds, with `None` for each
+    /// parameter before it that the call leaves out.
+    #[must_use]
+    pub fn leading(self) -> Vec<Value> {
+        let mut values = self.0;
+        let count = values.iter().rposition(Option::is_some);
+        values.truncate(count.map_or(0, |last| last + 1));
+        values.into_iter().map(Option::unwrap_or_default).collect()
+    }
 }
 
 #[cfg(test)]

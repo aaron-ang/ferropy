@@ -224,6 +224,16 @@ fn held_methods_of_built_in_types_convert_objects() {
 }
 
 #[test]
+fn held_methods_of_strings_check_their_arguments() {
+    differential::compare(include_str!("../fixtures/builtin_method_strings.py"));
+}
+
+#[test]
+fn held_methods_of_built_in_types_take_arguments_by_name() {
+    differential::compare(include_str!("../fixtures/builtin_method_names.py"));
+}
+
+#[test]
 fn held_methods_of_built_in_types_check_their_arguments() {
     differential::compare(indoc! {r#"
         from collections.abc import Callable
@@ -259,23 +269,25 @@ fn rejects_methods_of_built_in_types_that_a_held_value_cannot_call() {
         s = "a b"
         xs = [1]
         d = {"a": 1}
-        split = s.split
         encode = s.encode
         sort = xs.sort
         update = d.update
         keys = d.keys
         item = d.__getitem__
-        upper = s.upper
+        formatted = s.format
+        translate = s.translate
+        digits = b"a".hex
         print(sorted(d, key=d.__getitem__))
     "#}), @r#"
-    input.py:4:9: error[unsupported-operation] method `split` of `Literal["a b"]` as a value that a variable or a container holds is not supported
-    input.py:5:10: error[unsupported-operation] method `encode` of `Literal["a b"]` as a value that a variable or a container holds is not supported
-    input.py:6:8: error[unsupported-operation] method `sort` of `list[int]` as a value that a variable or a container holds is not supported
-    input.py:7:10: error[unsupported-operation] method `update` of `dict[str, int]` as a value that a variable or a container holds is not supported
-    input.py:8:8: error[unsupported-operation] `dict.keys()` outside a `for` loop iterable is not supported
-    input.py:9:8: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
-    input.py:10:9: error[unsupported-operation] method `upper` of `Literal["a b"]` is not supported
-    input.py:11:21: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
+    input.py:4:10: error[unsupported-operation] method `encode` of `Literal["a b"]` as a value that a variable or a container holds is not supported
+    input.py:5:8: error[unsupported-operation] method `sort` of `list[int]` as a value that a variable or a container holds is not supported
+    input.py:6:10: error[unsupported-operation] method `update` of `dict[str, int]` as a value that a variable or a container holds is not supported
+    input.py:7:8: error[unsupported-operation] `dict.keys()` outside a `for` loop iterable is not supported
+    input.py:8:8: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
+    input.py:9:13: error[unsupported-operation] method `format` of `Literal["a b"]` as a value that a variable or a container holds is not supported
+    input.py:10:13: error[unsupported-operation] method `translate` of `Literal["a b"]` with these arguments is not supported
+    input.py:11:10: error[unsupported-operation] method `hex` of `Literal[b"a"]` as a value that a variable or a container holds is not supported
+    input.py:12:21: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
     "#);
 }
 

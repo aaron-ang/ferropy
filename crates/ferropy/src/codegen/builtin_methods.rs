@@ -15,11 +15,26 @@ use ty_python_semantic::{SemanticModel, types::ide_support};
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
-use super::{Emitter, Unsupported, bytes, projection::Consumption, sets, strings};
+use super::state::Kind;
+use super::{Emitter, Unsupported, bytes, projection::Consumption, sets, strings, unpacking};
 use crate::{
     analysis::aliases::InferredType,
     rust_type::{self, RustType},
 };
+
+// A parameter that the declaration of a method gives.
+struct Declared {
+    name: String,
+    kind: Kind,
+    default: bool,
+}
+
+// What the declarations of a method say of its arguments.
+struct Taken {
+    // The types of the arguments, by their number.
+    types: BTreeMap<usize, Vec<RustType>>,
+    parameters: Vec<Declared>,
+}
 
 impl Emitter<'_, '_> {
     /// Return the attribute that `function` is if it reads a method of a value
@@ -112,7 +127,7 @@ impl Emitter<'_, '_> {
             });
             return Ok((code, RustType::Function));
         }
-        let types = self.argument_types(attr).ok_or_else(unsupported)?;
+        let Taken { types, parameters } = self.argument_types(attr).ok_or_else(unsupported)?;
         let (setup, (receiver, ty)) = self.held_receiver(attr)?;
         let mut arms = Vec::new();
         for types in types.values() {
@@ -122,7 +137,11 @@ impl Emitter<'_, '_> {
             let args = ids
                 .iter()
                 .zip(types)
-                .map(|(id, &ty)| expr::checked(quote!(#id.clone()), ty))
+                .map(|(id, &ty)| match ty {
+                    // Such a parameter takes the truth of any object.
+                    RustType::Bool => Ok((quote!(TryTruth::try_truth(#id)?), ty)),
+                    _ => expr::checked(quote!(#id.clone()), ty),
+                })
                 .collect::<Result<_>>()?;
             let called = self.builtin_method(
                 attr,
@@ -144,12 +163,27 @@ impl Emitter<'_, '_> {
         let mut counts = types.keys();
         let least = counts.next();
         let most = counts.next_back().or(least);
+        let (bindings, values) = if parameters.iter().any(|one| one.kind == Kind::Positional) {
+            let given = parameters.iter().map(|_| false);
+            let declared = parameters
+                .iter()
+                .map(|one| unpacking::bound_parameter(&one.name, one.kind, one.default));
+            let bindings = quote! {
+                let arguments = rt::function::collect(#name, arguments)?
+                    .bind(#name, &[#(#declared),*], &[#(#given),*], 0)?
+                    .leading();
+            };
+            (bindings, quote!(arguments.as_slice()))
+        } else {
+            let bindings = quote!(let arguments = rt::function::unnamed(#name, arguments)?;);
+            (bindings, quote!(arguments.leading()))
+        };
         let code = quote!({
             #setup
             let object = Value::from(#receiver.clone());
             rt::Function::builtin_method(#name, object, move |arguments| {
-                let arguments = rt::function::unnamed(#name, arguments)?;
-                match arguments.leading() {
+                #bindings
+                match #values {
                     #(#arms)*
                     values => Err(rt::arguments::miscounted(#name, #least, #most, values.len())),
                 }
@@ -158,10 +192,11 @@ impl Emitter<'_, '_> {
         Ok((code, RustType::Function))
     }
 
-    // The types of the arguments that the method that `attr` reads takes, by
-    // their number, or `None` if it takes some by name or any number of them.
-    fn argument_types(&self, attr: &ExprAttribute) -> Option<BTreeMap<usize, Vec<RustType>>> {
+    // The arguments that the method that `attr` reads takes, or `None` if a call can pass any number
+    // of them or leave one out that `None` does not stand for.
+    fn argument_types(&self, attr: &ExprAttribute) -> Option<Taken> {
         let db = self.model.db();
+        let mut declared = Vec::new();
         let mut types: BTreeMap<usize, Vec<RustType>> = BTreeMap::new();
         // Each overload is a definition of its own.
         for definition in ide_support::definitions_for_attribute(&self.model, attr) {
@@ -174,9 +209,19 @@ impl Emitter<'_, '_> {
             let parameters = positional(def.node(&parsed))?;
             let taken: Vec<_> = parameters
                 .iter()
-                .map(|parameter| self.argument_type(&model, parameter))
+                .map(|(_, parameter)| self.argument_type(&model, parameter))
                 .collect();
-            let required = parameters.iter().filter(|one| one.default.is_none());
+            if parameters.len() >= declared.len() {
+                declared = parameters
+                    .iter()
+                    .map(|(kind, parameter)| Declared {
+                        name: parameter.name().to_string(),
+                        kind: *kind,
+                        default: parameter.default.is_some(),
+                    })
+                    .collect();
+            }
+            let required = parameters.iter().filter(|(_, one)| one.default.is_none());
             for count in required.count()..=taken.len() {
                 let taken = &taken[..count];
                 types
@@ -191,7 +236,10 @@ impl Emitter<'_, '_> {
                     .or_insert_with(|| taken.to_vec());
             }
         }
-        (!types.is_empty()).then_some(types)
+        (!types.is_empty()).then_some(Taken {
+            types,
+            parameters: declared,
+        })
     }
 
     // The type that a method of a built-in type unboxes the argument for
@@ -208,13 +256,26 @@ impl Emitter<'_, '_> {
     }
 }
 
-// The parameters of the method `def` after the object, or `None` if a call can
-// pass some by name or any number of them.
-fn positional(def: &StmtFunctionDef) -> Option<Vec<&ParameterWithDefault>> {
+// The parameters of the method `def` after the object, each with how a call can
+// pass it, or `None` if a call can pass any number of them, pass one only by
+// name, or leave one out that `None` does not stand for.
+fn positional(def: &StmtFunctionDef) -> Option<Vec<(Kind, &ParameterWithDefault)>> {
     let parameters = &def.parameters;
-    // Only the object has a name that a call can use.
-    let named = parameters.args.len() > usize::from(parameters.posonlyargs.is_empty());
     let collects = parameters.vararg.is_some() || parameters.kwarg.is_some();
-    let taken = parameters.posonlyargs.iter().skip(1).collect();
-    (!named && !collects && parameters.kwonlyargs.is_empty()).then_some(taken)
+    if collects || !parameters.kwonlyargs.is_empty() {
+        return None;
+    }
+    let unnamed = parameters.posonlyargs.iter();
+    let taken: Vec<_> = unnamed
+        .map(|parameter| (Kind::PositionalOnly, parameter))
+        .chain(parameters.args.iter().map(|one| (Kind::Positional, one)))
+        .skip(1)
+        .collect();
+    let (_, skipped) = taken.split_last().unzip();
+    let named = taken.iter().any(|(kind, _)| *kind == Kind::Positional);
+    let stands = |(_, parameter): &(Kind, &ParameterWithDefault)| {
+        let default = parameter.default.as_deref();
+        default.is_none_or(Expr::is_none_literal_expr)
+    };
+    (!named || skipped.is_none_or(|skipped: &[_]| skipped.iter().all(stands))).then_some(taken)
 }
