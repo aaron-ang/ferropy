@@ -10,7 +10,7 @@ use ruff_db::files::File;
 use ruff_python_ast::{
     Alias, Decorator, ExceptHandler, Expr, ExprAttribute, ExprContext, Identifier, Pattern, Stmt,
     StmtClassDef, StmtFunctionDef,
-    helpers::ReturnStatementVisitor,
+    helpers::{self, ReturnStatementVisitor},
     statement_visitor::StatementVisitor,
     visitor::{self, Visitor},
 };
@@ -24,7 +24,7 @@ use ty_python_semantic::{
 use crate::{
     analysis::{
         self,
-        aliases::{self, InferredType},
+        aliases::{self, InferredType, is_type_variable},
         dunder::Dunder,
         exceptions::{self, Builtin},
     },
@@ -658,6 +658,23 @@ impl<'a, 'db> Classes<'a, 'db> {
         }
     }
 
+    /// The type that the `__getitem__` of an object of type `ty` declares, with
+    /// whether the declaration names a type variable, which `ty` replaces.
+    pub(crate) fn item_type(
+        &self,
+        program: &Program<'db>,
+        model: &SemanticModel<'db>,
+        ty: Type<'db>,
+        enclosing: Option<usize>,
+    ) -> Option<(Type<'db>, bool)> {
+        let (class, _) = self.exact(model, ty, enclosing)?;
+        let (owner, def) = self.defined(class, Dunder::GetItem)?;
+        let model = &program.modules[self.entries[owner].module].model;
+        let annotation = def.returns.as_deref()?;
+        let declared = annotation.inferred_type(model)?;
+        Some((declared, names_type_variable(model, annotation)))
+    }
+
     /// The classes among the parts of `ty` that the program defines, each
     /// with whether the value is the class itself rather than an instance.
     /// `Self` is the class `enclosing` whose body holds the code.
@@ -791,6 +808,19 @@ impl<'a, 'db> Classes<'a, 'db> {
     fn position(&self, file: File, class: &StmtClassDef) -> usize {
         self.index[&(file, class.name.start())]
     }
+}
+
+// Report whether `annotation` names a type variable, also inside quotes.
+fn names_type_variable(model: &SemanticModel, annotation: &Expr) -> bool {
+    helpers::any_over_expr(annotation, |part| {
+        if let Expr::StringLiteral(string) = part {
+            return model
+                .enter_string_annotation(string)
+                .is_some_and(|(quoted, model)| names_type_variable(&model, quoted.expr()));
+        }
+        InferredType::inferred_type(part, model)
+            .is_some_and(|ty| matches!(ty, Type::TypeVar(_)) || is_type_variable(model, ty))
+    })
 }
 
 // Collect the class statements, before any name resolves to one.

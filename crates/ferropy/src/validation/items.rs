@@ -58,6 +58,16 @@ impl Validator<'_, '_> {
         }
     }
 
+    // Reject the union types whose items the emitter cannot tell apart: a slice
+    // of one, and one with members that ty does not list.
+    pub(super) fn check_container(&mut self, sub: &ExprSubscript) {
+        let classes = self.searched_classes(&sub.value);
+        // `check_item` reports the slice of an object.
+        if classes.is_none_or(|classes| sub.slice.is_slice_expr() && classes.is_empty()) {
+            self.check_union(&sub.value);
+        }
+    }
+
     // Check one item access of `expr`, which subscripts `sub`. `value` is the
     // type of the value that the access stores. Report whether it reported.
     pub(super) fn check_item(
@@ -67,7 +77,7 @@ impl Validator<'_, '_> {
         access: Access,
         value: Option<RustType>,
     ) -> bool {
-        let classes = Self::object_classes(self.operand_type(&sub.value));
+        let classes = self.searched_classes(&sub.value).unwrap_or_default();
         if classes.is_empty() {
             return false;
         }
@@ -134,7 +144,7 @@ impl Validator<'_, '_> {
             }
             if let (Access::Get, Some(result)) = (access, result)
                 && let Some(returned) = self.return_type(method)
-                && result.join(returned) != result
+                && !operators::accepts(result, returned)
                 && !general.is_some_and(|general| self.returns_anything(general))
             {
                 return Some(format!(

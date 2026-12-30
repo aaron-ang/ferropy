@@ -805,31 +805,7 @@ impl Emitter<'_, '_> {
             Expr::Call(call) => return self.call(call, inferred, consumption),
             Expr::Attribute(attr) => return self.attribute(attr, inferred, consumption),
             Expr::Named(named) => return self.named(named),
-            Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
-                self.sliced(sub, slice)?
-            }
-            Expr::Subscript(sub) if self.item_class(sub).is_some() => {
-                return self.object_item(sub, inferred);
-            }
-            Expr::Subscript(sub) => {
-                let (container, ty, key) = self.subscript(sub)?;
-                return Ok(if ty == RustType::String {
-                    (
-                        quote!(rt::strings::index(&#container, #key)?),
-                        RustType::String,
-                    )
-                } else if ty == RustType::Bytes {
-                    (quote!(#container.get(#key)?), RustType::Int)
-                } else {
-                    let code = quote!(#container.get(#key)?);
-                    if matches!(ty, List | Dict) {
-                        let available = self.mutable_item_type(&sub.value, ty)?;
-                        consumption.project(sub, code, inferred, available)?
-                    } else {
-                        unbox(code, inferred)?
-                    }
-                });
-            }
+            Expr::Subscript(sub) => return self.item(sub, inferred, consumption),
             Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
                 let test = self.value_truth(&unary.operand)?;
                 quote!((!#test))

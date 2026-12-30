@@ -4,8 +4,8 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprList, ExprName, ExprSubscript, ExprTuple, Identifier,
-    Operator, Stmt, StmtAssign, StmtAugAssign, StmtFunctionDef, StmtIf,
+    Expr, ExprAttribute, ExprCall, ExprList, ExprName, ExprTuple, Identifier, Operator, Stmt,
+    StmtAssign, StmtFunctionDef, StmtIf,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -398,18 +398,7 @@ impl Emitter<'_, '_> {
                 let (value, ty) = self.expr(&assign.value)?;
                 self.assign(name, value, ty)?;
             }
-            // Python evaluates the value before the container and key.
-            Expr::Subscript(sub) if self.item_class(sub).is_some() => {
-                let (value, ty) = self.expr(&assign.value)?;
-                self.object_item_store(sub, (ungroup(value), ty))?;
-            }
-            Expr::Subscript(sub) => {
-                let value = expr::boxed(self.expr(&assign.value)?);
-                let mut sequence = Sequence::default();
-                let value = sequence.bind("value", value);
-                let store = self.capture(|scope| scope.store(sub, &value))?;
-                self.push(sequence.block(store));
-            }
+            Expr::Subscript(sub) => self.assign_item(sub, &assign.value)?,
             Expr::Attribute(attr) => self.assign_attribute(attr, &assign.value)?,
             Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
                 self.unpack_assignment(elts, &assign.value)?;
@@ -583,17 +572,6 @@ impl Emitter<'_, '_> {
         })
     }
 
-    // ty accepts slice keys for a dict, which only lists support here.
-    fn slice_target(&self, sub: &ExprSubscript, ty: RustType, action: &str) -> Result<()> {
-        if ty == RustType::List {
-            return Ok(());
-        }
-        Err(Unsupported::operation(
-            sub,
-            format!("{action} a slice of `{}`", self.python_type(&sub.value)),
-        ))
-    }
-
     fn print_flush(&mut self, value: &Expr, temporaries: &mut Sequence) -> Result<Flush> {
         Ok(match value {
             Expr::BooleanLiteral(literal) if literal.value => Flush::Always,
@@ -653,25 +631,6 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn store(&mut self, sub: &ExprSubscript, value: &TokenStream) -> Result<()> {
-        if let Expr::Slice(slice) = sub.slice.as_ref() {
-            let (container, ty) = self.borrowed(&sub.value)?;
-            self.slice_target(sub, ty, "assigning to")?;
-            let slice = self.slice(slice)?;
-            self.push(quote!(#container.assign_slice(#slice, #value)?;));
-            return Ok(());
-        }
-        let (container, ty, key) = self.subscript(sub)?;
-        if !matches!(ty, RustType::List | RustType::Dict) {
-            bail!(
-                "{}: item assignment needs a list or dict",
-                self.location(sub.start())
-            );
-        }
-        self.push(quote!(#container.set(#key, #value)?;));
-        Ok(())
-    }
-
     // Delete each element of a tuple or list target in turn, as Python does.
     fn delete(&mut self, target: &Expr) -> Result<()> {
         match target {
@@ -681,25 +640,7 @@ impl Emitter<'_, '_> {
                     self.delete(element)?;
                 }
             }
-            Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
-                let (container, ty) = self.borrowed(&sub.value)?;
-                self.slice_target(sub, ty, "deleting")?;
-                let slice = self.slice(slice)?;
-                self.push(quote!(#container.delete_slice(#slice);));
-            }
-            Expr::Subscript(sub) if self.item_class(sub).is_some() => {
-                self.object_item_delete(sub)?;
-            }
-            Expr::Subscript(sub) => {
-                let (container, ty, key) = self.subscript(sub)?;
-                if !matches!(ty, RustType::List | RustType::Dict) {
-                    bail!(
-                        "{}: item deletion needs a list or dict",
-                        self.location(sub.start())
-                    );
-                }
-                self.push(quote!(#container.delete(#key)?;));
-            }
+            Expr::Subscript(sub) => self.delete_item(sub)?,
             Expr::Attribute(attr) => self.delete_attribute(attr)?,
             _ => bail!(
                 "{}: unsupported deletion target",
@@ -723,19 +664,12 @@ impl Emitter<'_, '_> {
                 };
                 self.assign(name, value, ty)
             }
-            Expr::Subscript(sub) if self.item_class(sub).is_some() => {
+            Expr::Subscript(sub) => {
                 let ty = match source {
                     Source::Typed(ty) => ty,
                     Source::Boxed => RustType::Value,
                 };
-                self.object_item_store(sub, (value, ty))
-            }
-            Expr::Subscript(sub) => {
-                let value = match source {
-                    Source::Typed(ty) => expr::boxed((value, ty)),
-                    Source::Boxed => value,
-                };
-                self.store(sub, &value)
+                self.set_item(sub, (value, ty))
             }
             Expr::Attribute(attr) => self.set_attribute(attr, value, source),
             _ => bail!(
@@ -846,66 +780,6 @@ impl Emitter<'_, '_> {
                 self.unpack(targets, &code)?;
             }
         }
-        Ok(())
-    }
-
-    // Python evaluates the container and key once, reads the item, then
-    // evaluates the right side.
-    fn augment_item(&mut self, assign: &StmtAugAssign, sub: &ExprSubscript) -> Result<()> {
-        if self.item_class(sub).is_some() {
-            return self.augment_object_item(assign, sub);
-        }
-        let (container, ty) = self.expr(&sub.value)?;
-        if let Expr::Slice(slice) = sub.slice.as_ref() {
-            self.slice_target(sub, ty, "assigning to")?;
-            let mut sequence = Sequence::default();
-            let target = sequence.bind("target", container);
-            let slice = self.augmented_slice(&mut sequence, slice)?;
-            let left = (
-                Operations::allocate(quote!(#target.slice(#slice))),
-                RustType::List,
-            );
-            let right = self.augmented_right(&assign.value, assign.op, left.1)?;
-            let value = self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
-            let value = expr::boxed(value);
-            let value = sequence.bind("value", value);
-            self.push(sequence.block(quote!(#target.assign_slice(#slice, #value)?;)));
-            return Ok(());
-        }
-        let (key, read, write) = match ty {
-            RustType::List => match self.ty(sub.slice.as_ref())? {
-                // CPython calls `__index__` for the read and again for the store.
-                index if self.converts_index(index) => {
-                    let (key, key_ty) = self.expr(&sub.slice)?;
-                    let range = sub.slice.as_ref().range();
-                    let read = self.object_index(range, (quote!(key), key_ty))?;
-                    let write = self.object_index(range, (quote!(key), key_ty))?;
-                    (ungroup(key), quote!(&{ #read }), quote!(&{ #write }))
-                }
-                _ => (
-                    self.expected(&sub.slice, RustType::Int)?,
-                    quote!(&key),
-                    quote!(&key),
-                ),
-            },
-            RustType::Dict => (self.boxed(&sub.slice)?, quote!(key.clone()), quote!(key)),
-            _ => bail!(
-                "{}: item assignment needs a list or dict",
-                self.location(sub.start())
-            ),
-        };
-        let available = self.mutable_item_type(&sub.value, ty)?;
-        let inferred = self.ty(assign.target.as_ref())?;
-        let left =
-            Consumption::Typed.project(sub, quote!(target.get(#read)?), inferred, available)?;
-        let right = self.augmented_right(&assign.value, assign.op, left.1)?;
-        let value = self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
-        let value = expr::boxed(value);
-        let mut sequence = Sequence::default();
-        let target = sequence.bind("target", container);
-        sequence.bind("key", key);
-        let value = sequence.bind("value", value);
-        self.push(sequence.block(quote!(#target.set(#write, #value)?;)));
         Ok(())
     }
 }

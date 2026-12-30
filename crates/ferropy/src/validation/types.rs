@@ -165,7 +165,7 @@ impl<'db> Validator<'_, 'db> {
                 self.check_comparison(compare);
                 self.check_membership(compare);
             }
-            Expr::Subscript(subscript) => self.check_union(&subscript.value),
+            Expr::Subscript(subscript) => self.check_container(subscript),
             Expr::Attribute(attribute) => self.check_union(&attribute.value),
             Expr::Call(call)
                 if ["abs", "round", "complex"]

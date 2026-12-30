@@ -26,7 +26,7 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_core::{place::PlaceExpr, scope::FileScopeId, semantic_index, symbol::Symbol};
 use ty_python_semantic::{
     SemanticModel,
-    types::{KnownClass, Type},
+    types::{KnownClass, Type, UnionType},
 };
 
 use crate::{
@@ -293,14 +293,21 @@ impl<'db> Scope<'_, 'db> {
             && (!place.augmented || self.numbers_and_text().into_iter().any(covers))
     }
 
-    // The type of what `item`, which a list or a dict holds, can be.
+    // The type of what `item`, which a list or a dict holds, can be. Another
+    // container among the members of a union makes it unknown.
     fn item_type(&self, item: &ExprSubscript) -> Option<Type<'db>> {
         let (db, environment) = (self.model.db(), self.model.program_environment());
         let container = item.value.inferred_type(self.model)?;
-        [KnownClass::List, KnownClass::Dict]
+        let items: Option<Vec<_>> = rust_type::elements(db, container)
             .into_iter()
-            .find_map(|class| container.known_specialization(db, &environment, class))
-            .and_then(|specialization| specialization.types(db).last().copied())
+            .map(|container| {
+                [KnownClass::List, KnownClass::Dict]
+                    .into_iter()
+                    .find_map(|class| rust_type::specialization(db, &environment, container, class))
+                    .and_then(|specialization| specialization.types(db).last().copied())
+            })
+            .collect();
+        Some(UnionType::from_elements(db, &environment, items?))
     }
 
     fn numbers_and_text(&self) -> [Type<'db>; 3] {

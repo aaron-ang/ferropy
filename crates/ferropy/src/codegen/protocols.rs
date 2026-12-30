@@ -1,7 +1,6 @@
 //! Calls of the methods that a protocol of Python runs on an object of a class
 //! of the program: `__bool__` and `__len__` for truth, `len` and `bool`,
-//! `__contains__` for `in`, `__getitem__`, `__setitem__` and `__delitem__` for
-//! items, `__index__` for indexes, `__int__`, `__float__` and `__round__` for
+//! `__contains__` for `in`, `__index__` for indexes, `__int__`, `__float__` and `__round__` for
 //! `int`, `float` and `round`, and `__format__` for f-strings and `format`.
 //! Each method takes the object as its receiver, as
 //! [`operators`](super::operators) does.
@@ -9,7 +8,7 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprSubscript, StmtAugAssign};
+use ruff_python_ast::Expr;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::operands::Operand;
@@ -426,6 +425,11 @@ impl Emitter<'_, '_> {
         else {
             return None;
         };
+        self.member_objects(expr)
+    }
+
+    // The classes of the objects among the members of the union type of `expr`.
+    pub(super) fn member_objects(&self, expr: &Expr) -> Option<Receivers> {
         let members = rust_type::elements(self.model.db(), expr.inferred_type(&self.model)?);
         let classes: Vec<_> = members
             .into_iter()
@@ -463,131 +467,6 @@ impl Emitter<'_, '_> {
             None => self.undeclared_class(&range, ty)?.0,
         };
         Ok(Some(result))
-    }
-
-    // The class of the object that `sub` indexes, or `None` when the container
-    // is not an object.
-    pub(super) fn item_class(&self, sub: &ExprSubscript) -> Option<Receivers> {
-        self.ty(sub.value.as_ref()).ok()?.receivers()
-    }
-
-    // Read `object[key]`, which evaluates the object, then the key. The class's
-    // `__getitem__` receives the key unchanged.
-    pub(super) fn object_item(&mut self, sub: &ExprSubscript, inferred: RustType) -> Result<Typed> {
-        let (container, receivers) = self.object_receivers(&sub.value)?;
-        let (key, key_ty) = self.expr(&sub.slice)?;
-        let (value, ty) =
-            self.object_get(sub.range(), receivers, &(quote!(key), key_ty), inferred)?;
-        let mut sequence = Sequence::default();
-        hold_item(&mut sequence, &container, key);
-        Ok((sequence.block(value), ty))
-    }
-
-    // Emit `object[key] = value`. Python evaluates the value, then the object,
-    // then the key.
-    pub(super) fn object_item_store(
-        &mut self,
-        sub: &ExprSubscript,
-        (value, ty): Typed,
-    ) -> Result<()> {
-        let (container, receivers) = self.object_receivers(&sub.value)?;
-        let (key, key_ty) = self.expr(&sub.slice)?;
-        let update = self.object_update(
-            sub.range(),
-            receivers,
-            Dunder::SetItem,
-            "item assignment",
-            &[(quote!(key), key_ty), (quote!(value), ty)],
-        )?;
-        let mut sequence = Sequence::default();
-        sequence.bind("value", value);
-        hold_item(&mut sequence, &container, key);
-        self.push(sequence.block(update));
-        Ok(())
-    }
-
-    // Emit `del object[key]`, which evaluates the object, then the key.
-    pub(super) fn object_item_delete(&mut self, sub: &ExprSubscript) -> Result<()> {
-        let (container, receivers) = self.object_receivers(&sub.value)?;
-        let (key, key_ty) = self.expr(&sub.slice)?;
-        let update = self.object_update(
-            sub.range(),
-            receivers,
-            Dunder::DelItem,
-            "item deletion",
-            &[(quote!(key), key_ty)],
-        )?;
-        let mut sequence = Sequence::default();
-        hold_item(&mut sequence, &container, key);
-        self.push(sequence.block(update));
-        Ok(())
-    }
-
-    // Emit `object[key] op= value`. Python evaluates the object and key once,
-    // gets the item, evaluates the value, and stores the result; a raised
-    // exception leaves the item unchanged.
-    pub(super) fn augment_object_item(
-        &mut self,
-        assign: &StmtAugAssign,
-        sub: &ExprSubscript,
-    ) -> Result<()> {
-        let range = sub.range();
-        let (container, receivers) = self.object_receivers(&sub.value)?;
-        let (key, key_ty) = self.expr(&sub.slice)?;
-        let inferred = self.ty(assign.target.as_ref())?;
-        let left = self.object_get(range, receivers, &(quote!(key.clone()), key_ty), inferred)?;
-        let right = self.augmented_right(&assign.value, assign.op, left.1)?;
-        let (value, ty) =
-            self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
-        let update = self.object_update(
-            range,
-            receivers,
-            Dunder::SetItem,
-            "item assignment",
-            &[(quote!(key), key_ty), (quote!(value), ty)],
-        )?;
-        let mut sequence = Sequence::default();
-        hold_item(&mut sequence, &container, key);
-        sequence.bind("value", value);
-        self.push(sequence.block(update));
-        Ok(())
-    }
-
-    // Call the class's `__getitem__` on the object bound to `target`, with the
-    // key. A class without one raises `TypeError`.
-    pub(super) fn object_get(
-        &mut self,
-        range: TextRange,
-        receivers: Receivers,
-        key: &Typed,
-        inferred: RustType,
-    ) -> Result<Typed> {
-        // A method can return a `bool` for an `int`, so it holds the wider type.
-        let inferred = functions::boundary(inferred);
-        self.dispatch(
-            range.start(),
-            &quote!(target),
-            receivers,
-            |scope, concrete, handle| {
-                if scope.classes.defined(concrete, Dunder::GetItem).is_none() {
-                    let name = scope.classes.entries[concrete].statement.name.as_str();
-                    let code = quote!(rt::object::no_item::<#inferred>(#name, "item access")?);
-                    return Ok((code, inferred));
-                }
-                let Some(called) = scope.method_call(
-                    range,
-                    Dunder::GetItem,
-                    concrete,
-                    &handle,
-                    vec![key.clone()],
-                )?
-                else {
-                    return scope.undeclared_class(&range, inferred);
-                };
-                let called = expr::specialized(called, RustType::Value, inferred);
-                Ok((scope.converted(called, inferred, range.start())?, inferred))
-            },
-        )
     }
 
     // Report whether `ty` is an object of a class that defines `__index__`, as
@@ -1016,38 +895,6 @@ impl Emitter<'_, '_> {
         Ok((rounded, result))
     }
 
-    // The statement that calls the class's `dunder` on the object bound to
-    // `target`, with `arguments`. Python ignores its result. A class without
-    // the method raises `TypeError`.
-    fn object_update(
-        &mut self,
-        range: TextRange,
-        receivers: Receivers,
-        dunder: Dunder,
-        operation: &str,
-        arguments: &[Typed],
-    ) -> Result<TokenStream> {
-        let (update, _) = self.dispatch(
-            range.start(),
-            &quote!(target),
-            receivers,
-            |scope, concrete, handle| {
-                if scope.classes.defined(concrete, dunder).is_none() {
-                    let name = scope.classes.entries[concrete].statement.name.as_str();
-                    let code = quote!({ rt::object::no_item::<()>(#name, #operation)?; });
-                    return Ok((code, RustType::None));
-                }
-                let Some((called, _)) =
-                    scope.method_call(range, dunder, concrete, &handle, arguments.to_vec())?
-                else {
-                    return scope.undeclared_class(&range, RustType::None);
-                };
-                Ok((quote!({ let _ = #called; }), RustType::None))
-            },
-        )?;
-        Ok(update)
-    }
-
     // Call the method `dunder` that objects of the class `concrete` run on the
     // object at `receiver`, or return `None` when its copy is not declared.
     pub(super) fn method_call(
@@ -1082,10 +929,4 @@ impl Emitter<'_, '_> {
         self.accessor(range.start(), sig, receiver, concrete, arguments)
             .map(Some)
     }
-}
-
-// Evaluate the object that an item belongs to, then the key.
-fn hold_item(sequence: &mut Sequence, container: &TokenStream, key: TokenStream) {
-    sequence.bind("target", quote!(#container.clone()));
-    sequence.bind("key", key);
 }
