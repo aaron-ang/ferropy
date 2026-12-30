@@ -735,6 +735,7 @@ impl Emitter<'_, '_> {
             let test = format_ident!("{test}");
             return Ok(quote!(#value.#test(&[#(#classes),*])));
         }
+        self.check_origin(classes)?;
         self.only_inspects([classes]);
         let classes = self.tagged(classes)?;
         let test = format_ident!("{test}_of");

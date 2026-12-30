@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
 use ruff_python_ast::{Expr, ExprAttribute, ExprSubscript};
 use ruff_text_size::Ranged;
-use ty_python_semantic::types::{KnownClass, Type, UnionType};
+use ty_python_semantic::types::{KnownClass, Type, TypeDetail, TypeDisplayDetails, UnionType};
 
 use super::{
     Emitter, Unsupported,
@@ -30,6 +30,51 @@ fn covers(inferred: RustType, available: RustType) -> bool {
     let inferred_storage = storage(inferred);
     // Every value that ty lets an item hold is one an iterable takes.
     inferred == RustType::Iterable || inferred_storage.join(storage(available)) == inferred_storage
+}
+
+// What a function returns whose type ty shows as `shown`: the text of that type and the types
+// that the text names, which tell classes of the same name apart. ty exposes the
+// return type only in its text, such as `(int) -> str` or `def f(x: int) -> str`.
+fn returned<'db>(shown: &TypeDisplayDetails<'db>) -> Option<(String, Vec<Type<'db>>)> {
+    let mut depth = 0_u32;
+    for (index, character) in shown.label.char_indices() {
+        match character {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            // The text of a literal can hold brackets.
+            '"' | '\'' => return None,
+            _ if depth == 0 => {
+                let Some(returns) = shown.label[index..].strip_prefix(" -> ") else {
+                    continue;
+                };
+                // The arguments decide a type variable, and ty shortens long unions.
+                if returns.contains('@') || returns.contains("...") {
+                    return None;
+                }
+                let named = shown.targets.iter().zip(&shown.details);
+                let named = named.filter_map(|(range, detail)| match detail {
+                    TypeDetail::Type(ty) if range.start().to_usize() >= index => Some(*ty),
+                    _ => None,
+                });
+                return Some((returns.to_owned(), named.collect()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+// The expressions whose value `expr` can give, or put in a tuple.
+fn origins(expr: &Expr) -> Vec<&Expr> {
+    let parts: Vec<&Expr> = match expr {
+        Expr::If(choice) => vec![&choice.body, &choice.orelse],
+        Expr::BoolOp(operation) => operation.values.iter().collect(),
+        Expr::Named(named) => vec![&named.value],
+        Expr::Starred(starred) => vec![&starred.value],
+        Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+        _ => return vec![expr],
+    };
+    parts.into_iter().flat_map(origins).collect()
 }
 
 impl Consumption {
@@ -92,6 +137,17 @@ impl Emitter<'_, '_> {
         ))
     }
 
+    // Reject the same reads where the code takes a value of any type from `expr`,
+    // but ty gives another expression a type that depends on it, as for `type(expr)`.
+    pub(super) fn check_origin(&self, expr: &Expr) -> Result<()> {
+        origins(expr).into_iter().try_for_each(|place| match place {
+            Expr::Attribute(attr) => self.check_attribute(attr),
+            // A slice gives a new container.
+            Expr::Subscript(item) if !item.slice.is_slice_expr() => self.check_item(item),
+            _ => Ok(()),
+        })
+    }
+
     // Report whether a read of `place` as the type that ty gives it takes every
     // value of the types `held`. The Rust type of a container or an object leaves
     // out its type arguments, so those types must agree too.
@@ -122,7 +178,16 @@ impl Emitter<'_, '_> {
                             RustType::Value
                             | RustType::Union(_)
                             | RustType::Tuple
-                            | RustType::FrozenSet => false,
+                            | RustType::FrozenSet
+                            | RustType::Class
+                            | RustType::Callable(_) => false,
+                            // A call converts the arguments as the function that it
+                            // reads takes them, but trusts the type of the result.
+                            RustType::Function => {
+                                let [read, value] = [read, value]
+                                    .map(|ty| returned(&ty.display(db, &env).to_string_parts()));
+                                read.is_some() && read == value
+                            }
                             // These take values of one item type only.
                             ty @ (RustType::List | RustType::Dict | RustType::Set) => held
                                 .iter()

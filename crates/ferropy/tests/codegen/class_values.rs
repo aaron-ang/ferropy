@@ -611,14 +611,19 @@ fn classes_stand_for_functions() {
         conv: Callable[[str], int] = int
         print(conv("3"))
         table: dict[str, Callable[[str], int]] = {"a": int, "b": len}
-        print(table["a"]("4"), table["b"]("xyz"))
+        print(table["b"]("xyz"))
 
 
         def use(f: Callable[[str], int]) -> int:
             return f("5")
 
 
-        print(use(int), use(table["a"]))
+        def read(table: dict[str, Callable[[str], int]]) -> None:
+            print(table["a"]("4"), use(table["a"]))
+
+
+        print(use(int))
+        read(table)
         g: Callable[[int], str] | None = str
         if g is not None:
             print(g(3))

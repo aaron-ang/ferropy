@@ -523,6 +523,131 @@ fn attributes_can_change_after_a_test() {
 }
 
 #[test]
+fn rejects_classes_and_functions_that_an_attribute_no_longer_holds() {
+    let program = include_str!("../fixtures/stale_callables.py");
+    insta::assert_snapshot!(differential::rejected(program), @"
+    input.py:56:11: error[unsupported-operation] narrowing the attribute `cls`, which other code can change, without first storing it in a local variable is not supported
+    input.py:62:11: error[unsupported-operation] narrowing the attribute `base`, which other code can change, without first storing it in a local variable is not supported
+    input.py:68:25: error[unsupported-operation] narrowing the attribute `cls`, which other code can change, without first storing it in a local variable is not supported
+    input.py:77:12: error[unsupported-operation] narrowing the attribute `error`, which other code can change, without first storing it in a local variable is not supported
+    input.py:84:11: error[unsupported-operation] narrowing the attribute `function`, which other code can change, without first storing it in a local variable is not supported
+    input.py:90:16: error[unsupported-operation] narrowing the attribute `function`, which other code can change, without first storing it in a local variable is not supported
+    input.py:97:11: error[unsupported-operation] narrowing the attribute `item`, which other code can change, without first storing it in a local variable is not supported
+    input.py:103:14: error[unsupported-operation] narrowing the attribute `item`, which other code can change, without first storing it in a local variable is not supported
+    input.py:110:16: error[unsupported-operation] narrowing the attribute `item`, which other code can change, without first storing it in a local variable is not supported
+    ");
+}
+
+#[test]
+fn rejects_a_stale_function_that_returns_a_class_of_the_same_name() {
+    let program = [
+        (
+            "input.py",
+            indoc! {"
+                from collections.abc import Callable
+
+                import base
+
+
+                class Item(base.Item):
+                    extra = 1
+
+
+                def make() -> Item:
+                    return Item()
+
+
+                class Slot:
+                    def __init__(self) -> None:
+                        self.make: Callable[[], base.Item] = base.make
+
+
+                def change(slot: Slot) -> None:
+                    slot.make = base.make
+
+
+                slot = Slot()
+                slot.make = make
+                change(slot)
+                print(slot.make().extra)
+            "},
+        ),
+        (
+            "base.py",
+            indoc! {"
+                class Item:
+                    pass
+
+
+                def make() -> Item:
+                    return Item()
+            "},
+        ),
+    ];
+    insta::assert_snapshot!(differential::rejected(program), @"input.py:26:7: error[unsupported-operation] narrowing the attribute `make`, which other code can change, without first storing it in a local variable is not supported");
+}
+
+#[test]
+fn attributes_give_classes_and_functions_of_their_declared_type() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable
+
+
+        class Base:
+            name = 'base'
+
+
+        class Derived(Base):
+            name = 'derived'
+
+
+        class Slot:
+            def __init__(self, function: Callable[[int], int]) -> None:
+                self.base: type[Base] = Base
+                self.function = function
+
+            def change(self, function: Callable[[int], int]) -> None:
+                self.function = function
+
+
+        def change(slot: Slot) -> None:
+            slot.base = Derived
+            slot.function = abs
+
+
+        def run(slot: Slot, function: Callable[[int], int]) -> None:
+            slot.function = function
+            change(slot)
+            print(slot.base.name, slot.base().name, slot.function(-2))
+            print(type(slot.base()).name)
+
+
+        def double(number: int) -> int:
+            return number * 2
+
+
+        def triple(number: int) -> int:
+            return number * 3
+
+
+        def replaced(slot: Slot) -> None:
+            slot.function = double
+            slot.change(triple)
+            function = slot.function
+            print(function(2), slot.function(3))
+
+
+        def sliced(numbers: list[int]) -> None:
+            print(type(numbers[:1]).__name__)
+
+
+        sliced([1, 2])
+        run(Slot(double), triple)
+        replaced(Slot(double))
+    "});
+}
+
+#[test]
 fn rejects_attributes_where_code_needs_the_type_a_test_or_an_assignment_gave() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         class Base:

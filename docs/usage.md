@@ -73,8 +73,10 @@ cannot prove.
 
 The same holds for an object's attribute, whether a check or an assignment gave
 its type: after `self.next = node` or `if self.next is not None:`, a call can
-change `self.next`. Strict mode rejects a read that needs the narrower type. Read
-the attribute into a local variable first, and check and use that variable:
+change `self.next`. Strict mode rejects a read that needs the narrower type. This
+includes an attribute that holds a class, or a function whose return type is
+narrower than the attribute declares. Read the attribute into a local variable
+first, and check and use that variable:
 
 ```python
 following = self.next

@@ -276,6 +276,9 @@ impl Emitter<'_, '_> {
 
     // Emit a call of `type` with one argument, whose class code can call.
     pub(super) fn class_of_value(&mut self, call: &impl Ranged, arg: &Operand) -> Result<Typed> {
+        if let Operand::Expr(expr) = arg {
+            self.check_origin(expr)?;
+        }
         let ty = self.operand_type(arg)?;
         let held = if let RustType::Optional(held) = ty {
             *held

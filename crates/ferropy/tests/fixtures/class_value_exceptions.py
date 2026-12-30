@@ -17,11 +17,15 @@ def fail(name: str) -> None:
     raise ERRORS[name]("m " + name)
 
 
+def is_error(error: AppError, name: str) -> bool:
+    return isinstance(error, ERRORS[name])
+
+
 for name in ("app", "nf"):
     try:
         fail(name)
     except AppError as e:
-        print(type(e).__name__, type(e).code, e.message, e.args, isinstance(e, ERRORS["nf"]))
+        print(type(e).__name__, type(e).code, e.message, e.args, is_error(e, "nf"))
 
 
 def retry(errors: tuple[type[Exception], ...], n: int) -> str:

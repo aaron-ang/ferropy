@@ -981,6 +981,10 @@ fn callable_parameters_take_functions_from_attributes() {
             return x + 1
 
 
+        def dec(x: int) -> int:
+            return x - 1
+
+
         def apply(f: Callable[[int], int]) -> int:
             return f(1)
 
@@ -1017,7 +1021,7 @@ fn callable_parameters_take_functions_from_attributes() {
         maybe = h.held()
         if maybe is not None:
             print(apply(maybe))
-        h.f = abs
+        h.f = dec
         print(apply(h.f), h.through(h.made))
     "});
 }
@@ -1671,9 +1675,13 @@ fn dropping_a_function_finalizes_the_objects_it_captures() {
         print("x")
 
 
+        def double(x: int) -> int:
+            return x * 2
+
+
         def gen(a: A) -> Iterator[Callable[[int], int]]:
             yield a.f
-            a.f = abs
+            a.f = double
             yield a.f
 
 

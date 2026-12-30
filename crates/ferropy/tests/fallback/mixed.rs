@@ -692,9 +692,14 @@ fn self_unions_like_cpython(python: &str) {
 // the strict gate rejects.
 fn stale_attributes_like_cpython(python: &str) {
     let dir = support::test_dir();
-    let program = Program::from(include_str!("../fixtures/stale_attributes.py"));
-    let (binary, _) = build(&dir, &program, python);
-    same_output(&dir, &binary, &program, python);
+    for source in [
+        include_str!("../fixtures/stale_attributes.py"),
+        include_str!("../fixtures/stale_callables.py"),
+    ] {
+        let program = Program::from(source);
+        let (binary, _) = build(&dir, &program, python);
+        same_output(&dir, &binary, &program, python);
+    }
 }
 
 // Lists that an object updates through its reflected method, which the strict
