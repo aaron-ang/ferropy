@@ -515,3 +515,37 @@ fn a_function_value_of_a_built_in_type_adds_nothing_to_classes_with_call() {
     "});
     assert!(!rust.contains("fn callable"), "{rust}");
 }
+
+#[test]
+fn self_joined_with_a_subclass_stands_for_a_function() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class A:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def name(self) -> str:
+                return "A"
+
+            def __call__(self, k: int) -> int:
+                return self.n * k
+
+            def use(self, again: bool) -> tuple[str, int]:
+                a = self
+                if again:
+                    a = B(9)
+                name = a.name
+                times: Callable[[int], int] = a
+                return name(), times(3)
+
+
+        class B(A):
+            def name(self) -> str:
+                return "B"
+
+
+        print(A(1).use(True), A(1).use(False), B(2).use(True), B(2).use(False))
+    "#});
+}
