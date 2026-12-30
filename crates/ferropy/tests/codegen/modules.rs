@@ -783,3 +783,74 @@ fn a_module_that_only_a_type_checking_block_imports_is_missing() {
         ),
     ]);
 }
+
+#[test]
+fn a_cycle_that_binds_a_name_to_two_modules_is_rejected() {
+    let program = |read: &str| {
+        differential::rejected([
+            ("main.py", "import first\n"),
+            (
+                "first.py",
+                "import second\nimport old as tools\nsecond.go()\nimport new as tools\n",
+            ),
+            ("second.py", &format!("def go() -> None:\n    {read}\n")),
+            ("old.py", "LIMIT = 1\n"),
+            ("new.py", "LIMIT = 2\n"),
+        ])
+    };
+    insta::assert_snapshot!(program("from first import tools; print(tools.LIMIT)"), @"second.py:2:23: error[unsupported-operation] reading the module `tools`, which `first` binds more than once is not supported");
+    insta::assert_snapshot!(program("import first; print(first.tools.LIMIT)"), @"second.py:2:25: error[unsupported-operation] reading the module `tools`, which `first` binds more than once is not supported");
+}
+
+#[test]
+fn a_module_that_imports_another_twice_passes_it_on() {
+    differential::compare([
+        (
+            "main.py",
+            "from bridge import tools\n\nprint(tools.LIMIT)\n",
+        ),
+        (
+            "bridge.py",
+            indoc! {"
+                def flag() -> bool:
+                    return False
+
+
+                import tools
+
+                if flag():
+                    import tools
+            "},
+        ),
+        ("tools.py", "LIMIT = 3\n"),
+    ]);
+}
+
+#[test]
+fn a_cycle_passes_on_a_module_that_it_already_imported() {
+    differential::compare([
+        ("main.py", "import first\n"),
+        ("first.py", "import sys\nimport tools\nimport second\n"),
+        (
+            "second.py",
+            "from first import sys, tools\n\nprint(sys.maxsize, tools.LIMIT)\n",
+        ),
+        ("tools.py", "LIMIT = 3\n"),
+    ]);
+}
+
+#[test]
+fn a_cycle_that_imports_two_functions_as_one_name_is_rejected() {
+    let program = |read: &str| {
+        differential::rejected([
+            ("main.py", "import first\n"),
+            (
+                "first.py",
+                "import second\nfrom sys import exit as action\nsecond.go()\nfrom builtins import input as action\n",
+            ),
+            ("second.py", &format!("def go() -> None:\n    {read}\n")),
+        ])
+    };
+    insta::assert_snapshot!(program("import first; first.action(7)"), @"second.py:2:19: error[unsupported-operation] calling `action`, which `first` binds in a block is not supported");
+    insta::assert_snapshot!(program("from first import action; action(7)"), @"second.py:2:23: error[unsupported-operation] importing `action`, which `first` binds in a block is not supported");
+}

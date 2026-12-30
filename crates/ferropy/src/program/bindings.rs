@@ -440,6 +440,10 @@ impl<'db> Program<'db> {
                     return Binding::Class(module, class.node(&current.parsed));
                 }
                 DefinitionKind::ImportFrom(import) => {
+                    // Code of a cycle can run between two bindings.
+                    if current.cyclic && analysis::global_definitions(model, name).len() > 1 {
+                        return Binding::Block(module);
+                    }
                     let from = import.import(&current.parsed);
                     let alias = import.alias(&current.parsed).name.as_str();
                     if model

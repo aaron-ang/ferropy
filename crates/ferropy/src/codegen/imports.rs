@@ -178,6 +178,9 @@ impl Emitter<'_, '_> {
                 })
                 && (source.is_some_and(|source| self.program.modules[source].cyclic)
                     || !matches!(binding, Some(Binding::Module | Binding::External)));
+            if reexport && let Some(source) = source {
+                self.check_reexport(source, alias.name.as_str(), alias)?;
+            }
             let marker =
                 type_name || function || class || matches!(ty, Some(Type::ModuleLiteral(_)));
             match source {
@@ -212,6 +215,21 @@ impl Emitter<'_, '_> {
                 }
                 _ => self.bind_import(name.as_str()),
             }
+        }
+        Ok(())
+    }
+
+    // Reject a read at `node` of a module that `module` binds as `name` more
+    // than once in an import cycle, where the read can run between them. Uses
+    // of a module resolve to the last one.
+    fn check_reexport(&self, module: usize, name: &str, node: &impl Ranged) -> Result<()> {
+        let module = &self.program.modules[module];
+        if module.cyclic && analysis::global_definitions(&module.model, name).len() > 1 {
+            let module = &module.name;
+            return Err(Unsupported::operation(
+                node,
+                format!("reading the module `{name}`, which `{module}` binds more than once"),
+            ));
         }
         Ok(())
     }
@@ -396,6 +414,7 @@ impl Emitter<'_, '_> {
                     );
                 }
             } else if self.program.modules[parent].cyclic {
+                self.check_reexport(parent, attr, step)?;
                 let (check, _) =
                     self.read_global(parent, attr, RustType::None, Access::Attribute)?;
                 guard = Some(quote! { #guard #check; });
