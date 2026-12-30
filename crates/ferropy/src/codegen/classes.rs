@@ -16,7 +16,8 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprName, Stmt, StmtAugAssign, StmtClassDef, StmtFunctionDef,
+    Expr, ExprAttribute, ExprCall, ExprName, PythonVersion, Stmt, StmtAugAssign, StmtClassDef,
+    StmtFunctionDef,
 };
 use ruff_text_size::{Ranged, TextSize};
 use ty_python_semantic::types::Type;
@@ -130,7 +131,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let texts = texts(classes, shared, index)?;
         let equality = equality(classes, shared, index);
         let truth = truth(classes, shared, index)?;
-        let conversion = conversion(classes, shared, index)?;
+        let conversion = conversion(program, classes, shared, index)?;
         let iteration = iteration(classes, shared, index);
         let reversal = reversal(classes, shared, index);
         let merge = containers::merge_hook(shared, class.module, index);
@@ -389,7 +390,12 @@ fn truth(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream
 
 // Emit the numbers that the runtime reads for an object that it converts, as
 // `bytes` does an item and a call of a held `int` or `float` does its argument.
-fn conversion(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream> {
+fn conversion(
+    program: &Program,
+    classes: &Classes,
+    shared: &Shared,
+    index: usize,
+) -> Result<TokenStream> {
     let mut hooks = TokenStream::new();
     for (dunder, id) in [(Dunder::Index, quote!(index)), (Dunder::Int, quote!(int))] {
         if let Some(value) = integer(classes, shared, index, dunder)? {
@@ -407,7 +413,49 @@ fn conversion(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenS
             }
         });
     }
+    for (dunder, id) in [
+        (Dunder::Floor, quote!(floor)),
+        (Dunder::Ceil, quote!(ceil)),
+        (Dunder::Trunc, quote!(trunc)),
+    ] {
+        if let Some(value) = returned(classes, shared, index, dunder) {
+            hooks.extend(quote! {
+                fn #id(object: &rt::Object<Self>) -> rt::Result<Option<Value>> {
+                    Ok(Some(#value))
+                }
+            });
+        }
+    }
+    let model = &program.modules[classes.entries[index].module].model;
+    let db = model.db();
+    let python = model.program_file().program(db).python_version(db);
+    // `int` uses `__trunc__` last, until Python 3.14.
+    let lacks = |dunder| classes.defined(index, dunder).is_none();
+    if python < PythonVersion::PY314
+        && lacks(Dunder::Int)
+        && lacks(Dunder::Index)
+        && !lacks(Dunder::Trunc)
+    {
+        hooks.extend(quote! {
+            fn int(object: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
+                Self::trunc(object)?.map(|value| value.index()).transpose()
+            }
+        });
+    }
     Ok(hooks)
+}
+
+// Emit the value that the class's `dunder` returns for `object`, boxed, as the
+// runtime takes it from a rounding function of `math`.
+fn returned(
+    classes: &Classes,
+    shared: &Shared,
+    index: usize,
+    dunder: Dunder,
+) -> Option<TokenStream> {
+    let sig = hook(classes, shared, index, dunder)?;
+    let call = run(sig, shared, None);
+    Some(expr::boxed((quote!(#call?), sig.returns)))
 }
 
 // Emit the integer that the class's `dunder` returns for `object`. It converts

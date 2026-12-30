@@ -264,6 +264,20 @@ pub fn compare_since(release: &str, program: impl Into<Program>) {
     compare_output(&program.into(), releases, ordered, Invocation::default());
 }
 
+// As `compare`, on the releases before `release`, for a program that later
+// releases do not accept.
+pub fn compare_before(release: &str, program: impl Into<Program>) {
+    let end = RELEASES.iter().position(|&known| known == release);
+    let releases = &RELEASES[..end.expect("a supported release")];
+    compare_output(
+        &program.into(),
+        releases,
+        ordered,
+        exact,
+        Invocation::default(),
+    );
+}
+
 // As `compare`, but sort each set display in the stdout, since sets print
 // in no fixed order.
 pub fn compare_unordered(program: impl Into<Program>) {

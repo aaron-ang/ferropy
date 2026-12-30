@@ -74,3 +74,46 @@ fn builtins_as_function_values_that_can_receive_any_object() {
     input.py:17:7: error[unsupported-operation] ordering by the keys that `float` returns with `sorted` is not supported
     ");
 }
+
+// Python 3.14 removed this use of `__trunc__`, and ty rejects it there.
+#[test]
+fn int_truncates_an_object_without_an_integer_method_until_a_later_release() {
+    differential::compare_before(
+        "3.14",
+        indoc! {r"
+        class Index:
+            def __index__(self) -> int:
+                return 5
+
+
+        class Whole:
+            def __trunc__(self) -> int:
+                return 7
+
+
+        class Child(Whole):
+            pass
+
+
+        class Both(Index):
+            def __trunc__(self) -> int:
+                return 1
+
+
+        class Fails:
+            def __trunc__(self) -> int:
+                raise KeyError('trunc')
+
+
+        held = int
+        print(int(Whole()), int(Child()), int(Both()))
+        print(held(Whole()), held(Child()), held(Both()))
+        print(list(map(int, [Whole(), Child()])))
+        for convert in (lambda: int(Fails()), lambda: held(Fails())):
+            try:
+                print(convert())
+            except KeyError:
+                print('KeyError')
+    "},
+    );
+}

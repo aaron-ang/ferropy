@@ -8,7 +8,7 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::Expr;
+use ruff_python_ast::{Expr, PythonVersion};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::operands::Operand;
@@ -785,8 +785,9 @@ impl Emitter<'_, '_> {
         })
     }
 
-    // Emit `int(object)`, which calls the class's `__int__`, else its `__index__`.
-    // A class with neither raises `TypeError`.
+    // Emit `int(object)`, which calls the class's `__int__`, else its `__index__`,
+    // and before Python 3.14 else its `__trunc__`. A class with none of them
+    // raises `TypeError`.
     pub(super) fn object_int(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
         let Some(receivers) = ty.receivers() else {
             unreachable!("only an object has a conversion to call")
@@ -813,6 +814,17 @@ impl Emitter<'_, '_> {
                     };
                     let number = scope.converted(called, RustType::Number, range.start())?;
                     return Ok((quote!(#number.integer()?), RustType::Int));
+                }
+                if scope.python() < PythonVersion::PY314
+                    && scope.classes.defined(concrete, Dunder::Trunc).is_some()
+                {
+                    let Some(called) =
+                        scope.method_call(range, Dunder::Trunc, concrete, &handle, Vec::new())?
+                    else {
+                        return scope.undeclared_class(&range, RustType::Int);
+                    };
+                    let value = expr::boxed(called);
+                    return Ok((quote!(#value.index()?), RustType::Int));
                 }
                 let name = scope.classes.entries[concrete].statement.name.as_str();
                 Ok((quote!(rt::object::no_int::<PyInt>(#name)?), RustType::Int))
