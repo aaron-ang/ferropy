@@ -790,8 +790,7 @@ fn rejects_code_that_names_recursion_error() {
         "#}),
         ("other.py", "Renamed = RecursionError\n"),
     ]), @"
-    input.py:1:8: error[unsupported-syntax] importing `builtins` from outside the source root is not supported yet
-    input.py:2:6: error[unsupported-syntax] importing `builtins` from outside the source root is not supported yet
+    input.py:2:22: error[unsupported-syntax] `builtins.RecursionError` is not supported yet
     input.py:7:9: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
     input.py:10:12: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
     input.py:17:25: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
