@@ -745,14 +745,20 @@ impl<'a, 'db> Classes<'a, 'db> {
         ty: Type<'db>,
         enclosing: Option<usize>,
     ) -> Option<(usize, bool)> {
-        // A union whose elements are all instances of one class is that class.
+        let ty = aliases::expand(model.db(), ty);
         if let Type::Union(union) = ty {
-            let mut found = union
-                .elements(model.db())
-                .iter()
-                .map(|&item| self.exact(model, item, enclosing));
-            let first = found.next()??;
-            return found.all(|other| other == Some(first)).then_some(first);
+            let found = union.elements(model.db()).iter();
+            let found = found.map(|&item| self.exact(model, item, enclosing));
+            let found: Vec<_> = found.collect::<Option<_>>()?;
+            // ty keeps `Self` next to a subclass, whose objects are instances of
+            // the class too.
+            return found.iter().copied().find(|&general| {
+                found.iter().all(|&(class, on_class)| {
+                    (class, on_class) == general
+                        || (on_class, general.1) == (false, false)
+                            && self.line(class).contains(&general.0)
+                })
+            });
         }
         let most = |found: &[(usize, bool)]| {
             found.iter().copied().find(|&(class, _)| {

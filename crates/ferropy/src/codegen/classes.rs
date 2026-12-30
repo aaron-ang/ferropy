@@ -39,7 +39,7 @@ use super::{
 };
 use crate::analysis::{
     self,
-    aliases::InferredType,
+    aliases::{self, InferredType},
     class_patterns,
     classes::{Base, Classes, Lookup, MemberKind, Role, generic_base},
     decorators,
@@ -692,7 +692,15 @@ impl Emitter<'_, '_> {
         let ty = expr
             .inferred_type(&self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(expr.start())))?;
-        Ok(self.classes.exact(&self.model, ty, self.class))
+        // A value of a union with `Self` has the class that `rust_type` gives it,
+        // also in a copy of the method for a subclass, which other members of
+        // the union may not inherit from.
+        let ty = aliases::expand(self.model.db(), ty);
+        let enclosing = match ty {
+            Type::Union(_) => self.defining.or(self.class),
+            _ => self.class,
+        };
+        Ok(self.classes.exact(&self.model, ty, enclosing))
     }
 
     // Report whether `name` stands in the class that it names.

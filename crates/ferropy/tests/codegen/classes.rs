@@ -1563,6 +1563,11 @@ fn self_types_hold_objects_of_every_subclass() {
 }
 
 #[test]
+fn self_joins_objects_of_a_subclass() {
+    differential::compare(include_str!("../fixtures/self_unions.py"));
+}
+
+#[test]
 fn methods_rebind_self_and_pass_it_to_functions() {
     differential::compare(include_str!("../fixtures/self_types_rebound.py"));
 }

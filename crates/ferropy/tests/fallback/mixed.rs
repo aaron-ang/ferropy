@@ -36,6 +36,7 @@ per_release!(global_lifetime_like_cpython);
 per_release!(native_lists_like_cpython);
 per_release!(boolean_boundaries_like_cpython);
 per_release!(mutable_projections_like_cpython);
+per_release!(self_unions_like_cpython);
 per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: generics_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 per_release!(["3.15" python_3_15]: unpacking_in_comprehensions_like_cpython);
@@ -674,6 +675,13 @@ fn boolean_boundaries_like_cpython(python: &str) {
 fn mutable_projections_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::from(include_str!("../fixtures/stale_mutable_projections.py"));
+    let (binary, _) = build(&dir, &program, python);
+    same_output(&dir, &binary, &program, python);
+}
+
+fn self_unions_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/self_unions.py"));
     let (binary, _) = build(&dir, &program, python);
     same_output(&dir, &binary, &program, python);
 }
