@@ -672,11 +672,7 @@ impl<'a, 'db> Classes<'a, 'db> {
         let model = &program.modules[self.entries[owner].module].model;
         let annotation = def.returns.as_deref()?;
         let declared = annotation.inferred_type(model)?;
-        let generic = helpers::any_over_expr(annotation, |part| {
-            InferredType::inferred_type(part, model)
-                .is_some_and(|ty| matches!(ty, Type::TypeVar(_)) || is_type_variable(model, ty))
-        });
-        Some((declared, generic))
+        Some((declared, names_type_variable(model, annotation)))
     }
 
     /// The classes among the parts of `ty` that the program defines, each
@@ -812,6 +808,19 @@ impl<'a, 'db> Classes<'a, 'db> {
     fn position(&self, file: File, class: &StmtClassDef) -> usize {
         self.index[&(file, class.name.start())]
     }
+}
+
+// Report whether `annotation` names a type variable, also inside quotes.
+fn names_type_variable(model: &SemanticModel, annotation: &Expr) -> bool {
+    helpers::any_over_expr(annotation, |part| {
+        if let Expr::StringLiteral(string) = part {
+            return model
+                .enter_string_annotation(string)
+                .is_some_and(|(quoted, model)| names_type_variable(&model, quoted.expr()));
+        }
+        InferredType::inferred_type(part, model)
+            .is_some_and(|ty| matches!(ty, Type::TypeVar(_)) || is_type_variable(model, ty))
+    })
 }
 
 // Collect the class statements, before any name resolves to one.

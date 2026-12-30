@@ -104,3 +104,27 @@ def rebound(a: Alt[int], b: Alt[str]) -> None:
 
 
 rebound(Alt(1, 2), Alt('a', 'b'))
+
+
+class Quoted(Generic[T]):
+    def __init__(self, item: T) -> None:
+        self.item = item
+
+    def __getitem__(self, key: int) -> "T | None":
+        return self.item
+
+
+class Nested(Generic[T]):
+    def __init__(self, item: T) -> None:
+        self.item = item
+
+    def __getitem__(self, key: int) -> list["T"]:
+        return [self.item]
+
+
+def quoted(x: Quoted[int], y: Nested[int]) -> int:
+    v = x[0]
+    return y[0][0] + (0 if v is None else v + 1)
+
+
+print(quoted(Quoted(1), Nested(3)))
