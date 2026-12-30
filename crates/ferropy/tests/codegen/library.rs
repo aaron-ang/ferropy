@@ -259,7 +259,7 @@ fn library_rejections() {
         "computed.py",
     );
     insta::assert_snapshot!(error, @"
-    computed.py:1:1: error[unsupported-syntax] an `__all__` other than one literal list or tuple of strings in a module without export markers is not supported
+    computed.py:1:1: error[unsupported-syntax] an `__all__` other than one literal list or tuple of strings that the module uses nowhere else, in a module without export markers is not supported
     computed.py:1:1: info[fallback] the top level of `computed` needs the interpreter: it has an error
     ");
 

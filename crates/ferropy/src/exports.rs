@@ -15,7 +15,7 @@ use crate::program::{self, Program};
 pub(crate) const SOURCE: &str = include_str!("../python/ferropy/__init__.py");
 
 /// The construct that every library build rejects for `Selection::Computed`.
-pub(crate) const COMPUTED_DUNDER_ALL: &str = "an `__all__` other than one literal list or tuple of strings in a module without export markers";
+pub(crate) const COMPUTED_DUNDER_ALL: &str = "an `__all__` other than one literal list or tuple of strings that the module uses nowhere else, in a module without export markers";
 
 /// Which top-level functions and classes of the entry module a library
 /// exports.
@@ -26,7 +26,7 @@ pub(crate) enum Selection {
     /// strings.
     Listed(HashSet<String>),
     /// None, because the entry binds `__all__` other than to one literal list
-    /// or tuple of strings, first at this range. Every library build rejects
+    /// or tuple of strings, or uses the name elsewhere, first at this range. Every library build rejects
     /// it.
     Computed(TextRange),
     /// Those whose names do not start with an underscore.

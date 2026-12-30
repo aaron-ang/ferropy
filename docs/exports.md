@@ -29,8 +29,11 @@ Every library build selects its exports in this order:
 
 1. When any top-level function or class is marked, only marked ones.
 2. Otherwise, when the module assigns one literal list or tuple of strings to
-   `__all__`, the functions and classes that it names. Any other binding of
-   `__all__`, such as `__all__ += [...]`, is rejected.
+   `__all__`, the functions and classes that it names. The module must not
+   use the name `__all__` anywhere else, even to read it: a read can pass the
+   list to code that changes it, and a star import after the assignment can
+   replace it.
+   Any other use, such as `__all__ += [...]` or `print(__all__)`, is rejected.
 3. Otherwise, every top-level function and class whose name does not start
    with an underscore.
 

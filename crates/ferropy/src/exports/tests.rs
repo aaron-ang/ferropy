@@ -471,3 +471,16 @@ fn a_computed_dunder_all_selects_nothing() {
     });
     assert_eq!(names(source, &[]), Vec::<String>::new());
 }
+
+#[test]
+fn a_read_of_a_literal_dunder_all_selects_nothing() {
+    let source = indoc! {"
+        __all__ = ['first']
+        def first() -> int:
+            return 1
+        print(__all__)
+    "};
+    with_program(source, &[], |program| {
+        assert!(matches!(program.exports, Selection::Computed(_)));
+    });
+}

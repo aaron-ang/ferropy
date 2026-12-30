@@ -426,7 +426,7 @@ fn reports_computed_dunder_all() {
     "},
         &["--python", "--output-format", "concise"],
     );
-    insta::assert_snapshot!(error, @"input.py:3:1: error[unsupported-syntax] an `__all__` other than one literal list or tuple of strings in a module without export markers is not supported");
+    insta::assert_snapshot!(error, @"input.py:3:1: error[unsupported-syntax] an `__all__` other than one literal list or tuple of strings that the module uses nowhere else, in a module without export markers is not supported");
 }
 
 #[test]
