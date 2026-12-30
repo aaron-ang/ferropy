@@ -4,7 +4,7 @@ from collections.abc import Callable
 def held(function: Callable[..., object], *args: object, **named: object) -> None:
     try:
         print(repr(function(*args, **named)))
-    except (TypeError, ValueError, LookupError) as error:
+    except (TypeError, ValueError, LookupError, OverflowError) as error:
         print(type(error).__name__)
 
 
@@ -42,3 +42,25 @@ held(data.split, ",")
 split = text.split
 parts = split(",")
 print(parts, split(maxsplit=1))
+
+
+class Index:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def __index__(self) -> int:
+        print("index")
+        return self.value
+
+
+class Truth:
+    def __bool__(self) -> bool:
+        print("bool")
+        return False
+
+
+# Python 3.11 converts the argument to an integer, and later releases test it.
+for function in ["a\nb".splitlines, b"a\nb".splitlines]:
+    for keep in [1, 0, -1, True, "yes", "", None, 1.5, 2**31, 2**70, [], Index(1), Index(0), Truth()]:
+        held(function, keep)
+        held(function, keepends=keep)

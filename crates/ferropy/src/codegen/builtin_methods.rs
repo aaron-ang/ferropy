@@ -8,7 +8,7 @@ use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_db::parsed;
-use ruff_python_ast::{Expr, ExprAttribute, ParameterWithDefault, StmtFunctionDef};
+use ruff_python_ast::{Expr, ExprAttribute, ParameterWithDefault, PythonVersion, StmtFunctionDef};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::{SemanticModel, types::ide_support};
@@ -138,7 +138,10 @@ impl Emitter<'_, '_> {
                 .iter()
                 .zip(types)
                 .map(|(id, &ty)| match ty {
-                    // Such a parameter takes the truth of any object.
+                    // Such a parameter takes the truth of any object since 3.12.
+                    RustType::Bool if self.python() < PythonVersion::PY312 => {
+                        Ok((quote!(#id.switch()?), ty))
+                    }
                     RustType::Bool => Ok((quote!(TryTruth::try_truth(#id)?), ty)),
                     _ => expr::checked(quote!(#id.clone()), ty),
                 })
