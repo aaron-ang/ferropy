@@ -224,6 +224,11 @@ fn held_methods_of_built_in_types_convert_objects() {
 }
 
 #[test]
+fn held_searches_of_bytes_convert_their_bounds() {
+    differential::compare(include_str!("../fixtures/builtin_method_bounds.py"));
+}
+
+#[test]
 fn held_methods_of_strings_check_their_arguments() {
     differential::compare(include_str!("../fixtures/builtin_method_strings.py"));
 }
