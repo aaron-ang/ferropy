@@ -6,7 +6,7 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{CmpOp, Expr};
+use ruff_python_ast::{CmpOp, Expr, Operator};
 use ruff_text_size::TextRange;
 
 use super::{
@@ -245,7 +245,10 @@ impl Emitter<'_, '_> {
         }
         // A last method that cannot defer leaves nothing to repeat.
         let repeated = if attempts.last().is_none_or(|attempt| attempt.defers) {
-            self.repetition(operation, left, right, result)?
+            match self.extension(operation, left, right)? {
+                Some(extended) => Some(extended),
+                None => self.repetition(operation, left, right, result)?,
+            }
         } else {
             None
         };
@@ -265,6 +268,37 @@ impl Emitter<'_, '_> {
             };
         }
         Ok(rest)
+    }
+
+    // Report whether an object of type `ty` can have an `__radd__`, which Python
+    // tries before a list extends itself with the object.
+    pub(super) fn reflects_add(&self, ty: RustType) -> bool {
+        ty.receivers().is_some_and(|receivers| {
+            let mut classes = self.program.classes.concrete(receivers).into_iter();
+            classes.any(|class| self.classes.defined(class, Dunder::RAdd).is_some())
+        })
+    }
+
+    // Extend a list in place with the items of an object, or return `None` for
+    // any other operation.
+    fn extension(
+        &mut self,
+        operation: Operation,
+        left: &Operand,
+        right: &Operand,
+    ) -> Result<Option<TokenStream>> {
+        if left.ty != RustType::List
+            || !matches!(
+                operation.kind,
+                operators::Operation::Augmented(Operator::Add)
+            )
+        {
+            return Ok(None);
+        }
+        let (list, object) = (&left.code, &right.code);
+        let object = (quote!(#object.clone()), right.ty);
+        let source = self.source_of(object, operation.range, Some(right.name.clone()))?;
+        Ok(Some(quote!({ #list.extend(#source)?; #list.clone() })))
     }
 
     // Repeat a sequence by an object, whose `__index__` gives the count, or

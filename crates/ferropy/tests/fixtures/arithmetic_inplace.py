@@ -144,10 +144,14 @@ class Owner:
         self.part = Base(3)
 
 
+def part(owner: Owner) -> Base:
+    return owner.part
+
+
 def grow() -> None:
     owner = Owner()
     owner.part *= 2
-    print(owner.part.n, isinstance(owner.part, Wide))
+    print(part(owner).n, isinstance(part(owner), Wide))
     loop = Base(1)
     for _ in range(3):
         loop *= 2

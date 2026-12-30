@@ -56,7 +56,10 @@ class Quiet:
         except ValueError as error:
             print("quiet", error)
 
-    def fill(self, fail: bool) -> int:
+    def held(self) -> int | None:
+        return self.n
+
+    def fill(self, fail: bool) -> int | None:
         self.n = 3
         try:
             if fail:
@@ -64,7 +67,7 @@ class Quiet:
             self.n = 4
         except ValueError:
             pass
-        return self.n
+        return self.held()
 
 
 print(local(True))

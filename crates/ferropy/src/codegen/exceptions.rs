@@ -450,6 +450,7 @@ impl Emitter<'_, '_> {
     ) -> Result<(TokenStream, TokenStream)> {
         let names = exceptions::named(classes);
         if !names.iter().all(|name| self.names_class_statically(name)) {
+            self.check_origin(classes)?;
             self.only_inspects([classes]);
             let classes = self.tagged(classes)?;
             return Ok((

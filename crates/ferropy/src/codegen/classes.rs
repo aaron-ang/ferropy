@@ -1931,6 +1931,9 @@ impl Emitter<'_, '_> {
         narrowed: RustType,
         consumption: Consumption,
     ) -> Result<Option<Typed>> {
+        if attr.ctx.is_load() && matches!(consumption, Consumption::Typed) {
+            self.check_attribute(attr)?;
+        }
         if analysis::is_super(&self.model, &attr.value) {
             return self.super_member(attr, narrowed, consumption).map(Some);
         }
@@ -2182,6 +2185,7 @@ impl Emitter<'_, '_> {
             };
             let name = scope.classes.mangled(scope.defining, &attr.attr);
             let narrowed = scope.ty(attr)?;
+            scope.check_attribute(attr)?;
             let (target, left) = match target {
                 Target::Class(class) => {
                     let left =
@@ -2760,8 +2764,8 @@ pub(super) fn new(class: usize) -> TokenStream {
     Operations::owned(quote!(rt::Object::new(#class::default())))
 }
 
-// Read an attribute's value at the type ty narrows it to. A call after the
-// test that narrowed it can have assigned another value, so the read checks.
+// Read an attribute's value at the type ty gives it, where the storage also
+// holds the values of other specializations and subclasses.
 pub(super) fn narrow(
     (code, storage): Typed,
     narrowed: RustType,

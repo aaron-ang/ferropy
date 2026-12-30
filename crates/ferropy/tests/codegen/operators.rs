@@ -175,6 +175,25 @@ fn methods_that_do_not_defer_give_none_and_union_results() {
 }
 
 #[test]
+fn lists_try_a_reflected_method_before_they_extend() {
+    differential::compare(include_str!("../fixtures/list_reflected_add.py"));
+}
+
+#[test]
+fn rejects_lists_updated_by_a_reflected_method_that_does_not_fit() {
+    insta::assert_snapshot!(differential::rejected(include_str!(
+        "../fixtures/list_reflected_add_rejected.py"
+    )), @"
+    input.py:37:5: error[unsupported-syntax] a `+=` between a list and an iterable that can be a `Bag` object with a `__radd__` is not supported
+    input.py:42:5: error[unsupported-syntax] a `+=` between a list and an iterable that can be a `Bag` object with a `__radd__` is not supported
+    input.py:47:5: error[unsupported-syntax] a `+=` between a list and an iterable that can be a `Bag` object with a `__radd__` is not supported
+    input.py:52:5: error[unsupported-syntax] a `+=` that can call `Text.__radd__` and get a type that the expression does not have is not supported
+    input.py:57:5: error[unsupported-syntax] a `+=` that can call `Other.__radd__` with a type that it does not accept is not supported
+    input.py:62:5: error[unsupported-syntax] a `*=` that can call `Times.__rmul__` and get a type that the expression does not have is not supported
+    ");
+}
+
+#[test]
 fn operators_accept_self_from_any_caller() {
     differential::compare(include_str!("../fixtures/arithmetic_self.py"));
 }

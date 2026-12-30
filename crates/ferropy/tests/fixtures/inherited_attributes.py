@@ -7,8 +7,10 @@ class Node:
 
     def last(self) -> "Node":
         node = self
-        while node.next is not None:
-            node = node.next
+        following = node.next
+        while following is not None:
+            node = following
+            following = node.next
         return node
 
     def text(self) -> str:

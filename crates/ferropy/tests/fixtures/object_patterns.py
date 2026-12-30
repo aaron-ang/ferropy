@@ -27,8 +27,8 @@ class Command:
         match self.extra:
             case None:
                 return 0
-            case _:
-                return self.extra + 1
+            case extra:
+                return extra + 1
 
 
 def name(command: Command) -> str:

@@ -531,12 +531,50 @@ fn aliases_name_container_items_and_attributes() {
         fs(lambda x: x + 1, [lambda x: -x])
         opt([1, None], {"a": 4})
         c = C(1, [3, 1])
-        if isinstance(c.v, int):
-            print(c.v + 1)
+        held = c.v
+        if isinstance(held, int):
+            print(held + 1)
         c.w.append(5)
         print(sorted(c.w), c.w[0] + 1)
+        class Optional:
+            v: A | None
+            def __init__(self) -> None:
+                self.v = 1
+        def attribute(x: Optional) -> None:
+            v = x.v
+            print(v)
+        attribute(Optional())
     "#},
     );
+}
+
+#[test]
+fn rejects_stale_values_whose_type_is_an_alias_in_a_union() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        type Lists = list[int] | list[str]
+
+
+        class Box:
+            def __init__(self) -> None:
+                self.lists: Lists | None = None
+
+
+        def attribute(x: Box) -> None:
+            x.lists = [1]
+            print(x.lists[0] + 1)
+
+
+        def item(m: dict[str, Lists | None]) -> None:
+            m["a"] = [1]
+            print(m["a"][0] + 1)
+
+
+        attribute(Box())
+        item({})
+    "#}), @"
+    input.py:11:11: error[unsupported-operation] narrowing the attribute `lists`, which other code can change, without first storing it in a local variable is not supported
+    input.py:16:11: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    ");
 }
 
 #[test]

@@ -93,7 +93,8 @@ print(f.get(), f.item / 2)
 o: Base[int | None] = Base(None)
 print(o.get() is None, o.item)
 o.item = 3
-if o.item is not None:
-    print(o.item + 1)
+item = o.get()
+if item is not None:
+    print(item + 1)
 n = Base(Base(7))
 print(n.item.item + 1, n.get().get() + 1)

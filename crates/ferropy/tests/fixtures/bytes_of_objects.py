@@ -15,8 +15,9 @@ class Count:
 
     def __index__(self) -> int:
         print("index")
-        if self.error is not None:
-            raise self.error
+        error = self.error
+        if error is not None:
+            raise error
         return 3
 
 

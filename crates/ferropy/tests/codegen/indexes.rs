@@ -154,6 +154,30 @@ fn rejects_stale_items_of_an_object_where_code_needs_their_type() {
 }
 
 #[test]
+fn rejects_stale_items_whose_own_items_have_another_type() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def rows(x: list[list[int] | list[str]]) -> None:
+            x[0] = [1]
+            x.reverse()
+            print(x[0][0] * 2)
+
+
+        def optional(x: list[int | str | None]) -> None:
+            if x[0] is not None:
+                x.reverse()
+                y = x[0]
+                print(y if isinstance(y, int) else y.upper())
+
+
+        rows([[1], ['a']])
+        optional([1, None])
+    "}), @"
+    input.py:4:11: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    input.py:10:13: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    ");
+}
+
+#[test]
 fn rejects_stale_items_whose_type_a_type_variable_gives() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import Generic, TypeVar

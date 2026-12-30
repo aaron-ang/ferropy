@@ -15,8 +15,8 @@ class Node:
     def chain(self) -> int:
         t = self
         c = t.k()
-        while t.next is not None:
-            t = t.next
+        while (following := t.next) is not None:
+            t = following
             c += t.k()
         return c + self.k()
 
@@ -121,8 +121,9 @@ print(b.with_n(4).only(), Middle.make(5).only(), Leaf.make(6).only(), b.me.only(
 x, y = Middle.pair()
 print(x.only(), y.only(), (x + y).only(), x < y, x == y)
 b.put(Leaf(9))
-if b.link is not None:
-    print(b.link.only())
+link = b.link
+if link is not None:
+    print(link.only())
 print([z.only() for z in b.all])
 print(b.pick(Leaf(8), False).only(), Leaf(1).pick(Leaf(2), True).only())
 

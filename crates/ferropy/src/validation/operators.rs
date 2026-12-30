@@ -214,14 +214,89 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Some(target) = self.operand_type(&assign.target) else {
             return;
         };
-        // A list extends itself with any iterable, as the emitter has always
-        // done, so no method of an object is called.
-        if assign.op == Operator::Add && target == RustType::List {
+        if target == RustType::List
+            && let Some(construct) = self.list_error(assign)
+        {
+            self.unsupported(assign.range(), &Unsupported::new(construct, false));
             return;
         }
         let operands = (assign.target.as_ref(), assign.value.as_ref());
         let operation = Operation::Augmented(assign.op);
         self.check_pairs(assign.range(), operation, None, operands, target);
+    }
+
+    // The construct that keeps the emitter from calling the reflected method that
+    // Python tries before it extends or repeats the list that `assign` updates.
+    // ty only checks the in-place method of the list.
+    fn list_error(&self, assign: &StmtAugAssign) -> Option<String> {
+        if !matches!(assign.op, Operator::Add | Operator::Mult) {
+            return None;
+        }
+        let dunder = operators::method(assign.op, true)?;
+        let value = self.operand_type(&assign.value)?;
+        let classes = Self::object_classes(Some(value));
+        // The representation of an iterable only gives its items, but an object of the
+        // program can only be one that ty types as a protocol, such as `Iterator`.
+        if classes.is_empty()
+            && !matches!(
+                assign.value.inferred_type(self.model),
+                Some(Type::NominalInstance(_))
+            )
+            && (value.is_tagged() || matches!(value, RustType::Iterable | RustType::Generator))
+        {
+            let listed = value
+                .is_tagged()
+                .then(|| self.searched_classes(&assign.value))
+                .flatten();
+            let defines = |class, dunder| self.classes.defined(class, dunder).is_some();
+            let class = match listed {
+                Some(classes) => classes
+                    .into_iter()
+                    .flat_map(|class| self.program.classes.family(class))
+                    .find(|&class| defines(class, dunder)),
+                None => (0..self.classes.entries.len())
+                    .find(|&class| defines(class, Dunder::Iter) && defines(class, dunder)),
+            }?;
+            let name = self.classes.entries[class].statement.name.as_str();
+            return Some(format!(
+                "a `{}=` between a list and an iterable that can be a `{name}` object with a \
+                 `{dunder}`",
+                assign.op.as_str()
+            ));
+        }
+        let list = assign.target.inferred_type(self.model)?;
+        let (db, environment) = (self.model.db(), self.model.program_environment());
+        for class in classes
+            .into_iter()
+            .flat_map(|class| self.program.classes.family(class))
+        {
+            let Some(method) = self.special_method(class, dunder) else {
+                continue;
+            };
+            let caller = format!(
+                "a `{}=` that can call `{}.{dunder}`",
+                assign.op.as_str(),
+                self.classes.entries[class].statement.name
+            );
+            let mut parameters = method.def.parameters.iter_non_variadic_params();
+            let parameter = parameters.nth(1).and_then(|other| other.annotation());
+            let accepts = parameter
+                .and_then(|other| self.annotated(method, other))
+                .is_none_or(|other| list.is_assignable_to(db, &environment, other));
+            if !accepts {
+                return Some(format!("{caller} with a type that it does not accept"));
+            }
+            let returns = method.def.returns.as_deref();
+            let fits = returns
+                .and_then(|returned| self.annotated(method, returned))
+                .is_none_or(|returned| returned.is_assignable_to(db, &environment, list));
+            if !fits {
+                return Some(format!(
+                    "{caller} and get a type that the expression does not have"
+                ));
+            }
+        }
+        None
     }
 
     // Check the method that a unary operator calls for each class of its

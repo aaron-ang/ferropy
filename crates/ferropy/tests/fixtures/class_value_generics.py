@@ -65,8 +65,13 @@ def swap(k: type[Meta]) -> None:
 
 swap(Meta)
 swap(Sub)
-by: dict[str, Callable[..., object]] = {"m": Meta, "b": Box, "n": note}
-print(type(by["m"]()), type(by["b"](3)))
+
+
+def call(by: dict[str, Callable[..., object]]) -> None:
+    print(type(by["m"]()), type(by["b"](3)))
+
+
+call({"m": Meta, "b": Box, "n": note})
 kinds: set[type] = {int, str}
 kinds.add(Meta)
 kinds.discard(int)

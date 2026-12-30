@@ -25,6 +25,10 @@ def note(tag: str, node: Node) -> Node:
     return node
 
 
+def share(first: Node, second: Node, node: Node) -> bool:
+    return first.next is second.next is node
+
+
 p = Node(1)
 q = Node(2)
 p.value = q.value = v = 9
@@ -32,7 +36,7 @@ print(p.value, q.value, v)
 note("a", p).value = note("b", q).pair[0] = p.value + 1
 print(p.value, q.pair)
 p.next = q.next = r = Node(5)
-print(p.next is q.next is r, p is not q is not r, p is q is r, p is r is not None)
+print(share(p, q, r), p is not q is not r, p is q is r, p is r is not None)
 (a, b) = p.value, q.value = 3, 4
 print(a, b, p.value, q.value, 0 < p.value < q.value <= r.value)
 p.data = q.data = p.data + b"c"
