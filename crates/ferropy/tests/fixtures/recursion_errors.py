@@ -21,6 +21,23 @@ def user_error() -> None:
     raise RecursionError("user message")
 
 
+def caught() -> None:
+    try:
+        print(descend(-1))
+    except RecursionError:
+        print("RecursionError")
+    try:
+        print(descend(-1))
+    except RuntimeError:
+        print("RuntimeError")
+    try:
+        print(descend(-1))
+    except Exception:
+        print("Exception")
+
+
+caught()
+
 for function in (lambda: descend(-1), user_error):
     try:
         function()

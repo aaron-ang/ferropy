@@ -32,8 +32,8 @@ d.append(d)
 for longer in range(2):
     try:
         print(c < d)
-    except RecursionError:
-        print("RecursionError")
+    except RuntimeError as error:
+        print(repr(error)[:14])
     d.append(1)
 
 
@@ -54,5 +54,5 @@ for ordered in range(2):
     ends = [e, f]
     try:
         print(e < f if ordered == 1 else e == f)
-    except RecursionError:
-        print("RecursionError")
+    except RuntimeError as error:
+        print(repr(error)[:14])

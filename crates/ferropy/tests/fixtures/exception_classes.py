@@ -211,8 +211,8 @@ loop.args = (loop,)
 for text in ("str", "repr"):
     try:
         print(str(loop) if text == "str" else repr(loop))
-    except RecursionError:
-        print("recursion")
+    except RuntimeError as error:
+        print(repr(error)[:14])
 loop.args = ()
 
 

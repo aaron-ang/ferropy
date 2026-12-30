@@ -20,7 +20,6 @@ fn raises_built_in_exceptions() {
         r#"IOError("disk")"#,
         "EnvironmentError",
         "MemoryError",
-        "RecursionError",
         "GeneratorExit",
         "StopIteration",
         r#"StopIteration("text")"#,
@@ -708,6 +707,115 @@ fn rejects_exception_classes_it_cannot_translate() {
     input.py:18:5: error[unsupported-syntax] binding `args`, which a built-in exception defines, in a class body is not supported yet
     input.py:21:5: error[unsupported-syntax] binding `code`, which a built-in exception defines, in a class body is not supported yet
     input.py:23:7: error[instance-layout-conflict] Class will raise `TypeError` at runtime due to incompatible bases: Bases `OSError` and `SystemExit` cannot be combined in multiple inheritance
+    ");
+}
+
+#[test]
+fn rejects_code_that_names_recursion_error() {
+    insta::assert_snapshot!(differential::rejected([
+        ("input.py", indoc! {r#"
+            import builtins
+            from builtins import RecursionError as Imported
+            from typing import cast
+
+            import other
+
+            Alias = RecursionError
+
+
+            class Deep(RecursionError):
+                pass
+
+
+            def handles(n: int) -> int:
+                try:
+                    return handles(n + 1)
+                except (ValueError, RecursionError):
+                    return n
+
+
+            def raises() -> None:
+                raise RecursionError("deep")
+
+
+            def raises_class() -> None:
+                raise Alias
+
+
+            def through_modules(error: Exception) -> bool:
+                try:
+                    raises()
+                except builtins.RecursionError:
+                    pass
+                except Imported:
+                    pass
+                except other.Renamed:
+                    pass
+                return isinstance(error, RecursionError)
+
+
+            def matches(error: Exception) -> int:
+                match error:
+                    case RecursionError():
+                        return 1
+                return 0
+
+
+            def annotated(error: RecursionError) -> None:
+                print(error)
+
+
+            def quoted(error: "RecursionError", errors: "list[RecursionError]") -> None:
+                print(len(errors))
+
+
+            def container() -> int:
+                return len(list[RecursionError]())
+
+
+            def converted(error: Exception) -> None:
+                cast(RecursionError, error)
+
+
+            type Declared = RecursionError
+
+
+            def catches_the_base(error: "RuntimeError") -> int:
+                try:
+                    return 1
+                except RuntimeError:
+                    return 0
+                except Exception:
+                    return 2
+        "#}),
+        ("other.py", "Renamed = RecursionError\n"),
+    ]), @"
+    input.py:1:8: error[unsupported-syntax] importing `builtins` from outside the source root is not supported yet
+    input.py:2:6: error[unsupported-syntax] importing `builtins` from outside the source root is not supported yet
+    input.py:7:9: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:10:12: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:17:25: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:22:11: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:26:11: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:26:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:32:12: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:32:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
+    input.py:34:12: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:34:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
+    input.py:36:12: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:36:12: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:38:30: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:43:14: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:48:22: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:49:11: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:52:20: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:52:51: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:57:16: error[unsupported-type] `list` has type <class 'list'>
+    input.py:57:16: error[unsupported-type] `list[RecursionError]` has type <class 'list[RecursionError]'>
+    input.py:57:21: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    input.py:61:10: error[unsupported-type] `RecursionError` has type TypeForm[RecursionError]
+    input.py:64:17: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
+    other.py:1:11: error[unsupported-syntax] `RecursionError`, which native code does not raise for a deep recursion, is not supported
     ");
 }
 

@@ -18,6 +18,7 @@ mod named;
 mod operators;
 mod patterns;
 mod rebinding;
+mod recursion;
 mod stale;
 mod targets;
 mod type_checking;
@@ -140,6 +141,7 @@ fn validate_module(
     validator.unproven(None, parsed.suite());
     validator.check_rebound();
     named::check(model, parsed.suite(), &mut validator.report);
+    recursion::check(model, parsed.suite(), &mut validator.report);
     type_checking::check(model, parsed, &mut validator.report);
     aliases::check(
         program,
