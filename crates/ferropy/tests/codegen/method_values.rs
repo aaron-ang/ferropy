@@ -316,6 +316,30 @@ fn rejects_an_object_whose_call_makes_a_generator_as_a_function() {
 }
 
 #[test]
+fn rejects_an_object_whose_call_makes_a_coroutine_as_a_function() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable
+
+
+        class Double:
+            async def __call__(self, n: int) -> int:
+                return n * 2
+
+
+        def call(function: Callable[[int], object]) -> None:
+            print(function(1) is None)
+
+
+        call(Double())
+        held: list[Callable[[int], int]] = [abs]
+        print(held[0](-1))
+    "}), @"
+    input.py:5:15: error[unsupported-operation] an `async` function as a value is not supported yet
+    input.py:13:6: error[unsupported-operation] an `async` function as a value is not supported yet
+    ");
+}
+
+#[test]
 fn unsupported_method_reads_are_rejected() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import overload

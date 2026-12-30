@@ -824,6 +824,7 @@ fn held(setup: &mut TokenStream, index: usize, code: &TokenStream) -> TokenStrea
 }
 
 pub(super) fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
+    check_runs(sig, at)?;
     let first = sig.captures.len();
     let suspended = matches!(sig.returns, RustType::Generator | RustType::Iterable)
         || sig.params[first..].contains(&RustType::Generator)
@@ -831,6 +832,15 @@ pub(super) fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
             .iter()
             .any(|ty| matches!(ty, RustType::Generator | RustType::Iterable));
     if suspended { Err(suspends(at)) } else { Ok(()) }
+}
+
+/// Reject the function `sig` as a value if a call of it makes a coroutine, which
+/// no value holds.
+pub(super) fn check_runs(sig: &Signature, at: &impl Ranged) -> Result<()> {
+    if sig.coroutine.is_some() {
+        return Err(Unsupported::planned(at, "an `async` function as a value"));
+    }
+    Ok(())
 }
 
 fn suspends(at: &impl Ranged) -> anyhow::Error {
