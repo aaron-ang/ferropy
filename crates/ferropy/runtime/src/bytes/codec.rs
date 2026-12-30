@@ -32,11 +32,37 @@ pub enum Errors {
 }
 
 impl Encoding {
+    // The encoding that Python calls `name`, which can be an alias.
+    pub(crate) fn named(name: &str) -> Result<Self> {
+        match name.to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+            "utf_8" | "utf8" | "u8" | "utf" => Ok(Self::Utf8),
+            "ascii" | "us_ascii" | "646" => Ok(Self::Ascii),
+            "latin_1" | "latin1" | "latin" | "l1" | "iso_8859_1" | "iso8859_1" | "8859" => {
+                Ok(Self::Latin1)
+            }
+            _ => Err(raise!(LookupError, "unknown encoding: {name}")),
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Utf8 => "utf-8",
             Self::Ascii => "ascii",
             Self::Latin1 => "latin-1",
+        }
+    }
+}
+
+impl Errors {
+    // The error handler that Python calls `name`.
+    pub(crate) fn named(name: &str) -> Result<Self> {
+        match name {
+            "strict" => Ok(Self::Strict),
+            "ignore" => Ok(Self::Ignore),
+            "replace" => Ok(Self::Replace),
+            "backslashreplace" => Ok(Self::BackslashReplace),
+            "xmlcharrefreplace" => Ok(Self::XmlCharRefReplace),
+            _ => Err(raise!(LookupError, "unknown error handler name '{name}'")),
         }
     }
 }

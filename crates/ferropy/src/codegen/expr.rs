@@ -82,6 +82,7 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         }
         RustType::Bytes => quote!(#value.to_str()),
         RustType::Function => quote!(#value.repr()),
+        RustType::Class => quote!(Value::from(#value).to_str()?),
         RustType::String => value,
         RustType::Callable(_) => bail!("a borrowed function has no text"),
         RustType::Generator => bail!("a generator has no text"),
@@ -116,6 +117,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::Set => ("set", ty),
             RustType::FrozenSet => ("frozenset", ty),
             RustType::Function => ("function", ty),
+            RustType::Class => ("class", ty),
             RustType::None => ("unit", ty),
             RustType::Optional(_) | RustType::Value | RustType::Union(_) => {
                 unreachable!("unions have no accessor")
@@ -231,14 +233,18 @@ impl Emitter<'_, '_> {
                 Tuple => quote!(rt::Class::Tuple),
                 RustType::Set => quote!(rt::Class::Set),
                 RustType::FrozenSet => quote!(rt::Class::FrozenSet),
-                RustType::None => quote!(rt::Class::None),
+                RustType::None => quote!(rt::Class::NoneType),
                 RustType::Function | RustType::Callable(_) => {
-                    // An object of a class with `__call__` is callable too.
+                    // A class, and an object of a class with `__call__`, are callable too.
                     let callable = (0..self.classes.entries.len())
                         .filter(|&class| self.classes.defined(class, Dunder::Call).is_some())
                         .map(classes::description);
-                    quote!(rt::Class::Function #(, rt::Class::Program(&#callable))*)
+                    quote!(
+                        rt::Class::Function, rt::Class::BuiltinFunction,
+                        rt::Class::Type #(, rt::Class::Program(&#callable))*
+                    )
                 }
+                RustType::Class => quote!(rt::Class::Type),
                 RustType::Object(class) => {
                     let description = classes::description(class.index);
                     quote!(rt::Class::Program(&#description))
@@ -381,6 +387,10 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
             if class.exception =>
         {
             quote!(#code.map(rt::Exception::from))
+        }
+        (RustType::Class, RustType::Function) => quote!(rt::Function::from(#code)),
+        (RustType::Optional(RustType::Class), RustType::Optional(RustType::Function)) => {
+            quote!(#code.map(rt::Function::from))
         }
         (RustType::Optional(_), _) => return None,
         (_, RustType::Optional(inner)) => {
@@ -1017,6 +1027,16 @@ impl Emitter<'_, '_> {
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
+        if inferred == RustType::Class
+            && let Some(value) = self.class_expr_value(&Expr::Attribute(attr.clone()))?
+        {
+            return Ok(value);
+        }
+        if attr.attr.as_str() == "__name__" && self.ty(attr.value.as_ref())? == RustType::Class {
+            self.only_inspects([attr.value.as_ref()]);
+            let class = self.expected(&attr.value, RustType::Class)?;
+            return Ok((quote!(#class.name().to_owned()), RustType::String));
+        }
         if let Some(module) = self.program.module_of(self.module, &attr.value) {
             let guard = self.guard_module(&attr.value)?;
             let name = attr.attr.as_str();

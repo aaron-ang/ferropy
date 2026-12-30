@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    Result, Value,
+    Class, Result, Value,
     arguments::{self, Arguments},
     raise,
 };
@@ -44,6 +44,22 @@ impl<'a> Passed<'a> {
         Self { values, names }
     }
 
+    /// The positional arguments.
+    pub(crate) fn leading(&self) -> &[Value] {
+        &self.values[..self.values.len() - self.names.len()]
+    }
+
+    /// Copy the positional arguments.
+    #[must_use]
+    pub fn positional(&self) -> Vec<Value> {
+        self.leading().to_vec()
+    }
+
+    // The names of the keyword arguments.
+    pub(crate) fn names(&self) -> &'a [&'a str] {
+        self.names
+    }
+
     /// Report whether the call passes no arguments.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -59,8 +75,19 @@ impl<'a> From<&'a mut [Value]> for Passed<'a> {
 
 struct Named<F: ?Sized> {
     name: &'static str,
-    builtin: bool,
+    origin: Origin,
     code: F,
+}
+
+// What a function object stands for, which decides what it equals.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    // A `def` or a lambda.
+    Python,
+    // A builtin function or method, which its name identifies.
+    Builtin,
+    // A class, which a call makes an instance of.
+    Class(Class),
 }
 
 impl Function {
@@ -70,12 +97,12 @@ impl Function {
     pub fn new(name: &'static str, code: impl Fn(Passed<'_>) -> Result<Value> + 'static) -> Self {
         Self(Some(Rc::new(Named {
             name,
-            builtin: false,
+            origin: Origin::Python,
             code,
         })))
     }
 
-    /// The builtin function, class or method named `name`.
+    /// The builtin function or method named `name`.
     #[must_use]
     pub fn builtin(
         name: &'static str,
@@ -83,7 +110,7 @@ impl Function {
     ) -> Self {
         Self(Some(Rc::new(Named {
             name,
-            builtin: true,
+            origin: Origin::Builtin,
             code,
         })))
     }
@@ -131,7 +158,7 @@ impl Function {
 
     /// Call the function that a class holds with an object of the class, the
     /// first of `arguments`. Only a function written in Python takes the
-    /// object. Python does not bind a builtin.
+    /// object. Python does not bind a builtin or a class.
     ///
     /// # Errors
     ///
@@ -147,7 +174,7 @@ impl Function {
     ///
     /// Raises what [`Function::call`] raises.
     pub fn call_bound_named(&self, arguments: &mut [Value], names: &[&str]) -> Result<Value> {
-        let first = usize::from(self.object().builtin);
+        let first = usize::from(self.object().origin != Origin::Python);
         self.call_named(&mut arguments[first..], names)
     }
 
@@ -158,23 +185,51 @@ impl Function {
     ///
     /// Raises what [`Function::call`] raises.
     pub fn call_bound_unpacked(&self, object: Value, mut arguments: Arguments) -> Result<Value> {
-        if !self.object().builtin {
+        if self.object().origin == Origin::Python {
             arguments.prepend(object);
         }
         self.call_unpacked(arguments)
     }
 
+    /// The class that the function calls, if it was made from one.
+    pub(crate) fn class(&self) -> Option<Class> {
+        match self.object().origin {
+            Origin::Class(class) => Some(class),
+            Origin::Python | Origin::Builtin => None,
+        }
+    }
+
+    /// The class of the function, as `type` gives it.
+    pub(crate) fn class_of(&self) -> Class {
+        match self.object().origin {
+            Origin::Python => Class::Function,
+            Origin::Builtin => Class::BuiltinFunction,
+            Origin::Class(_) => Class::Type,
+        }
+    }
+
     /// The text of the function.
     #[must_use]
     pub fn repr(&self) -> String {
-        format!("<function {}>", self.object().name)
+        self.class()
+            .map_or_else(|| format!("<function {}>", self.object().name), Class::repr)
+    }
+}
+
+impl From<Class> for Function {
+    fn from(class: Class) -> Self {
+        Self(Some(Rc::new(Named {
+            name: class.name(),
+            origin: Origin::Class(class),
+            code: move |arguments: Passed<'_>| class.create(arguments),
+        })))
     }
 }
 
 impl PartialEq for Function {
     fn eq(&self, other: &Self) -> bool {
         let (a, b) = (self.object(), other.object());
-        Rc::ptr_eq(a, b) || a.builtin && b.builtin && a.name == b.name
+        Rc::ptr_eq(a, b) || a.origin != Origin::Python && a.origin == b.origin && a.name == b.name
     }
 }
 
@@ -183,10 +238,10 @@ impl Eq for Function {}
 impl Hash for Function {
     fn hash<H: Hasher>(&self, state: &mut H) {
         let object = self.object();
-        if object.builtin {
-            object.name.hash(state);
-        } else {
-            Rc::as_ptr(object).cast::<()>().hash(state);
+        match object.origin {
+            Origin::Python => Rc::as_ptr(object).cast::<()>().hash(state),
+            Origin::Builtin => object.name.hash(state),
+            Origin::Class(class) => class.hash(state),
         }
     }
 }

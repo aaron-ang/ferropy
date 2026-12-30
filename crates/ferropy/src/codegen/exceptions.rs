@@ -58,9 +58,13 @@ impl Emitter<'_, '_> {
             self.push(quote!(return Err(#exception);));
             return Ok(());
         };
+        let read = self.is_class(raised)? && self.reads_class(cause);
+        if read || self.reads_class(raised) {
+            return self.raise_class(raised, cause);
+        }
         let late = self.is_class(raised)? && !self.is_class(cause)?;
         let first = if late { Some(self.cause(cause)?) } else { None };
-        let exception = self.exception(raised)?;
+        let (exception, anew) = self.made(raised)?;
         let code = if let Some(cause) = first {
             quote!({
                 let cause = #cause;
@@ -68,14 +72,57 @@ impl Emitter<'_, '_> {
             })
         } else {
             let cause = self.cause(cause)?;
-            quote!(return Err(#exception.caused_by(#cause));)
+            // Making the cause can fail, and then the exception is not raised.
+            let mark = anew.then(|| quote!(.raised_anew()));
+            quote!(return Err(#exception.caused_by(#cause)#mark);)
         };
         self.push(code);
         Ok(())
     }
 
+    // Report whether `expr` reads a value that is a class, or that can be one.
+    pub(super) fn reads_class(&self, expr: &Expr) -> bool {
+        let mixed = RustType::Optional(&RustType::Class);
+        self.held_class(expr)
+            || matches!(self.ty(expr), Ok(ty) if ty == RustType::Value || ty == mixed)
+    }
+
+    // Raise `raised` from `cause`, where either reads a value that can be a class.
+    // Both values are read before either class is called.
+    fn raise_class(&mut self, raised: &Expr, cause: &Expr) -> Result<()> {
+        let mut reads = TokenStream::new();
+        let exception = if self.reads_class(raised) {
+            let value = self.boxed(raised)?;
+            reads.extend(quote!(let raised = #value;));
+            quote!(raised.instance()?)
+        } else {
+            self.exception(raised)?
+        };
+        let cause = if self.reads_class(cause) {
+            let value = self.boxed(cause)?;
+            reads.extend(quote!(let cause = #value;));
+            quote!(cause.optional(Value::instance)?)
+        } else {
+            let made = self.cause(cause)?;
+            if self.is_class(cause)? {
+                made
+            } else {
+                reads.extend(quote!(let cause = #made;));
+                quote!(cause)
+            }
+        };
+        self.push(quote!({
+            #reads
+            let exception = #exception;
+            let cause = #cause;
+            return Err(exception.raised_anew().caused_by(cause));
+        }));
+        Ok(())
+    }
+
     fn is_class(&self, expr: &Expr) -> Result<bool> {
         Ok(exceptions::builtin_line(&self.model, expr).is_some()
+            || self.held_class(expr)
             || matches!(self.class_of(expr)?, Some((_, true))))
     }
 
@@ -83,6 +130,10 @@ impl Emitter<'_, '_> {
         if self.constructs(expr)? {
             let cause = self.exception(expr)?;
             return Ok(quote!(Some(#cause)));
+        }
+        if self.reads_class(expr) {
+            let value = self.boxed(expr)?;
+            return Ok(quote!(#value.optional(Value::instance)?));
         }
         self.expected(expr, RustType::Exception.optional())
     }
@@ -131,13 +182,28 @@ impl Emitter<'_, '_> {
 
     // The exception that `raise` makes of `expr`, which can be a class.
     pub(super) fn exception(&mut self, expr: &Expr) -> Result<TokenStream> {
+        let (made, anew) = self.made(expr)?;
+        Ok(if anew {
+            quote!(#made.raised_anew())
+        } else {
+            made
+        })
+    }
+
+    // As `exception`, without the new mark that a group which a value names
+    // needs, and whether it needs one.
+    fn made(&mut self, expr: &Expr) -> Result<(TokenStream, bool)> {
         if let Expr::Call(call) = expr
             && let Some(made) = self.builtin_exception(&call.func, &call.arguments.args)?
         {
-            return Ok(made);
+            return Ok((made, false));
         }
         if let Some(made) = self.builtin_exception(expr, &[])? {
-            return Ok(made);
+            return Ok((made, false));
+        }
+        if self.reads_class(expr) {
+            let value = self.boxed(expr)?;
+            return Ok((quote!(#value.instance()?), true));
         }
         let Some((class, true)) = self.class_of(expr)? else {
             let made = self.expected(expr, RustType::Exception)?;
@@ -146,13 +212,11 @@ impl Emitter<'_, '_> {
             // never a group, and an unknown type may be one.
             let program = self.ty(expr)?.receivers().is_some();
             let ty = expr.inferred_type(&self.model);
-            if !program && ty.is_none_or(|ty| exceptions::may_be_group(&self.model, ty)) {
-                return Ok(quote!(#made.raised_anew()));
-            }
-            return Ok(made);
+            let anew = !program && ty.is_none_or(|ty| exceptions::may_be_group(&self.model, ty));
+            return Ok((made, anew));
         };
         let ClassGuard::Declared(guard) = self.class_guard(expr, "calling")? else {
-            return Ok(quote!(unreachable!()));
+            return Ok((quote!(unreachable!()), false));
         };
         let call = ExprCall {
             node_index: AtomicNodeIndex::NONE,
@@ -167,7 +231,8 @@ impl Emitter<'_, '_> {
         };
         let object = self.construct(&call, class, self.program.classes.exact(class))?;
         let object = imports::guarded(guard, object);
-        self.converted(object, RustType::Exception, expr.start())
+        let made = self.converted(object, RustType::Exception, expr.start())?;
+        Ok((made, false))
     }
 
     // Report whether `expr` names a built-in class of exception groups.
@@ -273,6 +338,14 @@ impl Emitter<'_, '_> {
         }
     }
 
+    // Report whether a new object of `class` keeps the arguments of the call
+    // that makes it. `OSError` leaves them to an `__init__` that the program
+    // defines.
+    pub(super) fn keeps_arguments(&self, class: usize) -> bool {
+        let builtins = self.classes.exceptions(class);
+        !builtins.is_empty() && !builtins.contains(&"OSError")
+    }
+
     // The code that gives a new object of `class` the `args` that its class
     // makes it with, from the positional arguments of a call.
     pub(super) fn created_with(
@@ -281,9 +354,7 @@ impl Emitter<'_, '_> {
         given: &[TokenStream],
         unpacked: bool,
     ) -> TokenStream {
-        let builtins = self.classes.exceptions(class);
-        // `OSError` leaves them to an `__init__` that the program defines.
-        if builtins.is_empty() || builtins.contains(&"OSError") {
+        if !self.keeps_arguments(class) {
             return TokenStream::new();
         }
         let given = if unpacked {
@@ -360,7 +431,8 @@ impl Emitter<'_, '_> {
 
     // Test whether an `except` clause for `classes` catches `exception`.
     pub(super) fn catches(&mut self, exception: &Ident, classes: &Expr) -> Result<TokenStream> {
-        let (guards, test) = self.exception_test(exception, classes)?;
+        let matched = quote!(rt::Class::matched);
+        let (guards, test) = self.exception_test(exception, classes, &matched)?;
         Ok(if guards.is_empty() {
             test
         } else {
@@ -369,16 +441,33 @@ impl Emitter<'_, '_> {
     }
 
     // The statements that the test for `classes` needs, and the test itself,
-    // which reads `exception`.
+    // which reads `exception`. `matched` checks classes that values hold.
     fn exception_test(
         &mut self,
         exception: &Ident,
         classes: &Expr,
+        matched: &TokenStream,
     ) -> Result<(TokenStream, TokenStream)> {
+        let names = exceptions::named(classes);
+        if !names.iter().all(|name| self.names_class_statically(name)) {
+            self.only_inspects([classes]);
+            let classes = self.tagged(classes)?;
+            return Ok((
+                quote!(let classes = #matched(&#classes)?;),
+                quote!(classes.iter().any(|class| #exception.inherits(class))),
+            ));
+        }
         let mut guards = TokenStream::new();
         let mut tests = Vec::new();
-        for name in exceptions::named(classes) {
-            if let Some(line) = exceptions::builtin_line(&self.model, name) {
+        for name in names {
+            let source = self.program.builtin_source(self.module, name);
+            let line = source.and_then(|(module, class)| {
+                exceptions::builtin_line(&self.program.modules[module].model, class)
+            });
+            if let Some(line) = line {
+                if exceptions::builtin_line(&self.model, name).is_none() {
+                    guards.extend(self.alias_guard(name)?);
+                }
                 let kind = format_ident!("{}", line[0]);
                 tests.push(quote!(#exception.is(rt::ExceptionKind::#kind)));
                 continue;
@@ -419,7 +508,7 @@ impl Emitter<'_, '_> {
             return Ok((code, RustType::Exception));
         }
         let error = format_ident!("error");
-        let (guards, test) = self.exception_test(&error, arg)?;
+        let (guards, test) = self.exception_test(&error, arg, &quote!(rt::Class::matched))?;
         let (method, ty) = if attr.attr.as_str() == "split" {
             (quote!(split), RustType::Tuple)
         } else {
@@ -558,7 +647,8 @@ impl Emitter<'_, '_> {
                 .as_ref()
                 .context("internal error: an `except*` clause without a class")?;
             let error = format_ident!("error");
-            let (guards, test) = self.exception_test(&error, caught)?;
+            let (guards, test) =
+                self.exception_test(&error, caught, &quote!(rt::Class::matched_in_group))?;
             let attempt = unwind::try_label(number);
             let next = unwind::label("next", number);
             let leave = ends.then(|| quote!(break #next;));

@@ -20,7 +20,12 @@ use super::{
     functions, iteration,
 };
 use crate::{
-    analysis::{aliases::InferredType, classes::Role, dunder::Dunder, iterables::Form},
+    analysis::{
+        aliases::InferredType,
+        classes::{Lookup, Role},
+        dunder::Dunder,
+        iterables::Form,
+    },
     rust_type::{self, Receivers, RustType, Union},
 };
 
@@ -767,6 +772,17 @@ impl Emitter<'_, '_> {
     pub(super) fn program_defines_format(&self) -> bool {
         (0..self.classes.entries.len())
             .any(|class| self.classes.defined(class, Dunder::Format).is_some())
+    }
+
+    // Report whether a class of the program binds `dunder`, to a method or to a
+    // value that a call reaches.
+    pub(super) fn program_defines(&self, dunder: Dunder) -> bool {
+        (0..self.classes.entries.len()).any(|class| {
+            matches!(
+                self.classes.lookup(class, dunder.into()),
+                Lookup::Function { .. } | Lookup::Value { .. }
+            )
+        })
     }
 
     // Emit `int(object)`, which calls the class's `__int__`, else its `__index__`.

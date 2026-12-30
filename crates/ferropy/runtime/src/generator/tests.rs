@@ -221,6 +221,7 @@ static FEED: Description = Description {
     name: "Feed",
     module: "chain",
     bases: &[],
+    construct: None,
 };
 
 // An iterator that gives `left` items, and raises ValueError once when `fail`
@@ -277,6 +278,7 @@ static RESTARTS: Description = Description {
     name: "Restarts",
     module: "chain",
     bases: &[],
+    construct: None,
 };
 
 // An iterator whose `__iter__` counts the passes that start over it. Each pass
@@ -335,6 +337,7 @@ static REENTRY: Description = Description {
     name: "Reentry",
     module: "chain",
     bases: &[],
+    construct: None,
 };
 
 impl Instance for Reentry {

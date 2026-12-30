@@ -8,7 +8,7 @@ use ty_python_semantic::types::Type;
 use super::Validator;
 use super::function_values::simple_parameters;
 use crate::{
-    analysis::{self, aliases::InferredType, exceptions, narrowing},
+    analysis::{self, aliases::InferredType, classes::specializes, exceptions, narrowing},
     codegen::{arguments, bytes, containers, strings},
     library,
     program::FunctionRead,
@@ -17,40 +17,57 @@ use crate::{
 };
 
 impl<'a> Validator<'a, '_> {
-    // The emitter resolves the classes an `isinstance` call names.
-    pub(super) fn visit_isinstance(&mut self, value: &'a Expr, classes: &'a Expr) {
+    // Check a call of `isinstance` or `issubclass`, named `test`. A class that
+    // the call names needs no check as a value.
+    pub(super) fn visit_class_test(&mut self, test: &str, value: &'a Expr, classes: &'a Expr) {
         for arg in [value, classes] {
             if arg.is_starred_expr() {
                 self.unsupported(arg.range(), &syntax::starred_argument());
             }
         }
         self.visit_expr(value);
-        let names: Vec<_> = match classes {
-            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
-            Expr::Starred(_) => Vec::new(),
-            _ => vec![classes],
-        };
-        if let Some(unsupported) = narrowing::unproven(self.model, value, &names) {
+        if classes.is_starred_expr() {
+            return;
+        }
+        let names = exceptions::named(classes);
+        if test == "isinstance"
+            && let Some(unsupported) = narrowing::unproven(self.model, value, names)
+        {
             self.unsupported(value.range(), &unsupported);
         }
         for name in names {
-            if let Some([class, ..]) = exceptions::builtin_line(self.model, name).as_deref() {
+            if let Some([class, ..]) = self.exception_line(name).as_deref() {
                 if let Some(planned) = exceptions::missing(class) {
-                    let construct = format!("`isinstance` with `{class}`");
+                    let construct = format!("`{test}` with `{class}`");
                     self.unsupported(name.range(), &Unsupported::new(construct, planned));
                 }
-            } else if self.typed
-                && analysis::builtin_class(self.model, name).is_none()
+            } else if !analysis::names_builtin_class(self.model, name)
                 && self.named_class(name).is_none()
                 && !self.reads_alias(name)
             {
-                self.add(
-                    name,
-                    "unsupported-class",
-                    "is not a class that isinstance supports",
-                );
+                if self.takes_classes(name) {
+                    self.visit_expr(name);
+                } else {
+                    let construct = format!("`{test}` with a value other than a class or a tuple");
+                    self.unsupported(name.range(), &Unsupported::new(construct, true));
+                }
             }
         }
+    }
+
+    // Report whether `expr` gives a class or a tuple, which can hold classes, or
+    // has an error of its own.
+    pub(super) fn takes_classes(&self, expr: &Expr) -> bool {
+        if !self.typed || self.ty_errors.contains(&expr.range()) {
+            return true;
+        }
+        let ty = expr.inferred_type(self.model);
+        ty.is_some_and(|ty| {
+            matches!(
+                self.rust_type(ty),
+                Ok(RustType::Class | RustType::Tuple | RustType::Value)
+            )
+        })
     }
 
     // The Rust type of the value whose attribute `attr` reads.
@@ -130,6 +147,7 @@ impl<'a> Validator<'a, '_> {
     // `flush`, and reports the others.
     pub(super) fn visit_call_arguments(&mut self, call: &'a ExprCall, print: bool) {
         let own = self.own_function(&call.func);
+        self.check_type_call(call);
         let raisable = self.check_exception_call(call);
         let matches = self.check_group_call(call);
         // A function that a parameter, a variable or a container holds receives
@@ -140,7 +158,8 @@ impl<'a> Validator<'a, '_> {
                 && call
                     .func
                     .inferred_type(self.model)
-                    .is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Function)));
+                    .is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Function)))
+            || self.held_class(&call.func);
         // A decorated method takes keywords and unpacked arguments as a stored
         // function does.
         let decorated =
@@ -248,6 +267,33 @@ impl<'a> Validator<'a, '_> {
             }
             _ => self.visit_expr(value),
         }
+    }
+
+    fn check_type_call(&mut self, call: &ExprCall) {
+        let names_type = self
+            .program
+            .builtin_source(self.module, &call.func)
+            .is_some_and(|(module, class)| {
+                analysis::builtin(&self.program.modules[module].model, class, "type")
+            });
+        if names_type && call.arguments.len() > 1 {
+            let construct = Unsupported::new("creating a class with `type`", false);
+            self.unsupported(call.range(), &construct);
+        }
+    }
+
+    // Report whether `callee` is a class that the emitter cannot name statically,
+    // because a variable, an item, an attribute or a call result holds it.
+    pub(super) fn held_class(&self, callee: &Expr) -> bool {
+        let Some(ty) = callee.inferred_type(self.model) else {
+            return false;
+        };
+        self.rust_type(ty) == Ok(RustType::Class)
+            && !specializes(self.model, callee)
+            // A call of an alias of a built-in class goes through its value.
+            && (!self.program.names_class_statically(self.module, callee)
+                || self.program.aliased_builtin(self.module, callee).is_some())
+            && !self.builtin_callee(callee)
     }
 
     // Report whether `callee` names a builtin function, class or method, which

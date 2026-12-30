@@ -119,6 +119,12 @@ impl Emitter<'_, '_> {
 
     // The exception that a call of `throw` passes.
     pub(super) fn thrown(&mut self, exception: &Expr) -> Result<TokenStream> {
+        if self.reads_class(exception) {
+            let value = self.boxed(exception)?;
+            // The generator receives what creating the exception raises, but not
+            // what reading its class raises.
+            return Ok(quote!(#value.raised().unwrap_or_else(|error| error)));
+        }
         let made = self.exception(exception)?;
         let creates =
             self.names_group(exception) || matches!(self.class_of(exception)?, Some((_, true)));

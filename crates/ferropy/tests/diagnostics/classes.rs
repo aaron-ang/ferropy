@@ -2,6 +2,27 @@ use indoc::indoc;
 
 use crate::report;
 
+// The checks that follow the rejected class read its name.
+#[test]
+fn reads_of_a_class_defined_in_a_function() {
+    let errors = report(indoc! {"
+        def outer() -> int:
+            class Local:
+                size = 3
+
+                def val(self) -> int:
+                    return 3
+
+            make = Local
+            kinds = [Local]
+            return make().val() + Local().val() + Local.size + len(kinds)
+
+
+        print(outer())
+    "});
+    insta::assert_snapshot!(errors, @"input.py:2:11: error[unsupported-syntax] class defined in a function is not supported yet");
+}
+
 #[test]
 fn class_statements() {
     let errors = report(indoc! {"
@@ -62,8 +83,6 @@ fn class_statements() {
     input.py:13:12: error[unsupported-syntax] base class from outside the program is not supported yet
     input.py:17:16: error[unsupported-syntax] keyword argument of a class is not supported yet
     input.py:21:7: error[unsupported-syntax] `TypeVarTuple` type parameter is not supported
-    input.py:25:13: error[unsupported-type] `type` has type type
-    input.py:25:22: error[unsupported-type] `type` has type type
     input.py:29:1: error[unsupported-syntax] class decorator is not supported yet
     input.py:36:11: error[unsupported-syntax] class defined in a block is not supported yet
     input.py:41:11: error[unsupported-syntax] class defined in a function is not supported yet
@@ -221,7 +240,6 @@ fn attributes() {
     input.py:14:5: error[unsupported-syntax] property `p` as a value is not supported yet
     input.py:15:7: error[unsupported-syntax] attribute `__dict__` is not supported yet
     input.py:15:19: error[unsupported-syntax] attribute `__class__` is not supported yet
-    input.py:15:32: error[unsupported-syntax] attribute `__name__` is not supported yet
     input.py:17:5: error[unsupported-syntax] deleting the class attribute `x` is not supported
     input.py:18:1: error[invalid-assignment] Object of type `Literal[3]` is not assignable to attribute `m` of type `() -> int`
     input.py:18:1: error[unsupported-syntax] replacing the method `m` is not supported yet
@@ -231,10 +249,7 @@ fn attributes() {
     input.py:21:1: error[invalid-assignment] Cannot assign to read-only property `p` on object of type `Base`: Attempted assignment to `Base.p` here
     input.py:37:12: error[unsupported-union] `v` has union type Base | None where it needs one type
     input.py:37:12: error[missing-union-attribute] Attribute `m` is not defined on `None` in union `Base | None`
-    input.py:40:7: error[unsupported-type] `type(b)` has type type[Base]
-    input.py:40:7: error[unsupported-syntax] identity comparison where neither operand is known to be an object or `None` is not supported yet
-    input.py:40:18: error[unsupported-type] `Base` has type <class 'Base'>
-    input.py:41:15: error[unsupported-syntax] identity comparison where neither operand is known to be an object or `None` is not supported yet
+    input.py:41:15: error[unsupported-syntax] identity comparison where neither operand is known to be an object, a class or `None` is not supported yet
     ");
 }
 
@@ -785,8 +800,6 @@ fn base_classes() {
     insta::assert_snapshot!(errors, @"
     input.py:1:8: error[unsupported-syntax] importing `collections` from outside the source root is not supported yet
     input.py:20:16: error[unsupported-syntax] base class from outside the program is not supported yet
-    input.py:24:15: error[unsupported-type] `type[A]` has type type[A]
-    input.py:25:12: error[unsupported-type] `A` has type <class 'A'>
     input.py:28:16: warning[unsupported-base] Unsupported class base with type `type[A]`
     input.py:28:16: error[unsupported-syntax] base class other than the name of a class is not supported yet
     input.py:33:11: error[missing-attribute] Object of type `Object | B` has no attribute `missing`
@@ -1267,7 +1280,7 @@ fn text_methods() {
     input.py:47:9: error[incompatible-method-override] Invalid override of method `__str__`: Definition is incompatible with `object.__str__`
     input.py:47:26: error[unsupported-syntax] `__str__` that returns an iterator is not supported
     input.py:52:9: error[unsupported-syntax] `__str__` with parameters other than the 1 that Python passes by position is not supported
-    input.py:53:16: error[unsupported-type] `object` has type <class 'object'>
+    input.py:53:16: error[unsupported-operation] method `__repr__` of `<class 'object'>` is not supported
     input.py:56:10: error[unsupported-syntax] attribute `__str__` is not supported yet
     ");
 }
@@ -2117,10 +2130,9 @@ fn union_rejections() {
     input.py:12:12: error[missing-union-attribute] Attribute `x` is not defined on `None` in union `A | B | None`
     input.py:16:12: error[unsupported-union] `v` has union type A | str where it needs one type
     input.py:16:12: error[missing-union-attribute] Attribute `x` is not defined on `str` in union `A | str`
-    input.py:19:16: error[unsupported-type] `type[A] | type[B]` has type type[A | B]
     input.py:24:12: error[unsupported-union] `v` has union type X@type_variable | A where it needs one type
     input.py:24:12: error[missing-union-attribute] Attribute `x` is not defined on `X@type_variable` in union `X@type_variable | A`
-    input.py:28:12: error[unsupported-syntax] identity comparison where neither operand is known to be an object or `None` is not supported yet
+    input.py:28:12: error[unsupported-syntax] identity comparison where neither operand is known to be an object, a class or `None` is not supported yet
     ");
 }
 

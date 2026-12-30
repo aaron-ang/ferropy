@@ -2,45 +2,12 @@
 
 use std::{array, mem};
 
-use crate::object::{no_index, no_item, no_length, object_items};
+use crate::object::{class_of, no_index, no_item, no_length, object_items};
 use crate::{
-    AnyObject, Complex64, Description, Exception, Function, Handle, Iterable, PyBytes, PyDict,
+    AnyObject, Class, Complex64, Exception, Function, Handle, Iterable, PyBytes, PyDict,
     PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, compare, error,
     format, hash, raise, repr, strings,
 };
-
-/// A class that `isinstance` can test.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Class {
-    /// `bool`.
-    Bool,
-    /// `int`, which `bool` subclasses.
-    Int,
-    /// `float`.
-    Float,
-    /// `complex`.
-    Complex,
-    /// `str`.
-    Str,
-    /// `bytes`.
-    Bytes,
-    /// `list`.
-    List,
-    /// `dict`.
-    Dict,
-    /// `tuple`.
-    Tuple,
-    /// `set`.
-    Set,
-    /// `frozenset`.
-    FrozenSet,
-    /// The class of `None`.
-    None,
-    /// The class of functions.
-    Function,
-    /// A class of the program.
-    Program(&'static Description),
-}
 
 /// A Python value whose kind is checked when it leaves a container.
 #[derive(Debug, Clone, Default)]
@@ -74,6 +41,8 @@ pub enum Value {
     Object(AnyObject),
     /// A function.
     Function(Function),
+    /// A class.
+    Class(Class),
 }
 
 macro_rules! conversion {
@@ -94,7 +63,17 @@ conversion!(PyBytes, Bytes);
 conversion!(PyList, List);
 conversion!(PyDict, Dict);
 conversion!(PyTuple, Tuple);
-conversion!(Function, Function);
+conversion!(Class, Class);
+
+// A function that calls a class is that class.
+impl From<Function> for Value {
+    fn from(function: Function) -> Self {
+        match function.class() {
+            Some(class) => Self::Class(class),
+            None => Self::Function(function),
+        }
+    }
+}
 
 impl From<()> for Value {
     fn from((): ()) -> Self {
@@ -153,6 +132,30 @@ impl Value {
             Self::FrozenSet(_) => "frozenset",
             Self::Object(object) => object.class().name,
             Self::Function(_) => "function",
+            Self::Class(_) => "type",
+        }
+    }
+
+    /// The class of the value, as `type(value)` gives it. A class's class is
+    /// `type`.
+    #[must_use]
+    pub fn class_of(&self) -> Class {
+        match self {
+            Self::None => Class::NoneType,
+            Self::Bool(_) => Class::Bool,
+            Self::Int(_) => Class::Int,
+            Self::Float(_) => Class::Float,
+            Self::Complex(_) => Class::Complex,
+            Self::Str(_) => Class::Str,
+            Self::Bytes(_) => Class::Bytes,
+            Self::List(_) => Class::List,
+            Self::Dict(_) => Class::Dict,
+            Self::Tuple(_) => Class::Tuple,
+            Self::Set(_) => Class::Set,
+            Self::FrozenSet(_) => Class::FrozenSet,
+            Self::Object(object) => class_of(object),
+            Self::Function(function) => function.class_of(),
+            Self::Class(_) => Class::Type,
         }
     }
 
@@ -177,7 +180,8 @@ impl Value {
             | Self::Set(_)
             | Self::FrozenSet(_)
             | Self::Object(_)
-            | Self::Function(_) => None,
+            | Self::Function(_)
+            | Self::Class(_) => None,
         }
     }
 
@@ -201,7 +205,8 @@ impl Value {
             | Self::Set(_)
             | Self::FrozenSet(_)
             | Self::Object(_)
-            | Self::Function(_)) => Err(other.mismatch("a number")),
+            | Self::Function(_)
+            | Self::Class(_)) => Err(other.mismatch("a number")),
         }
     }
 
@@ -327,12 +332,24 @@ impl Value {
         "frozenset",
         FrozenSet
     );
+    /// Unbox a function. A class becomes the function that calls it.
+    ///
+    /// # Errors
+    /// Raises a type error for any other kind.
+    pub fn function(self) -> Result<Function> {
+        match self {
+            Self::Function(function) => Ok(function),
+            Self::Class(class) => Ok(class.into()),
+            other => Err(other.mismatch("a function")),
+        }
+    }
+
     unbox!(
-        /// Unbox a function.
-        function,
-        Function,
-        "a function",
-        Function
+        /// Unbox a class.
+        class,
+        Class,
+        "a class",
+        Class
     );
 
     /// Unbox an instance of the class whose handle `T` is.
@@ -365,6 +382,27 @@ impl Value {
         self.try_into()
     }
 
+    /// The exception that the value is, or that it makes if it is a class.
+    ///
+    /// # Errors
+    /// Raises what the class raises, and a type error for a value or an instance
+    /// that is not an exception.
+    pub fn instance(self) -> Result<Exception> {
+        match self {
+            Self::Class(class) => class.call(&mut [])?.exception(),
+            other => other.exception(),
+        }
+    }
+
+    /// The exception that a `raise` of the value raises, which is the
+    /// [`instance`](Self::instance) with a new mark if it is a group.
+    ///
+    /// # Errors
+    /// Raises what `instance` raises.
+    pub fn raised(self) -> Result<Exception> {
+        self.instance().map(Exception::raised_anew)
+    }
+
     /// Unbox a value that may be `None`, unboxing anything else with `unbox`.
     ///
     /// # Errors
@@ -377,13 +415,14 @@ impl Value {
     }
 
     /// Report whether both values are the same object of the program's
-    /// classes, or both are `None`, as `is` does when one operand can only
-    /// be such an object or `None`.
+    /// classes, both are `None`, or both are equal classes, as `is` does when
+    /// one operand can only be such an object, `None` or a class.
     #[must_use]
     pub fn is(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::None, Self::None) => true,
             (Self::Object(a), Self::Object(b)) => a.id() == b.id(),
+            (Self::Class(a), Self::Class(b)) => a == b,
             _ => false,
         }
     }
@@ -420,27 +459,16 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn is_instance(&self, classes: &[Class]) -> bool {
-        classes.iter().any(|class| {
-            if let (Class::Program(class), Self::Object(object)) = (class, self) {
-                return object.class().inherits(class);
-            }
-            matches!(
-                (class, self),
-                (Class::Bool | Class::Int, Self::Bool(_))
-                    | (Class::Int, Self::Int(_))
-                    | (Class::Float, Self::Float(_))
-                    | (Class::Complex, Self::Complex(_))
-                    | (Class::Str, Self::Str(_))
-                    | (Class::Bytes, Self::Bytes(_))
-                    | (Class::List, Self::List(_))
-                    | (Class::Dict, Self::Dict(_))
-                    | (Class::Tuple, Self::Tuple(_))
-                    | (Class::Set, Self::Set(_))
-                    | (Class::FrozenSet, Self::FrozenSet(_))
-                    | (Class::None, Self::None)
-                    | (Class::Function, Self::Function(_))
-            )
-        })
+        self.class_of().is_subclass(classes)
+    }
+
+    /// Report whether the value is an instance of `classes`, a class or a
+    /// tuple of classes and such tuples, as `isinstance` does.
+    ///
+    /// # Errors
+    /// Raises a type error on reaching any other value.
+    pub fn is_instance_of(&self, classes: &Self) -> Result<bool> {
+        self.class_of().is_subclass_of(classes)
     }
 
     /// Unbox `None`.
@@ -730,7 +758,8 @@ impl Value {
             | Self::Tuple(_)
             | Self::Set(_)
             | Self::FrozenSet(_)
-            | Self::Function(_) => {
+            | Self::Function(_)
+            | Self::Class(_) => {
                 format::object(self.type_name(), spec)?;
                 self.to_str()
             }

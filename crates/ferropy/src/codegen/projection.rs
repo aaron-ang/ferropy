@@ -41,6 +41,11 @@ impl Consumption {
         {
             return Ok(inferred);
         }
+        // ty narrows an item typed `Callable` to the class stored last, and the
+        // function that the item gives calls the class that it holds now.
+        if (inferred, available) == (RustType::Class, RustType::Function) {
+            return Ok(available);
+        }
         match self {
             Self::Tagged => Ok(RustType::Value),
             Self::Typed => Err(Unsupported::operation(

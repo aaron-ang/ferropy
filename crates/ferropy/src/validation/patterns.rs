@@ -23,7 +23,10 @@ impl<'a> Validator<'a, '_> {
         if analysis::never(self.model, &pattern.cls) {
             return;
         }
-        if analysis::builtin_class(self.model, &pattern.cls).is_some() {
+        let builtin = self.program.builtin_source(self.module, &pattern.cls);
+        let (module, class) = builtin.unwrap_or((self.module, &pattern.cls));
+        let model = &self.program.modules[module].model;
+        if analysis::builtin_class(model, class).is_some() {
             for item in &pattern.arguments.items {
                 if let PatternOrKeyword::Keyword(keyword) = item {
                     let construct = format!(
@@ -50,7 +53,7 @@ impl<'a> Validator<'a, '_> {
                 }
                 Err(unsupported) => self.unsupported(pattern.range(), &unsupported),
             }
-        } else if let Some(line) = exceptions::builtin_line(self.model, &pattern.cls) {
+        } else if let Some(line) = exceptions::builtin_line(model, class) {
             if let Some(planned) = exceptions::missing(line[0]) {
                 let construct = format!("class pattern for `{}`", line[0]);
                 self.unsupported(pattern.cls.range(), &Unsupported::new(construct, planned));
@@ -71,6 +74,11 @@ impl<'a> Validator<'a, '_> {
                 if !available {
                     self.unsupported(pattern.range(), &classes::builtin_attribute(&name));
                 }
+            }
+        } else if builtin.is_some() {
+            for item in &pattern.arguments.items {
+                let construct = "arguments in a pattern of `object` or `type`";
+                self.unsupported(item.pattern().range(), &Unsupported::new(construct, false));
             }
         } else if self.typed && !self.reads_alias(&pattern.cls) {
             self.add(

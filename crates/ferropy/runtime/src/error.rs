@@ -3,7 +3,8 @@ use std::{collections::HashSet, error, fmt, ops::Range, ptr, result};
 use num_bigint::BigInt;
 
 use crate::{
-    AnyObject, Attribute, Description, Handle, Instance, Object, PyInt, PyTuple, Value, strings,
+    AnyObject, Attribute, Description, Handle, Instance, Object, PyInt, PyTuple, Value,
+    function::Passed, strings,
 };
 
 macro_rules! kinds {
@@ -21,6 +22,12 @@ macro_rules! kinds {
         impl ExceptionKind {
             const ALL: &[Self] = &[$(Self::$kind),+];
 
+            // The exception whose class `class` is, unless it is a class of
+            // the program.
+            pub(crate) fn named(class: &'static Description) -> Option<Self> {
+                Self::ALL.iter().copied().find(|kind| ptr::eq(kind.class(), class))
+            }
+
             /// The class's description, which a class that derives from it
             /// lists among its bases.
             #[must_use]
@@ -31,6 +38,7 @@ macro_rules! kinds {
                             name: stringify!($kind),
                             module: "builtins",
                             bases: &[$(ExceptionKind::$base.class()),*],
+                            construct: None,
                         };
                         &CLASS
                     })+
@@ -117,6 +125,56 @@ impl ExceptionKind {
     #[must_use]
     pub fn is(self, class: Self) -> bool {
         self.class().inherits(class.class())
+    }
+
+    /// The arguments that a call of the class `name`, which takes those of
+    /// this class, passes through a value.
+    ///
+    /// # Errors
+    ///
+    /// Raises a type error for keyword arguments that the class does not take
+    /// and for the wrong number of arguments. Raises `NotImplementedError`
+    /// for arguments that the class keeps in attributes the runtime lacks,
+    /// which the transpiler rejects where it knows the class.
+    pub fn arguments(self, name: &str, arguments: &Passed<'_>) -> Result<Vec<Value>> {
+        let known: &[&str] = match self {
+            _ if self.is(Self::ImportError) => &["name", "path"],
+            _ if self.is(Self::NameError) => &["name"],
+            Self::AttributeError => &["name", "obj"],
+            _ => &[],
+        };
+        if let Some(keyword) = arguments.names().first() {
+            return Err(
+                if arguments.names().iter().all(|name| known.contains(name)) {
+                    raise!(
+                        NotImplementedError,
+                        "creating `{name}` with the keyword argument '{keyword}'"
+                    )
+                } else {
+                    raise!(TypeError, "{name}() got an unexpected keyword argument")
+                },
+            );
+        }
+        let values = arguments.positional();
+        if matches!(self, Self::UnicodeDecodeError | Self::UnicodeEncodeError) {
+            return Err(if values.len() == 5 {
+                raise!(NotImplementedError, "creating `{name}`")
+            } else {
+                raise!(
+                    TypeError,
+                    "{name}() takes 5 arguments, not {}",
+                    values.len()
+                )
+            });
+        }
+        let detailed = self.is(Self::OSError) || self.is(Self::SyntaxError);
+        if detailed && values.len() > 1 {
+            return Err(raise!(
+                NotImplementedError,
+                "creating `{name}` with several arguments"
+            ));
+        }
+        Ok(values)
     }
 
     // The first of `class` and its bases that is built in.
@@ -223,6 +281,15 @@ impl Exception {
                 Repr::Object(object(kind, arguments.collect()))
             }
         })
+    }
+
+    // The exception that calling the class `kind` through a value makes.
+    pub(crate) fn called(kind: ExceptionKind, name: &str, arguments: &Passed<'_>) -> Result<Self> {
+        let values = kind.arguments(name, arguments)?;
+        if kind.is(ExceptionKind::BaseExceptionGroup) {
+            return Self::group(kind, values);
+        }
+        Ok(Self::raised(kind, values))
     }
 
     // The error that converting `subject` with the codec `encoding` raises.

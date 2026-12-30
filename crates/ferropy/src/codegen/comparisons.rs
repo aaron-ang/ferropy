@@ -13,6 +13,9 @@ use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
     pub(super) fn comparison(&mut self, cmp: &ExprCompare) -> Result<TokenStream> {
+        if self.compares_unseen(cmp) {
+            self.only_inspects(&cmp.operands);
+        }
         let first = Operand::Expr(&cmp.operands[0]);
         if cmp.ops.len() == 1 {
             return self.compared(cmp, 0, &first, &Operand::Expr(&cmp.operands[1]));
@@ -22,6 +25,53 @@ impl Emitter<'_, '_> {
         let (first, evaluate) = self.held(0, &cmp.operands[0])?;
         let tests = self.chain(cmp, 0, &first)?;
         Ok(evaluate.value(tests))
+    }
+
+    // Report whether no code of the program receives an operand, as a method
+    // that a comparison calls would.
+    fn compares_unseen(&self, cmp: &ExprCompare) -> bool {
+        let methods = |op: &CmpOp| -> &[Dunder] {
+            match op {
+                CmpOp::Is | CmpOp::IsNot => &[],
+                CmpOp::Eq => &[Dunder::Eq],
+                CmpOp::NotEq => &[Dunder::Ne, Dunder::Eq],
+                // Ordering two containers looks for equal items first.
+                CmpOp::Lt | CmpOp::Gt => &[Dunder::Lt, Dunder::Gt, Dunder::Eq],
+                CmpOp::LtE | CmpOp::GtE => &[Dunder::Le, Dunder::Ge, Dunder::Eq],
+                CmpOp::In | CmpOp::NotIn => &[Dunder::Contains, Dunder::Eq],
+            }
+        };
+        !cmp.ops
+            .iter()
+            .flat_map(methods)
+            .any(|&dunder| self.program_defines(dunder))
+            || cmp
+                .operands
+                .iter()
+                .all(|operand| self.holds_no_object(operand))
+    }
+
+    // Report whether `expr` is a class or a scalar, or a display of those.
+    fn holds_no_object(&self, expr: &Expr) -> bool {
+        let items = match expr {
+            Expr::Tuple(tuple) => &tuple.elts,
+            Expr::List(list) => &list.elts,
+            Expr::Set(set) => &set.elts,
+            _ => {
+                return matches!(
+                    self.ty(expr),
+                    Ok(RustType::Class
+                        | RustType::None
+                        | RustType::Bool
+                        | RustType::Int
+                        | RustType::F64
+                        | RustType::Complex
+                        | RustType::String
+                        | RustType::Bytes)
+                );
+            }
+        };
+        items.iter().all(|item| self.holds_no_object(item))
     }
 
     // Emit the comparisons of a chain from the one at `index`, whose left
@@ -102,8 +152,10 @@ impl Emitter<'_, '_> {
         if ordering && (l.receivers().is_some() || r.receivers().is_some()) {
             return self.ordered_objects(cmp, index, left, right);
         }
+        // A class can equal a function value that calls it.
+        let class = l != r && (l == RustType::Class || r == RustType::Class);
         if !ordering
-            && (union(l) || union(r))
+            && (union(l) || union(r) || class)
             && (self.compares(l) || !same_object(l, left, r, right))
         {
             let a = self.tagged_operand(left)?;

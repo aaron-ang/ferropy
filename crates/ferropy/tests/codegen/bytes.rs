@@ -163,7 +163,7 @@ fn rejects_unsupported_methods() {
     input.py:4:7: error[unsupported-operation] method `maketrans` of `Literal[b"ab"]` is not supported
     input.py:5:7: error[unsupported-operation] encoding `utf-16` is not supported
     input.py:6:7: error[unsupported-operation] error handler `surrogateescape` is not supported
-    input.py:7:7: error[unsupported-type] `bytes` has type <class 'bytes'>
+    input.py:7:7: error[unsupported-operation] method `upper` of `<class 'bytes'>` is not supported
     input.py:10:11: error[unsupported-operation] an `encoding` argument that is not a string literal is not supported
     input.py:10:34: error[unsupported-operation] an `errors` argument that is not a string literal is not supported
     input.py:10:64: error[unsupported-operation] an `encoding` argument that is not a string literal is not supported

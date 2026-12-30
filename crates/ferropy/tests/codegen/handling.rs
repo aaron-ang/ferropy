@@ -195,10 +195,8 @@ fn rejects_what_try_cannot_translate() {
         fail(1, ValueError)
     "#}), @"
     input.py:1:16: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
-    input.py:4:30: error[unsupported-type] `type[ValueError]` has type type[ValueError]
     input.py:9:12: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
     input.py:11:13: error[unsupported-syntax] matching an exception with `UnicodeTranslateError` is not supported yet
-    input.py:13:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
     ");
 }
 
@@ -442,8 +440,8 @@ fn a_rejected_handler_keeps_earlier_rejections() {
             print(error)
     "#}), @"
     input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
-    input.py:7:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
-    input.py:15:12: error[unsupported-syntax] matching an exception with a value other than the name of a class is not supported yet
+    input.py:7:12: error[unsupported-syntax] attribute access is not supported yet
+    input.py:15:12: error[unsupported-syntax] attribute access is not supported yet
     ");
 }
 

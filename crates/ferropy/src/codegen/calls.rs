@@ -10,7 +10,7 @@ use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::sequence::Sequence;
 use super::{
-    Emitter, Signature, Unsupported, bytes, classes, containers, imports, projection::Consumption,
+    Emitter, Signature, Unsupported, bytes, containers, imports, projection::Consumption,
     scope::Access, strings,
 };
 use crate::analysis::{self, dunder::Dunder, exceptions};
@@ -48,6 +48,9 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         let args = call.arguments.args.as_ref();
+        if self.held_class(&call.func) {
+            return self.call_held_class(call, inferred);
+        }
         if let Some(called) = self.class_call(call, inferred)? {
             return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
@@ -109,44 +112,55 @@ impl Emitter<'_, '_> {
             bail!("{}: expected direct call", self.location(call.start()))
         };
         if analysis::builtin(&self.model, &call.func, name.id.as_str()) {
-            if let Some(made) = self.builtin_exception(&call.func, args)? {
-                return Ok((quote!(#made.shared()), RustType::Exception));
-            }
-            if matches!(name.id.as_str(), "min" | "max") {
-                return self.extreme(call, name.id.as_str(), inferred);
-            }
-            if name.id.as_str() == "sorted" {
-                return self.sorted(call);
-            }
-            if name.id.as_str() == "print" {
-                let print = self.print(call)?;
-                return Ok((quote!({ #print }), RustType::None));
-            }
-            if name.id.as_str() == "bytes" {
-                let args = args.iter().map(Operand::Expr).collect();
-                return self.bytes_constructor(call, args, &call.arguments.keywords);
-            }
-            if name.id.as_str() == "sum" {
-                return self.sum(call);
-            }
-            if name.id.as_str() == "dict" {
-                return self.dict_constructor(call);
-            }
-            if matches!(
-                name.id.as_str(),
-                "enumerate" | "zip" | "map" | "filter" | "reversed"
-            ) {
-                return self.lazy_builtin(call, name.id.as_str());
-            }
-            self.check_no_keywords(call)?;
-            let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
-            return self.builtin(call, name.id.as_str(), &args, inferred);
+            return self.builtin_call(call, name, inferred);
         }
         let Some((sig, guard)) = self.named_function(call, name, "calling")? else {
             return Ok((quote!(unreachable!()), inferred));
         };
         let called = specialized(self.invoke(call, sig, &name.id)?, inferred)?;
         Ok(imports::guarded(guard, called))
+    }
+
+    // Call the builtin that `name` names.
+    fn builtin_call(
+        &mut self,
+        call: &ExprCall,
+        name: &ExprName,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let args = call.arguments.args.as_ref();
+        if let Some(made) = self.builtin_exception(&call.func, args)? {
+            return Ok((quote!(#made.shared()), RustType::Exception));
+        }
+        if matches!(name.id.as_str(), "min" | "max") {
+            return self.extreme(call, name.id.as_str(), inferred);
+        }
+        if name.id.as_str() == "sorted" {
+            return self.sorted(call);
+        }
+        if name.id.as_str() == "print" {
+            let print = self.print(call)?;
+            return Ok((quote!({ #print }), RustType::None));
+        }
+        if name.id.as_str() == "bytes" {
+            let args = args.iter().map(Operand::Expr).collect();
+            return self.bytes_constructor(call, args, &call.arguments.keywords);
+        }
+        if name.id.as_str() == "sum" {
+            return self.sum(call);
+        }
+        if name.id.as_str() == "dict" {
+            return self.dict_constructor(call);
+        }
+        if matches!(
+            name.id.as_str(),
+            "enumerate" | "zip" | "map" | "filter" | "reversed"
+        ) {
+            return self.lazy_builtin(call, name.id.as_str());
+        }
+        self.check_no_keywords(call)?;
+        let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
+        self.builtin(call, name.id.as_str(), &args, inferred)
     }
 
     // Find the first-party function that `attr` reads from a module, with
@@ -633,15 +647,15 @@ impl Emitter<'_, '_> {
         let result = match (name, args) {
             ("len", [arg]) => (self.length(node.range(), arg)?, RustType::Int),
             ("isinstance", [value, Operand::Expr(classes)]) => {
+                if let Operand::Expr(value) = value {
+                    self.only_inspects([*value]);
+                }
                 let value = self.tagged_operand(value)?;
-                let (classes, guard) = self.classes(classes)?;
-                let test = quote!(is_instance(&[#(#classes),*]));
-                let test = if let Some(guard) = guard {
-                    quote!({ let value = &#value; #guard value.#test })
-                } else {
-                    quote!(#value.#test)
-                };
-                (test, Bool)
+                (self.class_test(&value, classes, "is_instance")?, Bool)
+            }
+            ("issubclass", [Operand::Expr(class), Operand::Expr(classes)]) => {
+                let class = self.inspected(class)?;
+                (self.class_test(&class, classes, "is_subclass")?, Bool)
             }
             ("int", [] | [_] | [_, _]) => (self.int_call(node, args)?, RustType::Int),
             ("float", [] | [_]) => (self.float_call(node, args)?, RustType::F64),
@@ -688,6 +702,7 @@ impl Emitter<'_, '_> {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.hash()?), RustType::Int)
             }
+            ("type", [arg]) => self.class_of_value(node, arg)?,
             ("print", args) => {
                 let mut statements = TokenStream::new();
                 for (index, arg) in args.iter().enumerate() {
@@ -706,44 +721,50 @@ impl Emitter<'_, '_> {
         Ok(result)
     }
 
-    // The classes an `isinstance` call or a class pattern names, with any check that the
-    // program has defined them.
-    pub(super) fn classes(
+    // Test `value` for `classes` with the runtime's method `test` if the emitter
+    // knows each class, and otherwise with the one that takes a value.
+    fn class_test(
         &mut self,
-        expr: &Expr,
-    ) -> Result<(Vec<TokenStream>, Option<TokenStream>)> {
-        let names = match expr {
-            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
-            _ => vec![expr],
-        };
-        let mut found = Vec::new();
-        let mut guards = None;
-        for name in names {
-            if let Some((class, true)) = self.class_of(name)? {
-                if let classes::ClassGuard::Declared(Some(guard)) =
-                    self.class_guard(name, "reading")?
-                {
-                    guards = Some(quote!(#guards #guard));
-                }
-                let description = classes::description(class);
-                found.push(quote!(rt::Class::Program(&#description)));
-                continue;
-            }
-            if let Some(line) = exceptions::builtin_line(&self.model, name) {
-                let kind = format_ident!("{}", line[0]);
-                found.push(quote!(rt::Class::Program(rt::ExceptionKind::#kind.class())));
-                continue;
-            }
-            let Some(class) = analysis::builtin_class(&self.model, name) else {
-                bail!(
-                    "{}: isinstance needs known classes",
-                    self.location(name.start())
-                );
-            };
-            let class = format_ident!("{class}");
-            found.push(quote!(rt::Class::#class));
+        value: &TokenStream,
+        classes: &Expr,
+        test: &str,
+    ) -> Result<TokenStream> {
+        if self.names_classes(classes) {
+            let classes = self.classes(classes)?;
+            let test = format_ident!("{test}");
+            return Ok(quote!(#value.#test(&[#(#classes),*])));
         }
-        Ok((found, guards))
+        self.only_inspects([classes]);
+        let classes = self.tagged(classes)?;
+        let test = format_ident!("{test}_of");
+        Ok(quote!(#value.#test(&#classes)?))
+    }
+
+    // Report whether `classes`, which can be a tuple, names each class.
+    fn names_classes(&self, classes: &Expr) -> bool {
+        exceptions::named(classes)
+            .iter()
+            .all(|class| self.names_class_statically(class))
+    }
+
+    // The classes that a class test or a class pattern names, each with any
+    // check that the program has defined it.
+    pub(super) fn classes(&mut self, classes: &Expr) -> Result<Vec<TokenStream>> {
+        let names = exceptions::named(classes);
+        self.only_inspects(names);
+        let mut found = Vec::new();
+        for name in names {
+            let class = match name {
+                Expr::Name(name) => self.class_reference(name)?,
+                _ => self.class_expr_value(name)?,
+            };
+            let (class, _) = match class {
+                Some(class) => class,
+                None => self.undeclared_class(name, RustType::Class)?,
+            };
+            found.push(class);
+        }
+        Ok(found)
     }
 }
 

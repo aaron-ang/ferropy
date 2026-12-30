@@ -23,9 +23,8 @@ use crate::analysis::{self, aliases::InferredType, closure, decorators};
 use crate::program::FunctionRead;
 use crate::rust_type::{Class, Receivers, RustType};
 
-// The builtins that take one argument of any type and can be stored. Only
-// `str` can also be called without one.
-const BUILTINS: [&str; 5] = ["abs", "hash", "len", "repr", "str"];
+// The builtin functions that take one argument of any type and can be stored.
+const BUILTINS: [&str; 4] = ["abs", "hash", "len", "repr"];
 
 // A parameter of a stored function, which receives a tagged value.
 struct Parameter {
@@ -132,9 +131,8 @@ impl Emitter<'_, '_> {
         };
         if self.builtin_function(expr) {
             return match name {
-                Some(Type::FunctionLiteral(_) | Type::ClassLiteral(_)) => {
-                    self.stored_builtin(expr).map(Some)
-                }
+                // `class_reference` reads a built-in class.
+                Some(Type::FunctionLiteral(_)) => self.stored_builtin(expr).map(Some),
                 _ => Ok(None),
             };
         }
@@ -364,6 +362,25 @@ impl Emitter<'_, '_> {
         }))
     }
 
+    // The statements that bind tagged arguments to the parameters of
+    // `__init__`, `sig`, and the call of it for `object`, a new object of
+    // `class`, which errors name `label`.
+    pub(super) fn initialize_tagged(
+        &mut self,
+        mut sig: Signature,
+        label: &str,
+        class: usize,
+        at: TextSize,
+    ) -> Result<(TokenStream, TokenStream)> {
+        self.hold_functions(&mut sig);
+        let mut setup = TokenStream::new();
+        let mut parameters = self.parameters(&sig, &mut setup, at)?;
+        parameters.remove(0);
+        let (bindings, values) = self.received(label, &parameters, at)?;
+        let (call, _) = self.call_method(sig, quote!(object), class, values, at)?;
+        Ok((quote!(#setup #bindings), call))
+    }
+
     // Call the method `sig` for `object`, whose class is `class`, and tag its
     // result.
     fn call_method(
@@ -502,7 +519,7 @@ impl Emitter<'_, '_> {
         Ok((bindings, values))
     }
 
-    // Make a builtin function or class a value. Every read of one gives the
+    // Make a builtin function a value. Every read of one gives the
     // same function.
     fn stored_builtin(&mut self, function: &Expr) -> Result<Typed> {
         if let Some(runtime) = self.program.library_function(self.module, function) {
@@ -520,21 +537,10 @@ impl Emitter<'_, '_> {
         };
         let argument = Operand::Value((quote!(arg0), RustType::Value), function.start());
         let result = expr::boxed(self.builtin(function, name, &[argument], RustType::Value)?);
-        let empty = if name == "str" {
-            let empty = expr::boxed(self.builtin(function, name, &[], RustType::Value)?);
-            quote!(if arguments.is_empty() { return Ok(#empty); })
-        } else {
-            TokenStream::new()
-        };
-        let arguments = if name == "str" {
-            quote!(arguments)
-        } else {
-            quote!(rt::function::unnamed(#name, arguments)?)
-        };
         let code = quote! {
             rt::Function::builtin(#name, |arguments| {
-                #empty
-                let [arg0] = rt::function::exact(#name, ["object"], #arguments)?;
+                let arguments = rt::function::unnamed(#name, arguments)?;
+                let [arg0] = rt::function::exact(#name, ["object"], arguments)?;
                 Ok(#result)
             })
         };
@@ -701,7 +707,7 @@ impl Emitter<'_, '_> {
         if !represented {
             return Err(Unsupported::planned(
                 arg,
-                "passing a class, an iterator, an `Iterable`, a `range` or a dict view to a function that a variable or a container holds",
+                "passing an iterator, an `Iterable`, a `range` or a dict view to a function that a variable or a container holds",
             ));
         }
         self.boxed(arg)
@@ -747,8 +753,8 @@ impl Emitter<'_, '_> {
         Ok(statements)
     }
 
-    // Read a value for a parameter that borrows a function, which calls it
-    // with `args`: the statements that read it, and the call.
+    // Read a value for a parameter that borrows a function or a class, which
+    // calls it with `args`: the statements that read it, and the call.
     pub(super) fn borrowed_value(
         &mut self,
         function: &Expr,
@@ -756,12 +762,12 @@ impl Emitter<'_, '_> {
         returns: RustType,
     ) -> Result<(TokenStream, Typed)> {
         let (code, ty) = self.expr(function)?;
-        if ty != RustType::Function {
+        if !matches!(ty, RustType::Function | RustType::Class) {
             return Err(Unsupported::planned(function, "a `key` that may be `None`"));
         }
         let id = format_ident!("h{}", function.start().to_u32());
         let args = args.into_iter().map(expr::boxed);
-        let called = expr::checked(quote!(#id.call(&mut [#(#args),*])?), returns)?;
+        let called = expr::checked(quote!(#id.call(&mut [#(#args),*])?), boundary(returns))?;
         Ok((quote!(let #id = #code;), called))
     }
 }

@@ -196,6 +196,16 @@ impl Emitter<'_, '_> {
         }
     }
 
+    // Report whether `function` gives a class that code calls through its
+    // value, since no code calls it with evaluated arguments directly.
+    pub(super) fn calls_as_class(&self, function: &Expr) -> bool {
+        let direct = matches!(
+            analysis::builtin_class(&self.model, function),
+            Some(class) if class != "Dict"
+        );
+        !direct && matches!(self.ty(function), Ok(RustType::Class))
+    }
+
     // Call a builtin function, class or method with arguments that are
     // already evaluated, as a call of it does. A method takes its receiver
     // first.
@@ -316,6 +326,14 @@ impl Emitter<'_, '_> {
                 setup: TokenStream::new(),
                 bindings: TokenStream::new(),
                 value: (quote!(#code(#(#values),*)?), callable.returns),
+            });
+        }
+        if self.calls_as_class(function) {
+            let (setup, value) = self.borrowed_value(function, args, returns)?;
+            return Ok(Body {
+                setup,
+                bindings: TokenStream::new(),
+                value,
             });
         }
         if self.builtin_function(function) {

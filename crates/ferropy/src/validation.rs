@@ -415,6 +415,25 @@ impl<'a, 'db> Validator<'a, 'db> {
             })
     }
 
+    // Report a subscript that an assignment stores to if ty knows no type for
+    // its container.
+    fn untyped_target(&mut self, expr: &'a Expr) -> bool {
+        let untyped = self.typed
+            && matches!(expr, Expr::Subscript(subscript) if subscript.ctx.is_store()
+                && subscript.value.inferred_type(self.model).is_none());
+        if untyped {
+            self.unsupported(
+                expr.range(),
+                &Unsupported::new(
+                    "subscript assignment target without an inferred container type",
+                    false,
+                ),
+            );
+            self.untyped(|validator| visitor::walk_expr(validator, expr));
+        }
+        untyped
+    }
+
     // Check code whose names have no usable types, such as a lambda body,
     // for syntax only.
     fn untyped(&mut self, visit: impl FnOnce(&mut Self)) {
@@ -666,7 +685,10 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         // The emitter replaces an operand that never runs with `unreachable!()`.
-        if analysis::unreachable(self.model, expr.range()) || self.reads_alias(expr) {
+        if analysis::unreachable(self.model, expr.range())
+            || self.missing_exception(expr)
+            || self.reads_alias(expr)
+        {
             return;
         }
         // An unpacking target has no type of its own. Check each element instead.
@@ -679,19 +701,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             visitor::walk_expr(self, expr);
             return;
         }
-        if self.typed
-            && let Expr::Subscript(subscript) = expr
-            && subscript.ctx.is_store()
-            && subscript.value.inferred_type(self.model).is_none()
-        {
-            self.unsupported(
-                expr.range(),
-                &Unsupported::new(
-                    "subscript assignment target without an inferred container type",
-                    false,
-                ),
-            );
-            self.untyped(|validator| visitor::walk_expr(validator, expr));
+        if self.untyped_target(expr) {
             return;
         }
         // The import of a stub is rejected, and so is every read through it.
@@ -743,10 +753,12 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_target(&named.target, Some(&named.value));
             }
             Expr::Call(call)
-                if analysis::builtin(self.model, &call.func, "isinstance")
+                if let Some(test) = ["isinstance", "issubclass"]
+                    .into_iter()
+                    .find(|name| analysis::builtin(self.model, &call.func, name))
                     && let [value, classes] = call.arguments.args.as_ref() =>
             {
-                self.visit_isinstance(value, classes);
+                self.visit_class_test(test, value, classes);
             }
             // The check of the whole reports the class.
             Expr::Subscript(_) if self.generic_class(expr).is_some() => {}

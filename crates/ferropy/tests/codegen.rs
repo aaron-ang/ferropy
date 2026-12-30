@@ -12,6 +12,8 @@ mod bytes;
 mod c_abi;
 #[path = "codegen/class_patterns.rs"]
 mod class_patterns;
+#[path = "codegen/class_values.rs"]
+mod class_values;
 #[path = "codegen/classes.rs"]
 mod classes;
 #[path = "codegen/cli.rs"]

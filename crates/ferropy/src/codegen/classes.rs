@@ -23,8 +23,9 @@ use ty_python_semantic::types::Type;
 
 use super::sequence::Sequence;
 use super::{
-    Emitter, Mismatch, Shared, Signature, Unsupported, calls, comparisons,
-    dispatch::{self, Callee, Passed},
+    Emitter, Mismatch, Shared, Signature, Unsupported, calls, class_values, comparisons,
+    containers,
+    dispatch::{self, Callee, Passed, Selector},
     exceptions,
     expr::{self, Typed},
     imports,
@@ -32,12 +33,13 @@ use super::{
     module::{self, identifiers, runtime_imports},
     operands::Operand,
     projection::Consumption,
+    state::Kind,
     stmt::{self, Source},
     stored,
 };
 use crate::analysis::{
     self,
-    aliases::InferredType,
+    aliases::{self, InferredType},
     class_patterns,
     classes::{Base, Classes, Lookup, MemberKind, Role, generic_base},
     decorators,
@@ -128,6 +130,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let conversion = conversion(classes, shared, index)?;
         let iteration = iteration(classes, shared, index);
         let reversal = reversal(classes, shared, index);
+        let merge = containers::merge_hook(shared, class.module, index);
         let finalize = finalizer.map(|sig| {
             let finalize = run(sig, shared, None);
             quote! {
@@ -145,6 +148,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let module = &program.modules[class.module].name;
         let doc = format!(" `{module}.{name}`");
         let bases = bases(classes, index);
+        let construct = class_values::constructor_path(shared, class.module, index);
         let state = raisable.as_ref().map(|_| {
             quote! {
                 fn raisable(&self) -> Option<&rt::Raisable> {
@@ -157,6 +161,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
                 name: #name,
                 module: #module,
                 bases: &[#(#bases),*],
+                construct: #construct,
             };
             #[doc = #doc]
             #[derive(Default)]
@@ -172,6 +177,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
                 #conversion
                 #iteration
                 #reversal
+                #merge
             }
         });
         if let RustType::Object(class) = program.classes.object(index)
@@ -356,17 +362,27 @@ fn truth(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream
     Ok(quote!(#bool_test #length))
 }
 
-// Emit the integer that the runtime reads for an object in a container that
-// `bytes` converts, when the class at `index` defines `__index__`.
+// Emit the numbers that the runtime reads for an object that it converts, as
+// `bytes` does an item and a call of a held `int` or `float` does its argument.
 fn conversion(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream> {
-    let integer = integer(classes, shared, index, Dunder::Index)?.map(|integer| {
-        quote! {
-            fn index(object: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
-                Ok(Some(#integer))
-            }
+    let mut hooks = TokenStream::new();
+    for (dunder, id) in [(Dunder::Index, quote!(index)), (Dunder::Int, quote!(int))] {
+        if let Some(value) = integer(classes, shared, index, dunder)? {
+            hooks.extend(quote! {
+                fn #id(object: &rt::Object<Self>) -> rt::Result<Option<PyInt>> {
+                    Ok(Some(#value))
+                }
+            });
         }
-    });
-    Ok(quote!(#integer))
+    }
+    if let Some(value) = number(classes, shared, index, Dunder::Float, RustType::Number)? {
+        hooks.extend(quote! {
+            fn float(object: &rt::Object<Self>) -> rt::Result<Option<PyNumber>> {
+                rt::object::float_result(#value).map(Some)
+            }
+        });
+    }
+    Ok(hooks)
 }
 
 // Emit the integer that the class's `dunder` returns for `object`. It converts
@@ -378,11 +394,22 @@ fn integer(
     index: usize,
     dunder: Dunder,
 ) -> Result<Option<TokenStream>> {
+    number(classes, shared, index, dunder, RustType::Int)
+}
+
+// Emit what the class's `dunder` returns for `object` as a number of type `ty`.
+fn number(
+    classes: &Classes,
+    shared: &Shared,
+    index: usize,
+    dunder: Dunder,
+    ty: RustType,
+) -> Result<Option<TokenStream>> {
     let Some(sig) = hook(classes, shared, index, dunder) else {
         return Ok(None);
     };
     let call = run(sig, shared, None);
-    let Some(value) = expr::convert((quote!(#call?), sig.returns), RustType::Int) else {
+    let Some(value) = expr::convert((quote!(#call?), sig.returns), ty) else {
         // The gate rejects a method that returns another type.
         if shared.rejected() {
             return Ok(None);
@@ -665,7 +692,15 @@ impl Emitter<'_, '_> {
         let ty = expr
             .inferred_type(&self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(expr.start())))?;
-        Ok(self.classes.exact(&self.model, ty, self.class))
+        // A value of a union with `Self` has the class that `rust_type` gives it,
+        // also in a copy of the method for a subclass, which other members of
+        // the union may not inherit from.
+        let ty = aliases::expand(self.model.db(), ty);
+        let enclosing = match ty {
+            Type::Union(_) => self.defining.or(self.class),
+            _ => self.class,
+        };
+        Ok(self.classes.exact(&self.model, ty, enclosing))
     }
 
     // Report whether `name` stands in the class that it names.
@@ -945,33 +980,11 @@ impl Emitter<'_, '_> {
         let Expr::Attribute(attr) = call.func.as_ref() else {
             return Ok(None);
         };
+        if let Some(classes) = self.held_classes(&attr.value) {
+            return self.call_through_class(call, attr, &classes, inferred);
+        }
         if let Some(union) = self.union_of(&attr.value) {
-            let name = self.classes.mangled(self.defining, &attr.attr);
-            let concrete = self.program.classes.concrete(Receivers::Union(union));
-            // A decorated method or a function held in an attribute is called
-            // as a value, which the class of each member decides.
-            let tagged = concrete.iter().any(|&class| {
-                matches!(
-                    self.classes.lookup(class, &name),
-                    Lookup::Function {
-                        role: Role::Decorated,
-                        ..
-                    } | Lookup::Instance
-                        | Lookup::Value { .. }
-                )
-            });
-            if tagged {
-                let (value, receivers) = self.object_receivers(&attr.value)?;
-                let object = (attr.value.as_ref(), (value, receivers));
-                return self.call_decorated(call, &name, object, inferred).map(Some);
-            }
-            let methods = concrete
-                .into_iter()
-                .all(|class| matches!(self.classes.lookup(class, &name), Lookup::Function { .. }));
-            if !methods {
-                return Ok(None);
-            }
-            return self.union_call(call, attr, union, inferred).map(Some);
+            return self.called_union_method(call, attr, union, inferred);
         }
         let Some((class, on_class)) = self.class_of(&attr.value)? else {
             return Ok(None);
@@ -988,8 +1001,11 @@ impl Emitter<'_, '_> {
             _ => None,
         };
         if on_class {
+            let ClassGuard::Declared(guard) = self.class_guard(&attr.value, "reading")? else {
+                return self.undeclared_class(call, inferred).map(Some);
+            };
             return self
-                .unbound_call(call, attr, class, &name, inferred)
+                .unbound_call(call, guard, class, &name, inferred)
                 .map(Some);
         }
         if let Some(text) = text {
@@ -1001,7 +1017,8 @@ impl Emitter<'_, '_> {
         };
         let (value, class) = self.object(&attr.value)?;
         if self.decorated(class, &name) {
-            let object = (attr.value.as_ref(), (value, Receivers::Class(class)));
+            let selector = Selector::Object(Receivers::Class(class));
+            let object = (attr.value.as_ref(), (value, selector));
             return self.call_decorated(call, &name, object, inferred).map(Some);
         }
         let Some(mut targets) = self.targets(class, &name, |concrete| concrete) else {
@@ -1009,7 +1026,8 @@ impl Emitter<'_, '_> {
         };
         let label = original(&targets[0].sig.name).to_owned();
         if class.extended {
-            let object = (attr.value.as_ref(), (value, Receivers::Class(class)));
+            let selector = Selector::Object(Receivers::Class(class));
+            let object = (attr.value.as_ref(), (value, selector));
             return self
                 .invoke_dispatched(call, &label, object, &targets)
                 .map(Some);
@@ -1022,6 +1040,43 @@ impl Emitter<'_, '_> {
         let effects = (!self.stable(&attr.value)).then(|| quote!(#value;));
         let called = self.invoke(call, sig, &label)?;
         Ok(Some(imports::guarded(effects, called)))
+    }
+
+    // Call the method `attr` of an object of one of a union's classes. Return
+    // `None` if a class lacks it.
+    fn called_union_method(
+        &mut self,
+        call: &ExprCall,
+        attr: &ExprAttribute,
+        union: &'static Union,
+        inferred: RustType,
+    ) -> Result<Option<Typed>> {
+        let name = self.classes.mangled(self.defining, &attr.attr);
+        let concrete = self.program.classes.concrete(Receivers::Union(union));
+        // A decorated method or a function held in an attribute is called
+        // as a value, which the class of each member decides.
+        let tagged = concrete.iter().any(|&class| {
+            matches!(
+                self.classes.lookup(class, &name),
+                Lookup::Function {
+                    role: Role::Decorated,
+                    ..
+                } | Lookup::Instance
+                    | Lookup::Value { .. }
+            )
+        });
+        if tagged {
+            let (value, receivers) = self.object_receivers(&attr.value)?;
+            let object = (attr.value.as_ref(), (value, Selector::Object(receivers)));
+            return self.call_decorated(call, &name, object, inferred).map(Some);
+        }
+        let methods = concrete
+            .into_iter()
+            .all(|class| matches!(self.classes.lookup(class, &name), Lookup::Function { .. }));
+        if !methods {
+            return Ok(None);
+        }
+        self.union_call(call, attr, union, inferred).map(Some)
     }
 
     // Call the method `attr` of an object of one of a union's classes. Each
@@ -1040,7 +1095,7 @@ impl Emitter<'_, '_> {
         };
         let label = original(&targets[0].sig.name).to_owned();
         let (value, receivers) = self.object_receivers(&attr.value)?;
-        let object = (attr.value.as_ref(), (value, receivers));
+        let object = (attr.value.as_ref(), (value, Selector::Object(receivers)));
         self.invoke_dispatched(call, &label, object, &targets)
     }
 
@@ -1065,7 +1120,7 @@ impl Emitter<'_, '_> {
             };
             let label = original(&targets[0].sig.name).to_owned();
             let (value, receivers) = self.object_receivers(&call.func)?;
-            let object = (call.func.as_ref(), (value, receivers));
+            let object = (call.func.as_ref(), (value, Selector::Object(receivers)));
             return self.invoke_dispatched(call, &label, object, &targets);
         }
         let (value, class) = self.object(&call.func)?;
@@ -1074,7 +1129,8 @@ impl Emitter<'_, '_> {
         };
         let label = original(&targets[0].sig.name).to_owned();
         if class.extended {
-            let object = (call.func.as_ref(), (value, Receivers::Class(class)));
+            let selector = Selector::Object(Receivers::Class(class));
+            let object = (call.func.as_ref(), (value, selector));
             return self.invoke_dispatched(call, &label, object, &targets);
         }
         let sig = targets.remove(0).sig;
@@ -1102,11 +1158,14 @@ impl Emitter<'_, '_> {
         &mut self,
         node: &impl Ranged,
         object: &TokenStream,
-        receivers: Receivers,
+        selector: Selector,
         name: &str,
     ) -> Result<Option<TokenStream>> {
         let holds = |lookup| matches!(lookup, Lookup::Instance | Lookup::Value { .. });
-        let concrete = self.program.classes.concrete(receivers);
+        let concrete = match selector {
+            Selector::Object(receivers) => self.program.classes.concrete(receivers),
+            Selector::Class(classes) => classes.to_vec(),
+        };
         if !concrete
             .into_iter()
             .any(|class| holds(self.classes.lookup(class, name)))
@@ -1114,13 +1173,16 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         let ty = RustType::Function.optional();
-        let (held, _) = self.dispatch(
-            node.start(),
-            object,
-            receivers,
-            |scope, concrete, object| {
+        let (held, _) =
+            self.select(node.start(), object, selector, |scope, concrete, object| {
                 if !holds(scope.classes.lookup(concrete, name)) {
                     return Ok((quote!(None), ty));
+                }
+                if let Selector::Class(_) = selector {
+                    let function = RustType::Function;
+                    let (read, _) =
+                        scope.read_class(node, concrete, name, function, Consumption::Typed)?;
+                    return Ok((quote!(Some(#read)), ty));
                 }
                 let RustType::Object(class) = scope.program.classes.exact(concrete) else {
                     unreachable!("a class has objects");
@@ -1130,26 +1192,25 @@ impl Emitter<'_, '_> {
                 let (read, _) =
                     scope.read_member(node, receiver, name, function, Consumption::Typed)?;
                 Ok((quote!(Some(#read)), ty))
-            },
-        )?;
+            })?;
         Ok(Some(held))
     }
 
     // Call the method `name` of an object, which some of its classes decorate
     // or hold as a function. Each class calls its own, and a method of a
     // class that takes no object is called with the arguments alone.
-    fn call_decorated(
+    pub(super) fn call_decorated(
         &mut self,
         call: &ExprCall,
         name: &str,
-        (object, (value, receivers)): (&Expr, (TokenStream, Receivers)),
+        (object, (value, selector)): (&Expr, (TokenStream, Selector)),
         inferred: RustType,
     ) -> Result<Typed> {
         let mut statements = Sequence::default();
         let object = self.hold_code(&mut statements, "object", object, value);
         // Python reads the attribute before it evaluates the arguments, which can
         // store another function in it.
-        if let Some(held) = self.read_held(call, &object, receivers, name)? {
+        if let Some(held) = self.read_held(call, &object, selector, name)? {
             statements.bind("held", held);
         }
         let passing = match self.passing(call, inferred)? {
@@ -1166,52 +1227,51 @@ impl Emitter<'_, '_> {
             }
         };
         let at = call.start();
-        let called = self.dispatch(
-            at,
-            &object,
-            receivers,
-            |scope, concrete, object| match scope.classes.lookup(concrete, name) {
-                Lookup::Function {
-                    owner,
-                    role: Role::Decorated,
-                    ..
-                } => {
-                    let (function, _) = scope.class_value(owner, name, RustType::Function);
+        let called = self.select(at, &object, selector, |scope, concrete, object| match scope
+            .classes
+            .lookup(concrete, name)
+        {
+            Lookup::Function {
+                owner,
+                role: Role::Decorated,
+                ..
+            } => {
+                let (function, _) = scope.class_value(owner, name, RustType::Function);
+                // Reading a function through its class binds no object.
+                let object = matches!(selector, Selector::Object(_)).then(|| {
                     let ty = scope.program.classes.exact(concrete);
-                    let object = expr::boxed((quote!(#object.clone()), ty));
-                    let callee = quote!(rt::Global::get(&#function));
-                    Ok((passing.call(&callee, Some(object)), RustType::Value))
-                }
-                Lookup::Function { owner, role, .. } => {
-                    let Some(sig) = scope.method_signature(owner, concrete, name, role) else {
-                        return scope.undeclared_class(call, inferred);
-                    };
-                    let object = (role == Role::Method).then_some((object, concrete));
-                    scope.call_tagged(sig, object, &passing, at)
-                }
-                Lookup::Instance | Lookup::Value { .. } => {
-                    let callee = quote!(rt::object::present(held.as_ref())?);
-                    Ok((passing.call(&callee, None), RustType::Value))
-                }
-                _ => scope.undeclared_class(call, inferred),
-            },
-        )?;
+                    expr::boxed((quote!(#object.clone()), ty))
+                });
+                let callee = quote!(rt::Global::get(&#function));
+                Ok((passing.call(&callee, object), RustType::Value))
+            }
+            Lookup::Function { owner, role, .. } => {
+                let Some(sig) = scope.method_signature(owner, concrete, name, role) else {
+                    return scope.undeclared_class(call, inferred);
+                };
+                let object = (role == Role::Method).then_some((object, concrete));
+                scope.call_tagged(sig, object, &passing, at)
+            }
+            Lookup::Instance | Lookup::Value { .. } => {
+                let callee = quote!(rt::object::present(held.as_ref())?);
+                Ok((passing.call(&callee, None), RustType::Value))
+            }
+            _ => scope.undeclared_class(call, inferred),
+        })?;
         let (code, ty) = expr::checked(expr::boxed(called), inferred)?;
         Ok((statements.value(code), ty))
     }
 
-    // Call a function that a class names, such as `Class.method(object)`.
-    fn unbound_call(
+    // Call a function that a class names, such as `Class.method(object)`,
+    // after `guard`.
+    pub(super) fn unbound_call(
         &mut self,
         call: &ExprCall,
-        attr: &ExprAttribute,
+        guard: Option<TokenStream>,
         class: usize,
         name: &str,
         inferred: RustType,
     ) -> Result<Typed> {
-        let ClassGuard::Declared(guard) = self.class_guard(&attr.value, "reading")? else {
-            return self.undeclared_class(call, inferred);
-        };
         let dunder = name.parse::<Dunder>().ok();
         let called = match self.classes.lookup(class, name) {
             Lookup::Function {
@@ -1256,7 +1316,8 @@ impl Emitter<'_, '_> {
                 for target in &mut targets {
                     target.passed = Passed::Explicit;
                 }
-                let object = (object, (value, Receivers::Class(own)));
+                let selector = Selector::Object(Receivers::Class(own));
+                let object = (object, (value, selector));
                 self.invoke_dispatched(call, &label, object, &targets)?
             }
             Lookup::Function {
@@ -1746,7 +1807,7 @@ impl Emitter<'_, '_> {
     }
 
     // Read the attribute `name` of the class at `class` itself.
-    fn read_class(
+    pub(super) fn read_class(
         &mut self,
         node: &impl Ranged,
         class: usize,
@@ -1779,7 +1840,11 @@ impl Emitter<'_, '_> {
         let object = (object, self.program.classes.exact(class));
         // A call that gives no argument for a parameter passes its default.
         for index in values.len() + 1..sig.params.len() {
-            values.push(self.fallback(&sig, index, at)?);
+            values.push(match sig.kind(index) {
+                Some(Kind::Variadic) => (quote!(PyTuple::new(Vec::new())), RustType::Tuple),
+                Some(Kind::Keywords) => (quote!(PyDict::new()), RustType::Dict),
+                _ => self.fallback(&sig, index, at)?,
+            });
         }
         let arguments: Vec<_> = iter::once(object)
             .chain(values)
@@ -1802,6 +1867,13 @@ impl Emitter<'_, '_> {
     ) -> Result<Option<Typed>> {
         if analysis::is_super(&self.model, &attr.value) {
             return self.super_member(attr, narrowed, consumption).map(Some);
+        }
+        if let Some(classes) = self.held_classes(&attr.value) {
+            let class = self.inspected(&attr.value)?;
+            let name = self.classes.mangled(self.defining, &attr.attr);
+            return self
+                .read_through_class(attr, (&class, &classes), &name, narrowed, consumption)
+                .map(Some);
         }
         if let Some((exception, attribute)) = self.exception_attribute(attr)? {
             let read = exceptions::read(&exception, attribute);
@@ -1840,7 +1912,7 @@ impl Emitter<'_, '_> {
     }
 
     // Reject a value that no attribute can store.
-    fn storable(node: &impl Ranged, ty: RustType) -> Result<()> {
+    pub(super) fn storable(node: &impl Ranged, ty: RustType) -> Result<()> {
         if matches!(
             ty,
             RustType::Callable(_) | RustType::Generator | RustType::Iterable
@@ -1952,7 +2024,7 @@ impl Emitter<'_, '_> {
     }
 
     // Set the attribute `name` of the class at `class` itself.
-    fn write_class(
+    pub(super) fn write_class(
         &mut self,
         node: &impl Ranged,
         class: usize,
@@ -1972,6 +2044,9 @@ impl Emitter<'_, '_> {
 
     // What an attribute target sets, unless its class did not declare.
     fn target(&mut self, attr: &ExprAttribute) -> Result<Option<Target>> {
+        if let Some(classes) = self.held_classes(&attr.value) {
+            return Ok(Some(Target::Held(self.inspected(&attr.value)?, classes)));
+        }
         if let Some((exception, attribute)) = self.exception_attribute(attr)? {
             return Ok(Some(Target::Exception(exception, attribute)));
         }
@@ -2000,6 +2075,9 @@ impl Emitter<'_, '_> {
         let name = self.classes.mangled(self.defining, &attr.attr);
         match target {
             Target::Class(class) => self.write_class(attr, *class, &name, value),
+            Target::Held(class, classes) => {
+                self.write_through_class(attr, (class, classes), &name, value)
+            }
             Target::Object(object, class) => self.write_member(attr, (object, class), &name, value),
             Target::Union(object, union) => self.write_union(attr, object, union, &name, value),
             Target::Exception(exception, attribute) => {
@@ -2043,6 +2121,17 @@ impl Emitter<'_, '_> {
                     let left =
                         scope.read_class(attr, class, &name, narrowed, Consumption::Typed)?;
                     (Target::Class(class), left)
+                }
+                Target::Held(class, classes) => {
+                    let place = scope.bind_target(&attr.value, class);
+                    let left = scope.read_through_class(
+                        attr,
+                        (&place, &classes),
+                        &name,
+                        narrowed,
+                        Consumption::Typed,
+                    )?;
+                    (Target::Held(place, classes), left)
                 }
                 Target::Exception((object, ty), attribute) => {
                     let exception = (scope.bind_target(&attr.value, object), ty);
@@ -2454,6 +2543,8 @@ impl Emitter<'_, '_> {
 // What an assignment to an attribute sets it on.
 enum Target {
     Class(usize),
+    // A class that a value holds, one of these.
+    Held(TokenStream, Vec<usize>),
     Object(TokenStream, &'static Class),
     // An object of one of several classes, which each define the attribute.
     Union(TokenStream, &'static Union),
@@ -2494,7 +2585,11 @@ pub(super) fn new(class: usize) -> TokenStream {
 
 // Read an attribute's value at the type ty narrows it to. A call after the
 // test that narrowed it can have assigned another value, so the read checks.
-fn narrow((code, storage): Typed, narrowed: RustType, consumption: Consumption) -> Result<Typed> {
+pub(super) fn narrow(
+    (code, storage): Typed,
+    narrowed: RustType,
+    consumption: Consumption,
+) -> Result<Typed> {
     if storage.join(narrowed) == narrowed || matches!(consumption, Consumption::Tagged) {
         return Ok((code, storage));
     }

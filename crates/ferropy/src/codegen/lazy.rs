@@ -268,7 +268,7 @@ impl Emitter<'_, '_> {
     // boxed `Callable` over an item of each of `iterables`. A builtin function
     // receives an item in the representation of its type, as in a call.
     fn callable(&mut self, function: &Expr, iterables: &[Expr]) -> Result<TokenStream> {
-        if self.builtin_function(function) {
+        if self.builtin_function(function) && !self.calls_as_class(function) {
             if iterables.is_empty() {
                 return Err(Unsupported::operation(
                     function,
@@ -298,10 +298,12 @@ impl Emitter<'_, '_> {
             }));
         }
         let value = match self.function_value(function)? {
-            Some(value) => value,
-            None => self.expr(function)?,
+            Some(value) => Some(value),
+            // A class from outside the program has no representation.
+            None if self.ty(function).is_err() => None,
+            None => Some(self.expr(function)?),
         };
-        let (code, RustType::Function) = value else {
+        let Some((code, RustType::Function | RustType::Class)) = value else {
             return Err(Unsupported::operation(
                 function,
                 "a function that is not a value the emitter can call",

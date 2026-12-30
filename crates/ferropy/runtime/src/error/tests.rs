@@ -17,6 +17,7 @@ static CONFIG_ERROR: Description = Description {
         ExceptionKind::Exception.class(),
         ExceptionKind::BaseException.class(),
     ],
+    construct: None,
 };
 
 #[derive(Default)]

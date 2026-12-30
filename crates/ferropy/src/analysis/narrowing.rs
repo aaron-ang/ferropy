@@ -23,7 +23,7 @@ use crate::{
 pub(crate) fn unproven(
     model: &SemanticModel,
     value: &Expr,
-    classes: &[&Expr],
+    classes: &[Expr],
 ) -> Option<Unsupported> {
     let db = model.db();
     let environment = model.program_environment();

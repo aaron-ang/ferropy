@@ -10,7 +10,7 @@ use ruff_text_size::Ranged;
 
 use ty_python_semantic::types::Type;
 
-use super::{Emitter, Signature, expr, scope::Storage, state::Kind};
+use super::{Emitter, Signature, class_values::program_class, expr, scope::Storage, state::Kind};
 use crate::analysis::{
     self, aliases::InferredType, classes::Role, closure, decorators, dunder::Dunder, flow,
     rebinding,
@@ -56,13 +56,18 @@ impl Emitter<'_, '_> {
             self.poison(&free.name.id);
         }
         let implicit = self.implicit_parameter(def);
+        self.class_parameter = None;
         for (index, param) in def.parameters.iter().enumerate() {
             match implicit {
                 Implicit::Object(object) if index == 0 => {
                     self.bind_parameter(param.name(), object);
                     continue;
                 }
-                Implicit::Class if index == 0 => continue,
+                Implicit::Class if index == 0 => {
+                    self.class_parameter = Some(param.name().clone());
+                    self.bound.insert(param.name().to_string());
+                    continue;
+                }
                 _ => {}
             }
             let annotation = param.annotation().filter(|_| !param.is_variadic());
@@ -193,17 +198,9 @@ impl Emitter<'_, '_> {
         borrowed
     }
 
-    fn emit_function(
-        &mut self,
-        def: &StmtFunctionDef,
-        sig: &Signature,
-        id: &Ident,
-        params: &[RustType],
-        returns: RustType,
-    ) -> Result<TokenStream> {
-        let names = self.parameter_names(def, sig);
-        let shared = self.shared_locals(&sig.name);
-        self.cells.extend(shared);
+    // Bind each of `names`, which are the parameters of the function that `sig`
+    // describes, with its type in `params`.
+    fn bind_parameters(&mut self, names: &[String], sig: &Signature, params: &[RustType]) {
         for (index, (name, &ty)) in names.iter().zip(params).enumerate() {
             let ty = if self.cells.contains(name) && held(ty) != ty {
                 self.update_signature(self.module, &sig.name, |sig| {
@@ -219,14 +216,36 @@ impl Emitter<'_, '_> {
                 self.bind_parameter(name, ty);
             }
         }
+    }
+
+    fn emit_function(
+        &mut self,
+        def: &StmtFunctionDef,
+        sig: &Signature,
+        id: &Ident,
+        params: &[RustType],
+        returns: RustType,
+    ) -> Result<TokenStream> {
+        self.class_parameter = match (self.implicit_parameter(def), def.parameters.iter().next()) {
+            (Implicit::Class, Some(param)) => {
+                self.bound.insert(param.name().to_string());
+                Some(param.name().clone())
+            }
+            _ => None,
+        };
+        let names = self.parameter_names(def, sig);
+        let shared = self.shared_locals(&sig.name);
+        self.cells.extend(shared);
+        self.bind_parameters(&names, sig, params);
         let yields = analysis::yields(def);
         let result = body_returns(def, returns);
         self.returns = Some(result);
         self.declared = rebinding::declared_globals(def);
         let widened = self.widen_objects(&names);
         let cells = self.share_parameters(&names);
+        let class = self.rebound_class(def)?;
         let mut body = self.block(&def.body)?;
-        body = quote!(#(#cells)* #body);
+        body = quote!(#(#cells)* #class #body);
         if !flow::always_returns(&self.model, &def.body) {
             // Falling off the end returns `None`, when the annotation allows it.
             body.extend(if yields && result == RustType::Value {
@@ -316,6 +335,23 @@ impl Emitter<'_, '_> {
             })
             .map(|capture| capture.local.clone())
             .collect()
+    }
+
+    // Store the class in the variable that a class method makes of its `cls` when
+    // it assigns the name, for a read that a path without the assignment reaches.
+    fn rebound_class(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
+        let Some(name) = self.class_parameter.clone() else {
+            return Ok(TokenStream::new());
+        };
+        let stores = |stmt| analysis::stored_names(stmt).contains(&name.as_str());
+        if !def.body.iter().any(stores) {
+            return Ok(TokenStream::new());
+        }
+        let class = self.class.expect("a class method runs for a class");
+        self.capture(|scope| {
+            let value = program_class(class);
+            scope.bind(name.as_str(), name.range, value, RustType::Class)
+        })
     }
 
     // The names of the locals that the parameters of a function start with.

@@ -600,14 +600,13 @@ impl<'db> Scope<'_, 'db> {
     fn catches(&self, classes: Option<&Expr>, errors: &[&str]) -> bool {
         classes.is_none_or(|classes| {
             exceptions::named(classes).iter().any(|class| {
-                match exceptions::builtin_line(self.model, class) {
-                    Some(line) => {
-                        matches!(line[0], "Exception" | "BaseException")
-                            || errors.contains(&line[0])
-                    }
-                    // A class of the program does not catch a built-in one.
-                    None => !matches!(class.inferred_type(self.model), Some(Type::ClassLiteral(_))),
-                }
+                let Some(ty @ Type::ClassLiteral(_)) = class.inferred_type(self.model) else {
+                    return true;
+                };
+                // A class of the program does not catch a built-in one.
+                exceptions::line(self.model, ty).is_some_and(|line| {
+                    matches!(line[0], "Exception" | "BaseException") || errors.contains(&line[0])
+                })
             })
         })
     }

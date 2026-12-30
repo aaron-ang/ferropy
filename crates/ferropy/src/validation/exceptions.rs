@@ -17,9 +17,9 @@ use crate::{
 impl<'a> Validator<'a, '_> {
     // Check the classes that an `except` clause matches, or that `method` of
     // an exception group matches, which takes a function too.
-    pub(super) fn visit_caught_classes(&mut self, classes: &Expr, method: Option<&str>) {
+    pub(super) fn visit_caught_classes(&mut self, classes: &'a Expr, method: Option<&str>) {
         for class in exceptions::named(classes) {
-            let builtin = exceptions::builtin_line(self.model, class);
+            let builtin = self.exception_line(class);
             let unsupported = match builtin.as_deref() {
                 Some([name, ..]) => {
                     let Some(planned) = exceptions::missing(name) else {
@@ -37,7 +37,11 @@ impl<'a> Validator<'a, '_> {
                         );
                     let construct = match method {
                         Some(method) if function => format!("`{method}` with a function"),
-                        _ => "matching an exception with a value other than the name of a class"
+                        _ if self.takes_classes(class) => {
+                            self.visit_expr(class);
+                            continue;
+                        }
+                        _ => "matching an exception with a value other than a class or a tuple"
                             .to_owned(),
                     };
                     Unsupported::new(construct, true)
@@ -47,10 +51,32 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
+    // The built-in exception class that `expr` names, or reads through aliases,
+    // followed by the classes it inherits from.
+    pub(super) fn exception_line(&self, expr: &Expr) -> Option<Vec<&'static str>> {
+        let (module, class) = self.program.builtin_source(self.module, expr)?;
+        exceptions::builtin_line(&self.program.modules[module].model, class)
+    }
+
+    // Reject `expr` where it names a built-in exception class that the runtime
+    // lacks, so that it is not a value. Report whether it does.
+    pub(super) fn missing_exception(&mut self, expr: &Expr) -> bool {
+        let line = self.exception_line(expr);
+        let Some([name, ..]) = line.as_deref() else {
+            return false;
+        };
+        let Some(planned) = exceptions::missing(name) else {
+            return false;
+        };
+        let construct = format!("the exception class `{name}` as a value");
+        self.unsupported(expr.range(), &Unsupported::new(construct, planned));
+        true
+    }
+
     // Report the group classes in `classes`, which `matcher` cannot match.
     pub(super) fn check_no_groups(&mut self, classes: &Expr, matcher: &str) {
         for class in exceptions::named(classes) {
-            if let Some([name, ..]) = exceptions::builtin_line(self.model, class).as_deref()
+            if let Some([name, ..]) = self.exception_line(class).as_deref()
                 && exceptions::is_group(name)
             {
                 let construct = format!("{matcher} `{name}`");
@@ -107,7 +133,7 @@ impl<'a> Validator<'a, '_> {
     // Visit an expression that names or makes the exception that a `raise`
     // statement raises or gives as the cause, or that `throw` raises.
     pub(super) fn visit_raised(&mut self, exception: &'a Expr) {
-        if let Some([class, ..]) = exceptions::builtin_line(self.model, exception).as_deref() {
+        if let Some([class, ..]) = self.exception_line(exception).as_deref() {
             if let Some(planned) = exceptions::uncreatable(class) {
                 let construct = format!("raising `{class}`");
                 self.unsupported(exception.range(), &Unsupported::new(construct, planned));

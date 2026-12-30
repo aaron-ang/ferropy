@@ -6,7 +6,8 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{ExprRef, PythonVersion, StmtFunctionDef};
+use ruff_db::source;
+use ruff_python_ast::{ExprRef, Identifier, PythonVersion, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{SemanticModel, types::Type};
 
@@ -16,8 +17,8 @@ use super::loops::Exits;
 use super::scope::Local;
 use super::{Crate, Unsupported, classes, finals, functions};
 use crate::analysis::{
-    self, aliases::InferredType, classes::Classes, managers, ownership::Operations,
-    rebinding::Rebound,
+    self, aliases::InferredType, classes::Classes, dunder::Dunder, exceptions, managers,
+    ownership::Operations, rebinding::Rebound,
 };
 use crate::diagnostics;
 use crate::program::{Module, Program};
@@ -41,6 +42,12 @@ pub(super) struct Shared {
     pub(super) attributes: HashMap<(usize, String), (usize, RustType)>,
     // The copies of inherited methods that code calls, by module and key.
     pub(super) inherited: HashSet<(usize, String)>,
+    // The classes that code can call through a class value, which needs the
+    // function that builds an object from tagged arguments.
+    pub(super) constructed: HashSet<usize>,
+    // The classes whose objects a call of `dict` through a value can read as
+    // mappings, which needs the function that adds their entries to a dict.
+    pub(super) mappings: HashSet<usize>,
     // Whether a module names something that raises `StopIteration`. Only then can a
     // program raise it, so a loop over a generator expression stores it.
     pub(super) stop_iteration: bool,
@@ -58,6 +65,34 @@ pub(super) struct Shared {
 pub(super) type FunctionKey = (usize, String);
 
 impl Shared {
+    pub(super) fn new(
+        program: &Program,
+        classes: &Classes,
+        gated: Vec<Vec<TextRange>>,
+        kind: Crate,
+    ) -> Self {
+        Self {
+            signatures: Vec::new(),
+            constants: HashMap::new(),
+            globals: HashMap::new(),
+            slots: HashMap::new(),
+            retry: false,
+            gated,
+            undeclared: Vec::new(),
+            attributes: HashMap::new(),
+            inherited: HashSet::new(),
+            constructed: HashSet::new(),
+            mappings: HashSet::new(),
+            stop_iteration: program.modules.iter().any(|module| {
+                exceptions::names_stop_iteration(&module.model, module.parsed.suite())
+            }),
+            next_method: (0..classes.entries.len())
+                .any(|class| classes.defined(class, Dunder::Next).is_some()),
+            awaits: HashMap::new(),
+            kind,
+        }
+    }
+
     pub(super) fn rejected(&self) -> bool {
         self.gated.iter().any(|ranges| !ranges.is_empty())
     }
@@ -122,6 +157,21 @@ impl Coroutine {
         def.is_async.then(|| Self {
             name: classes::original(key).to_owned(),
             resists_exit: analysis::resists_exit(def),
+        })
+    }
+}
+
+impl Signature {
+    // How a call passes the parameter at `index`, or `None` for a capture.
+    pub(super) fn kind(&self, index: usize) -> Option<Kind> {
+        self.names[index].as_ref().map(|&(_, kind)| kind)
+    }
+
+    // Report whether a call of the method on its object alone lacks an argument.
+    pub(super) fn needs_arguments(&self) -> bool {
+        (1..self.params.len()).any(|index| {
+            self.defaults[index].is_none()
+                && !matches!(self.kind(index), Some(Kind::Variadic | Kind::Keywords))
         })
     }
 }
@@ -249,6 +299,11 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) defining: Option<usize>,
     // The class whose own statements are being emitted.
     pub(super) class_body: Option<usize>,
+    // The `cls` of the function being emitted, if it is a class method. It has no Rust parameter: it reads as the class being emitted.
+    pub(super) class_parameter: Option<Identifier>,
+    // The expressions whose class value the code around them only compares,
+    // tests or names, so that no call reaches the class through it.
+    pub(super) uncalled: HashSet<TextRange>,
     pub(super) functions: HashMap<String, Signature>,
     // The keys of the functions defined in the function being emitted and
     // in the functions around it, by name, including those that did not
@@ -330,6 +385,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
             class: None,
             defining: None,
             class_body: None,
+            class_parameter: None,
+            uncalled: HashSet::new(),
             functions,
             nested: HashMap::new(),
             defined: HashSet::new(),
@@ -402,13 +459,41 @@ impl<'db> Emitter<'_, 'db> {
         let ty = node
             .inferred_type(&self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;
-        // Only the parameters of an `__exit__` method can have such a type.
-        let in_class = self.defining.or(self.class).is_some();
-        if in_class && managers::opaque_type(&self.model, ty) {
+        if managers::opaque_type(&self.model, ty) && self.exit_parameter(node.range()) {
             return Ok(RustType::Exception.optional());
         }
         self.rust_type(ty)
             .with_context(|| self.location(node.start()))
+    }
+
+    // Report whether `range` is a parameter that holds the exception of an
+    // `__exit__` method in place of its class or traceback: its annotation, or a
+    // read of it in the method.
+    fn exit_parameter(&self, range: TextRange) -> bool {
+        let Some(class) = self.defining.or(self.class) else {
+            return false;
+        };
+        let class = &self.classes.entries[class];
+        if class.module != self.module {
+            return false;
+        }
+        let exit = class.statement.body.iter().find_map(|statement| {
+            statement
+                .as_function_def_stmt()
+                .filter(|def| def.name.as_str() == <&str>::from(Dunder::Exit))
+                .filter(|def| def.range().contains_range(range))
+        });
+        let Some(exit) = exit else {
+            return false;
+        };
+        let source = source::source_text(self.model.db(), self.model.file());
+        exit.parameters
+            .iter_non_variadic_params()
+            .filter_map(|param| Some((param.name(), param.annotation()?)))
+            .filter(|(_, annotation)| managers::opaque_annotation(&self.model, annotation))
+            .any(|(name, annotation)| {
+                annotation.range() == range || name.as_str() == &source[range]
+            })
     }
 
     pub(super) fn rust_type(&self, ty: Type<'db>) -> Result<RustType, UnsupportedType> {

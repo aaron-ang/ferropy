@@ -288,10 +288,7 @@ fn rejects_alias_reads_once_each() {
         print(Y)
         print(X(1), isinstance(3, X), Z.__name__)
     "}), @"
-    input.py:7:7: error[unsupported-syntax] a type alias used as a value is not supported
     input.py:8:7: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:9:7: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:9:27: error[unsupported-syntax] a type alias used as a value is not supported
     input.py:9:31: error[unsupported-syntax] a type alias used as a value is not supported
     ");
 }
@@ -301,10 +298,7 @@ fn rejects_alias_read_through_module_or_import() {
     insta::assert_snapshot!(differential::rejected([
         ("input.py", "import mod_a\nfrom mod_a import Y\nprint(mod_a.X, Y)\n"),
         ("mod_a.py", "from typing import TypeAlias\nclass C: pass\nX = C\nY: TypeAlias = 'C'\n"),
-    ]), @"
-    input.py:3:7: error[unsupported-type] `mod_a.X` has type <class 'C'>
-    input.py:3:16: error[unsupported-syntax] a type alias used as a value is not supported
-    ");
+    ]), @"input.py:3:16: error[unsupported-syntax] a type alias used as a value is not supported");
 }
 
 #[test]
@@ -334,10 +328,7 @@ fn rejects_alias_as_base_callee_pattern_or_isinstance_class() {
 
 
         print(X(), isinstance(3, Z), f(3))
-    "}), @"
-    input.py:18:14: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:24:26: error[unsupported-syntax] a type alias used as a value is not supported
-    ");
+    "}), @"input.py:24:26: error[unsupported-syntax] a type alias used as a value is not supported");
 }
 
 #[test]
@@ -353,10 +344,7 @@ fn rejects_alias_in_a_block_a_class_or_a_function() {
 
 
         print(f())
-    "}), @"
-    input.py:2:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
-    input.py:6:10: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
-    ");
+    "}), @"input.py:6:10: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported");
 }
 
 #[test]
@@ -370,7 +358,7 @@ fn rejects_alias_whose_value_runs_code_or_deleting_it() {
 
 
         E = Annotated[int, k()]
-        X = int
+        X = list[int]
         del X
     "}), @"
     input.py:8:5: error[unsupported-syntax] type alias `E` whose value runs code is not supported
@@ -485,22 +473,22 @@ fn rejects_alias_rebound_to_a_value_before_annotations_read_it() {
 }
 
 #[test]
-fn rejects_alias_read_after_rebinding_it_to_a_type() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
+fn a_variable_rebound_to_a_class_holds_it() {
+    differential::compare(indoc! {"
         X = 3
         X = int
         print(X)
-    "}), @"input.py:3:7: error[unsupported-syntax] a type alias used as a value is not supported");
+    "});
 }
 
 #[test]
-fn rejects_a_value_that_replaces_an_alias_on_some_paths() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
+fn a_value_replaces_a_class_on_some_paths() {
+    differential::compare(indoc! {"
         X = int
         if len('a') > 0:
             X = 3
         print(X)
-    "}), @"input.py:4:7: error[possibly-unbound] reading `X` before every path assigns it is not supported");
+    "});
 }
 
 #[test]
@@ -552,7 +540,7 @@ fn aliases_name_container_items_and_attributes() {
 }
 
 #[test]
-fn aliases_name_exception_classes() {
+fn aliases_match_and_raise_exceptions() {
     differential::compare_since(
         "3.12",
         indoc! {r#"
@@ -589,8 +577,8 @@ fn aliases_name_exception_classes() {
 }
 
 #[test]
-fn rejects_alias_as_exception_class() {
-    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+fn aliases_name_exception_classes() {
+    differential::compare(indoc! {r#"
         class AppError(Exception):
             pass
 
@@ -602,7 +590,7 @@ fn rejects_alias_as_exception_class() {
             raise Err("a")
         except (V, Err):
             print("caught")
-    "#}), @"input.py:10:9: error[unsupported-syntax] a type alias used as a value is not supported");
+    "#});
 }
 
 #[test]
@@ -635,28 +623,14 @@ fn aliases_name_exception_groups() {
 }
 
 #[test]
-fn rejects_alias_that_an_exception_group_matches() {
-    insta::assert_snapshot!(differential::rejected(indoc! {r#"
-        Err = ValueError
-        group = ExceptionGroup("m", [ValueError("a")])
-        print(group.split(Err), group.subgroup((Err, TypeError)))
-        try:
-            raise group
-        except* Err:
-            print("caught")
-
-
+fn rejects_a_base_class_through_an_alias_of_a_group() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
         Group = ExceptionGroup
 
 
         class Errors(Group):
             pass
-    "#}), @"
-    input.py:3:19: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:3:41: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:6:9: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:13:14: error[unsupported-syntax] a type alias used as a value is not supported
-    ");
+    "}), @"input.py:4:14: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet");
 }
 
 #[test]
@@ -875,8 +849,8 @@ fn value_replaces_alias_in_modules_that_import_each_other() {
 }
 
 #[test]
-fn rejects_alias_that_a_cycle_reads_before_a_value_replaces_it() {
-    insta::assert_snapshot!(differential::rejected([
+fn a_cycle_reads_a_class_before_another_replaces_it() {
+    differential::compare([
         ("input.py", "import a\na.go()\n"),
         (
             "a.py",
@@ -884,7 +858,7 @@ fn rejects_alias_that_a_cycle_reads_before_a_value_replaces_it() {
                 import b
                 X = int
                 b.f()
-                X = 3
+                X = str
                 def go() -> None:
                     b.f()
             "},
@@ -897,7 +871,7 @@ fn rejects_alias_that_a_cycle_reads_before_a_value_replaces_it() {
                     print(a.X)
             "},
         ),
-    ]), @"b.py:3:11: error[unsupported-syntax] a type alias used as a value is not supported");
+    ]);
 }
 
 #[test]
@@ -1298,19 +1272,11 @@ fn rejects_aliases_that_are_not_program_classes() {
             pass
 
 
-        class Other(Exception):
-            pass
-
-
         type TA = AppError
         Str: TypeAlias = 'AppError'
         E2 = TA
         E3 = Str
-        E = ValueError
-        Num = int
         Maybe = AppError | None
-        Dup = AppError
-        Dup = Other
 
 
         def r1() -> None:
@@ -1330,71 +1296,23 @@ fn rejects_aliases_that_are_not_program_classes() {
 
 
         def r5() -> None:
-            raise E('a')
-
-
-        def r6() -> None:
-            print(Num, isinstance(3, Maybe))
-
-
-        def r7() -> None:
-            print(Dup, [Dup])
-
-
-        def r8() -> None:
-            raise Dup('a')
-
-
-        def r9() -> None:
-            try:
-                r8()
-            except Dup:
-                pass
-
-
-        if len('ab') > 1:
-            Blk = AppError
-
-
-        def r10() -> None:
-            raise Blk('b')
-
-
-        def local() -> None:
-            Loc = AppError
-            raise Loc(1)
-
-
-        class Holder:
-            Cls = AppError
-            Also = Cls
+            print(isinstance(3, Maybe))
     "}), @"
+    input.py:16:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:16:11: error[not-callable] Object of type `TypeAliasType` is not callable
+    input.py:20:11: error[unsupported-syntax] a type alias used as a value is not supported
+    input.py:20:11: error[not-callable] Object of type `str` is not callable
     input.py:24:11: error[unsupported-syntax] a type alias used as a value is not supported
     input.py:24:11: error[not-callable] Object of type `TypeAliasType` is not callable
     input.py:28:11: error[unsupported-syntax] a type alias used as a value is not supported
     input.py:28:11: error[not-callable] Object of type `str` is not callable
-    input.py:32:11: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:32:11: error[not-callable] Object of type `TypeAliasType` is not callable
-    input.py:36:11: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:36:11: error[not-callable] Object of type `str` is not callable
-    input.py:40:11: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:44:11: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:44:30: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:48:11: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:48:17: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:52:11: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:58:12: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:63:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
-    input.py:71:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
-    input.py:72:11: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:76:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
-    input.py:77:5: error[unsupported-syntax] type variable or alias declared in a block, a class or a function is not supported
+    input.py:32:25: error[unsupported-syntax] a type alias used as a value is not supported
     ");
 }
 
 #[test]
-fn rejects_class_aliases_rebound_across_a_function() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
+fn functions_read_a_class_that_a_variable_is_rebound_to() {
+    differential::compare(indoc! {"
         class A(Exception):
             pass
 
@@ -1410,6 +1328,16 @@ fn rejects_class_aliases_rebound_across_a_function() {
             raise Err('between')
 
 
+        def caught() -> None:
+            try:
+                between()
+            except Err as error:
+                print(type(error), repr(error))
+
+
+        caught()
+
+
         Err = B
 
 
@@ -1417,18 +1345,22 @@ fn rejects_class_aliases_rebound_across_a_function() {
             raise Err('after')
 
 
+        caught()
+        try:
+            after()
+        except A:
+            print('A')
+        except B:
+            print('B')
+
+
         print(Err, [Err])
-    "}), @"
-    input.py:13:11: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:20:11: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:23:7: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:23:13: error[unsupported-syntax] a type alias used as a value is not supported
-    ");
+    "});
 }
 
 #[test]
-fn rejects_aliases_of_classes_as_values() {
-    insta::assert_snapshot!(differential::rejected([
+fn aliases_of_classes_are_values() {
+    differential::compare([
         (
             "input.py",
             indoc! {"
@@ -1453,18 +1385,34 @@ fn rejects_aliases_of_classes_as_values() {
             "lib.py",
             "class AppError(Exception): pass\nErr = AppError\n",
         ),
-    ]), @"
-    input.py:8:15: error[unsupported-type] `type[Point]` has type type[Point]
-    input.py:13:7: error[unsupported-type] `P` has type <class 'Point'>
-    input.py:13:11: error[unsupported-type] `P` has type <class 'Point'>
-    input.py:13:15: error[unsupported-type] `P` has type <class 'Point'>
-    input.py:13:20: error[unsupported-type] `Point` has type <class 'Point'>
-    input.py:14:6: error[unsupported-type] `P` has type <class 'Point'>
-    input.py:15:7: error[unsupported-type] `lib.Err` has type <class 'AppError'>
-    ");
+    ]);
 }
 
 // A name that a function binds with `global` can hold another value.
+#[test]
+fn a_deleted_name_of_a_class_is_a_variable() {
+    differential::compare(indoc! {r#"
+        class A:
+            def __repr__(self) -> str:
+                return "A()"
+
+
+        k = A
+
+
+        def make() -> object:
+            return k()
+
+
+        print(k(), make())
+        del k
+        try:
+            make()
+        except NameError:
+            print("unbound")
+    "#});
+}
+
 #[test]
 fn rejects_class_aliases_that_a_function_replaces() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
@@ -1482,10 +1430,7 @@ fn rejects_class_aliases_that_a_function_replaces() {
 
         def fail() -> None:
             raise Err('x')
-    "}), @"
-    input.py:14:11: error[unsupported-syntax] a type alias used as a value is not supported
-    input.py:14:11: error[not-callable] Object of type `Literal[3]` is not callable
-    ");
+    "}), @"input.py:14:11: error[not-callable] Object of type `Literal[3]` is not callable");
 }
 
 #[test]
@@ -1653,5 +1598,51 @@ fn annotations_take_metadata_without_a_hash_method() {
 
 
         print(f(1, 'b'))
+    "});
+}
+
+#[test]
+fn blocks_functions_and_classes_bind_classes() {
+    differential::compare(indoc! {"
+        class AppError(Exception):
+            pass
+
+
+        class Other(Exception):
+            pass
+
+
+        Dup = AppError
+        Dup = Other
+        if len('ab') > 1:
+            Blk = AppError
+
+
+        def raise_dup() -> None:
+            raise Dup('a')
+
+
+        def raise_block() -> None:
+            raise Blk('b')
+
+
+        def raise_local() -> None:
+            Loc = AppError
+            raise Loc(1)
+
+
+        class Holder:
+            Cls = AppError
+            Also = Cls
+
+
+        print(Dup, [Dup], Holder.Also is AppError, Holder.Cls('c').args)
+        for run in (raise_dup, raise_block, raise_local):
+            try:
+                run()
+            except Dup as error:
+                print('dup', error)
+            except Holder.Also as error:
+                print('app', error)
     "});
 }
