@@ -1,4 +1,4 @@
-use ferropy_runtime::{ExceptionKind, PyInt, strings};
+use ferropy_runtime::{ExceptionKind, PyBytes, PyInt, Source, Value, strings};
 
 #[test]
 fn code_points_and_bounds() {
@@ -37,16 +37,19 @@ fn repr_matches_cpython() {
 fn split_matches_cpython() {
     let words = |list: ferropy_runtime::PyList| list.to_str().unwrap();
     assert_eq!(
-        words(strings::split("\x1c a\x1fb\u{85}c", None).unwrap()),
+        words(strings::split("\x1c a\x1fb\u{85}c", None, &(-1).into()).unwrap()),
         "['a', 'b', 'c']"
     );
     assert_eq!(
-        words(strings::split("a,,b", Some(",")).unwrap()),
+        words(strings::split("a,,b", Some(","), &(-1).into()).unwrap()),
         "['a', '', 'b']"
     );
-    assert_eq!(words(strings::split("", None).unwrap()), "[]");
-    assert_eq!(words(strings::split("", Some(",")).unwrap()), "['']");
-    let error = strings::split("a", Some("")).unwrap_err();
+    assert_eq!(words(strings::split("", None, &(-1).into()).unwrap()), "[]");
+    assert_eq!(
+        words(strings::split("", Some(","), &(-1).into()).unwrap()),
+        "['']"
+    );
+    let error = strings::split("a", Some(""), &(-1).into()).unwrap_err();
     assert_eq!(error.kind(), ExceptionKind::ValueError);
 }
 
@@ -54,4 +57,18 @@ fn split_matches_cpython() {
 fn ascii_escapes_code_points_outside_ascii() {
     assert_eq!(strings::ascii("'abc'"), "'abc'");
     assert_eq!(strings::ascii("'é\u{2028}🦀'"), r"'\xe9\u2028\U0001f980'");
+}
+
+#[test]
+fn join_reads_every_item_before_it_checks_one() {
+    let source = || {
+        let late = strings::partition("", "").unwrap_err();
+        Source::fallible([Ok(Value::Int(1.into())), Err(late)])
+    };
+    let error = strings::join(",", source()).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::ValueError);
+    let error = PyBytes::default().join(source()).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::ValueError);
+    let error = strings::join(",", Source::values([Value::Int(1.into())])).unwrap_err();
+    assert_eq!(error.kind(), ExceptionKind::TypeError);
 }

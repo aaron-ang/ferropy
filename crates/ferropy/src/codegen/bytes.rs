@@ -7,32 +7,11 @@ use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
 use ty_python_semantic::SemanticModel;
 
+use super::arguments::{Arguments, parameters};
 use super::expr::{self, Typed};
-use super::sequence::Sequence;
 use super::{Emitter, Unsupported, operands::Operand};
 use crate::analysis;
 use crate::rust_type::RustType;
-
-/// The parameters that a call can name of `bytes`, for `None`, or of a method
-/// of `receiver`. ty reports the names that only take a positional argument.
-pub(crate) fn parameters(
-    receiver: Option<RustType>,
-    method: &str,
-) -> Option<&'static [&'static str]> {
-    Some(match (receiver, method) {
-        (None, "bytes") => &["source", "encoding", "errors"],
-        (Some(RustType::Bytes), "decode") | (Some(RustType::String), "encode") => {
-            &["encoding", "errors"]
-        }
-        (Some(RustType::Bytes), "split" | "rsplit") => &["sep", "maxsplit"],
-        (Some(RustType::Bytes), "splitlines") => &["keepends"],
-        (Some(RustType::Bytes), "expandtabs") => &["tabsize"],
-        (Some(RustType::Bytes), "hex") => &["sep", "bytes_per_sep"],
-        (Some(RustType::Bytes), "translate") => &["table", "delete"],
-        (Some(RustType::Bytes), "replace") => &["old", "new", "count"],
-        _ => return None,
-    })
-}
 
 /// Report whether [`Emitter::bytes_method_of`] emits method `name` of a value
 /// of type `receiver`.
@@ -48,20 +27,6 @@ pub(crate) fn class_method(model: &SemanticModel, callee: &Expr) -> bool {
     })
 }
 
-// The arguments of a call, by the position of the parameter each fills.
-struct Arguments<'e> {
-    slots: Vec<Option<Operand<'e>>>,
-    // The statements that evaluate the receiver and the arguments first,
-    // where a call names its arguments out of order.
-    setup: Sequence,
-}
-
-impl<'e> Arguments<'e> {
-    fn get(&self, index: usize) -> Option<&Operand<'e>> {
-        self.slots.get(index)?.as_ref()
-    }
-}
-
 impl Emitter<'_, '_> {
     // Emit `bytes.fromhex` or `bytes.maketrans`.
     pub(super) fn bytes_class_method(
@@ -75,7 +40,7 @@ impl Emitter<'_, '_> {
                 if !matches!(ty, RustType::String | RustType::Bytes) {
                     let python = self.python_type(&args[0]);
                     let construct = format!("`bytes.fromhex` of `{python}`");
-                    return Err(unsupported(&args[0], construct));
+                    return Err(Unsupported::operation(&args[0], construct));
                 }
                 quote!(PyBytes::from_hex(&#text)?)
             }
@@ -96,8 +61,7 @@ impl Emitter<'_, '_> {
         args: Vec<Operand>,
         keywords: &[Keyword],
     ) -> Result<Typed> {
-        let names = parameters(None, "bytes").unwrap_or_default();
-        let arguments = self.arguments(names, args, keywords, None)?;
+        let arguments = self.arguments(None, "bytes", args, keywords, None)?;
         let Some(source) = arguments.get(0) else {
             return Ok((quote!(PyBytes::default()), RustType::Bytes));
         };
@@ -153,7 +117,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let names = parameters(Some(ty), name).unwrap_or_default();
         let count = args.len() + keywords.len();
-        let arguments = self.arguments(names, args, keywords, Some(&mut value))?;
+        let arguments = self.arguments(Some(ty), name, args, keywords, Some(&mut value))?;
         let first = arguments.get(0);
         let typed = match (ty, name) {
             (RustType::String, "encode") => {
@@ -183,7 +147,7 @@ impl Emitter<'_, '_> {
             } else {
                 format!("method `{name}` of `{python}` with these arguments")
             };
-            return Err(unsupported(node, construct));
+            return Err(Unsupported::operation(node, construct));
         };
         Ok((arguments.setup.block(code), ty))
     }
@@ -330,69 +294,6 @@ impl Emitter<'_, '_> {
         }))
     }
 
-    // Match a call's arguments to the parameters. Python evaluates them, and
-    // `receiver` before them, in the order the call has them. An object is an
-    // integer argument, which its `__index__` gives once all are evaluated.
-    fn arguments<'e>(
-        &mut self,
-        names: &[&str],
-        args: Vec<Operand<'e>>,
-        keywords: &'e [Keyword],
-        receiver: Option<&mut TokenStream>,
-    ) -> Result<Arguments<'e>> {
-        let mut given = args.into_iter().enumerate().collect::<Vec<_>>();
-        for keyword in keywords {
-            let index = names
-                .iter()
-                .position(|&name| keyword.arg.as_deref() == Some(name));
-            let Some(index) = index else {
-                bail!("{}: keyword argument", self.location(keyword.start()));
-            };
-            given.push((index, Operand::Expr(&keyword.value)));
-        }
-        let mut setup = Sequence::default();
-        let mut objects = Vec::new();
-        for (index, operand) in &given {
-            if matches!(self.operand_type(operand), Ok(ty) if self.has_index(ty)) {
-                objects.push(*index);
-            }
-        }
-        if !objects.is_empty() || !given.is_sorted_by_key(|&(index, _)| index) {
-            if let Some(receiver) = receiver {
-                *receiver = setup.bind("receiver", quote!(&#receiver));
-            }
-            for (index, operand) in &mut given {
-                // An encoding must stay a literal.
-                if let Operand::Expr(expr) = *operand
-                    && !expr.is_literal_expr()
-                {
-                    let (code, ty) = self.expr(expr)?;
-                    let held = setup.bind(&format!("argument{index}"), code);
-                    *operand = Operand::Held((held, ty), expr);
-                }
-            }
-        }
-        let count = given.iter().map(|&(index, _)| index + 1).max();
-        let mut slots = Vec::new();
-        slots.resize_with(count.unwrap_or(0), || None);
-        for (index, operand) in given {
-            slots[index] = Some(operand);
-        }
-        // `CPython` converts the bounds of a search before the byte to find,
-        // and no other call takes two integers.
-        objects.sort_by_key(|&index| (index == 0, index));
-        for index in objects {
-            if let Some(operand) = &mut slots[index]
-                && let range = operand.range()
-                && let Operand::Held(value, _) | Operand::Value(value, _) = operand
-            {
-                let code = self.object_index(range, value.clone())?;
-                *value = (setup.bind(&format!("argument{index}"), code), RustType::Int);
-            }
-        }
-        Ok(Arguments { slots, setup })
-    }
-
     fn bytes_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
         let (value, ty) = self.borrowed_operand(operand)?;
         match ty {
@@ -415,13 +316,6 @@ impl Emitter<'_, '_> {
             _ => bail!("{}: expected bytes", self.location(operand.start())),
         })
     }
-
-    fn count_operand(&mut self, operand: Option<&Operand>, default: i64) -> Result<TokenStream> {
-        match operand {
-            Some(operand) => self.index_operand(operand),
-            None => Ok(quote!(&PyInt::from(#default))),
-        }
-    }
 }
 
 // The runtime has few encodings, so the code must show which one it
@@ -434,7 +328,7 @@ fn encoding(node: &impl Ranged, operand: Option<&Operand>) -> Result<TokenStream
         "utf_8" | "utf8" | "u8" | "utf" => "Utf8",
         "ascii" | "us_ascii" | "646" => "Ascii",
         "latin_1" | "latin1" | "latin" | "l1" | "iso_8859_1" | "iso8859_1" | "8859" => "Latin1",
-        _ => return Err(unsupported(node, format!("encoding `{name}`"))),
+        _ => return Err(Unsupported::operation(node, format!("encoding `{name}`"))),
     };
     let encoding = format_ident!("{encoding}");
     Ok(quote!(rt::Encoding::#encoding))
@@ -447,7 +341,12 @@ fn errors(node: &impl Ranged, operand: Option<&Operand>) -> Result<TokenStream> 
         Some("replace") => "Replace",
         Some("backslashreplace") => "BackslashReplace",
         Some("xmlcharrefreplace") => "XmlCharRefReplace",
-        Some(name) => return Err(unsupported(node, format!("error handler `{name}`"))),
+        Some(name) => {
+            return Err(Unsupported::operation(
+                node,
+                format!("error handler `{name}`"),
+            ));
+        }
     };
     let errors = format_ident!("{errors}");
     Ok(quote!(rt::Errors::#errors))
@@ -461,13 +360,9 @@ fn literal<'e>(
     match operand {
         None => Ok(None),
         Some(Operand::Expr(Expr::StringLiteral(literal))) => Ok(Some(literal.value.to_str())),
-        Some(_) => Err(unsupported(
+        Some(_) => Err(Unsupported::operation(
             node,
             format!("an `{parameter}` argument that is not a string literal"),
         )),
     }
-}
-
-fn unsupported(node: &impl Ranged, construct: String) -> anyhow::Error {
-    Unsupported::operation(node, construct)
 }

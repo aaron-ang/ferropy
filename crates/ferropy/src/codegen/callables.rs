@@ -13,7 +13,7 @@ use super::invocation;
 use super::operands::Operand;
 use super::state::Kind;
 use super::unpacking::unpacks;
-use super::{Emitter, Mismatch, Signature, Unsupported, bytes, projection::Consumption};
+use super::{Emitter, Mismatch, Signature, Unsupported, bytes, projection::Consumption, strings};
 use crate::analysis;
 use crate::rust_type::{Callable, RustType};
 
@@ -218,6 +218,9 @@ impl Emitter<'_, '_> {
                 // The caller converts the result to `returns`, as below.
                 self.builtin(function, &name.id, &args, RustType::Value)
             }
+            Expr::Attribute(_) if strings::class_method(&self.model, function) => {
+                self.str_maketrans(function, &operands.collect::<Vec<_>>())
+            }
             Expr::Attribute(attr) => {
                 let Some(Operand::Value((code, ty), _)) = operands.next() else {
                     return Err(Unsupported::operation(
@@ -252,6 +255,10 @@ impl Emitter<'_, '_> {
                         args,
                         &[],
                     );
+                }
+                if strings::method(receiver.1, &attr.attr) {
+                    let args = operands.collect();
+                    return self.str_method_of(function, receiver, &python, &attr.attr, args, &[]);
                 }
                 let args = operands.collect::<Vec<_>>();
                 let receiver = Operand::Value(receiver, at);

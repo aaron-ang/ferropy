@@ -107,6 +107,17 @@ On every release, native code accepts any `bytes_per_sep` in the range of an
 index, as CPython does from 3.15. Earlier releases raise `OverflowError` for
 one outside the range of a C `int`.
 
+## Unicode data
+
+Native code follows Unicode 18 on every release. Each CPython release has its
+own, older version, from Unicode 14 in 3.11 to Unicode 17 in 3.15. The case and
+classification methods of `str`, and `repr`, differ from CPython only for code
+points that a version in between added or changed. Most of them are letters that
+CPython does not know yet.
+
+A string cannot hold a lone surrogate. Where CPython returns one, as `chr` or a
+`str.translate` table can, native code raises `ValueError` instead.
+
 ## Exceptions with several built-in base classes
 
 A class that inherits from several built-in exceptions finds `__init__` and

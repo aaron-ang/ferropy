@@ -153,7 +153,7 @@ fn emitter_rejections_report_in_one_run() {
 
         n = 1
         xs = [1, 2]
-        print('1'.isdigit())
+        print('1'.format())
         xs.__setitem__(0, 1)
         y = divmod(7, 2)
         while len(xs) < 1:
@@ -162,7 +162,7 @@ fn emitter_rejections_report_in_one_run() {
         print(m)
     "});
     insta::assert_snapshot!(errors, @r#"
-    input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    input.py:6:7: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     input.py:7:1: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
     input.py:8:5: error[unsupported-operation] builtin `divmod` is not supported yet
     input.py:12:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
@@ -536,11 +536,11 @@ fn rejected_branch_assignments_stay_possibly_unbound() {
     let errors = report(indoc! {"
         xs = [1]
         if xs:
-            y = '1'.isdigit()
+            y = '1'.format()
         print(y)
     "});
     insta::assert_snapshot!(errors, @r#"
-    input.py:3:9: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    input.py:3:9: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     input.py:4:7: error[possibly-unbound] reading `y` before every path assigns it is not supported
     "#);
 }
@@ -586,14 +586,14 @@ fn rejected_names_do_not_hide_other_rejections() {
     let errors = report(indoc! {r#"
         def f(n: int) -> int:
             x = "a%d" % n
-            return len(x) + '1'.isdigit()
+            return len(x) + len('1'.format())
 
 
         print(f(1))
     "#});
     insta::assert_snapshot!(errors, @r#"
     input.py:2:9: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
-    input.py:3:21: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    input.py:3:25: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     "#);
 }
 
@@ -691,8 +691,8 @@ fn emitter_rejections_report_with_type_errors() {
             return "a"
 
 
-        def is_digit() -> bool:
-            return '1'.isdigit()
+        def formatted() -> str:
+            return '1'.format()
 
 
         values = range(1)
@@ -700,7 +700,7 @@ fn emitter_rejections_report_with_type_errors() {
     "#});
     insta::assert_snapshot!(errors, @r#"
     input.py:2:12: error[invalid-explicit-return] Return type does not match returned value: expected `int`, found `Literal["a"]`
-    input.py:6:12: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    input.py:6:12: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     input.py:9:10: error[unsupported-type] `range(1)` has type range
     input.py:10:7: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
     "#);
@@ -711,11 +711,11 @@ fn rejected_statements_report_once() {
     let errors = report(indoc! {"
         pair = range(2)
         a, b = pair
-        print(a, b, '1'.isdigit())
+        print(a, b, '1'.format())
     "});
     insta::assert_snapshot!(errors, @r#"
     input.py:1:8: error[unsupported-type] `range(2)` has type range
-    input.py:3:13: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    input.py:3:13: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     "#);
 }
 
@@ -728,7 +728,7 @@ fn emitter_rejections_report_across_modules() {
                 import util
 
                 print(len(util.ITEMS))
-                print('1'.isdigit())
+                print('1'.format())
             "},
         ),
         (
@@ -740,7 +740,7 @@ fn emitter_rejections_report_across_modules() {
         ),
     ]);
     insta::assert_snapshot!(errors, @r#"
-    input.py:4:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    input.py:4:7: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     util.py:1:9: error[unsupported-type] `range(1)` has type range
     util.py:2:7: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
     "#);
@@ -754,11 +754,11 @@ fn rejected_signatures_keep_emitter_rejections() {
 
 
         print(f(1))
-        print('1'.isdigit())
+        print('1'.format())
     "});
     insta::assert_snapshot!(errors, @r#"
     input.py:1:5: error[unsupported-syntax] `TypeVarTuple` type parameter is not supported
-    input.py:6:7: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    input.py:6:7: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     "#);
 }
 
@@ -770,7 +770,7 @@ fn duplicate_functions_keep_the_first_signature() {
 
 
         def f(a: int) -> int:
-            print('1'.isdigit())
+            print('1'.format())
             return a
 
 
@@ -778,7 +778,7 @@ fn duplicate_functions_keep_the_first_signature() {
     "});
     insta::assert_snapshot!(errors, @r#"
     input.py:5:5: error[unsupported-syntax] redefinition of function `f` is not supported
-    input.py:6:11: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    input.py:6:11: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     "#);
 }
 
@@ -786,24 +786,24 @@ fn duplicate_functions_keep_the_first_signature() {
 fn rejected_signatures_keep_rejections_in_their_bodies() {
     let errors = report(indoc! {"
         def f(x):
-            print('1'.isdigit())
+            print('1'.format())
             return x
     "});
     insta::assert_snapshot!(errors, @r#"
     input.py:1:5: error[missing-annotation] unannotated return for `f`
     input.py:1:7: error[missing-annotation] unannotated parameter `x`
-    input.py:2:11: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    input.py:2:11: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     "#);
 }
 
 #[test]
 fn compound_headers_report_with_their_bodies() {
     let errors = report(indoc! {"
-        if '1'.isdigit():
+        if '1'.format():
             items = range(1)
     "});
     insta::assert_snapshot!(errors, @r#"
-    input.py:1:4: error[unsupported-operation] method `isdigit` of `Literal["1"]` is not supported
+    input.py:1:4: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     input.py:2:13: error[unsupported-type] `range(1)` has type range
     "#);
 }
@@ -920,11 +920,11 @@ fn fallback_covers_emitter_rejections() {
     let notes = fallback_notes([(
         "input.py",
         indoc! {"
-            def is_digit() -> bool:
-                return '1'.isdigit()
+            def formatted() -> str:
+                return '1'.format()
 
 
-            print(is_digit())
+            print(formatted())
         "},
     )]);
     insta::assert_snapshot!(notes, @"input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level");
@@ -1071,7 +1071,7 @@ fn fallback_follows_globals_across_modules() {
                     return util.Y
             "},
         ),
-        ("util.py", "X, Y = 'a'.upper(), 'b'\n"),
+        ("util.py", "X, Y = 'a'.format(), 'b'\n"),
     ]);
     insta::assert_snapshot!(notes, @"
     input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
@@ -1084,7 +1084,7 @@ fn fallback_ignores_scopes_that_shadow_rejected_globals() {
     let notes = fallback_notes([(
         "input.py",
         indoc! {"
-            a, b = 'a'.upper(), 'b'
+            a, b = 'a'.format(), 'b'
 
 
             def assigned() -> str:
@@ -1173,7 +1173,7 @@ fn fallback_spreads_through_star_imports() {
                     print(X)
             "},
         ),
-        ("util.py", "X, Y = 'a'.upper(), 'b'\n"),
+        ("util.py", "X, Y = 'a'.format(), 'b'\n"),
     ]);
     insta::assert_snapshot!(notes, @"
     input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
@@ -1320,12 +1320,12 @@ fn mixed_placement_notes_include_methods() {
 fn rejected_operand_keeps_independent_emitter_rejections() {
     let errors = report(indoc! {"
         rejected = range(1)
-        print(rejected, format(1), 'a'.isdigit())
+        print(rejected, format(1), 'a'.format())
     "});
     insta::assert_snapshot!(errors, @r#"
     input.py:1:12: error[unsupported-type] `range(1)` has type range
     input.py:2:17: error[unsupported-operation] builtin `format` is not supported yet
-    input.py:2:28: error[unsupported-operation] method `isdigit` of `Literal["a"]` is not supported
+    input.py:2:28: error[unsupported-operation] method `format` of `Literal["a"]` is not supported
     "#);
 }
 
@@ -1345,12 +1345,12 @@ fn recovery_does_not_emit_type_annotations_as_values() {
 fn independent_rejections_keep_comprehension_bindings() {
     insta::allow_duplicates! {
         for source in [
-            "values = [format(x) for x in [1] if str(x).isdigit()]\n",
-            "values = {format(x) for x in [1] if str(x).isdigit()}\n",
+            "values = [format(x) for x in [1] if str(x).format()]\n",
+            "values = {format(x) for x in [1] if str(x).format()}\n",
         ] {
             insta::assert_snapshot!(report(source), @"
             input.py:1:11: error[unsupported-operation] builtin `format` is not supported yet
-            input.py:1:37: error[unsupported-operation] method `isdigit` of `str` is not supported
+            input.py:1:37: error[unsupported-operation] method `format` of `str` is not supported
             ");
         }
     }

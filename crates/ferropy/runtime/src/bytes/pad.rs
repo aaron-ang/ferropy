@@ -1,7 +1,11 @@
 //! Methods that pad `bytes` to a width.
 
 use super::{Buffer, PyBytes};
-use crate::{PyInt, Result, raise};
+use crate::{
+    PyInt, Result,
+    layout::{centered, expand_tabs},
+    raise,
+};
 
 impl PyBytes {
     // Add `left` bytes before these and `right` after them.
@@ -41,8 +45,7 @@ impl PyBytes {
     /// that does not fit in memory.
     pub fn center(&self, width: &PyInt, fill: &Self) -> Result<Self> {
         let (lacks, fill) = (self.lacks(width)?, fill.fill()?);
-        // `CPython` puts the odd byte on the left where the width is odd.
-        let left = lacks / 2 + usize::from(lacks % 2 == 1 && self.0.len().is_multiple_of(2));
+        let left = centered(lacks, self.0.len() + lacks);
         self.pad(left, lacks - left, fill)
     }
 
@@ -92,22 +95,8 @@ impl PyBytes {
     pub fn expandtabs(&self, size: &PyInt) -> Result<Self> {
         let size = usize::try_from(size.c_int()?).unwrap_or(0);
         let mut out = Buffer::default();
-        let mut column = 0;
-        for &byte in self.0.iter() {
-            if byte == b'\t' {
-                if size > 0 {
-                    let spaces = size - column % size;
-                    out.fill(b' ', spaces)?;
-                    column += spaces;
-                }
-            } else {
-                out.push(byte)?;
-                column = if matches!(byte, b'\n' | b'\r') {
-                    0
-                } else {
-                    column + 1
-                };
-            }
+        for byte in expand_tabs(self.0.iter().copied(), size, *b"\t ", *b"\n\r") {
+            out.push(byte)?;
         }
         Ok(out.into())
     }

@@ -6,7 +6,7 @@ fn f0(v0: &String) -> rt::Result<PyDict> {
     let v1: PyDict;
     let mut v2: String;
     v1 = PyDict::new();
-    let items = rt::strings::split(&(*v0), None)?.into_iter();
+    let items = rt::strings::split(&(*v0), None, &PyInt::from(-1i64))?.into_iter();
     for item in items {
         v2 = item.string()?;
         {

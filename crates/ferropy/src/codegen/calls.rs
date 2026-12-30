@@ -11,7 +11,7 @@ use super::operands::Operand;
 use super::sequence::Sequence;
 use super::{
     Emitter, Signature, Unsupported, bytes, classes, containers, imports, projection::Consumption,
-    scope::Access,
+    scope::Access, strings,
 };
 use crate::analysis::{self, dunder::Dunder, exceptions};
 use crate::program::Binding;
@@ -62,8 +62,16 @@ impl Emitter<'_, '_> {
             if bytes::class_method(&self.model, &call.func) {
                 return self.bytes_class_method(attr, args);
             }
+            if strings::class_method(&self.model, &call.func) {
+                self.check_no_keywords(call)?;
+                let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
+                return self.str_maketrans(call, &args);
+            }
             if bytes::method(self.ty(attr.value.as_ref())?, &attr.attr) {
                 return self.bytes_method(call, attr);
+            }
+            if strings::method(self.ty(attr.value.as_ref())?, &attr.attr) {
+                return self.str_method(call, attr);
             }
             if attr.attr.as_str() == "update" && self.ty(attr.value.as_ref())? == Dict {
                 return self.dict_update(call, attr);
@@ -260,7 +268,7 @@ impl Emitter<'_, '_> {
     // The strict gate reports keyword arguments to callees other than the
     // program's own functions, `print` statements and the builtins that
     // accept them.
-    fn check_no_keywords(&self, call: &ExprCall) -> Result<()> {
+    pub(super) fn check_no_keywords(&self, call: &ExprCall) -> Result<()> {
         if call.arguments.keywords.is_empty() {
             Ok(())
         } else {
@@ -387,13 +395,6 @@ impl Emitter<'_, '_> {
                 let available = self.item_operand_type(receiver, Dict)?.join(default.1);
                 let default = expr::boxed(default);
                 (quote!(#value.get_or(#key, #default)?), available)
-            }
-            (RustType::String, "split", []) => {
-                return Ok((quote!(rt::strings::split(&#value, None)?), List));
-            }
-            (RustType::String, "split", [separator]) => {
-                let separator = self.separator_operand(separator)?;
-                return Ok((quote!(rt::strings::split(&#value, #separator)?), List));
             }
             (Dict, "keys" | "values" | "items", []) => {
                 return Err(Unsupported::operation(

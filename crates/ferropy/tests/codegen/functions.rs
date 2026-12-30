@@ -552,13 +552,13 @@ fn rejects_keyword_arguments_to_other_callables() {
 
         print(round(2.5, ndigits=0))
         print(1, file=None)
-        print('a b'.split(sep=' '))
+        print('a b'.format(sep=' '))
         print('a', **{'sep': '-'})
         x = print(1, file=None)
     "}), @"
     input.py:5:18: error[unsupported-syntax] keyword argument is not supported yet
     input.py:6:10: error[unsupported-syntax] keyword argument is not supported yet
-    input.py:7:19: error[unsupported-syntax] keyword argument is not supported yet
+    input.py:7:20: error[unsupported-syntax] keyword argument is not supported yet
     input.py:8:12: error[unsupported-syntax] `**` unpacking in a call is not supported
     input.py:9:14: error[unsupported-syntax] keyword argument is not supported yet
     ");
@@ -1839,14 +1839,14 @@ fn rejects_function_arguments() {
             return apply(later, 1)
 
 
-        print(early(), lower(str.lower))
+        print(early(), lower(str.format))
 
 
         def later(x: int) -> int:
             return x
     "}), @"
     input.py:21:18: error[possibly-unbound] passing `later` where its definition may not have run is not supported
-    input.py:24:22: error[unsupported-operation] method `lower` of `str` is not supported
+    input.py:24:22: error[unsupported-operation] method `format` of `str` is not supported
     ");
 }
 

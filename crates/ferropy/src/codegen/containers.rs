@@ -334,29 +334,33 @@ impl Emitter<'_, '_> {
                 ));
                 continue;
             }
-            let mapping = &run[0].value;
-            let ty = self.ty(mapping)?;
-            if self.mapping_receivers(ty).is_some() {
-                let (object, receivers) = self.object_receivers(mapping)?;
-                let (keys, item) = self.mapping_entries(mapping.range(), receivers)?;
-                merges.extend(quote!({
-                    let target = #object.clone();
-                    rest.unpack_object(#keys, #item)?;
-                }));
-            } else if ty == Dict {
-                let (dict, _) = self.borrowed(mapping)?;
-                merges.extend(quote!(rest.unpack(&#dict)?;));
-            } else {
-                return Err(Unsupported::operation(
-                    mapping,
-                    "`**` of a value that is not a dict or an object",
-                ));
-            }
+            merges.extend(self.merge_mapping(&run[0].value)?);
         }
         Ok(quote!({
             let mut rest = rt::arguments::Arguments::new("dict");
             #merges
             rest.into_keywords()?
         }))
+    }
+
+    // Merge the entries of a `**` argument into `rest`.
+    pub(super) fn merge_mapping(&mut self, mapping: &Expr) -> Result<TokenStream> {
+        let ty = self.ty(mapping)?;
+        if self.mapping_receivers(ty).is_some() {
+            let (object, receivers) = self.object_receivers(mapping)?;
+            let (keys, item) = self.mapping_entries(mapping.range(), receivers)?;
+            return Ok(quote!({
+                let target = #object.clone();
+                rest.unpack_object(#keys, #item)?;
+            }));
+        }
+        if ty != Dict {
+            return Err(Unsupported::operation(
+                mapping,
+                "`**` of a value that is not a dict or an object with `keys`",
+            ));
+        }
+        let (dict, _) = self.borrowed(mapping)?;
+        Ok(quote!(rest.unpack(&#dict)?;))
     }
 }

@@ -103,6 +103,210 @@ fn calls_unpack_iterables_and_mappings() {
 }
 
 #[test]
+fn calls_unpack_objects_with_keys() {
+    differential::compare(indoc! {"
+        from collections.abc import Callable
+
+
+        class Settings:
+            def __init__(self, names: list[str]) -> None:
+                self.names = names
+
+            def keys(self) -> list[str]:
+                print('keys')
+                return self.names
+
+            def __getitem__(self, name: str) -> int:
+                print('get', name)
+                return len(name)
+
+
+        class Loud(Settings):
+            def __getitem__(self, name: str) -> int:
+                return 100
+
+
+        class Numbers:
+            def keys(self) -> list[int]:
+                return [1, 2]
+
+            def __getitem__(self, key: int) -> int:
+                print('get', key)
+                return key
+
+
+        class Empty:
+            pass
+
+
+        class Point:
+            def __init__(self, a: int, bb: int = 0) -> None:
+                print('point', a, bb)
+
+            def move(self, a: int, **rest: int) -> int:
+                print('move', a, rest)
+                return a
+
+
+        class Child(Point):
+            def move(self, a: int, **rest: int) -> int:
+                print('child', a, rest)
+                return a
+
+
+        def keep(f: Callable[..., int]) -> Callable[..., int]:
+            return f
+
+
+        def show(a: int, bb: int = 5, *, ccc: int = 6, **rest: int) -> int:
+            print(a, bb, ccc, rest)
+            return a
+
+
+        @keep
+        def stored(**rest: int) -> int:
+            print(rest)
+            return len(rest)
+
+
+        def later(name: str) -> int:
+            print('later', name)
+            return 1
+
+
+        def move(point: Point, settings: Settings) -> None:
+            if 'a' in settings.names:
+                point.move(**settings)
+            else:
+                point.move(1, **settings, z=later('z'))
+
+
+        some = Settings(['a', 'bb', 'dddd'])
+        show(**some)
+        show(**Settings(['a']), ccc=later('ccc'))
+        show(1, **Settings(['bb']), **Loud(['ccc', 'x']))
+        stored(**some, y=2)
+        Point(**Settings(['a', 'bb']))
+        move(Child(1), some)
+        move(Point(1), Settings(['q']))
+        Empty(**Settings([]))
+        for run in range(6):
+            try:
+                if run == 0:
+                    show(1, **Settings(['a']))
+                elif run == 1:
+                    show(**Settings(['a']), **Settings(['a', 'z']))
+                elif run == 2:
+                    show(**Numbers())  # ty: ignore
+                elif run == 3:
+                    stored(**Numbers())  # ty: ignore
+                elif run == 4:
+                    Point(**Settings(['zz']))
+                else:
+                    Empty(**Settings(['zz']))
+            except TypeError:
+                print('type error', run)
+    "});
+}
+
+#[test]
+fn calls_unpack_a_mapping_of_several_classes() {
+    differential::compare(indoc! {"
+        class Names:
+            def keys(self) -> list[str]:
+                return ['a']
+
+            def __getitem__(self, name: str) -> int:
+                print('names', name)
+                return 1
+
+
+        class Pair:
+            def keys(self) -> tuple[str, str]:
+                return ('b', 'a')
+
+            def __getitem__(self, name: str) -> int:
+                print('pair', name)
+                return 2
+
+
+        class Numbers:
+            def keys(self) -> list[int]:
+                return [1]
+
+            def __getitem__(self, key: int) -> int:
+                return key
+
+
+        class Point:
+            def __init__(self, a: int, b: int = 0) -> None:
+                print('point', a, b)
+
+
+        def show(a: int, **rest: int) -> int:
+            print(a, rest)
+            return a
+
+
+        def call(mapping: Names | Pair) -> None:
+            show(**mapping)
+            show(**mapping, c=3)
+            Point(**mapping)
+            print(dict(**mapping))
+
+
+        def fail(mapping: Names | Numbers) -> None:
+            try:
+                show(**mapping)  # ty: ignore
+            except TypeError:
+                print('type error')
+
+
+        call(Names())
+        call(Pair())
+        fail(Names())
+        fail(Numbers())
+        one: Names | Pair = Pair()
+        show(**one)
+    "});
+}
+
+#[test]
+fn rejects_unpacking_other_values_as_a_mapping() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Pairs:
+            def __iter__(self) -> 'Pairs':
+                return self
+
+            def __next__(self) -> tuple[str, int]:
+                raise StopIteration
+
+        class Base:
+            pass
+
+        class Table(Base):
+            def keys(self) -> list[str]:
+                return ['a']
+
+            def __getitem__(self, key: str) -> int:
+                return 1
+
+        def show(a: int) -> None:
+            print(a)
+
+        def pick(base: Base, value: object) -> None:
+            show(**base)  # ty: ignore
+            show(**value)  # ty: ignore
+
+        show(**Pairs())  # ty: ignore
+    "}), @"
+    input.py:22:12: error[unsupported-syntax] reading entries from an object whose class or subclass sets `keys` in another way is not supported
+    input.py:23:12: error[unsupported-syntax] reading entries from a value that can be an object with `keys` is not supported
+    input.py:25:8: error[unsupported-operation] `**` of a value that is not a dict or an object with `keys` is not supported
+    ");
+}
+
+#[test]
 fn keywords_run_before_a_sole_starred_argument_expands() {
     differential::compare(indoc! {"
         from collections.abc import Callable
