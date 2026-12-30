@@ -198,6 +198,26 @@ impl Emitter<'_, '_> {
         borrowed
     }
 
+    // Bind each of `names`, which are the parameters of the function that `sig`
+    // describes, with its type in `params`.
+    fn bind_parameters(&mut self, names: &[String], sig: &Signature, params: &[RustType]) {
+        for (index, (name, &ty)) in names.iter().zip(params).enumerate() {
+            let ty = if self.cells.contains(name) && held(ty) != ty {
+                self.update_signature(self.module, &sig.name, |sig| {
+                    sig.params[index] = RustType::Function;
+                });
+                RustType::Function
+            } else {
+                ty
+            };
+            if sig.captures.get(index).is_some_and(|capture| capture.cell) {
+                self.bind_cell(name, ty);
+            } else {
+                self.bind_parameter(name, ty);
+            }
+        }
+    }
+
     fn emit_function(
         &mut self,
         def: &StmtFunctionDef,
@@ -216,21 +236,7 @@ impl Emitter<'_, '_> {
         let names = self.parameter_names(def, sig);
         let shared = self.shared_locals(&sig.name);
         self.cells.extend(shared);
-        for (index, (name, &ty)) in names.iter().zip(params).enumerate() {
-            let ty = if self.cells.contains(name) && held(ty) != ty {
-                self.update_signature(self.module, &sig.name, |sig| {
-                    sig.params[index] = RustType::Function;
-                });
-                RustType::Function
-            } else {
-                ty
-            };
-            if sig.captures.get(index).is_some_and(|capture| capture.cell) {
-                self.bind_cell(name, ty);
-            } else {
-                self.bind_parameter(name, ty);
-            }
-        }
+        self.bind_parameters(&names, sig, params);
         let yields = analysis::yields(def);
         let result = body_returns(def, returns);
         self.returns = Some(result);

@@ -415,6 +415,25 @@ impl<'a, 'db> Validator<'a, 'db> {
             })
     }
 
+    // Report a subscript that an assignment stores to if ty knows no type for
+    // its container.
+    fn untyped_target(&mut self, expr: &'a Expr) -> bool {
+        let untyped = self.typed
+            && matches!(expr, Expr::Subscript(subscript) if subscript.ctx.is_store()
+                && subscript.value.inferred_type(self.model).is_none());
+        if untyped {
+            self.unsupported(
+                expr.range(),
+                &Unsupported::new(
+                    "subscript assignment target without an inferred container type",
+                    false,
+                ),
+            );
+            self.untyped(|validator| visitor::walk_expr(validator, expr));
+        }
+        untyped
+    }
+
     // Check code whose names have no usable types, such as a lambda body,
     // for syntax only.
     fn untyped(&mut self, visit: impl FnOnce(&mut Self)) {
@@ -682,19 +701,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             visitor::walk_expr(self, expr);
             return;
         }
-        if self.typed
-            && let Expr::Subscript(subscript) = expr
-            && subscript.ctx.is_store()
-            && subscript.value.inferred_type(self.model).is_none()
-        {
-            self.unsupported(
-                expr.range(),
-                &Unsupported::new(
-                    "subscript assignment target without an inferred container type",
-                    false,
-                ),
-            );
-            self.untyped(|validator| visitor::walk_expr(validator, expr));
+        if self.untyped_target(expr) {
             return;
         }
         // The import of a stub is rejected, and so is every read through it.
