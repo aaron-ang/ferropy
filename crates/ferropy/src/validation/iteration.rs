@@ -14,6 +14,7 @@ use crate::{
         dunder::Dunder,
         iterables::{self, Form},
     },
+    library::Conversion,
     rust_type::{self, RustType},
     syntax::Unsupported,
 };
@@ -154,6 +155,11 @@ impl<'a> Validator<'a, '_> {
     pub(super) fn consumes_argument(&self, call: &ExprCall, index: usize) -> bool {
         if analysis::builtin(self.model, &call.func, "sum") {
             return index == 0;
+        }
+        if let Some(function) = self.program.library_function(self.module, &call.func) {
+            return function.position(index).is_some_and(|index| {
+                function.parameters[index].conversion == Conversion::Iterable
+            });
         }
         self.consumes_arguments(call)
     }

@@ -230,7 +230,7 @@ impl Emitter<'_, '_> {
         let mut args = args.into_iter();
         if let Some(runtime) = self.program.library_function(self.module, function) {
             let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
-            return self.library_call(function, runtime, &args);
+            return self.library_call(function, runtime, args);
         }
         match function {
             Expr::Name(name) if name.id.as_str() == "bytes" => {

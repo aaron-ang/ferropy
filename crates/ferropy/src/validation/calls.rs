@@ -159,6 +159,26 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
+    // Reject the starred arguments of a call that spreads none of them. The
+    // emitter spreads them only into `print`, `zip`, the iterables of `map`,
+    // exceptions and the functions that forward them.
+    fn check_starred_arguments(&mut self, call: &'a ExprCall, spreads: bool) {
+        let spread = ["zip", "map", "print"]
+            .iter()
+            .any(|name| analysis::builtin(self.model, &call.func, name));
+        if spreads || spread {
+            return;
+        }
+        for arg in call
+            .arguments
+            .args
+            .iter()
+            .filter(|arg| arg.is_starred_expr())
+        {
+            self.unsupported(arg.range(), &syntax::starred_argument());
+        }
+    }
+
     // Visit a call's arguments. The emitter passes keyword arguments and
     // `**` mappings to the program's own functions and to the functions that
     // a variable, a container or a class holds, and `print`'s `sep`, `end` and
@@ -180,30 +200,16 @@ impl<'a> Validator<'a, '_> {
         let decorated =
             matches!(call.func.as_ref(), Expr::Attribute(attr) if self.reads_decorated(attr));
         let forwards = own || passed || decorated;
-        // The emitter spreads starred arguments only into `print`, `zip`, the
-        // iterables of `map`, exceptions and the functions that forward them.
-        let zip = analysis::builtin(self.model, &call.func, "zip");
-        let map = analysis::builtin(self.model, &call.func, "map");
-        if !forwards
-            && !raisable
-            && !zip
-            && !map
-            && !analysis::builtin(self.model, &call.func, "print")
-        {
-            for arg in call
-                .arguments
-                .args
-                .iter()
-                .filter(|arg| arg.is_starred_expr())
-            {
-                self.unsupported(arg.range(), &syntax::starred_argument());
-            }
-        }
+        // The runtime's functions take the arguments that an own function does:
+        // keywords by name, and starred and `**` arguments.
+        let library_function = self.program.library_function(self.module, &call.func);
+        let spreads = forwards || raisable || library_function.is_some();
+        self.check_starred_arguments(call, spreads);
         // `iter` and `next` take a generator that a name holds, without
         // consuming its items in the call, and so do the lazy builtins, which
         // keep it.
         let takes = self.takes_lazily(call);
-        self.check_merged_entries(call, forwards);
+        self.check_merged_entries(call, forwards || library_function.is_some());
         let ordering = ["min", "max", "sorted"]
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
@@ -213,6 +219,7 @@ impl<'a> Validator<'a, '_> {
             _ if matches => {}
             _ if self.throws(call) => self.visit_thrown(call),
             args => {
+                let map = analysis::builtin(self.model, &call.func, "map");
                 let filter = analysis::builtin(self.model, &call.func, "filter");
                 // A builtin function takes one item of each iterable, and the
                 // emitter counts them, so it does not take starred ones.
@@ -253,11 +260,17 @@ impl<'a> Validator<'a, '_> {
                     self.visit_builtin_keyword(name, &keyword.value);
                     continue;
                 }
+                Some(name)
+                    if library_function.is_some_and(|function| function.accepts_keyword(name)) =>
+                {
+                    self.visit_expr(&keyword.value);
+                    continue;
+                }
                 _ if self.takes_keywords(call) => {
                     self.visit_expr(&keyword.value);
                     continue;
                 }
-                _ => forwards,
+                _ => forwards || library_function.is_some(),
             };
             if accepted && (own || passed) && keyword.arg.is_some() {
                 self.holders.insert(keyword.value.range());
