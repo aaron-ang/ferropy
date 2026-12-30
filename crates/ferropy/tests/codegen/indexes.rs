@@ -23,6 +23,11 @@ fn unions_of_containers_have_items_of_unrelated_classes() {
 }
 
 #[test]
+fn an_item_of_an_object_or_a_list_is_iterable() {
+    differential::compare(include_str!("../fixtures/iterated_union_items.py"));
+}
+
+#[test]
 fn objects_can_return_a_bool_for_an_int_item() {
     differential::compare(include_str!("../fixtures/bool_items.py"));
 }

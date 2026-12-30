@@ -290,14 +290,16 @@ impl Emitter<'_, '_> {
             }
             Kind::Tagged(objects) => {
                 let key = expr::boxed(place.key.clone());
-                let mut code = quote!(#container.item(#key)?);
+                let code = quote!(#container.item(#key)?);
                 let available = self.union_item_type(&sub.value, inferred, consumption)?;
-                if let Some(objects) = objects {
-                    let ty = consumption.held(sub, inferred, available)?;
-                    let item = self.object_get(sub.range(), objects, &place.key, ty)?;
-                    code = by_kind(container, &expr::boxed(item), &code);
-                }
-                consumption.project(sub, code, inferred, available)
+                let (code, ty) = consumption.project(sub, code, inferred, available)?;
+                let Some(objects) = objects else {
+                    return Ok((code, ty));
+                };
+                let held = consumption.held(sub, inferred, available)?;
+                let item = self.object_get(sub.range(), objects, &place.key, held)?;
+                let item = self.converted(item, ty, sub.start())?;
+                Ok((by_kind(container, &item, &code), ty))
             }
             Kind::Slice(RustType::String) => {
                 Ok((quote!(rt::strings::slice(&#container, #key)), inferred))
