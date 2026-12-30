@@ -2,7 +2,7 @@ use indoc::{formatdoc, indoc};
 use ruff_db::system::SystemPath;
 use ruff_python_ast::Stmt;
 
-use super::{selected, selected_class};
+use super::{Selection, selected, selected_class};
 use crate::analysis::{self, Purpose};
 use crate::program::Program;
 use crate::testing;
@@ -420,4 +420,54 @@ fn entry_with_markers_makes_no_import_public() {
         imported(source, &[("helpers.py", HELPERS)]),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn dunder_all_selects_the_names_it_lists() {
+    let source = indoc! {"
+        from helpers import a, b
+        __all__ = ['visible', '_listed', 'b']
+        def visible() -> int:
+            return 1
+        def hidden() -> int:
+            return 2
+        def _listed() -> int:
+            return 3
+    "};
+    let other = [("helpers.py", HELPERS)];
+    assert_eq!(names(source, &other), ["visible", "_listed"]);
+    assert_eq!(imported(source, &other), ["b"]);
+}
+
+#[test]
+fn markers_take_precedence_over_dunder_all() {
+    let source = indoc! {"
+        from ferropy import export
+        __all__ = ['listed']
+        def listed() -> int:
+            return 1
+        @export
+        def marked() -> int:
+            return 2
+    "};
+    assert_eq!(names(source, &[]), ["marked"]);
+}
+
+#[test]
+fn a_computed_dunder_all_selects_nothing() {
+    let source = indoc! {"
+        def first() -> int:
+            return 1
+        def second() -> int:
+            return 2
+        __all__ = ['first']
+        __all__ += ['second']
+    "};
+    with_program(source, &[], |program| {
+        let Selection::Computed(range) = program.exports else {
+            panic!("the selection is not computed");
+        };
+        assert_eq!(&source[range], "__all__");
+    });
+    assert_eq!(names(source, &[]), Vec::<String>::new());
 }

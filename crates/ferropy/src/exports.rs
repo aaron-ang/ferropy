@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use ruff_db::system::SystemPathBuf;
 use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef};
-use ruff_text_size::{Ranged, TextSize};
-use ty_python_core::definition::DefinitionKind;
+use ruff_text_size::{Ranged, TextRange, TextSize};
+use ty_python_core::{definition::DefinitionKind, static_dunder_all};
 use ty_python_semantic::{SemanticModel, types::Type};
 
 use crate::analysis::{self, aliases::InferredType, decorators};
@@ -13,6 +13,56 @@ use crate::db::TranspilerDb;
 use crate::program::{self, Program};
 
 pub(crate) const SOURCE: &str = include_str!("../python/ferropy/__init__.py");
+
+/// The construct that every library build rejects for `Selection::Computed`.
+pub(crate) const COMPUTED_DUNDER_ALL: &str = "an `__all__` other than one literal list or tuple of strings in a module without export markers";
+
+/// Which top-level functions and classes of the entry module a library
+/// exports.
+pub(crate) enum Selection {
+    /// Those the export marker decorates, by where their names start.
+    Marked(HashSet<TextSize>),
+    /// Those named in the entry's `__all__`, one literal list or tuple of
+    /// strings.
+    Listed(HashSet<String>),
+    /// None, because the entry binds `__all__` other than to one literal list
+    /// or tuple of strings, first at this range. Every library build rejects
+    /// it.
+    Computed(TextRange),
+    /// Those whose names do not start with an underscore.
+    Public,
+}
+
+/// Select the exports of `program`'s entry module: the marked functions and
+/// classes if any, else the names in its `__all__` if it binds one, else
+/// its names without a leading underscore.
+pub(crate) fn selection(program: &Program) -> Selection {
+    let entry = &program.modules[0];
+    let marked: HashSet<TextSize> = entry
+        .parsed
+        .suite()
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::FunctionDef(def) => marked(program, 0, def).then(|| def.name.range().start()),
+            Stmt::ClassDef(class) => {
+                marked_class(program, 0, class).then(|| class.name.range().start())
+            }
+            _ => None,
+        })
+        .collect();
+    if !marked.is_empty() {
+        return Selection::Marked(marked);
+    }
+    let db = entry.model.db();
+    if let Some(names) = static_dunder_all::static_dunder_all(db, entry.model.program_file()) {
+        return Selection::Listed(names.iter().map(ToString::to_string).collect());
+    }
+    analysis::global_definitions(&entry.model, "__all__")
+        .into_iter()
+        .map(|definition| definition.kind(db).target_range(&entry.parsed))
+        .min_by_key(Ranged::start)
+        .map_or(Selection::Public, Selection::Computed)
+}
 
 #[derive(Default)]
 pub(crate) struct Embedded {
@@ -85,9 +135,10 @@ pub(crate) fn functions<'a>(program: &'a Program) -> impl Iterator<Item = &'a St
 
 /// The names that an unmarked entry makes public because they bind a function
 /// or class of a bundled module, by an import, with or without `as` or `*`.
-/// The underscore rule applies to the name the entry binds. Sorted.
+/// The entry's `__all__`, or else the underscore rule, applies to the name
+/// the entry binds. Sorted.
 pub(crate) fn public_imports(program: &Program) -> Vec<String> {
-    if !program.explicit_exports.is_empty() {
+    if matches!(program.exports, Selection::Marked(_)) {
         return Vec::new();
     }
     let model = &program.modules[0].model;
@@ -96,7 +147,7 @@ pub(crate) fn public_imports(program: &Program) -> Vec<String> {
     let mut names: Vec<String> = ty_python_core::place_table(db, scope)
         .symbols()
         .map(|symbol| symbol.name().to_string())
-        .filter(|name| !name.starts_with('_'))
+        .filter(|name| unmarked_selects(program, name))
         .filter(|name| reaches_item(program, 0, name, &mut HashSet::new()))
         .collect();
     names.sort();
@@ -155,10 +206,17 @@ pub(crate) fn selected_class(program: &Program, class: &StmtClassDef) -> bool {
 }
 
 fn selected_name(program: &Program, name: &str, start: TextSize) -> bool {
-    if program.explicit_exports.is_empty() {
-        !name.starts_with('_')
-    } else {
-        program.explicit_exports.contains(&start)
+    match &program.exports {
+        Selection::Marked(starts) => starts.contains(&start),
+        _ => unmarked_selects(program, name),
+    }
+}
+
+fn unmarked_selects(program: &Program, name: &str) -> bool {
+    match &program.exports {
+        Selection::Marked(_) | Selection::Computed(_) => false,
+        Selection::Listed(names) => names.contains(name),
+        Selection::Public => !name.starts_with('_'),
     }
 }
 

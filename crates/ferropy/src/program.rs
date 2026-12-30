@@ -14,8 +14,7 @@ use ruff_db::{
     parsed::{self, ParsedModuleRef},
     system::{SystemPath, SystemPathBuf},
 };
-use ruff_python_ast::Stmt;
-use ruff_text_size::{Ranged, TextRange, TextSize};
+use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{Db as _, SemanticModel};
 
 pub(crate) use bindings::{Binding, FunctionRead};
@@ -59,7 +58,7 @@ pub(crate) struct Root {
 pub(crate) struct Program<'db> {
     pub(crate) modules: Vec<Module<'db>>,
     pub(crate) export_stub: File,
-    pub(crate) explicit_exports: HashSet<TextSize>,
+    pub(crate) exports: exports::Selection,
     pub(crate) classes: ClassTable,
     index: HashMap<File, usize>,
     skipped: HashSet<File>,
@@ -96,7 +95,7 @@ impl<'db> Program<'db> {
         let mut program = Self {
             modules: Vec::new(),
             export_stub: db.export_file(),
-            explicit_exports: HashSet::new(),
+            exports: exports::Selection::Public,
             classes: ClassTable::default(),
             index: HashMap::new(),
             skipped,
@@ -116,20 +115,7 @@ impl<'db> Program<'db> {
             }
         }
         graph.analyze(&mut program);
-        program.explicit_exports = program.modules[0]
-            .parsed
-            .suite()
-            .iter()
-            .filter_map(|stmt| match stmt {
-                Stmt::FunctionDef(def) => {
-                    exports::marked(&program, 0, def).then(|| def.name.range().start())
-                }
-                Stmt::ClassDef(class) => {
-                    exports::marked_class(&program, 0, class).then(|| class.name.range().start())
-                }
-                _ => None,
-            })
-            .collect();
+        program.exports = exports::selection(&program);
         program.classes = Classes::table(&program);
         program
     }
