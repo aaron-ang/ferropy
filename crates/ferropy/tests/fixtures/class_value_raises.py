@@ -120,3 +120,70 @@ try:
         raise
 except ExceptionGroup as result:
     print(repr(result))
+
+
+def broken() -> Exception:
+    raise OSError("call")
+
+
+def group() -> ExceptionGroup:
+    return ExceptionGroup("g", [ValueError(), TypeError()])
+
+
+def named_class() -> None:
+    try:
+        raise group()
+    except* ValueError as part:
+        try:
+            raise part from Broken
+        except OSError as error:
+            print(repr(error))
+        raise
+
+
+def called() -> None:
+    try:
+        raise group()
+    except* ValueError as part:
+        try:
+            raise part from broken()
+        except OSError as error:
+            print(repr(error))
+        raise
+
+
+def constructed() -> None:
+    try:
+        raise group()
+    except* ValueError as part:
+        try:
+            raise part from Broken()
+        except OSError as error:
+            print(repr(error))
+        raise
+
+
+def empty() -> None:
+    try:
+        raise group()
+    except* ValueError as part:
+        try:
+            raise part from ExceptionGroup("x", [])
+        except ValueError:
+            print("empty")
+        raise
+
+
+# This cause works, so the group is raised.
+def works() -> None:
+    try:
+        raise group()
+    except* ValueError as part:
+        raise part from KeyError
+
+
+for run in [named_class, called, constructed, empty, works]:
+    try:
+        run()
+    except ExceptionGroup as result:
+        print(repr(result), repr(result.exceptions[0].__cause__))

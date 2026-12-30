@@ -64,7 +64,7 @@ impl Emitter<'_, '_> {
         }
         let late = self.is_class(raised)? && !self.is_class(cause)?;
         let first = if late { Some(self.cause(cause)?) } else { None };
-        let exception = self.exception(raised)?;
+        let (exception, anew) = self.made(raised)?;
         let code = if let Some(cause) = first {
             quote!({
                 let cause = #cause;
@@ -72,7 +72,9 @@ impl Emitter<'_, '_> {
             })
         } else {
             let cause = self.cause(cause)?;
-            quote!(return Err(#exception.caused_by(#cause));)
+            // Making the cause can fail, and then the exception is not raised.
+            let mark = anew.then(|| quote!(.raised_anew()));
+            quote!(return Err(#exception.caused_by(#cause)#mark);)
         };
         self.push(code);
         Ok(())
@@ -180,17 +182,28 @@ impl Emitter<'_, '_> {
 
     // The exception that `raise` makes of `expr`, which can be a class.
     pub(super) fn exception(&mut self, expr: &Expr) -> Result<TokenStream> {
+        let (made, anew) = self.made(expr)?;
+        Ok(if anew {
+            quote!(#made.raised_anew())
+        } else {
+            made
+        })
+    }
+
+    // As `exception`, without the new mark that a group which a value names
+    // needs, and whether it needs one.
+    fn made(&mut self, expr: &Expr) -> Result<(TokenStream, bool)> {
         if let Expr::Call(call) = expr
             && let Some(made) = self.builtin_exception(&call.func, &call.arguments.args)?
         {
-            return Ok(made);
+            return Ok((made, false));
         }
         if let Some(made) = self.builtin_exception(expr, &[])? {
-            return Ok(made);
+            return Ok((made, false));
         }
         if self.reads_class(expr) {
             let value = self.boxed(expr)?;
-            return Ok(quote!(#value.raised()?));
+            return Ok((quote!(#value.instance()?), true));
         }
         let Some((class, true)) = self.class_of(expr)? else {
             let made = self.expected(expr, RustType::Exception)?;
@@ -199,13 +212,11 @@ impl Emitter<'_, '_> {
             // never a group, and an unknown type may be one.
             let program = self.ty(expr)?.receivers().is_some();
             let ty = expr.inferred_type(&self.model);
-            if !program && ty.is_none_or(|ty| exceptions::may_be_group(&self.model, ty)) {
-                return Ok(quote!(#made.raised_anew()));
-            }
-            return Ok(made);
+            let anew = !program && ty.is_none_or(|ty| exceptions::may_be_group(&self.model, ty));
+            return Ok((made, anew));
         };
         let ClassGuard::Declared(guard) = self.class_guard(expr, "calling")? else {
-            return Ok(quote!(unreachable!()));
+            return Ok((quote!(unreachable!()), false));
         };
         let call = ExprCall {
             node_index: AtomicNodeIndex::NONE,
@@ -220,7 +231,8 @@ impl Emitter<'_, '_> {
         };
         let object = self.construct(&call, class, self.program.classes.exact(class))?;
         let object = imports::guarded(guard, object);
-        self.converted(object, RustType::Exception, expr.start())
+        let made = self.converted(object, RustType::Exception, expr.start())?;
+        Ok((made, false))
     }
 
     // Report whether `expr` names a built-in class of exception groups.
