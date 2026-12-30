@@ -6,8 +6,8 @@ class Own(Exception):
 def show(value: object) -> None:
     try:
         print(repr(value))
-    except RecursionError:
-        print("RecursionError")
+    except RuntimeError as error:
+        print(repr(error)[:14])
 
 
 def cycles() -> None:

@@ -203,6 +203,14 @@ Generators and objects with a `__next__` share the stack when one iterates over
 another, so a chain of 20,000 of them can overflow it where CPython has no such
 limit.
 
+Recursion has no limit in such a program. A call that recurses deeper than
+CPython allows goes on, and a recursion that never ends overflows the stack and
+aborts the program. `except RuntimeError`, `except Exception` and broader
+clauses, which catch `RecursionError` in CPython, do not run for it. Strict mode
+rejects code that names `RecursionError`. Without it, such code makes the build
+include CPython, whose recursion guards then raise the error in native functions
+too, although the depth at which they do can differ.
+
 ## Functions as values in native code
 
 Native code prints a function without the address that CPython shows, such as

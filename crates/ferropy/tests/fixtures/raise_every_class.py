@@ -79,8 +79,6 @@ def fail(name: str) -> None:
         raise PermissionError("text")
     if name == "ProcessLookupError":
         raise ProcessLookupError("text")
-    if name == "RecursionError":
-        raise RecursionError("text")
     if name == "ReferenceError":
         raise ReferenceError("text")
     if name == "ResourceWarning":

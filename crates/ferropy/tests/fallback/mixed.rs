@@ -19,7 +19,7 @@ use super::common::try_build_with;
 const DEADLINE: Duration = Duration::from_mins(2);
 
 per_release!(runs_like_cpython);
-per_release!(recursive_errors_like_cpython);
+per_release!(free_threaded: recursive_errors_like_cpython);
 per_release!(warns_like_cpython);
 per_release!(tracebacks_like_cpython);
 per_release!(frames_like_cpython);
@@ -464,10 +464,10 @@ fn recursive_errors_like_cpython(python: &str) {
     let program = Program::from(include_str!("../fixtures/recursion_errors.py"));
     let (binary, warning) = build(&dir, &program, python);
     // Only module initialization runs from source when watchers are available.
-    let expected_units = if python == "3.11" {
-        "so all 4 of its 4 units run from source"
+    let expected_units = if python == "3.11" || python.ends_with('t') {
+        "so all 5 of its 5 units run from source"
     } else {
-        "so 1 of its 4 units run from source"
+        "so 1 of its 5 units run from source"
     };
     assert!(warning.contains(expected_units), "{warning}");
     let native = run_binary(&dir, &binary);
