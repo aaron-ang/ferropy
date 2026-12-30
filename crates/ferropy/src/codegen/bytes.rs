@@ -319,6 +319,10 @@ impl Emitter<'_, '_> {
             RustType::Bytes => quote!(Some(&#value)),
             RustType::Optional(RustType::Bytes) => quote!(#value.as_ref()),
             RustType::None => expr::discard(&value, quote!(None)),
+            RustType::Value | RustType::Union(_) => {
+                let (code, _) = expr::unbox(value, RustType::Bytes.optional())?;
+                quote!(#code.as_ref())
+            }
             _ => bail!("{}: expected bytes", self.location(operand.start())),
         })
     }

@@ -171,33 +171,171 @@ fn method_values_of_generic_exception_and_variadic_classes_match_cpython() {
 }
 
 #[test]
+fn decorated_methods_are_values() {
+    differential::compare(include_str!("../fixtures/decorated_method_reads.py"));
+}
+
+#[test]
 fn annotations_that_allow_a_callable_admit_methods() {
     differential::compare(include_str!("../fixtures/method_value_annotations.py"));
 }
 
 #[test]
-fn method_values_in_builtins_are_rejected() {
+fn builtins_call_methods_of_an_object() {
+    differential::compare(include_str!("../fixtures/method_functions.py"));
+}
+
+#[test]
+fn objects_with_call_stand_for_functions() {
+    differential::compare(include_str!("../fixtures/callable_objects.py"));
+}
+
+#[test]
+fn objects_of_generic_and_exception_classes_stand_for_functions() {
+    differential::compare(include_str!("../fixtures/callable_objects_edges.py"));
+}
+
+#[test]
+fn split_takes_a_separator_whose_type_is_not_known() {
+    differential::compare(
+        r#"
+# The items of the inner `map` have no known type.
+separators: dict[int, str] = {1: ","}
+print(list(map("a,b c".split, map(separators.get, [1, 2]))))
+popped = [",", "b", " "]
+print(list(map("a,b c".split, map(popped.pop, [0, 0]))), popped)
+"#,
+    );
+}
+
+#[test]
+fn an_expression_chooses_between_functions_and_objects() {
+    differential::compare(include_str!("../fixtures/callable_choices.py"));
+}
+
+#[test]
+fn methods_of_built_in_types_are_values() {
+    differential::compare(include_str!("../fixtures/builtin_method_values.py"));
+}
+
+#[test]
+fn held_methods_of_built_in_types_convert_objects() {
+    differential::compare(include_str!("../fixtures/builtin_method_indices.py"));
+}
+
+#[test]
+fn held_searches_of_bytes_convert_their_bounds() {
+    differential::compare(include_str!("../fixtures/builtin_method_bounds.py"));
+}
+
+#[test]
+fn held_methods_of_strings_check_their_arguments() {
+    differential::compare(include_str!("../fixtures/builtin_method_strings.py"));
+}
+
+#[test]
+fn held_methods_of_built_in_types_take_arguments_by_name() {
+    differential::compare(include_str!("../fixtures/builtin_method_names.py"));
+}
+
+#[test]
+fn held_methods_of_built_in_types_check_their_arguments() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        def attempt(f: Callable[..., object], *args: object, **named: object) -> None:
+            try:
+                f(*args, **named)
+            except (TypeError, IndexError, ValueError, KeyError) as error:
+                print(type(error).__name__)
+
+
+        xs = [1]
+        d = {"a": 1}
+        attempt(xs.append)
+        attempt(xs.append, 1, 2)
+        attempt(xs.append, object=1)
+        attempt(xs.insert, "a", 2)
+        attempt(xs.remove, 5)
+        attempt([].pop)
+        attempt(d.pop, "b")
+        attempt(d.get)
+        attempt({1}.add, [])
+        attempt({1}.update, 3)
+        attempt(b"a".startswith, 1)
+        print(xs, d)
+    "#});
+}
+
+#[test]
+fn rejects_methods_of_built_in_types_that_a_held_value_cannot_call() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        s = "a b"
+        xs = [1]
+        d = {"a": 1}
+        encode = s.encode
+        sort = xs.sort
+        update = d.update
+        keys = d.keys
+        item = d.__getitem__
+        formatted = s.format
+        translate = s.translate
+        digits = b"a".hex
+        print(sorted(d, key=d.__getitem__))
+    "#}), @r#"
+    input.py:4:10: error[unsupported-operation] method `encode` of `Literal["a b"]` as a value that a variable or a container holds is not supported
+    input.py:5:8: error[unsupported-operation] method `sort` of `list[int]` as a value that a variable or a container holds is not supported
+    input.py:6:10: error[unsupported-operation] method `update` of `dict[str, int]` as a value that a variable or a container holds is not supported
+    input.py:7:8: error[unsupported-operation] `dict.keys()` outside a `for` loop iterable is not supported
+    input.py:8:8: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
+    input.py:9:13: error[unsupported-operation] method `format` of `Literal["a b"]` as a value that a variable or a container holds is not supported
+    input.py:10:13: error[unsupported-operation] method `translate` of `Literal["a b"]` with these arguments is not supported
+    input.py:11:10: error[unsupported-operation] method `hex` of `Literal[b"a"]` as a value that a variable or a container holds is not supported
+    input.py:12:21: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
+    "#);
+}
+
+#[test]
+fn rejects_an_object_whose_call_makes_a_generator_as_a_function() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        class A:
-            def __init__(self, n: int) -> None:
-                self.n = n
-
-            def add(self, k: int = 1) -> int:
-                return self.n + k
+        from collections.abc import Callable, Iterator
 
 
-        a = A(3)
-        xs = [1, 2]
-        print(list(map(a.add, xs)))
-        print(list(filter(a.add, xs)))
-        print(sorted(xs, key=a.add))
-        print(sorted(xs, key=A.add))
+        class Count:
+            def __call__(self, n: int) -> Iterator[int]:
+                yield from range(n)
+
+
+        print(list(Count()(3)))
+        held: list[Callable[[int], int]] = [abs]
+        print(held[0](-1))
     "}), @"
-    input.py:11:16: error[unsupported-syntax] method `add` as a value is not supported yet
-    input.py:12:19: error[unsupported-syntax] method `add` as a value is not supported yet
-    input.py:13:22: error[unsupported-syntax] method `add` as a value is not supported yet
-    input.py:14:7: error[no-matching-overload] No overload of function `sorted` matches arguments
-    input.py:14:22: error[unsupported-syntax] method `add` as a value is not supported yet
+    input.py:5:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_an_object_whose_call_makes_a_coroutine_as_a_function() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Callable
+
+
+        class Double:
+            async def __call__(self, n: int) -> int:
+                return n * 2
+
+
+        def call(function: Callable[[int], object]) -> None:
+            print(function(1) is None)
+
+
+        call(Double())
+        held: list[Callable[[int], int]] = [abs]
+        print(held[0](-1))
+    "}), @"
+    input.py:5:15: error[unsupported-operation] an `async` function as a value is not supported yet
+    input.py:13:6: error[unsupported-operation] an `async` function as a value is not supported yet
     ");
 }
 
@@ -231,14 +369,34 @@ fn unsupported_method_reads_are_rejected() {
         f = a.ov
         h = A.ov
         g = a.__add__
-        xs: list[int] = []
-        k = xs.append
     "}), @"
     input.py:21:16: error[unsupported-syntax] method `ov` as a value is not supported yet
     input.py:25:5: error[unsupported-syntax] method `ov` as a value is not supported yet
     input.py:26:5: error[unsupported-syntax] method `ov` as a value is not supported yet
     input.py:27:5: error[unsupported-syntax] attribute `__add__` is not supported yet
-    input.py:29:5: error[unsupported-syntax] attribute access is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_methods_that_super_or_a_class_body_reads() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class A:
+            def one(self, n: int) -> int:
+                return n
+
+            two = one
+
+
+        class B(A):
+            def go(self) -> object:
+                return super().one
+
+
+        print(A().two(1))
+    "}), @"
+    input.py:5:11: error[unsupported-operation] reading `one`, which this module does not define is not supported
+    input.py:10:16: error[unsupported-syntax] method `one` as a value is not supported yet
+    input.py:13:7: error[unsupported-syntax] reading `two`, which a class can set to a function, through an object is not supported yet
     ");
 }
 
@@ -289,4 +447,105 @@ fn async_method_values_are_rejected() {
     input.py:14:39: error[unsupported-syntax] method `two` as a value is not supported yet
     input.py:14:46: error[unsupported-syntax] method `three` as a value is not supported yet
     ");
+}
+
+#[test]
+fn held_set_methods_keep_what_they_consumed_before_an_error() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable, Iterator
+
+
+        class Items:
+            def __init__(self, items: list[int]) -> None:
+                self.items = items
+
+            def __iter__(self) -> Iterator[int]:
+                print("iter", self.items)
+                return iter(self.items)
+
+
+        def attempt(f: Callable[..., object], *args: object) -> None:
+            try:
+                f(*args)
+            except TypeError:
+                print("TypeError")
+
+
+        s = {1, 2, 3}
+        attempt(s.update, [4], 5, [6])
+        print(sorted(s))
+        attempt(s.difference_update, [1], 5, [2])
+        print(sorted(s))
+        attempt(s.intersection_update, [2], 5)
+        print(sorted(s))
+        attempt(s.update, Items([7]), Items([8]), 9)
+        print(sorted(s))
+        empty: set[int] = set()
+        attempt(empty.union, 1)
+        attempt(empty.intersection, [], 1)
+        attempt(empty.difference, 1)
+    "#});
+}
+
+#[test]
+fn methods_of_an_immutable_value_are_equal_for_the_same_value() {
+    differential::compare(indoc! {r#"
+        b = b"hello"
+        same = b
+        starts = b.startswith
+        print(starts == b.startswith, starts == same.startswith)
+        print(starts == b"world".startswith, len({starts, b.startswith}))
+        n = 5
+        print(n.conjugate == n.conjugate)
+    "#});
+}
+
+#[test]
+fn a_function_value_of_a_built_in_type_adds_nothing_to_classes_with_call() {
+    let rust = differential::translation(indoc! {"
+        class Count:
+            def __call__(self, n: int) -> int:
+                return n + 1
+
+
+        xs: list[int] = []
+        add = xs.append
+        add(Count()(1))
+        print(xs)
+    "});
+    assert!(!rust.contains("fn callable"), "{rust}");
+}
+
+#[test]
+fn self_joined_with_a_subclass_stands_for_a_function() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class A:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def name(self) -> str:
+                return "A"
+
+            def __call__(self, k: int) -> int:
+                return self.n * k
+
+            def use(self, again: bool) -> tuple[str, int]:
+                a = self
+                if again:
+                    a = B(9)
+                name = a.name
+                times: Callable[[int], int] = a
+                return name(), times(3)
+
+
+        class B(A):
+            def name(self) -> str:
+                return "B"
+
+
+        print(A(1).use(True), A(1).use(False), B(2).use(True), B(2).use(False))
+    "#});
 }

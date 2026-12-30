@@ -75,7 +75,9 @@ impl<'a> Validator<'a, '_> {
     // builtin type takes its own keywords, which the emitter checks.
     fn holds_callable(&self, callee: &Expr) -> bool {
         let ty = callee.inferred_type(self.model);
-        let function = ty.is_some_and(|ty| matches!(self.rust_type(ty), Ok(RustType::Function)));
+        let function = ty.is_some_and(|ty| {
+            matches!(self.rust_type(ty), Ok(RustType::Function | RustType::Value))
+        });
         function
             && match callee {
                 Expr::Attribute(attr) => matches!(
@@ -223,7 +225,7 @@ impl<'a> Validator<'a, '_> {
                         if map && arg.is_starred_expr() {
                             self.unsupported(arg.range(), &syntax::starred_argument());
                         }
-                        self.visit_builtin_function(arg);
+                        self.visit_function_value(arg);
                         continue;
                     }
                     let consumes = self.consumes_argument(call, index);
@@ -347,7 +349,7 @@ impl<'a> Validator<'a, '_> {
     fn visit_key(&mut self, key: &'a Expr) {
         let Expr::Lambda(lambda) = key else {
             if !matches!(key, Expr::NoneLiteral(_)) {
-                self.visit_builtin_function(key);
+                self.visit_function_value(key);
             }
             return;
         };
@@ -361,7 +363,7 @@ impl<'a> Validator<'a, '_> {
             positional.count() >= 1 && required <= 1
         });
         if single || !simple_parameters(lambda) {
-            self.visit_builtin_function(key);
+            self.visit_function_value(key);
         } else {
             let construct = "`key` lambda without exactly one positional parameter";
             self.unsupported(key.range(), &Unsupported::new(construct, false));

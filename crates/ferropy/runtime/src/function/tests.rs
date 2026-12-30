@@ -3,7 +3,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use crate::{Class, PyInt, PyList, PyTuple, Value, arguments::Arguments, function, raise};
+use crate::{Class, PyBytes, PyInt, PyList, PyTuple, Value, arguments::Arguments, function, raise};
 
 use super::Function;
 
@@ -273,6 +273,28 @@ fn a_long_chain_of_bound_methods_drops_without_recursing() {
         function = pair().bind(Value::Function(function));
     }
     drop(function);
+}
+
+fn append(list: &Value) -> Function {
+    Function::builtin_method("append", list.clone(), |_| Ok(Value::None))
+}
+
+#[test]
+fn methods_of_a_built_in_value_are_equal_for_the_same_value_and_name() {
+    let (first, second) = (list(), list());
+    assert_eq!(append(&first), append(&first));
+    assert_eq!(hash_of(&append(&first)), hash_of(&append(&first)));
+    assert_ne!(append(&first), append(&second));
+    let extend = Function::builtin_method("extend", first.clone(), |_| Ok(Value::None));
+    assert_ne!(append(&first), extend);
+    let bytes = |text: &[u8]| {
+        let object = Value::Bytes(PyBytes::new(text));
+        Function::builtin_method("count", object, |_| Ok(Value::None))
+    };
+    assert_eq!(bytes(b"a"), bytes(b"a"));
+    assert_ne!(bytes(b"a"), bytes(b"b"));
+    // Python binds a function, not a method that already holds its value.
+    assert_eq!(append(&first).bind(second), append(&first));
 }
 
 #[test]

@@ -1255,7 +1255,7 @@ fn rejects_export_markers_on_methods() {
 }
 
 #[test]
-fn rejects_uses_of_decorated_methods_other_than_calls() {
+fn rejects_decorated_methods_that_super_reads_from_a_class() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         from typing import TypeVar
 
@@ -1275,16 +1275,7 @@ fn rejects_uses_of_decorated_methods_other_than_calls() {
             @classmethod
             def up(cls) -> int:
                 return super().plain(cls(), 1)
-
-
-        a = A()
-        f = a.plain
-        g = A.plain
-    "#}), @"
-    input.py:18:16: error[unsupported-syntax] method `plain` as a value is not supported yet
-    input.py:22:5: error[unsupported-syntax] method `plain` as a value is not supported yet
-    input.py:23:5: error[unsupported-syntax] method `plain` as a value is not supported yet
-    ");
+    "#}), @"input.py:18:16: error[unsupported-syntax] method `plain` as a value is not supported yet");
 }
 
 #[test]

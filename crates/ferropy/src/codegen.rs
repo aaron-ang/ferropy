@@ -1,6 +1,7 @@
 //! Emit a Rust program linked with ferropy-runtime from ty's typed syntax tree.
 
 pub(crate) mod arguments;
+mod builtin_methods;
 pub(crate) mod bytes;
 pub(crate) mod c_abi;
 mod call_free;
@@ -73,9 +74,9 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_module_resolver::{ImportingFile, ModuleName};
 
 pub(crate) use self::expr::signed_literal;
-use self::module::{declare_globals, emit_module, identifiers, runtime_imports};
+use self::module::{declare_globals, emit_module, identifiers, reads_functions, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
-use crate::analysis::{classes::Classes, ownership::Operations};
+use crate::analysis::{classes::Classes, dunder::Dunder, ownership::Operations};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
 use crate::program::{self, Module, Program, Root};
@@ -870,6 +871,13 @@ fn emit<'db>(
         let mut emitted = Vec::new();
         for index in 0..program.modules.len() {
             emitted.push(emit_module(program, index, classes, &mut shared)?);
+        }
+        // A function that code reads from a value can stand for an object.
+        if shared.called.is_empty() && emitted.iter().any(|module| reads_functions(&module.items)) {
+            let callable = (0..classes.entries.len())
+                .filter(|&class| classes.defined(class, Dunder::Call).is_some());
+            shared.called.extend(callable);
+            shared.retry |= !shared.called.is_empty();
         }
         if !shared.retry {
             break emitted;

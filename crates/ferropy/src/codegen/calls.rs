@@ -325,7 +325,8 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let receiver = self.ty(attr.value.as_ref())?;
         if receiver.is_set() {
-            return self.set_method(attr, args, receiver, inferred);
+            let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
+            return self.set_method(attr, &args, inferred);
         }
         if receiver == RustType::Exception && exceptions::is_group_method(&attr.attr) {
             return self.group_method(attr, args);

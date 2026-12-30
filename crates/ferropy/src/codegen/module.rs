@@ -239,6 +239,25 @@ pub(super) fn runtime_imports(used: &HashSet<String>) -> TokenStream {
     quote!(use ferropy_runtime::{self as rt #(, #items)*};)
 }
 
+/// Report whether `code` reads a function from a tagged value, with
+/// `value.function()` or `Value::function`.
+pub(super) fn reads_functions(code: &TokenStream) -> bool {
+    let trees: Vec<_> = code.clone().into_iter().collect();
+    let named = |index: usize, name: &str| matches!(&trees[index], TokenTree::Ident(ident) if ident == name);
+    let punct = |index: usize, symbol: char| matches!(&trees[index], TokenTree::Punct(punct) if punct.as_char() == symbol);
+    (0..trees.len()).any(|index| match &trees[index] {
+        TokenTree::Group(group) => reads_functions(&group.stream()),
+        TokenTree::Ident(ident) if ident == "function" => {
+            let method = index >= 1
+                && punct(index - 1, '.')
+                && matches!(trees.get(index + 1), Some(TokenTree::Group(_)));
+            let path = index >= 3 && punct(index - 1, ':') && named(index - 3, "Value");
+            method || path
+        }
+        _ => false,
+    })
+}
+
 // String literals are single tokens, so Python text such as "Open" cannot
 // add an unused runtime import.
 pub(super) fn identifiers(code: &TokenStream) -> HashSet<String> {

@@ -3,7 +3,7 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{CmpOp, Expr, ExprAttribute, ExprSet, Operator};
+use ruff_python_ast::{CmpOp, ExprAttribute, ExprSet, Operator};
 use ruff_text_size::Ranged;
 
 use super::expr::{Typed, unbox};
@@ -68,10 +68,10 @@ impl Emitter<'_, '_> {
         Ok(quote!(PySet::from_values(#elements)?))
     }
 
-    fn sources(&mut self, args: &[Expr]) -> Result<TokenStream> {
+    fn sources(&mut self, args: &[Operand]) -> Result<TokenStream> {
         let mut sources = Vec::new();
         for arg in args {
-            sources.push(self.direct_source(arg)?);
+            sources.push(self.source_operand(arg)?);
         }
         Ok(quote!(&mut [#(#sources),*]))
     }
@@ -104,12 +104,28 @@ impl Emitter<'_, '_> {
     pub(super) fn set_method(
         &mut self,
         attr: &ExprAttribute,
-        args: &[Expr],
-        receiver: RustType,
+        args: &[Operand],
         inferred: RustType,
     ) -> Result<Typed> {
-        let name = attr.attr.as_str();
-        let (value, _) = self.borrowed(&attr.value)?;
+        let receiver = self.borrowed(&attr.value)?;
+        let python = self.python_type(&attr.value);
+        self.set_method_of(attr, receiver, &python, &attr.attr, args, inferred)
+    }
+
+    /// Emit method `name` of a set whose Python type is `python`.
+    pub(super) fn set_method_of(
+        &mut self,
+        node: &impl Ranged,
+        (value, receiver): Typed,
+        python: &str,
+        name: &str,
+        args: &[Operand],
+        inferred: RustType,
+    ) -> Result<Typed> {
+        if variadic(receiver, name) {
+            let sources = self.sources(args)?;
+            return Ok(from_sources((value, receiver), name, &sources));
+        }
         let method = format_ident!(
             "{}",
             match name {
@@ -121,45 +137,37 @@ impl Emitter<'_, '_> {
         );
         let frozen = receiver == RustType::FrozenSet;
         Ok(match (name, args) {
-            ("union" | "difference" | "intersection", _) => {
-                let sources = self.sources(args)?;
-                (consumed(&quote!(#value.#method(#sources)?)), receiver)
-            }
             ("symmetric_difference", [other]) => {
-                let other = self.direct_source(other)?;
+                let other = self.source_operand(other)?;
                 (quote!(#value.#method(#other)?), receiver)
             }
             ("issubset" | "issuperset" | "isdisjoint", [other]) => {
-                let other = self.direct_source(other)?;
+                let other = self.source_operand(other)?;
                 (quote!(#value.#method(#other)?), RustType::Bool)
             }
             ("copy", []) => (quote!(#value.copy()), receiver),
             ("add", [item]) if !frozen => {
-                let item = self.boxed(item)?;
+                let item = self.boxed_operand(item)?;
                 (quote!(#value.add(#item)?), RustType::None)
             }
-            ("update" | "difference_update" | "intersection_update", _) if !frozen => {
-                let sources = self.sources(args)?;
-                (consumed(&quote!(#value.#method(#sources)?)), RustType::None)
-            }
             ("symmetric_difference_update", [other]) if !frozen => {
-                let other = self.direct_source(other)?;
+                let other = self.source_operand(other)?;
                 (quote!(#value.#method(#other)?), RustType::None)
             }
             ("discard", [item]) if !frozen => {
-                let item = self.boxed(item)?;
+                let item = self.boxed_operand(item)?;
                 (quote!(#value.discard(&#item)?), RustType::None)
             }
             ("remove", [item]) if !frozen => {
-                let item = self.boxed(item)?;
+                let item = self.boxed_operand(item)?;
                 (quote!(#value.remove(&#item)?), RustType::None)
             }
             ("pop", []) if !frozen => unbox(quote!(#value.pop()?), inferred)?,
             ("clear", []) if !frozen => (quote!(#value.clear()), RustType::None),
             _ => {
                 return Err(Unsupported::operation(
-                    attr,
-                    format!("method `{name}` of `{}`", self.python_type(&attr.value)),
+                    node,
+                    format!("method `{name}` of `{python}`"),
                 ));
             }
         })
@@ -185,4 +193,25 @@ impl Emitter<'_, '_> {
             _ => unreachable!("only equality and ordering compare sets"),
         })
     }
+}
+
+/// Report whether the method `name` of a set takes any number of iterables.
+pub(super) fn variadic(receiver: RustType, name: &str) -> bool {
+    match name {
+        "union" | "difference" | "intersection" => receiver.is_set(),
+        "update" | "difference_update" | "intersection_update" => receiver == RustType::Set,
+        _ => false,
+    }
+}
+
+/// Emit a method that takes any number of iterables, whose sources the slice
+/// `sources` holds.
+pub(super) fn from_sources((value, receiver): Typed, name: &str, sources: &TokenStream) -> Typed {
+    let method = format_ident!("{name}");
+    let returns = if name.ends_with("update") {
+        RustType::None
+    } else {
+        receiver
+    };
+    (consumed(&quote!(#value.#method(#sources)?)), returns)
 }

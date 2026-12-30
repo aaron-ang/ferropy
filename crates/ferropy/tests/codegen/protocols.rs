@@ -184,11 +184,8 @@ fn rejects_iteration_over_objects_without_iter() {
 }
 
 #[test]
-fn rejects_calls_of_objects_that_need_a_function() {
+fn rejects_other_uses_of_the_call_method() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        from typing import Callable
-
-
         class Fact:
             def __call__(self, n: int) -> int:
                 return n
@@ -200,29 +197,14 @@ fn rejects_calls_of_objects_that_need_a_function() {
                 return n
 
 
-        def apply(f: Callable[[int], int]) -> int:
-            return f(1)
-
-
-        def make() -> Callable[[int], int]:
-            return Fact()
-
-
         f = Fact()
         print(f.__call__(1))
         print(callable(f))
-        print(sorted([1, 2], key=Fact()))
-        print(apply(Fact()))
-        g: Callable[[int], int] = Fact()
-        print(g(1), make()(2), Deco()(3))
+        print(Deco()(3))
     "}), @"
-    input.py:11:9: error[unsupported-syntax] decorator on `__call__` is not supported
-    input.py:20:12: error[unsupported-operation] an object where a `Callable` is expected is not supported
-    input.py:24:7: error[unsupported-syntax] attribute `__call__` is not supported yet
-    input.py:25:7: error[unsupported-operation] builtin `callable` is not supported yet
-    input.py:26:26: error[unsupported-operation] an object where a `Callable` or a `key` function is expected is not supported
-    input.py:27:13: error[unsupported-operation] an object where a `Callable` or a `key` function is expected is not supported
-    input.py:28:27: error[unsupported-syntax] an object where a `Callable` is expected is not supported
+    input.py:8:9: error[unsupported-syntax] decorator on `__call__` is not supported
+    input.py:13:7: error[unsupported-syntax] attribute `__call__` is not supported yet
+    input.py:14:7: error[unsupported-operation] builtin `callable` is not supported yet
     ");
 }
 

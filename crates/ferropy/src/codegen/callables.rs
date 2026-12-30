@@ -7,13 +7,15 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, ExprLambda};
 use ruff_text_size::Ranged;
 
+use super::classes;
+use super::dispatch;
 use super::expr::{self, Typed};
 use super::functions::boundary;
 use super::invocation;
 use super::operands::Operand;
 use super::state::Kind;
 use super::unpacking::unpacks;
-use super::{Emitter, Mismatch, Signature, Unsupported, bytes, projection::Consumption, strings};
+use super::{Emitter, Mismatch, Signature, Unsupported, stored, strings};
 use crate::analysis;
 use crate::rust_type::{Callable, RustType};
 
@@ -163,7 +165,7 @@ impl Emitter<'_, '_> {
         key: &Expr,
         item: RustType,
     ) -> Result<(TokenStream, TokenStream, RustType)> {
-        let arg = if self.builtin_function(key) {
+        let arg = if self.builtin_function(key) || self.builtin_method_read(key).is_some() {
             expr::unbox(quote!(item.clone()), item)?
         } else {
             (quote!(item.clone()), RustType::Value)
@@ -225,28 +227,27 @@ impl Emitter<'_, '_> {
                 "builtin function value that takes a generator or an `Iterable`",
             ));
         }
+        let mut args = args.into_iter();
         if let Some(runtime) = self.program.library_function(self.module, function) {
-            let operands = args
-                .into_iter()
-                .map(|arg| Operand::Value(arg, at))
-                .collect::<Vec<_>>();
-            return self.library_call(function, runtime, &operands);
+            let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
+            return self.library_call(function, runtime, &args);
         }
-        let mut operands = args.into_iter().map(|arg| Operand::Value(arg, at));
         match function {
             Expr::Name(name) if name.id.as_str() == "bytes" => {
-                self.bytes_constructor(function, operands.collect(), &[])
+                let args = args.map(|arg| Operand::Value(arg, at)).collect();
+                self.bytes_constructor(function, args, &[])
             }
             Expr::Name(name) => {
-                let args = operands.collect::<Vec<_>>();
-                // The caller converts the result to `returns`, as below.
+                let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
+                // The caller converts the result to `returns`.
                 self.builtin(function, &name.id, &args, RustType::Value)
             }
             Expr::Attribute(_) if strings::class_method(&self.model, function) => {
-                self.str_maketrans(function, &operands.collect::<Vec<_>>())
+                let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
+                self.str_maketrans(function, &args)
             }
             Expr::Attribute(attr) => {
-                let Some(Operand::Value((code, ty), _)) = operands.next() else {
+                let Some((code, ty)) = args.next() else {
                     return Err(Unsupported::operation(
                         function,
                         format!("method `{}` without a receiver", attr.attr),
@@ -258,6 +259,8 @@ impl Emitter<'_, '_> {
                     Some("List") => RustType::List,
                     Some("Dict") => RustType::Dict,
                     Some("Tuple") => RustType::Tuple,
+                    Some("Set") => RustType::Set,
+                    Some("FrozenSet") => RustType::FrozenSet,
                     _ => RustType::Number,
                 };
                 let receiver = if ty.is_tagged() {
@@ -269,33 +272,13 @@ impl Emitter<'_, '_> {
                     Expr::Name(class) => class.id.to_string(),
                     _ => bail!("{}: expected a builtin class", self.location(at)),
                 };
-                if bytes::method(receiver.1, &attr.attr) {
-                    let args = operands.collect();
-                    return self.bytes_method_of(
-                        function,
-                        receiver,
-                        &python,
-                        &attr.attr,
-                        args,
-                        &[],
-                    );
-                }
-                if strings::method(receiver.1, &attr.attr) {
-                    let args = operands.collect();
-                    return self.str_method_of(function, receiver, &python, &attr.attr, args, &[]);
-                }
-                let args = operands.collect::<Vec<_>>();
-                let receiver = Operand::Value(receiver, at);
-                // The caller converts the result to `returns`, checking an
-                // item's kind.
-                self.method_of(
+                self.builtin_method(
                     function,
-                    &receiver,
+                    receiver,
                     &python,
                     &attr.attr,
-                    &args,
+                    args.collect(),
                     returns,
-                    Consumption::Tagged,
                 )
             }
             _ => bail!("{}: expected a builtin", self.location(at)),
@@ -311,12 +294,6 @@ impl Emitter<'_, '_> {
         if let Expr::Lambda(lambda) = function {
             return self.lambda_body(lambda, args);
         }
-        if self.ty(function).is_ok_and(|ty| ty.receivers().is_some()) {
-            return Err(Unsupported::operation(
-                function,
-                "an object where a `Callable` or a `key` function is expected",
-            ));
-        }
         if let Some((code, callable)) = self.function_local(function)? {
             let mut values = Vec::new();
             for (arg, &ty) in args.into_iter().zip(&callable.params) {
@@ -327,6 +304,11 @@ impl Emitter<'_, '_> {
                 bindings: TokenStream::new(),
                 value: (quote!(#code(#(#values),*)?), callable.returns),
             });
+        }
+        if let Some((object, name)) = self.method_receiver(function)?
+            && let Some(body) = self.method_body(function, object, &name, &args)?
+        {
+            return Ok(body);
         }
         if self.calls_as_class(function) {
             let (setup, value) = self.borrowed_value(function, args, returns)?;
@@ -341,6 +323,17 @@ impl Emitter<'_, '_> {
                 setup: self.library_guard(function)?.unwrap_or_default(),
                 bindings: TokenStream::new(),
                 value: self.builtin_value(function, args, returns)?,
+            });
+        }
+        if let Some(attr) = self.builtin_method_read(function) {
+            let (setup, receiver) = self.held_receiver(attr)?;
+            let python = self.python_type(&attr.value);
+            let value =
+                self.builtin_method(function, receiver, &python, &attr.attr, args, returns)?;
+            return Ok(Body {
+                setup,
+                bindings: TokenStream::new(),
+                value,
             });
         }
         if !self.direct(function)? {
@@ -367,6 +360,75 @@ impl Emitter<'_, '_> {
             bindings: TokenStream::new(),
             value: self.invoke_values(function, sig, args)?,
         })
+    }
+
+    // The object and the name of the method that a call of `function` runs: the
+    // `__call__` of an object, or a method that an object binds.
+    fn method_receiver<'e>(&self, function: &'e Expr) -> Result<Option<(&'e Expr, String)>> {
+        if self.holds_object(function)? {
+            return Ok(Some((function, classes::CALL.to_owned())));
+        }
+        let Expr::Attribute(attr) = function else {
+            return Ok(None);
+        };
+        if analysis::is_super(&self.model, &attr.value) || !self.holds_object(&attr.value)? {
+            return Ok(None);
+        }
+        let name = self.classes.mangled(self.defining, &attr.attr);
+        Ok(Some((&attr.value, name)))
+    }
+
+    // Report whether `expr` gives an object of a class of the program.
+    fn holds_object(&self, expr: &Expr) -> Result<bool> {
+        Ok(self.union_of(expr).is_some() || matches!(self.class_of(expr)?, Some((_, false))))
+    }
+
+    // Call the method `name` of the object that `object` gives, which the code
+    // evaluates once, with `args`. Return `None` when a class of the object
+    // decorates the method or holds the function as an attribute.
+    fn method_body(
+        &mut self,
+        function: &Expr,
+        object: &Expr,
+        name: &str,
+        args: &[Typed],
+    ) -> Result<Option<Body>> {
+        let Some(receivers) = self.ty(object)?.receivers() else {
+            return Ok(None);
+        };
+        let Some(targets) = self.receiver_targets(receivers, name) else {
+            return Ok(None);
+        };
+        for target in &targets {
+            stored::check_runs(&target.sig, function)?;
+        }
+        let (code, receivers) = self.object_receivers(object)?;
+        let id = format_ident!("h{}", function.start().to_u32());
+        let value = self.dispatch(
+            function.start(),
+            &quote!(#id),
+            receivers,
+            |scope, concrete, object| {
+                let target = targets.iter().find(|target| target.class == concrete);
+                let target = target.expect("every class has the method");
+                let (sig, passed) = (target.sig.clone(), target.passed);
+                let mut values = args.to_vec();
+                if passed == dispatch::Passed::Bound {
+                    let object = if sig.borrowed[sig.captures.len()] {
+                        object
+                    } else {
+                        quote!(#object.clone())
+                    };
+                    values.insert(0, (object, scope.program.classes.exact(concrete)));
+                }
+                scope.invoke_values(function, sig, values)
+            },
+        )?;
+        Ok(Some(Body {
+            setup: quote!(let #id = (#code).clone();),
+            bindings: TokenStream::new(),
+            value,
+        }))
     }
 
     fn lambda_body(&mut self, lambda: &ExprLambda, args: Vec<Typed>) -> Result<Body> {

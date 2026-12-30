@@ -259,6 +259,16 @@ impl Value {
         }
     }
 
+    /// Convert an argument that turns an option on unless it is zero, as
+    /// `CPython` 3.11 converts one.
+    ///
+    /// # Errors
+    /// Raises what [`index`](Self::index) raises, and an overflow error for an
+    /// integer outside the range of a C `int`.
+    pub fn switch(&self) -> Result<bool> {
+        Ok(self.index()?.c_int()? != 0)
+    }
+
     /// Convert a bound as [`index`](Self::index) does, where `None` leaves the
     /// bound open.
     ///

@@ -46,6 +46,20 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// Report whether methods of `a` and `b` hold the same object. Python can use
+/// one object for equal values of an immutable type, whose identity native code
+/// does not keep.
+pub(crate) fn same_receiver(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Str(x), Value::Str(y)) => x == y,
+        (Value::Bytes(x), Value::Bytes(y)) => x == y,
+        (Value::Class(x), Value::Class(y)) => x == y,
+        _ => same(a, b),
+    }
+}
+
 /// Report whether an `__eq__` can decide if two values are equal.
 pub(crate) fn custom(a: &Value, b: &Value) -> bool {
     let compares = |value: &Value| matches!(value, Value::Object(object) if object.compares());

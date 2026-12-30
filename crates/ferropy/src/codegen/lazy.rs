@@ -268,7 +268,8 @@ impl Emitter<'_, '_> {
     // boxed `Callable` over an item of each of `iterables`. A builtin function
     // receives an item in the representation of its type, as in a call.
     fn callable(&mut self, function: &Expr, iterables: &[Expr]) -> Result<TokenStream> {
-        if self.builtin_function(function) && !self.calls_as_class(function) {
+        let method = self.builtin_method_read(function);
+        if method.is_some() || self.builtin_function(function) && !self.calls_as_class(function) {
             if iterables.is_empty() {
                 return Err(Unsupported::operation(
                     function,
@@ -289,6 +290,19 @@ impl Emitter<'_, '_> {
                     .zip(iterables)
                     .map(|(item, iterable)| expr::unbox(item, self.item_type(iterable)))
                     .collect::<Result<_>>()?;
+                if let Some(attr) = method {
+                    let (setup, receiver) = self.held_receiver(attr)?;
+                    let python = self.python_type(&attr.value);
+                    let name = &attr.attr;
+                    let returns = RustType::Value;
+                    let value =
+                        self.builtin_method(attr, receiver, &python, name, args, returns)?;
+                    let value = expr::boxed(value);
+                    return Ok(quote!({
+                        #setup
+                        Box::new(move |args: &mut [Value]| -> rt::Result<Value> { Ok(#value) })
+                    }));
+                }
                 self.builtin_value(function, args, RustType::Value)?
             };
             let value = expr::boxed(value);
@@ -302,6 +316,13 @@ impl Emitter<'_, '_> {
             // A class from outside the program has no representation.
             None if self.ty(function).is_err() => None,
             None => Some(self.expr(function)?),
+        };
+        let value = match value {
+            Some((code, ty)) if ty == RustType::Value || ty.receivers().is_some() => {
+                let function = self.converted((code, ty), RustType::Function, function.start())?;
+                Some((function, RustType::Function))
+            }
+            value => value,
         };
         let Some((code, RustType::Function | RustType::Class)) = value else {
             return Err(Unsupported::operation(

@@ -7,13 +7,14 @@ use std::{error::Error, fmt, hash::Hash, iter};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use ruff_db::files::File;
+use ruff_python_ast::ExprAttribute;
 use ruff_text_size::{Ranged, TextSize};
-use ty_python_semantic::Db;
 use ty_python_semantic::types::{
     KnownClass, ProgramEnvironment, Specialization, Type, TypeVarKind, UnionType,
 };
+use ty_python_semantic::{Db, SemanticModel};
 
-use crate::analysis::aliases;
+use crate::analysis::aliases::{self, InferredType};
 
 // TODO(https://github.com/aaron-ang/ferropy/issues/10): ty releases after 0.0.25
 // expose tuple element types (https://github.com/astral-sh/ruff/pull/31972).
@@ -1056,11 +1057,36 @@ fn builtin_class<'db>(
         .is_some_and(|name| names.contains(&(name.as_str(), module)))
 }
 
+/// Report whether `attr` reads a method of its value, which has the built-in
+/// type `receiver`.
+pub(crate) fn builtin_method(
+    model: &SemanticModel,
+    receiver: RustType,
+    attr: &ExprAttribute,
+) -> bool {
+    let builtin = receiver.is_numeric()
+        || receiver.is_set()
+        || matches!(
+            receiver,
+            RustType::String | RustType::Bytes | RustType::List | RustType::Dict | RustType::Tuple
+        );
+    let bound = |ty: &Type| matches!(ty, Type::BoundMethod(_) | Type::KnownBoundMethod(_));
+    builtin
+        && attr.inferred_type(model).is_some_and(|ty| match ty {
+            // `float` also holds an `int`, which has a method of its own.
+            Type::Union(union) => union.elements(model.db()).iter().all(bound),
+            ty => bound(&ty),
+        })
+}
+
 /// Report whether `ty` is that of a function, a bound method or a `Callable`,
 /// which can be narrowed. A class is not one.
 pub(crate) fn is_function<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
     match aliases::expand(db, ty) {
-        Type::FunctionLiteral(_) | Type::BoundMethod(_) | Type::Callable(_) => true,
+        Type::FunctionLiteral(_)
+        | Type::BoundMethod(_)
+        | Type::KnownBoundMethod(_)
+        | Type::Callable(_) => true,
         Type::Intersection(intersection) => intersection
             .iter_positive(db)
             .any(|item| is_function(db, item)),

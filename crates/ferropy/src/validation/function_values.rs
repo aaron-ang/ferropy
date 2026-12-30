@@ -9,6 +9,7 @@ use super::Validator;
 use crate::{
     analysis::{self, aliases::InferredType},
     program::FunctionRead,
+    rust_type,
     syntax::Unsupported,
 };
 
@@ -52,12 +53,22 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
-    // Check a function that a builtin such as `map` or `sorted` takes. The
-    // emitter takes no method there, so a method read is rejected.
-    pub(super) fn visit_builtin_function(&mut self, expr: &'a Expr) {
-        self.builtin_argument = Some(expr.range());
-        self.visit_function_value(expr);
-        self.builtin_argument = None;
+    // Check a method that `expr` reads from a value of a built-in type, which the
+    // emitter binds to the value, and report whether `expr` is one.
+    pub(super) fn builtin_method(&mut self, expr: &'a Expr) -> bool {
+        let Expr::Attribute(attr) = expr else {
+            return false;
+        };
+        let receiver = attr
+            .value
+            .inferred_type(self.model)
+            .and_then(|ty| self.rust_type(ty).ok());
+        let reads = attr.ctx.is_load()
+            && receiver.is_some_and(|ty| rust_type::builtin_method(self.model, ty, attr));
+        if reads {
+            self.visit_expr(&attr.value);
+        }
+        reads
     }
 
     // Check a name or an attribute that reads a function by the name its
@@ -132,17 +143,6 @@ impl<'a> Validator<'a, '_> {
             self.visit_expr(&lambda.body);
         } else {
             self.untyped(|validator| validator.visit_expr(&lambda.body));
-        }
-    }
-
-    // Reject an object assigned where a `Callable` annotation declares the
-    // name, as the emitter has no function that holds an object.
-    pub(super) fn callable_assignment(&mut self, annotation: &Expr, value: &Expr) {
-        if analysis::callable_annotation(self.model, annotation).is_some()
-            && self.is_object_instance(value)
-        {
-            let construct = "an object where a `Callable` is expected";
-            self.unsupported(value.range(), &Unsupported::new(construct, false));
         }
     }
 }
