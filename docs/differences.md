@@ -196,8 +196,7 @@ that the generator returns.
 
 A `StopIteration` thrown into a generator whose `yield from` iterates over
 anything but a generator is raised there. From Python 3.12, CPython ends the
-`yield from` instead. Throwing one into a generator that has not started raises
-it on every release, where Python 3.11 raises `RuntimeError`.
+`yield from` instead.
 
 In a program built without CPython, `except`, `finally` and the `__exit__` of a
 `with` statement do not run when the stack overflows, when the allocator runs

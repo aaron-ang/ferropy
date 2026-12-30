@@ -193,6 +193,24 @@ impl Generator {
         item(self.step(Resume::Throw(exception))?)
     }
 
+    /// [`Generator::throw`] as it was before Python 3.12, where a
+    /// `StopIteration` that ends a generator before it starts becomes a
+    /// `RuntimeError` too.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Generator::throw`] raises, with that replacement.
+    pub fn throw_replacing_stop(&self, exception: Exception) -> Result<Value> {
+        let state = self.0.try_borrow().map_err(|_| executing())?;
+        let unstarted = matches!(&*state, State::Body(body) if !body.is_started());
+        drop(state);
+        self.throw(if unstarted {
+            leaked(exception, Kind::Generator)
+        } else {
+            exception
+        })
+    }
+
     fn step(&self, resume: Resume) -> Result<Stop> {
         let mut state = self.0.try_borrow_mut().map_err(|_| executing())?;
         let State::Body(body) = &mut *state else {

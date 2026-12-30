@@ -3,7 +3,7 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprAttribute, ExprYield, ExprYieldFrom};
+use ruff_python_ast::{Expr, ExprAttribute, ExprYield, ExprYieldFrom, PythonVersion};
 use ruff_text_size::Ranged;
 use ty_python_semantic::types::Type;
 
@@ -96,7 +96,12 @@ impl Emitter<'_, '_> {
             }
             ("throw", [exception]) => {
                 let exception = self.thrown(exception)?;
-                quote!(#generator.throw(#exception)?)
+                let throw = if self.python() < PythonVersion::PY312 {
+                    quote!(throw_replacing_stop)
+                } else {
+                    quote!(throw)
+                };
+                quote!(#generator.#throw(#exception)?)
             }
             ("close", []) if inferred == RustType::None => {
                 return Ok((quote!(({ #generator.close()?; })), inferred));
