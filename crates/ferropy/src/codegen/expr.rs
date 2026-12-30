@@ -1088,7 +1088,7 @@ impl Emitter<'_, '_> {
             Operator::BitOr if l == Dict => {
                 return self.dict_augmented_union(operands[1], a, (b, r));
             }
-            Operator::Add if l == List => {
+            Operator::Add if l == List && !self.reflects_add(r) => {
                 let python = Some(self.python_type(operands[1]));
                 let source = self.source_of((b, r), operands[1].range(), python)?;
                 quote!(list.extend(#source)?;)
