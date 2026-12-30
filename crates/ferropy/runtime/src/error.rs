@@ -399,8 +399,8 @@ pub struct Raisable {
     args: Attribute<PyTuple>,
     cause: Attribute<Exception>,
     // What the `__init__` of a built-in class keeps beside `args`: the
-    // `code` of a `SystemExit` and the `msg` of a `SyntaxError` or an
-    // `ImportError`. For an error of a codec, its text.
+    // `code` of a `SystemExit`, the `value` of a `StopIteration` and the `msg`
+    // of a `SyntaxError` or an `ImportError`. For an error of a codec, its text.
     kept: Attribute<Value>,
 }
 
@@ -429,15 +429,15 @@ impl Raisable {
         self.cause.replace(cause.map(Exception::shared));
     }
 
-    /// Read the `code` of a `SystemExit`.
+    /// Read the `code` of a `SystemExit` or the `value` of a `StopIteration`.
     #[must_use]
-    pub fn code(&self) -> Value {
+    pub fn kept(&self) -> Value {
         self.kept.found().unwrap_or(Value::None)
     }
 
-    /// Assign the `code` of a `SystemExit`.
-    pub fn set_code(&self, code: Value) {
-        self.kept.set(code);
+    /// Assign the `code` of a `SystemExit` or the `value` of a `StopIteration`.
+    pub fn set_kept(&self, value: Value) {
+        self.kept.set(value);
     }
 
     /// Run the `__init__` that `class` defines or inherits from a built-in
@@ -470,7 +470,8 @@ impl Raisable {
 enum Keeps {
     // `SystemExit` keeps the arguments as its `code`.
     Code,
-    // `SyntaxError` keeps the first argument as its `msg`.
+    // `SyntaxError` keeps the first argument as its `msg`, and `StopIteration`
+    // as its `value`.
     First,
     // `ImportError` keeps a single argument as its `msg`.
     Text,
@@ -483,7 +484,7 @@ fn initializer(class: &'static Description) -> Option<Keeps> {
         let is = |kind: ExceptionKind| ptr::eq(*class, kind.class());
         Some(if is(ExceptionKind::SystemExit) {
             Keeps::Code
-        } else if is(ExceptionKind::SyntaxError) {
+        } else if is(ExceptionKind::SyntaxError) || is(ExceptionKind::StopIteration) {
             Keeps::First
         } else if is(ExceptionKind::ImportError) {
             Keeps::Text
@@ -553,7 +554,7 @@ pub(crate) fn inherited(object: &AnyObject) -> Result<String> {
                     | ExceptionKind::UnicodeEncodeError,
                 ),
                 _,
-            ) => state.code(),
+            ) => state.kept(),
             (Some(ExceptionKind::ImportError), _)
                 if let Some(text @ Value::Str(_)) = state.kept.found() =>
             {

@@ -1323,7 +1323,9 @@ impl<'a, 'db> Validator<'a, 'db> {
             Ok(RustType::Exception) => true,
             Ok(RustType::Object(class)) => {
                 class.exception
-                    && attribute.is_some_and(|attribute| attribute != Attribute::Code)
+                    && attribute.is_some_and(|attribute| {
+                        !matches!(attribute, Attribute::Code | Attribute::Value)
+                    })
                     && self.classes.exact(self.model, ty, self.class).is_none()
             }
             // Only a name that every member gets from the built-in class.
@@ -1353,10 +1355,17 @@ impl<'a, 'db> Validator<'a, 'db> {
         if !named && called && group && exceptions::is_group_method(&attr.attr) {
             return true;
         }
+        let stops = attribute == Some(Attribute::Value)
+            && exceptions::instance_of(self.model, ty, "StopIteration");
+        if !named && stops && attr.ctx.is_load() {
+            self.unsupported(attr.range(), &unread_value());
+            return true;
+        }
         let available = match attribute {
             Some(Attribute::Args | Attribute::Cause) => true,
             Some(Attribute::Code) => exceptions::instance_of(self.model, ty, "SystemExit"),
             Some(Attribute::Message | Attribute::Exceptions) => group,
+            Some(Attribute::Value) => stops,
             None => false,
         };
         if named || called || !available || attr.ctx.is_del() {
@@ -1419,6 +1428,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         if let Lookup::Exception(_) = lookup {
             let runs = called && (on_class && dunder == Some(Dunder::Init) || text);
             let available = !called && !on_class && !attr.ctx.is_del();
+            if available && attr.ctx.is_load() && Attribute::named(name) == Some(Attribute::Value) {
+                return Some(unread_value());
+            }
             let known = runs || available && Attribute::named(name).is_some();
             return (!known).then(|| builtin_attribute(name));
         }
@@ -1730,6 +1742,12 @@ impl<'a> Visitor<'a> for PrivateNames<'_, 'a, '_> {
 // does not translate.
 pub(super) fn builtin_attribute(name: &str) -> Unsupported {
     Unsupported::new(format!("attribute `{name}` of a built-in exception"), true)
+}
+
+// ty knows no type for the `value` of a `StopIteration`.
+pub(super) fn unread_value() -> Unsupported {
+    let construct = "`value` of a `StopIteration` outside an assignment to a variable with an annotation other than `Final`";
+    Unsupported::new(construct, false)
 }
 
 // Report whether a method returns a value that the runtime tests or converts.

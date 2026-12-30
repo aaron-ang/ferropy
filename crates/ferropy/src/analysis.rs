@@ -25,8 +25,8 @@ use ruff_db::files::{self, File};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::name::UnqualifiedName;
 use ruff_python_ast::{
-    Alias, Expr, ExprAttribute, ExprName, ExprRef, Identifier, Pattern, PythonVersion, Stmt,
-    StmtAssert, StmtFunctionDef, helpers,
+    Alias, Expr, ExprAttribute, ExprName, ExprRef, Identifier, Parameters, Pattern, PythonVersion,
+    Stmt, StmtAssert, StmtFunctionDef, helpers,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -459,22 +459,83 @@ pub(crate) fn callable_annotation<'a>(
 
 /// Report whether `def` yields, so that a call of it makes a generator.
 pub(crate) fn yields(def: &StmtFunctionDef) -> bool {
-    struct Yield(bool);
-    impl<'a> Visitor<'a> for Yield {
-        fn visit_stmt(&mut self, stmt: &'a Stmt) {
-            if !matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
-                visitor::walk_stmt(self, stmt);
-            }
-        }
-        fn visit_expr(&mut self, expr: &'a Expr) {
-            if matches!(expr, Expr::Yield(_) | Expr::YieldFrom(_)) {
-                self.0 = true;
-            } else if !matches!(expr, Expr::Lambda(_) | Expr::Generator(_)) {
-                visitor::walk_expr(self, expr);
-            }
-        }
-    }
     let mut yields = Yield(false);
     yields.visit_body(&def.body);
     yields.0
+}
+
+// Finds the `yield` expressions of a function, not of those nested in it.
+struct Yield(bool);
+
+impl<'a> Visitor<'a> for Yield {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            // The function evaluates the decorators, the defaults and the
+            // bases, but not the body.
+            Stmt::FunctionDef(def) => {
+                for decorator in &def.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                self.visit_defaults(&def.parameters);
+            }
+            Stmt::ClassDef(class) => {
+                for decorator in &class.decorator_list {
+                    self.visit_decorator(decorator);
+                }
+                if let Some(arguments) = &class.arguments {
+                    self.visit_arguments(arguments);
+                }
+            }
+            _ => visitor::walk_stmt(self, stmt),
+        }
+    }
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::Yield(_) | Expr::YieldFrom(_) => self.0 = true,
+            Expr::Lambda(lambda) => {
+                if let Some(parameters) = &lambda.parameters {
+                    self.visit_defaults(parameters);
+                }
+            }
+            Expr::Generator(generator) => self.visit_expr(&generator.generators[0].iter),
+            _ => visitor::walk_expr(self, expr),
+        }
+    }
+}
+
+impl Yield {
+    fn visit_defaults(&mut self, parameters: &Parameters) {
+        let parameters = parameters.iter_non_variadic_params();
+        for default in parameters.filter_map(|parameter| parameter.default.as_deref()) {
+            self.visit_expr(default);
+        }
+    }
+}
+
+/// Report whether `expr` yields, outside the lambdas in it.
+pub(crate) fn yields_in(expr: &Expr) -> bool {
+    let mut yields = Yield(false);
+    yields.visit_expr(expr);
+    yields.0
+}
+
+/// Report whether `def` has a `return` with a value other than a literal
+/// `None`.
+pub(crate) fn returns_value(def: &StmtFunctionDef) -> bool {
+    struct Returns(bool);
+    impl<'a> Visitor<'a> for Returns {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::Return(ret) => {
+                    let value = ret.value.as_deref();
+                    self.0 |= value.is_some_and(|value| !value.is_none_literal_expr());
+                }
+                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+                _ => visitor::walk_stmt(self, stmt),
+            }
+        }
+    }
+    let mut returns = Returns(false);
+    returns.visit_body(&def.body);
+    returns.0
 }

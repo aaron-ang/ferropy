@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use anyhow::{Result, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
@@ -6,14 +8,20 @@ use ruff_python_ast::{
     Operator, UnaryOp,
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
+use ty_python_semantic::types::Type;
 
 use super::sequence::Sequence;
 use super::{
-    Emitter, Mismatch, Unsupported, functions, imports, operands::Operand, operators::Operation,
-    projection::Consumption, scope::Access, sets, stmt,
+    Emitter, Mismatch, Unsupported, classes, functions, imports, operands::Operand,
+    operators::Operation, projection::Consumption, scope::Access, sets, stmt,
 };
-use crate::analysis::{self, ownership::Operations};
-use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
+use crate::analysis::{
+    self, aliases::InferredType, dunder::Dunder, exceptions, ownership::Operations,
+};
+use crate::rust_type::{
+    self,
+    RustType::{self, Bool, Complex, Dict, F64, List, Tuple},
+};
 use crate::syntax;
 
 pub(super) type Typed = (TokenStream, RustType);
@@ -158,8 +166,113 @@ pub(super) fn checked(code: TokenStream, ty: RustType) -> Result<Typed> {
     Ok(match ty {
         Bool => (quote!(#code.boolean()?), ty),
         RustType::Optional(Bool) => (quote!(#code.optional(Value::boolean)?), ty),
+        RustType::Int => (quote!(#code.integral()?), RustType::Number),
+        RustType::Optional(RustType::Int) => (
+            quote!(#code.optional(Value::integral)?),
+            RustType::Number.optional(),
+        ),
         _ => unbox(code, ty)?,
     })
+}
+
+// What an annotation admits, where its native type holds other values too.
+#[derive(Clone)]
+pub(super) enum Admitted {
+    // A `float`, or a number that stands for one.
+    Real,
+    // The instances of these classes.
+    Classes(TokenStream),
+}
+
+// Unbox a value whose type ty does not know for an annotation of type `ty`.
+pub(super) fn conforming(
+    code: TokenStream,
+    ty: RustType,
+    admitted: Option<&Admitted>,
+) -> Result<Typed> {
+    Ok(match (admitted, ty) {
+        (Some(Admitted::Real), RustType::Optional(_)) => (
+            quote!(#code.optional(Value::real)?),
+            RustType::Number.optional(),
+        ),
+        (Some(Admitted::Real), _) => (quote!(#code.real()?), RustType::Number),
+        (Some(Admitted::Classes(classes)), _) => checked(quote!(#code.admitted(&[#classes])?), ty)?,
+        (None, _) => checked(code, ty)?,
+    })
+}
+
+impl Emitter<'_, '_> {
+    // What `annotation` admits, or `None` if unboxing the value checks its
+    // class.
+    pub(super) fn admitted(&self, annotation: &Expr) -> Option<Admitted> {
+        self.admitted_type(annotation.inferred_type(&self.model)?)
+    }
+
+    pub(super) fn admitted_type(&self, ty: Type) -> Option<Admitted> {
+        let parts = rust_type::elements(self.model.db(), ty);
+        let mut kinds = HashSet::new();
+        let mut classes = Vec::new();
+        let mut narrow = false;
+        for part in parts {
+            let kind = self.rust_type(part).ok()?;
+            let class = match kind {
+                Bool => quote!(rt::Class::Bool),
+                RustType::Int => quote!(rt::Class::Int),
+                F64 => quote!(rt::Class::Float),
+                Complex => quote!(rt::Class::Complex),
+                RustType::String => quote!(rt::Class::Str),
+                RustType::Bytes => quote!(rt::Class::Bytes),
+                List => quote!(rt::Class::List),
+                Dict => quote!(rt::Class::Dict),
+                Tuple => quote!(rt::Class::Tuple),
+                RustType::Set => quote!(rt::Class::Set),
+                RustType::FrozenSet => quote!(rt::Class::FrozenSet),
+                RustType::None => quote!(rt::Class::None),
+                RustType::Function | RustType::Callable(_) => {
+                    // An object of a class with `__call__` is callable too.
+                    let callable = (0..self.classes.entries.len())
+                        .filter(|&class| self.classes.defined(class, Dunder::Call).is_some())
+                        .map(classes::description);
+                    quote!(rt::Class::Function #(, rt::Class::Program(&#callable))*)
+                }
+                RustType::Object(class) => {
+                    let description = classes::description(class.index);
+                    quote!(rt::Class::Program(&#description))
+                }
+                RustType::Union(union) => {
+                    narrow = true;
+                    let members = union.members.iter();
+                    let members = members.map(|class| classes::description(class.index));
+                    quote!(#(rt::Class::Program(&#members)),*)
+                }
+                RustType::Exception => {
+                    let name = exceptions::nearest(&self.model, part)?;
+                    narrow |= name != "BaseException";
+                    // No value has a class that the runtime lacks.
+                    if exceptions::missing(name).is_some() {
+                        kinds.insert(kind);
+                        continue;
+                    }
+                    let name = format_ident!("{name}");
+                    quote!(rt::Class::Program(rt::ExceptionKind::#name.class()))
+                }
+                // Any value, or one of a type variable.
+                RustType::Value
+                | RustType::Number
+                | RustType::Optional(_)
+                | RustType::Generator
+                | RustType::Iterable => return None,
+            };
+            if kind != RustType::None {
+                kinds.insert(kind);
+            }
+            classes.push(class);
+        }
+        if kinds.iter().all(|kind| kind.is_numeric()) && kinds.contains(&F64) {
+            return (!kinds.contains(&Complex)).then_some(Admitted::Real);
+        }
+        (narrow || kinds.len() > 1).then(|| Admitted::Classes(quote!(#(#classes),*)))
+    }
 }
 
 // Convert an argument to the parameter type `target` of an override, where the
@@ -657,6 +770,8 @@ impl Emitter<'_, '_> {
             Expr::Compare(cmp) => self.comparison(cmp)?,
             Expr::If(choice) => return self.choice(expr, choice, inferred),
             Expr::FString(fstring) => self.fstring(fstring)?,
+            Expr::Yield(item) => return self.sent(item, inferred),
+            Expr::YieldFrom(delegation) => return self.delegated(delegation, inferred),
             _ => bail!("{}: unsupported expression", self.location(expr.start())),
         };
         Ok((code, inferred))

@@ -66,7 +66,7 @@ impl<'a> Validator<'a, '_> {
                     Some(Attribute::Message | Attribute::Exceptions) => {
                         exceptions::is_group(line[0])
                     }
-                    Some(Attribute::Cause) | None => false,
+                    Some(Attribute::Cause | Attribute::Value) | None => false,
                 };
                 if !available {
                     self.unsupported(pattern.range(), &classes::builtin_attribute(&name));

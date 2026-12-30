@@ -4,8 +4,8 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprList, ExprName, ExprSubscript, ExprTuple, ExprYield,
-    ExprYieldFrom, Identifier, Operator, Stmt, StmtAssign, StmtAugAssign, StmtFunctionDef, StmtIf,
+    Expr, ExprAttribute, ExprCall, ExprList, ExprName, ExprSubscript, ExprTuple, Identifier,
+    Operator, Stmt, StmtAssign, StmtAugAssign, StmtFunctionDef, StmtIf,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -210,30 +210,6 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    fn yield_item(&mut self, expr: &ExprYield) -> Result<()> {
-        let item = if let Some(value) = &expr.value {
-            self.boxed(value)?
-        } else {
-            quote!(Value::None)
-        };
-        self.yield_value(&item);
-        Ok(())
-    }
-
-    // Suspend the generator's body, once the temporary values of `item` are
-    // dropped.
-    pub(super) fn yield_value(&mut self, item: &TokenStream) {
-        let item = ungroup(item.clone());
-        self.push(quote!(let item = #item; yields.item(item).await?;));
-    }
-
-    fn yield_from(&mut self, expr: &ExprYieldFrom) -> Result<()> {
-        let iterable = self.iterable(&expr.value)?;
-        let iterable = self.converted(iterable, RustType::Iterable, expr.value.start())?;
-        self.push(quote!(let items = #iterable; yields.all(items).await?;));
-        Ok(())
-    }
-
     pub(super) fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
         self.check_markers(&def.decorator_list)?;
         // An overload signature defines nothing: the implementation after it does.
@@ -351,7 +327,7 @@ impl Emitter<'_, '_> {
                 if !analysis::is_final(&self.model, name) {
                     self.ty(assign.annotation.as_ref())?;
                 }
-                let (value, ty) = self.expr(value)?;
+                let (value, ty) = self.annotated(value, &assign.annotation)?;
                 self.assign(name, value, ty)?;
             }
             Stmt::Return(ret) => {

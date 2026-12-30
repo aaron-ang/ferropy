@@ -332,13 +332,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     self.visit_expr(item);
                 }
             }
-            Expr::YieldFrom(delegation) => {
-                self.check_iterated(&delegation.value);
-                self.holders.insert(delegation.value.range());
-                if !self.visit_iterable_source(&delegation.value) {
-                    self.visit_expr(&delegation.value);
-                }
-            }
+            Expr::YieldFrom(delegation) => self.visit_delegate(&delegation.value),
             _ => {
                 // A generator that the program drops never starts.
                 if value.is_call_expr() {
@@ -468,7 +462,9 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 }
             }
             Stmt::AnnAssign(s) => {
-                if let Some(value) = &s.value {
+                if self.stop_value(s) {
+                    // The annotation gives the value its type.
+                } else if let Some(value) = &s.value {
                     self.visit_assigned(slice::from_ref(&s.target), value);
                     self.callable_assignment(&s.annotation, value);
                 }
@@ -727,6 +723,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_expr(&compare.operands[0]);
                 self.visit_haystack(&compare.operands[1]);
             }
+            Expr::YieldFrom(delegation) => self.visit_delegate(&delegation.value),
             _ => visitor::walk_expr(self, expr),
         }
     }

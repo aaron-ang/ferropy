@@ -14,6 +14,180 @@ fn bodies_suspend_in_every_statement() {
 }
 
 #[test]
+fn consumers_resume_with_values_and_exceptions() {
+    differential::compare(include_str!("../fixtures/generator_protocol.py"));
+    differential::compare(include_str!("../fixtures/generator_errors.py"));
+}
+
+#[test]
+fn yields_give_values_in_every_expression() {
+    differential::compare(include_str!("../fixtures/generator_values.py"));
+    differential::compare(include_str!("../fixtures/generator_none.py"));
+    differential::compare(include_str!("../fixtures/generator_operands.py"));
+}
+
+#[test]
+fn generators_return_values() {
+    differential::compare(include_str!("../fixtures/generator_results.py"));
+}
+
+#[test]
+fn delegation_forwards_to_generators() {
+    differential::compare(include_str!("../fixtures/generator_delegation.py"));
+}
+
+#[test]
+fn generators_keep_the_arguments_that_they_do_not_read() {
+    differential::compare(include_str!("../fixtures/generator_arguments.py"));
+}
+
+#[test]
+fn delegation_ignores_unrelated_classes() {
+    differential::compare(include_str!("../fixtures/generator_closable.py"));
+}
+
+#[test]
+fn values_that_the_annotation_leaves_out_raise_type_error() {
+    // CPython checks no types here. ty declares what `send` gives as `int`, but
+    // `next` gives `None`, and knows no type for `value`.
+    differential::native_prints(
+        indoc! {r#"
+        from collections.abc import Generator
+
+
+        def counted() -> Generator[int, int, str]:
+            sent = yield 1
+            return str(sent + 1)
+
+
+        def main() -> None:
+            asked = counted()
+            next(asked)
+            try:
+                next(asked)
+            except TypeError:
+                print("TypeError")
+            told = counted()
+            next(told)
+            try:
+                told.send(1)
+            except StopIteration as stop:
+                try:
+                    count: int = stop.value
+                    print(count)
+                except TypeError:
+                    print("TypeError")
+
+
+        main()
+    "#},
+        SNAPSHOT_RELEASE,
+        "TypeError\nTypeError\n",
+    );
+}
+
+#[test]
+fn resuming_with_none_checks_the_whole_send_or_return_type() {
+    // CPython checks no types here.
+    differential::native_prints(
+        indoc! {r#"
+        from collections.abc import Generator
+
+
+        class A:
+            pass
+
+
+        class B:
+            pass
+
+
+        def classes() -> Generator[int, A | B, None]:
+            print(isinstance((yield 1), A))
+
+
+        def scalars() -> Generator[int, int | str, None]:
+            print((yield 1))
+
+
+        def real() -> Generator[int, float, None]:
+            print((yield 1))
+
+
+        def returns() -> Generator[int, None, A | B]:
+            yield 1
+            return A()
+
+
+        def delegates(items: Generator[int, None, A | B]) -> Generator[int, None, None]:
+            print(isinstance((yield from items), A))
+
+
+        def main() -> None:
+            first = classes()
+            second = scalars()
+            third = real()
+            print(next(first), next(second), next(third))
+            try:
+                next(first)
+            except TypeError:
+                print("classes")
+            try:
+                next(second)
+            except TypeError:
+                print("scalars")
+            try:
+                next(third)
+            except TypeError:
+                print("float")
+            items = returns()
+            print(list(delegates(items)))
+            try:
+                next(delegates(items))
+            except TypeError:
+                print("finished")
+
+
+        main()
+    "#},
+        SNAPSHOT_RELEASE,
+        "1 1 1\nclasses\nscalars\nfloat\nTrue\n[1]\nfinished\n",
+    );
+}
+
+// Each line marks which of the values an annotation admits: `True`, 3, 1.5, 2j,
+// "s", `None`, a list, objects of `A`, `B` and `C`, three exceptions, and bytes.
+#[test]
+fn annotations_admit_only_values_of_their_types() {
+    // CPython checks no types here.
+    differential::native_prints(
+        include_str!("../fixtures/annotation_checks.py"),
+        SNAPSHOT_RELEASE,
+        indoc! {"
+            bool y-------------
+            int yy------------
+            float yyy-----------
+            complex yyyy----------
+            int|None yy---y--------
+            float|None yyy--y--------
+            int|str yy--y---------
+            float|list|None yyy--yy-------
+            B|C --------yy----
+            KeyError ----------y---
+            KeyError|MyErr|A -------yy-y-y-
+            KeyboardInterrupt|int yy------------
+            object yyyyyyyyyyyyyy
+            p int yy------------
+            p float yyy-----------
+            p complex yyyy----------
+            p int|str yy--y---------
+            p KeyError|None -----y----y---
+            p B|C --------yy----
+        "},
+    );
+}
+
+#[test]
 fn stop_iteration_leaves_a_generator_as_runtime_error() {
     differential::compare(include_str!("../fixtures/stop_iteration.py"));
     differential::compare_error(indoc! {r#"
@@ -326,17 +500,21 @@ fn rejects_what_generators_cannot_hand_back() {
 
         def value() -> Generator[int, None, str]:
             yield 1
-            return 'a'
+            return 2
 
 
-        def sent() -> Generator[int, int, None]:
-            x = yield 1
-            print(x, (yield 2))
+        def held() -> Generator[int, Generator[int], Iterator[int]]:
+            yield 1
+            return iter([1])
 
 
-        def result() -> Generator[int, None, None]:
-            x = yield from value()
-            print(x)
+        def unknown(items: Iterator[int]) -> Iterator[int]:
+            sent = yield from items
+            print(sent)
+
+
+        def deferred() -> Iterator[int]:
+            later = lambda: (yield 1)
 
 
         def wrong() -> Iterator[int]:
@@ -355,15 +533,16 @@ fn rejects_what_generators_cannot_hand_back() {
             finally:
                 print('cleanup')
     "}), @r#"
-    input.py:6:12: error[unsupported-syntax] returning a value from a function that yields is not supported
-    input.py:10:9: error[unsupported-syntax] value of a `yield` expression is not supported
-    input.py:11:15: error[unsupported-syntax] value of a `yield` expression is not supported
-    input.py:15:9: error[unsupported-syntax] value of a `yield` expression is not supported
-    input.py:15:20: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:20:11: error[invalid-yield] Yield type `Literal["a"]` does not match annotated yield type `int`
-    input.py:21:16: error[invalid-yield] Yield type `str` does not match annotated yield type `int`
-    input.py:24:5: error[missing-annotation] unannotated return for `unannotated`
-    input.py:33:9: error[unsupported-syntax] `finally` clause that only an exception reaches is not supported yet
+    input.py:6:12: error[invalid-explicit-return] Return type does not match returned value: expected `str`, found `Literal[2]`
+    input.py:9:15: error[unsupported-type] `Generator[int, Generator[int], Iterator[int]]` has type Generator[int, Generator[int, None, None], Iterator[int]]
+    input.py:11:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:15:12: error[dynamic-type] `yield from items` has type Unknown
+    input.py:19:19: error[invalid-implicit-return] Function always implicitly returns `None`, which is not assignable to return type `Iterator[int]`
+    input.py:20:13: error[unsupported-syntax] lambda that yields is not supported
+    input.py:24:11: error[invalid-yield] Yield type `Literal["a"]` does not match annotated yield type `int`
+    input.py:25:16: error[invalid-yield] Yield type `str` does not match annotated yield type `int`
+    input.py:28:5: error[missing-annotation] unannotated return for `unannotated`
+    input.py:37:9: error[unsupported-syntax] `finally` clause that only an exception reaches is not supported yet
     "#);
 }
 
@@ -414,55 +593,168 @@ fn rejects_narrowing_that_a_consumer_can_undo() {
 }
 
 #[test]
-fn rejects_reading_the_value_of_a_yield() {
+fn rejects_delegation_to_objects_that_the_runtime_cannot_forward_to() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Iterator
 
 
-        def matched(n: int) -> Iterator[int]:
-            match (yield 1):
-                case None:
-                    yield 2
-            match n:
-                case 1 if (yield 3):
-                    yield 4
+        class Plain:
+            def __iter__(self) -> 'Plain':
+                return self
+
+            def __next__(self) -> int:
+                raise StopIteration
 
 
-        def tested() -> Iterator[int]:
-            assert (yield 1) is None, (yield 2)
-            while (yield 3):
+        class Closable(Plain):
+            def close(self) -> None:
                 pass
-            if (sent := (yield 4)) is None:
-                print(sent)
-            (dropped := (yield 5))
+
+
+        class Items:
+            def __iter__(self) -> Iterator[int]:
+                yield 1
+
+
+        class Restarts:
+            def __iter__(self) -> Closable:
+                return Closable()
+
+            def __next__(self) -> int:
+                raise StopIteration
+
+
+        class Source:
+            def __iter__(self) -> Restarts:
+                return Restarts()
+
+
+        class Makes:
+            @staticmethod
+            def fixed() -> Iterator[int]:
+                yield 1
+
+            def items(self) -> Iterator[int]:
+                yield 1
+
+
+        class Overrides(Makes):
+            @staticmethod
+            def fixed() -> Iterator[int]:
+                return iter([1])
+
+            def items(self) -> Iterator[int]:
+                return iter([1])
+
+
+        class Reverses:
+            def __reversed__(self) -> Closable:
+                return Closable()
+
+
+        def backwards(items: Reverses) -> Iterator[int]:
+            yield from reversed(items)
+
+
+        def objects(plain: Plain, either: Plain | list[int]) -> Iterator[int]:
+            yield from plain
+            yield from iter(plain)
+            yield from either
+
+
+        def generic[T: Plain](value: T) -> Iterator[int]:
+            yield from value
+
+
+        def unrelated(value: Items | Closable) -> Iterator[int]:
+            yield from value
+
+
+        def restarts(source: Source) -> Iterator[int]:
+            yield from iter(source)
+
+
+        def calls(makes: Makes, items: Iterator[int]) -> Iterator[int]:
+            yield from makes.fixed()
+            yield from makes.items()
+            yield from items
+    "}), @"
+    input.py:59:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:63:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:64:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:65:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:69:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:73:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:77:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:81:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:82:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    input.py:83:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Closable`, which has `send`, `throw` or `close` is not supported
+    ");
+}
+
+#[test]
+fn rejects_what_generator_methods_do_not_support() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Generator
+
+
+        class Channel:
+            def __iter__(self) -> 'Channel':
+                return self
+
+            def __next__(self) -> int:
+                raise StopIteration
+
+            def send(self, value: int) -> int:
+                return value
+
+
+        def forwards(channel: Channel) -> Generator[int]:
+            yield from channel
+
+
+        def drives(steps: Generator[int, int, str]) -> None:
+            steps.throw(ValueError, ValueError('a'), None)
+            send = steps.send
+            try:
+                next(steps)
+            except StopIteration as stop:
+                print(stop.value)
+                value = stop.value
+                nested: Generator[int] = stop.value
+                stop.value += 1
+    "}), @"
+    input.py:16:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Channel`, which has `send`, `throw` or `close` is not supported
+    input.py:20:5: error[unsupported-syntax] `throw` with several arguments is not supported
+    input.py:21:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:21:12: error[unsupported-syntax] attribute access is not supported yet
+    input.py:25:15: error[unsupported-syntax] `value` of a `StopIteration` outside an assignment to a variable with an annotation other than `Final` is not supported
+    input.py:26:17: error[unsupported-syntax] `value` of a `StopIteration` outside an assignment to a variable with an annotation other than `Final` is not supported
+    input.py:27:34: error[unsupported-syntax] `value` of a `StopIteration` as a generator or an `Iterable` is not supported
+    input.py:28:9: error[unsupported-syntax] `value` of a `StopIteration` outside an assignment to a variable with an annotation other than `Final` is not supported
+    ");
+}
+
+#[test]
+fn rejects_generators_outside_their_holders() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Iterator
 
 
         def items() -> Iterator[int]:
             yield 1
 
 
-        for n in matched(1):
-            print(n)
-        for n in tested():
-            print(n)
         (held := items())
         match items():
             case _:
                 pass
         print(*items())
     "}), @"
-    input.py:5:12: error[unsupported-syntax] value of a `yield` expression is not supported
-    input.py:9:20: warning[redundant-condition] Expression `yield 3` is always falsy (has type `None`)
-    input.py:9:20: error[unsupported-syntax] value of a `yield` expression is not supported
-    input.py:14:13: error[unsupported-syntax] value of a `yield` expression is not supported
-    input.py:15:12: warning[redundant-condition] Expression `yield 3` is always falsy (has type `None`)
-    input.py:15:12: error[unsupported-syntax] value of a `yield` expression is not supported
-    input.py:17:18: error[unsupported-syntax] value of a `yield` expression is not supported
-    input.py:19:18: error[unsupported-syntax] value of a `yield` expression is not supported
-    input.py:30:2: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:30:10: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:31:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:34:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:34:8: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:8:2: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:8:10: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:9:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:12:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:12:8: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     ");
 }

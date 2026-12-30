@@ -111,3 +111,15 @@ for kind in range(2):
     stored_items(kind)
     caught_by_class(kind)
     loop_bodies(kind)
+
+
+class Ended(StopIteration):
+    pass
+
+
+def value_of_either(stop: Done | Ended) -> int:
+    value: int = stop.value
+    return value
+
+
+print(value_of_either(Done(1)), value_of_either(Ended(2)))

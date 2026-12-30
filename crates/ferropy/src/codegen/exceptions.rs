@@ -130,7 +130,7 @@ impl Emitter<'_, '_> {
     }
 
     // The exception that `raise` makes of `expr`, which can be a class.
-    fn exception(&mut self, expr: &Expr) -> Result<TokenStream> {
+    pub(super) fn exception(&mut self, expr: &Expr) -> Result<TokenStream> {
         if let Expr::Call(call) = expr
             && let Some(made) = self.builtin_exception(&call.func, &call.arguments.args)?
         {
@@ -168,6 +168,12 @@ impl Emitter<'_, '_> {
         let object = self.construct(&call, class, self.program.classes.exact(class))?;
         let object = imports::guarded(guard, object);
         self.converted(object, RustType::Exception, expr.start())
+    }
+
+    // Report whether `expr` names a built-in class of exception groups.
+    pub(super) fn names_group(&self, expr: &Expr) -> bool {
+        exceptions::builtin_line(&self.model, expr)
+            .is_some_and(|line| exceptions::is_group(line[0]))
     }
 
     // The exception that calling the built-in class `class` with `args`
@@ -337,11 +343,11 @@ impl Emitter<'_, '_> {
         let (setter, ty) = match attribute {
             Attribute::Args => (quote!(set_args), RustType::Tuple),
             Attribute::Cause => (quote!(set_cause), RustType::Exception.optional()),
-            Attribute::Code => (quote!(set_code), RustType::Value),
-            // ty rejects assignments to the attributes of a group.
+            Attribute::Code | Attribute::Value => (quote!(set_kept), RustType::Value),
+            // The gate rejects assignments to these.
             Attribute::Message | Attribute::Exceptions => {
                 bail!(
-                    "{}: assignment to a group attribute",
+                    "{}: assignment to a read-only attribute",
                     self.location(attr.start())
                 )
             }
@@ -877,7 +883,7 @@ pub(super) fn read(exception: &Typed, attribute: Attribute) -> Typed {
     match attribute {
         Attribute::Args => (quote!(#state.args()), RustType::Tuple),
         Attribute::Cause => (quote!(#state.cause()), RustType::Exception.optional()),
-        Attribute::Code => (quote!(#state.code()), RustType::Value),
+        Attribute::Code | Attribute::Value => (quote!(#state.kept()), RustType::Value),
         Attribute::Message => (quote!(#code.group_message()?), RustType::String),
         Attribute::Exceptions => (quote!(#code.exceptions()?), RustType::Tuple),
     }

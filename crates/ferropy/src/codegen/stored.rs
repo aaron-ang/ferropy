@@ -33,6 +33,8 @@ struct Parameter {
     kind: Kind,
     // The type of the annotation.
     ty: RustType,
+    // The classes that the annotation admits, if `ty` does not tell them.
+    admitted: Option<expr::Admitted>,
     // The value of the default where the function is made.
     default: Option<Typed>,
 }
@@ -311,10 +313,12 @@ impl Emitter<'_, '_> {
                     Some((held(setup, index, &code), ty))
                 }
             };
+            let (ty, admitted) = sig.annotated[index].clone();
             parameters.push(Parameter {
                 name,
                 kind,
-                ty: functions::held(sig.annotated[index]),
+                ty: functions::held(ty),
+                admitted,
                 default,
             });
         }
@@ -461,7 +465,7 @@ impl Emitter<'_, '_> {
             let values = ids
                 .iter()
                 .zip(parameters)
-                .map(|(id, parameter)| argument(quote!(#id), parameter.ty))
+                .map(|(id, parameter)| argument(quote!(#id), parameter))
                 .collect::<Result<_>>()?;
             let names = parameters.iter().map(|parameter| &parameter.name);
             let bindings = quote! {
@@ -473,10 +477,10 @@ impl Emitter<'_, '_> {
         for (index, parameter) in parameters.iter().enumerate() {
             let slot = Literal::usize_unsuffixed(index);
             let Some(default) = &parameter.default else {
-                values.push(argument(quote!(bound.required(#slot)), parameter.ty)?);
+                values.push(argument(quote!(bound.required(#slot)), parameter)?);
                 continue;
             };
-            let passed = argument(quote!(value), parameter.ty)?;
+            let passed = argument(quote!(value), parameter)?;
             let ty = match passed.1 {
                 RustType::Iterable => RustType::Iterable,
                 found => found.join(default.1),
@@ -574,6 +578,8 @@ impl Emitter<'_, '_> {
                 name: parameter.name().to_string(),
                 kind,
                 ty,
+                // A lambda's parameter has no annotation.
+                admitted: None,
                 default,
             });
         }
@@ -757,17 +763,10 @@ impl Emitter<'_, '_> {
     }
 }
 
-// Unbox an argument for a parameter whose annotation has type `ty`. A caller
-// can pass any value through `Callable[..., R]`, but a parameter keeps the tag
-// of an `int`, which may be a `bool`, so only an integer may become one.
-fn argument(code: TokenStream, ty: RustType) -> Result<Typed> {
-    Ok(match ty {
-        RustType::Int => (quote!(#code.integral()?), boundary(ty)),
-        RustType::Optional(inner) if *inner == RustType::Int => {
-            (quote!(#code.optional(Value::integral)?), boundary(ty))
-        }
-        _ => expr::checked(code, ty)?,
-    })
+// Unbox an argument for `parameter`. A caller can pass any value through
+// `Callable[..., R]`.
+fn argument(code: TokenStream, parameter: &Parameter) -> Result<Typed> {
+    expr::conforming(code, parameter.ty, parameter.admitted.as_ref())
 }
 
 // Bind `code` to a name that a stored function holds, and return the code

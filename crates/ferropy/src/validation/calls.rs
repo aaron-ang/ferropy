@@ -72,6 +72,9 @@ impl<'a> Validator<'a, '_> {
                         attr.value.inferred_type(self.model),
                         Some(Type::ModuleLiteral(_))
                     );
+                if self.generator_method(callee).is_some() {
+                    self.holders.insert(attr.value.range());
+                }
                 if !qualifier
                     && !bytes::class_method(self.model, callee)
                     && !strings::class_method(self.model, callee)
@@ -170,6 +173,7 @@ impl<'a> Validator<'a, '_> {
         match call.arguments.args.as_ref() {
             [iterable] if ordering => self.visit_iterated(iterable),
             _ if matches => {}
+            _ if self.throws(call) => self.visit_thrown(call),
             args => {
                 let filter = analysis::builtin(self.model, &call.func, "filter");
                 // A builtin function takes one item of each iterable, and the
