@@ -187,3 +187,46 @@ for run in [named_class, called, constructed, empty, works]:
         run()
     except ExceptionGroup as result:
         print(repr(result), repr(result.exceptions[0].__cause__))
+
+
+# Python 3.11 replaces a `StopIteration` thrown before the body starts.
+class Stops(Exception):
+    def __init__(self) -> None:
+        raise StopIteration(5)
+
+
+def numbers() -> Generator[int, None, None]:
+    yield 1
+    yield 2
+
+
+async def number() -> int:
+    return 1
+
+
+def thrown(kind: type[Exception] | Exception, started: bool) -> None:
+    generator = numbers()
+    if started:
+        next(generator)
+    try:
+        generator.throw(kind)
+    except (StopIteration, RuntimeError, KeyError) as error:
+        print(started, type(error).__name__, repr(error.__cause__))
+
+
+async def throwing(kind: type[Exception]) -> None:
+    thrown(kind, False)
+    try:
+        number().throw(kind)
+    except (StopIteration, RuntimeError, KeyError) as error:
+        print(type(error).__name__, repr(error.__cause__))
+
+
+for kind in [StopIteration, Stops, KeyError]:
+    thrown(kind, False)
+    thrown(kind, True)
+    try:
+        throwing(kind).send(None)
+    except StopIteration:
+        print("finished")
+thrown(StopIteration(3), False)
