@@ -8,6 +8,11 @@ fn objects_as_indexes_call_their_index_method() {
 }
 
 #[test]
+fn a_union_of_an_integer_and_an_object_converts_either_as_an_index() {
+    differential::compare(include_str!("../fixtures/union_indexes.py"));
+}
+
+#[test]
 fn objects_as_indexes_raise_what_their_index_method_raises() {
     differential::compare_error(include_str!("../fixtures/indexes_raises.py"));
 }

@@ -65,17 +65,12 @@ fn builtins_as_function_values_that_can_receive_any_object() {
             return function(value)
 
 
-        def pop(function: Callable[[list[int], int | A], int], value: int | A) -> int:
-            return function([1, 2], value)
-
-
-        print(call(round, A()), call(complex, A()), call(int, A()), pop(list.pop, A()))
+        print(call(round, A()), call(complex, A()), call(int, A()))
         print(sorted([A()], key=float))
     "}), @"
-    input.py:20:12: error[unsupported-operation] a builtin as a function value that can receive an object with a `__round__` is not supported
-    input.py:20:30: error[unsupported-operation] a builtin as a function value that can receive an object with a `__index__` is not supported
-    input.py:20:50: error[unsupported-operation] `int` of a value that is not known to be a number, `str` or `bytes` is not supported
-    input.py:20:65: error[unsupported-operation] a builtin as a function value that can receive an object with a `__index__` is not supported
-    input.py:21:7: error[unsupported-operation] ordering by the keys that `float` returns with `sorted` is not supported
+    input.py:16:12: error[unsupported-operation] a builtin as a function value that can receive an object with a `__round__` is not supported
+    input.py:16:30: error[unsupported-operation] a builtin as a function value that can receive an object with a `__index__` is not supported
+    input.py:16:50: error[unsupported-operation] `int` of a value that is not known to be a number, `str` or `bytes` is not supported
+    input.py:17:7: error[unsupported-operation] ordering by the keys that `float` returns with `sorted` is not supported
     ");
 }

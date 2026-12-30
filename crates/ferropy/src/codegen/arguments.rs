@@ -52,6 +52,26 @@ fn takes_integer(receiver: Option<RustType>, method: &str, index: usize) -> bool
     }
 }
 
+// Whether the parameter at `index` of `method` also takes `bytes` or an
+// iterable, which the runtime tells from an integer in a tagged value.
+fn takes_bytes(method: &str, index: usize) -> bool {
+    index == 0
+        && matches!(
+            method,
+            "bytes" | "find" | "rfind" | "index" | "rindex" | "count"
+        )
+}
+
+// Whether the parameter at `index` of `method` is the bound of a search, which
+// `None` leaves open.
+fn takes_bound(method: &str, index: usize) -> bool {
+    index > 0
+        && matches!(
+            method,
+            "find" | "rfind" | "index" | "rindex" | "count" | "startswith" | "endswith"
+        )
+}
+
 // The arguments of a call, by the position of the parameter each fills.
 pub(super) struct Arguments<'e> {
     slots: Vec<Option<Operand<'e>>>,
@@ -94,7 +114,12 @@ impl Emitter<'_, '_> {
         let mut objects = Vec::new();
         for (index, operand) in &given {
             if takes_integer(ty, method, *index)
-                && matches!(self.operand_type(operand), Ok(ty) if self.has_index(ty))
+                && let Ok(ty) = self.operand_type(operand)
+                && if takes_bytes(method, *index) {
+                    self.has_index(ty)
+                } else {
+                    self.converts_index(ty)
+                }
             {
                 objects.push(*index);
             }
@@ -128,8 +153,13 @@ impl Emitter<'_, '_> {
                 && let range = operand.range()
                 && let Operand::Held(value, _) | Operand::Value(value, _) = operand
             {
-                let code = self.object_index(range, value.clone())?;
-                *value = (setup.bind(&format!("argument{index}"), code), RustType::Int);
+                let (code, ty) = if takes_bound(method, index) {
+                    let code = self.optional_index(range, value.clone())?;
+                    (code, RustType::Int.optional())
+                } else {
+                    (self.object_index(range, value.clone())?, RustType::Int)
+                };
+                *value = (setup.bind(&format!("argument{index}"), code), ty);
             }
         }
         Ok(Arguments { slots, setup })

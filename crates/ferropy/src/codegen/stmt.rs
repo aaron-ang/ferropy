@@ -858,17 +858,16 @@ impl Emitter<'_, '_> {
         let (container, ty) = self.expr(&sub.value)?;
         if let Expr::Slice(slice) = sub.slice.as_ref() {
             self.slice_target(sub, ty, "assigning to")?;
-            let slice = self.slice(slice)?;
+            let mut sequence = Sequence::default();
+            let target = sequence.bind("target", container);
+            let slice = self.augmented_slice(&mut sequence, slice)?;
             let left = (
-                Operations::allocate(quote!(target.slice(slice))),
+                Operations::allocate(quote!(#target.slice(#slice))),
                 RustType::List,
             );
             let right = self.augmented_right(&assign.value, assign.op, left.1)?;
             let value = self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
             let value = expr::boxed(value);
-            let mut sequence = Sequence::default();
-            let target = sequence.bind("target", container);
-            let slice = sequence.bind("slice", slice);
             let value = sequence.bind("value", value);
             self.push(sequence.block(quote!(#target.assign_slice(#slice, #value)?;)));
             return Ok(());
@@ -876,7 +875,7 @@ impl Emitter<'_, '_> {
         let (key, read, write) = match ty {
             RustType::List => match self.ty(sub.slice.as_ref())? {
                 // CPython calls `__index__` for the read and again for the store.
-                RustType::Object(_) | RustType::Union(_) => {
+                index if self.converts_index(index) => {
                     let (key, key_ty) = self.expr(&sub.slice)?;
                     let range = sub.slice.as_ref().range();
                     let read = self.object_index(range, (quote!(key), key_ty))?;

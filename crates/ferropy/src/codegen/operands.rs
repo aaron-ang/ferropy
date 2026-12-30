@@ -125,11 +125,10 @@ impl Emitter<'_, '_> {
     // An integer argument that a call converts after it evaluates the others,
     // so an object's `__index__` runs where the argument is the last one.
     pub(super) fn integer_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
-        if self.has_index(self.operand_type(operand)?) {
+        if self.converts_index(self.operand_type(operand)?) {
             let object = self.value_operand(operand)?;
             return self.object_index(operand.range(), object);
         }
-        self.check_unknown_object(operand, Dunder::Index)?;
         self.expected_operand(operand, RustType::Int)
     }
 
