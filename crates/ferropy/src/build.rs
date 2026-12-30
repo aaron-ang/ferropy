@@ -57,7 +57,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use crate::{
     Release,
     codegen::{self, Crate},
-    cpython::Mixed,
+    cpython::{self, Mixed},
     diagnostics::{OutputFormat, Rejection},
 };
 
@@ -514,6 +514,19 @@ fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathB
          CPython interpreter; run \
          `ferropy check{release}{includes} {argument}` for the reasons. Pass `--strict` to fail instead"
     );
+    if let Some(reason) = cpython::source_only_target(sources.python)
+        && sources.marked > 0
+    {
+        let functions = if sources.marked == 1 {
+            "1 function that `@ferropy.native` marks runs".to_owned()
+        } else {
+            format!(
+                "{} functions that `@ferropy.native` marks run",
+                sources.marked
+            )
+        };
+        eprintln!("warning: {functions} from source, because {reason} runs from source");
+    }
     Ok((executable, libraries, lock))
 }
 

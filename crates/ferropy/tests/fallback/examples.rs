@@ -42,11 +42,19 @@ fn assert_output(command: &mut Command, expected: &str) {
 fn native(dir: &Path, python: &str) {
     let input = "native/fibonacci.py";
     support::lock(&dir.join("native"), "fibonacci");
-    let expected = support::stdout(support::cpython(python).current_dir(dir).arg(input));
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("python");
+    let expected = support::stdout(
+        support::cpython(python)
+            .current_dir(dir)
+            .env("PYTHONPATH", &package)
+            .arg(input),
+    );
     assert_output(
         compiler(dir, python, "run").args(["--strict", input]),
         &expected,
     );
+    // The marked functions compile, so the fallback build succeeds.
+    assert_output(compiler(dir, python, "run").arg(input), &expected);
     let binary = dir.join(support::exe("fibonacci"));
     support::stdout(
         compiler(dir, python, "build")

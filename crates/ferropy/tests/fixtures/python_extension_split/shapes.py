@@ -1,27 +1,18 @@
 import sys
 
-from ferropy import export
 
-
-@export
-def \
-    boom(n: int) -> int:
+def boom(n: int) -> int:
     return 1 // n
 
 
-@export
-class \
-    Split:
+class Split:
     @property
-    def \
-        p(self) -> int:
+    def p(self) -> int:
         return 1
 
-    def \
-        m(self) -> int:
+    def m(self) -> int:
         return 2
 
     @staticmethod
-    def \
-        q() -> int:
+    def q() -> int:
         return 3

@@ -1,7 +1,7 @@
 from pkg.c import G as C
-from ferropy import export
+
+__all__ = ["run"]
 
 
-@export
 def run() -> str:
     return C

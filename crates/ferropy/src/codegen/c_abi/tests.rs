@@ -25,21 +25,15 @@ fn emit(source: &str) -> Result<String> {
 #[test]
 fn accepts_scalar_functions_and_numeric_unions() {
     emit(indoc! {"
-        from ferropy import export
-
-        @export
         def calculate_tax(amount: float) -> float:
             return amount * 0.2
 
-        @export
         def identity(value: float) -> float:
             return value
 
-        @export
         def negate(value: bool) -> bool:
             return not value
 
-        @export
         def integer_identity(value: int) -> int:
             return value
 
@@ -80,37 +74,29 @@ fn rejects_empty_and_nonportable_exports() {
     let empty = emit("pass\n").unwrap_err();
     insta::assert_snapshot!(empty.to_string(), @"finance.py:1:1: error[unsupported-syntax] a C ABI module without exported functions is not supported");
     let private = emit(indoc! {"
-        from ferropy import export
-        @export
+        __all__ = ['_selected']
         def _selected(value: bool) -> bool:
             return value
     "})
     .unwrap_err();
-    insta::assert_snapshot!(private.to_string(), @"finance.py:3:5: error[unsupported-syntax] a C ABI export name that is not a portable C identifier is not supported");
+    insta::assert_snapshot!(private.to_string(), @"finance.py:2:5: error[unsupported-syntax] a C ABI export name that is not a portable C identifier is not supported");
 }
 
 #[test]
 fn take_string_clashes_only_with_a_str_result() {
     let error = emit(indoc! {"
-        from ferropy import export
-
-        @export
         def take_string(value: int) -> int:
             return value
 
-        @export
         def text(value: list[int]) -> str:
             return 'x'
     "})
     .unwrap_err();
     insta::assert_snapshot!(error.to_string(), @"
-    finance.py:4:5: error[unsupported-syntax] a C ABI export named `take_string` in a module that exports a `str` result is not supported
-    finance.py:8:17: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
+    finance.py:1:5: error[unsupported-syntax] a C ABI export named `take_string` in a module that exports a `str` result is not supported
+    finance.py:4:17: error[unsupported-syntax] a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None` is not supported
     ");
     emit(indoc! {"
-        from ferropy import export
-
-        @export
         def take_string(value: int) -> int:
             return value
     "})
@@ -143,9 +129,6 @@ fn rejects_other_optional_spellings() {
 #[test]
 fn omitted_arguments_read_their_defaults_after_conversion() {
     let code = emit(indoc! {"
-        from ferropy import export
-
-        @export
         def label(text: str = \"hi\", count: int = 2) -> str:
             return text * count
     "})

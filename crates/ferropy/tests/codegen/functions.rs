@@ -1396,11 +1396,11 @@ fn rejects_closures_over_rebound_names() {
             return root()
 
 
-        from ferropy import export
+        from ferropy import native
 
 
         def marked() -> int:
-            @export
+            @native
             def inner() -> int:
                 return 1
 
@@ -1413,7 +1413,7 @@ fn rejects_closures_over_rebound_names() {
     input.py:19:9: error[unsupported-syntax] redefinition of function `g` is not supported
     input.py:30:12: error[unsupported-syntax] importing `math` from outside the source root is not supported yet
     input.py:33:16: error[unsupported-syntax] closure over `math`, which `imports` imports is not supported
-    input.py:43:9: error[unsupported-syntax] export marker on a nested function is not supported
+    input.py:42:5: error[native-marker] native marker on a function other than a top-level function or a method of a top-level class is not supported
     ");
 }
 
@@ -1532,7 +1532,7 @@ fn rejects_nested_functions_named_like_imports() {
 #[test]
 fn rejects_function_definitions_that_may_not_run() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        from ferropy import export
+        from ferropy import native
 
 
         def pick(n: int) -> bool:
@@ -1600,7 +1600,7 @@ fn rejects_function_definitions_that_may_not_run() {
         print(stopped())
 
         if pick(2):
-            @export
+            @native
             def marked() -> int:
                 return 1
 
@@ -1614,7 +1614,7 @@ fn rejects_function_definitions_that_may_not_run() {
     input.py:47:13: error[unsupported-syntax] redefinition of function `either` is not supported
     input.py:58:28: error[possibly-unbound] passing `key` where its definition may not have run is not supported
     input.py:66:7: error[possibly-unbound] calling `stopped` where its definition may not have run is not supported
-    input.py:70:9: error[unsupported-syntax] export marker on a function defined in a block is not supported
+    input.py:69:5: error[native-marker] native marker on a function other than a top-level function or a method of a top-level class is not supported
     ");
 }
 

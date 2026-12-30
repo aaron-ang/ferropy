@@ -9,7 +9,7 @@ use super::imports::{imported, imports};
 use super::{Validator, classes};
 use crate::{
     analysis::{self, classes::Role, closure, decorators, dunder::Dunder, unwinding},
-    exports,
+    marker,
     syntax::{self, Unsupported},
 };
 
@@ -55,8 +55,7 @@ impl<'a> Validator<'a, '_> {
             self.overload_signature(def);
             return;
         }
-        let marked = exports::marked(self.program, self.module, def);
-        let unsupported = if marked {
+        let unsupported = if marker::marked(self.program, self.module, def) {
             syntax::function(def)
         } else {
             syntax::statement(stmt)
@@ -76,9 +75,6 @@ impl<'a> Validator<'a, '_> {
             self.unsupported(def.name.range(), &Unsupported::new(construct, false));
         } else if self.imported.contains(def.name.as_str()) {
             let construct = format!("function `{}` with the name of an import", def.name);
-            self.unsupported(def.name.range(), &Unsupported::new(construct, false));
-        } else if marked && !top_level {
-            let construct = "export marker on a function defined in a block";
             self.unsupported(def.name.range(), &Unsupported::new(construct, false));
         }
         self.signature(def, None);
@@ -108,7 +104,7 @@ impl<'a> Validator<'a, '_> {
             self.unsupported(running[0].range(), &unsupported);
         }
         for decorator in running {
-            if !exports::marker(self.program, self.model, &decorator.expression) {
+            if !marker::marker(self.program, self.model, &decorator.expression) {
                 self.visit_expr(&decorator.expression);
             }
         }
@@ -128,10 +124,6 @@ impl<'a> Validator<'a, '_> {
             self.unsupported(def.name.range(), &Unsupported::new(construct, false));
         } else if imported(self.model, &outer.body).contains(def.name.as_str()) {
             let construct = format!("function `{}` with the name of an import", def.name);
-            self.unsupported(def.name.range(), &Unsupported::new(construct, false));
-        }
-        if exports::marked(self.program, self.module, def) {
-            let construct = "export marker on a nested function";
             self.unsupported(def.name.range(), &Unsupported::new(construct, false));
         }
         for free in closure::free_names(self.model, self.parsed, def) {

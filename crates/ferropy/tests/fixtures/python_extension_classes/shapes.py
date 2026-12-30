@@ -4,7 +4,31 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import NamedTuple, Protocol, runtime_checkable
 
-from ferropy import export
+__all__ = [
+    "Animal",
+    "Base",
+    "Child",
+    "Color",
+    "Divider",
+    "Dog",
+    "Doubled",
+    "Frozen",
+    "Hybrid",
+    "Pair",
+    "Point",
+    "Robot",
+    "Shadow",
+    "Sized",
+    "Slotted",
+    "Span",
+    "Tagged",
+    "Tripled",
+    "Version",
+    "hidden",
+    "make_point",
+    "snapshot",
+]
+
 
 registry: list[str] = []
 
@@ -13,7 +37,6 @@ def size_of() -> int:
     return 5
 
 
-@export
 class Point:
     """A point in the plane."""
 
@@ -58,7 +81,6 @@ class Point:
         return False
 
 
-@export
 @functools.total_ordering
 class Version:
     def __init__(self, major: int) -> None:
@@ -71,7 +93,6 @@ class Version:
         return self.major < other.major
 
 
-@export
 @dataclass
 class Pair:
     left: int
@@ -81,7 +102,6 @@ class Pair:
         return self.left + self.right
 
 
-@export
 @dataclass(frozen=True)
 class Frozen:
     value: int
@@ -90,7 +110,6 @@ class Frozen:
         return self.value * 2
 
 
-@export
 @dataclass(slots=True)
 class Slotted:
     value: int
@@ -99,7 +118,6 @@ class Slotted:
         return self.value * 3
 
 
-@export
 class Color(Enum):
     RED = 1
     GREEN = 2
@@ -108,7 +126,6 @@ class Color(Enum):
         return self.name.lower()
 
 
-@export
 class Span(NamedTuple):
     start: int
     stop: int
@@ -117,14 +134,12 @@ class Span(NamedTuple):
         return self.stop - self.start
 
 
-@export
 @runtime_checkable
 class Sized(Protocol):
     def size(self) -> int:
         return 0
 
 
-@export
 class Shadow:
     size_of = 9
     second = Point
@@ -133,7 +148,6 @@ class Shadow:
         return size_of()
 
 
-@export
 class Animal:
     def __init__(self, name: str) -> None:
         self.name = name
@@ -145,7 +159,6 @@ class Animal:
         return f"{self.name} says {self.speak()}"
 
 
-@export
 class Dog(Animal):
     def speak(self) -> str:
         return "woof"
@@ -154,19 +167,16 @@ class Dog(Animal):
         return "dog: " + super().describe()
 
 
-@export
 class Robot:
     def speak(self) -> str:
         return "beep"
 
 
-@export
 class Hybrid(Dog, Robot):
     def speak(self) -> str:
         return "hybrid"
 
 
-@export
 class Base:
     def __init_subclass__(cls, tag: str = "") -> None:
         super().__init_subclass__()
@@ -179,7 +189,6 @@ class Base:
         return "base"
 
 
-@export
 class Tagged:
     @classmethod
     def __init_subclass__(cls, tag: str = "") -> None:
@@ -191,32 +200,27 @@ class Tagged:
         return f"{cls.__name__}<{item}>"
 
 
-@export
 class Doubled:
     def __new__(cls, value: int) -> int:
         return value * 2
 
 
-@export
 class Tripled:
     @staticmethod
     def __new__(cls: type, value: int) -> int:
         return value * 3
 
 
-@export
 class Child(Base):
     def who(self) -> str:
         return "child:" + super().who()
 
 
-@export
 class Divider:
     def divide(self, n: int) -> float:
         return 1 / n
 
 
-@export
 def make_point() -> Point:
     return Point(0, 0)
 
@@ -226,11 +230,9 @@ class Secret:
         return 7
 
 
-@export
 def hidden() -> Secret:
     return Secret()
 
 
-@export
 def snapshot() -> list[str]:
     return list(registry)

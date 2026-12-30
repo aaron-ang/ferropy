@@ -78,7 +78,7 @@ impl<'db> Program<'db> {
         let Some(resolved) = model.resolve_module(name, level) else {
             return Source::Unresolved;
         };
-        if resolved.file(db) == Some(self.export_stub) {
+        if resolved.file(db) == Some(self.marker_stub) {
             return Source::Inert;
         }
         if !first_party(db, resolved) {

@@ -1,43 +1,45 @@
 # Library exports
 
 Ferropy can produce a Rust crate, a Python extension, or a C ABI shared library.
-All three use the same `@ferropy.export` selection rules. Library builds reject
+All three use the same export selection rules. Library builds reject
 unsupported code through the strict gate; they do not use executable fallback.
 The target flags are mutually exclusive. See [usage](usage.md) for output paths,
 Python target selection and build profiles.
 
 ## Export selection
 
-[Install the export markers](installation.md#python-export-markers) to run
-the original source with CPython. The decorator returns the original callable
-without compiling it. For `greetings.py`:
+Every library build selects its exports in this order:
+
+1. When the module assigns one literal list or tuple of strings to `__all__`,
+   the functions and classes that it names. The module must not use the name
+   `__all__` anywhere else, even to read it: a read can pass the list to code
+   that changes it, and a star import after the assignment can replace it.
+   Any other use, such as `__all__ += [...]` or `print(__all__)`, is rejected.
+2. Otherwise, every top-level function and class whose name does not start
+   with an underscore.
+
+For `greetings.py`, the exports are `greet` and `_version`, and `prefix` stays
+internal:
 
 ```python
-import ferropy
+__all__ = ["_version", "greet"]
 
 
 def prefix() -> str:
     return "Hello, "
 
 
-@ferropy.export
+def _version() -> int:
+    return 1
+
+
 def greet(name: str) -> str:
     return prefix() + name
 ```
 
-Every library build selects its exports in this order:
-
-1. When any top-level function or class is marked, only marked ones.
-2. Otherwise, when the module assigns one literal list or tuple of strings to
-   `__all__`, the functions and classes that it names. The module must not
-   use the name `__all__` anywhere else, even to read it: a read can pass the
-   list to code that changes it, and a star import after the assignment can
-   replace it.
-   Any other use, such as `__all__ += [...]` or `print(__all__)`, is rejected.
-3. Otherwise, every top-level function and class whose name does not start
-   with an underscore.
-
-A marker or `__all__` can export a leading-underscore name. Import aliases of the export marker are supported. `typing.final` and
+`__all__` can export a leading-underscore name. The
+[`@ferropy.native` marker](usage.md#requiring-native-code) does not change
+the selection. `typing.final` and
 `typing.override` run nothing. An `@overload` signature is skipped, and the
 implementation after it runs and is what a library exports. Native code
 [checks its results](differences.md#results-of-overloaded-functions-in-native-code).
@@ -45,8 +47,8 @@ Other decorators run when their `def` runs, as in CPython, on top-level
 functions and methods that take no generator and return neither a generator nor
 an `Iterable`; the strict gate rejects them on `async` functions, nested
 functions, library exports and special methods.
-A Python extension accepts no decorator on a top-level function but the export
-marker, and only the decorators listed under [Python extensions](#python-extensions)
+A Python extension accepts no decorator on a top-level function but
+`@ferropy.native`, and only the decorators listed under [Python extensions](#python-extensions)
 on a method.
 Rust and C libraries do not export classes.
 
@@ -117,11 +119,10 @@ public.
 Compiled functions and methods are not `types.FunctionType`, so
 `inspect.isfunction` is false for them; each one's original function is its `__wrapped__`.
 Reassigning a public module attribute changes the public binding without
-rebinding another function's private global. Once anything is marked, an
-unmarked class that a selected function returns stays private, so pickling its
-instances fails. Classes in blocks, methods of classes nested in classes,
-export markers on nested classes and free-threaded CPython are currently
-rejected.
+rebinding another function's private global. When `__all__` leaves out a class
+that a selected function returns, the class stays private, so pickling its
+instances fails. Classes in blocks, methods of classes nested in classes and
+free-threaded CPython are currently rejected.
 
 First-party modules that the entry imports, found from its import statements,
 compile into the same file and keep their names: `from helpers import f` runs
@@ -151,14 +152,14 @@ not import still load from `pkg/`. One that is imported after the entry has run 
 bound on the public package only, so the entry's functions do not see it as a
 global.
 
-Without markers, a function or class that the entry imports from a bundled module
+A function or class that the entry imports from a bundled module
 is public under its bound name when the entry's `__all__` lists that name, or,
 without `__all__`, when the name does not start with an underscore. The public
 module has no `__all__`, so `from pkg import *` takes its public names without a
 leading underscore.
 `pkgutil.iter_modules` lists no bundled modules. `python -m pkg` needs
 `pkg/__main__.py` on disk, and `python -m pkg.core` runs the bundled source as Python, which needs the
-`ferropy` package if that source imports the export marker. A bundled submodule of
+`ferropy` package if that source imports `@ferropy.native`. A bundled submodule of
 a namespace package takes precedence over a source of the same name on `sys.path`.
 Other unsupported functions and signatures produce strict-gate diagnostics.
 Wheel distribution is not included.

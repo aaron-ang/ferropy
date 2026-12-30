@@ -59,7 +59,7 @@ use crate::{
     },
     codegen::Crate,
     diagnostics::Report,
-    exports,
+    marker,
     program::{self, Module, Program},
     rust_type::{self, ClassScope, RustType, UnsupportedType},
     syntax::{self, Unsupported},
@@ -89,6 +89,7 @@ pub(crate) fn validate(program: &Program, classes: &Classes, kind: Crate) -> Res
             break report;
         }
     };
+    marker::report_misplaced(program, &mut report);
     stale::check(program, classes, &mut report);
     program.check_cycles(&mut report);
     if kind.is_library() {
@@ -707,7 +708,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         if let Expr::Attribute(attr) = expr
             && let Some(Type::ModuleLiteral(literal)) = attr.value.inferred_type(self.model)
             && program::stubbed(self.model, literal.module(self.model.db()))
-            && !exports::module(self.program, self.model, &attr.value)
+            && !marker::module(self.program, self.model, &attr.value)
         {
             return;
         }

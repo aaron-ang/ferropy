@@ -1,7 +1,7 @@
 from lib.b import f
-from ferropy import export
+
+__all__ = ["run"]
 
 
-@export
 def run() -> str:
     return f()

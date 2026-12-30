@@ -13,8 +13,8 @@ fn rejects_type_only_marker(python: &str) {
     let source = indoc! {"
         from typing import TYPE_CHECKING
         if TYPE_CHECKING:
-            from ferropy import export
-        @export
+            from ferropy import native
+        @native
         def chosen() -> int:
             return 1
     "};
@@ -29,7 +29,7 @@ fn rejects_type_only_marker(python: &str) {
     // Tracebacks contain the temporary program path.
     assert!(
         String::from_utf8_lossy(&cpython.stderr)
-            .contains("NameError: name 'export' is not defined")
+            .contains("NameError: name 'native' is not defined")
     );
     let report = support::rejection(
         source,
@@ -194,29 +194,29 @@ fn library_rejections() {
     let error = check(
         "private.py",
         indoc! {"
-            from ferropy import export
-            @export
+            __all__ = [\"_\"]
             def _() -> int:
                 return 1
         "},
         "private.py",
     );
     insta::assert_snapshot!(error, @"
-    private.py:3:5: error[unsupported-syntax] a library function named `_` is not supported
-    private.py:3:5: info[fallback] `_` needs the interpreter: it has an error
+    private.py:2:5: error[unsupported-syntax] a library function named `_` is not supported
+    private.py:2:5: info[fallback] `_` needs the interpreter: it has an error
     ");
     let error = check(
         "decorated.py",
         indoc! {"
-            from ferropy import export
-            @export
-            @export
+            from ferropy import native
+            @native
+            @native
             def value() -> int:
                 return 1
         "},
         "decorated.py",
     );
     insta::assert_snapshot!(error, @"
+    decorated.py:2:1: error[native-marker] native marker with another decorator is not supported
     decorated.py:4:5: error[unsupported-syntax] decorator on a function that a library build exports is not supported
     decorated.py:4:5: info[fallback] `value` needs the interpreter: it has an error
     ");
@@ -240,8 +240,8 @@ fn library_rejections() {
         "mutation.py",
         indoc! {"
             import ferropy
-            ferropy.export = ferropy.export
-            @ferropy.export
+            ferropy.native = ferropy.native
+            @ferropy.native
             def value() -> int:
                 return 1
         "},
@@ -259,7 +259,7 @@ fn library_rejections() {
         "computed.py",
     );
     insta::assert_snapshot!(error, @"
-    computed.py:1:1: error[unsupported-syntax] an `__all__` other than one literal list or tuple of strings that the module uses nowhere else, in a module without export markers is not supported
+    computed.py:1:1: error[unsupported-syntax] an `__all__` other than one literal list or tuple of strings that the module uses nowhere else is not supported
     computed.py:1:1: info[fallback] the top level of `computed` needs the interpreter: it has an error
     ");
 
@@ -315,7 +315,7 @@ fn rejects_library_functions_in_blocks() {
     let error = check(
         "marked.py",
         indoc! {"
-            from ferropy import export
+            from ferropy import native
 
 
             def pick() -> bool:
@@ -323,14 +323,14 @@ fn rejects_library_functions_in_blocks() {
 
 
             if pick():
-                @export
+                @native
                 def area() -> int:
                     return 1
         "},
     );
     insta::assert_snapshot!(error, @"
-    marked.py:10:9: error[unsupported-syntax] export marker on a function defined in a block is not supported
-    marked.py:10:9: info[fallback] the top level of `marked` needs the interpreter: it has an error
+    marked.py:9:5: error[native-marker] native marker on a function other than a top-level function or a method of a top-level class is not supported
+    marked.py:9:5: info[fallback] the top level of `marked` needs the interpreter: it has an error
     ");
 }
 
@@ -447,14 +447,14 @@ fn identity_decorator(python: &str) {
     let source = indoc! {"
         import inspect
         import ferropy
-        from ferropy import export as mark
+        from ferropy import native as mark
 
         def original(value: int, /, step: int = 1, *, scale: float = 2.0) -> float:
             return (value + step) * scale
 
         before = inspect.signature(original)
         annotations = original.__annotations__
-        assert ferropy.export(original) is original
+        assert ferropy.native(original) is original
         assert mark(original) is original
         assert inspect.signature(original) == before
         assert original.__annotations__ is annotations

@@ -45,6 +45,7 @@ per_release!(["3.15" python_3_15]: unpacking_in_comprehensions_like_cpython);
 per_release!(emits_native_sources);
 per_release!(includes_like_cpython);
 per_release!(checks_includes_as_the_build);
+per_release!(free_threaded: native_markers_require_native_code);
 
 fn build(dir: &Path, program: &Program, python: &str) -> (PathBuf, String) {
     program.write(dir);
@@ -378,6 +379,77 @@ fn runs_free_threaded_from_source(python: &str) {
     assert!(
         warning.contains("so all 3 of its 3 units run from source in the embedded CPython"),
         "{warning}"
+    );
+}
+
+// A marked function that needs the interpreter fails the build, and one that
+// compiles runs natively. Where every function runs from source, the build
+// warns instead. A misplaced marker fails every build.
+fn native_markers_require_native_code(python: &str) {
+    let dir = support::test_dir();
+    let source = indoc! {"
+        from ferropy import native
+
+
+        @native
+        def typed(x: int) -> int:
+            return x + 1
+
+
+        @native
+        def untyped(x):
+            return x
+
+
+        print(typed(1), untyped(2))
+    "};
+    let result = try_build_with(&dir, Program::from(source), python, &[], &[]);
+    if matches!(python, "3.11" | "3.14t") {
+        let (_, warning) = result.unwrap_or_else(|error| panic!("{python}: {error}"));
+        assert!(
+            warning.contains("warning: 2 functions that `@ferropy.native` marks run from source"),
+            "{python}: {warning}"
+        );
+    } else {
+        let error = result.unwrap_err();
+        assert!(
+            error.contains(
+                "error[native-marker]: `untyped` is marked native but needs the interpreter"
+            ),
+            "{python}: {error}"
+        );
+        assert!(!error.contains("`typed` is marked"), "{python}: {error}");
+        let program = Program::from(source);
+        let check = support::ferropy(&dir)
+            .env_remove("VIRTUAL_ENV")
+            .env_remove("CONDA_PREFIX")
+            .args(["check", "--python-version", python, program.entry()])
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&check.stdout).into_owned()
+            + &String::from_utf8_lossy(&check.stderr);
+        assert!(!check.status.success(), "{python}: {report}");
+        assert!(
+            report.contains("`untyped` is marked native but needs the interpreter"),
+            "{python}: {report}"
+        );
+    }
+
+    let source = indoc! {"
+        from ferropy import native
+
+
+        @native
+        class Shape:
+            pass
+
+
+        print(Shape())
+    "};
+    let error = try_build_with(&dir, Program::from(source), python, &[], &[]).unwrap_err();
+    assert!(
+        error.contains("native marker on a class is not supported"),
+        "{python}: {error}"
     );
 }
 

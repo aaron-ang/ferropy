@@ -10,13 +10,13 @@ use ty_python_semantic::SemanticModel;
 
 use crate::{
     analysis::{self, aliases::InferredType as _},
-    exports,
+    marker,
     program::Program,
     units,
 };
 
-/// The name of each function and method that has any other decorator, with
-/// its module.
+/// The name of each function and method that has a decorator other than a
+/// lone native marker, with its module.
 pub(super) fn unsupported(program: &Program) -> Vec<(usize, TextRange)> {
     let mut found = Vec::new();
     for (index, module) in program.modules.iter().enumerate() {
@@ -24,15 +24,17 @@ pub(super) fn unsupported(program: &Program) -> Vec<(usize, TextRange)> {
         for stmt in module.parsed.suite() {
             match stmt {
                 Stmt::FunctionDef(def)
-                    if !def.decorator_list.is_empty() && !exports::marked(program, index, def) =>
+                    if !def.decorator_list.is_empty() && !marker::marked(program, index, def) =>
                 {
                     found.push((index, def.name.range()));
                 }
                 Stmt::ClassDef(class) => {
                     let methods = units::methods(class).filter(|def| {
-                        !def.decorator_list
-                            .iter()
-                            .all(|decorator| kept(model, &decorator.expression))
+                        !marker::marked(program, index, def)
+                            && !def
+                                .decorator_list
+                                .iter()
+                                .all(|decorator| kept(model, &decorator.expression))
                     });
                     found.extend(methods.map(|def| (index, def.name.range())));
                 }

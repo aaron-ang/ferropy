@@ -1,7 +1,6 @@
-from ferropy import export
+__all__ = ["Box", "param", "uses"]
 
 
-@export
 def param[T](x: T) -> object:
     return (T, x)
 
@@ -11,12 +10,10 @@ def pair[T](x: T, y: int = 2) -> tuple[T, int]:
     return (z, y)
 
 
-@export
 def uses(x: int) -> object:
     return pair(x)
 
 
-@export
 class Box[T]:
     def __init__(self, item: T) -> None:
         self.item = item

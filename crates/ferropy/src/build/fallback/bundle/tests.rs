@@ -85,6 +85,7 @@ fn archives_the_standard_library_separately() {
         embedded: Vec::new(),
         native: None,
         units: 1,
+        marked: 0,
     };
     let build = || super::stdlib(&python, &metadata, &sources).unwrap();
 
@@ -213,6 +214,7 @@ fn embedded_modules_replace_duplicate_installed_files() {
         ],
         native: None,
         units: 1,
+        marked: 0,
     };
     let contents = super::archive(&sources, &Resources::default()).unwrap();
     let mut archive = ZipArchive::new(Cursor::new(contents)).unwrap();

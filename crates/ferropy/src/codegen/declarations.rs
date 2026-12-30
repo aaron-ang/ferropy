@@ -18,6 +18,7 @@ use super::{
 };
 use crate::analysis::{self, classes::Role, decorators, dunder::Dunder};
 use crate::exports;
+use crate::marker;
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -31,7 +32,7 @@ impl Emitter<'_, '_> {
             Reads::Names
         };
         for &stmt in suite {
-            let marker = matches!(stmt, Stmt::FunctionDef(def) if exports::marked(self.program, self.module, def));
+            let marker = matches!(stmt, Stmt::FunctionDef(def) if marker::marked(self.program, self.module, def));
             // Replacing a global can drop an object, whose `__del__` runs.
             let drops =
                 self.classes.finalizes() && matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_));

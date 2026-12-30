@@ -18,7 +18,7 @@ use ty_python_semantic::dependency::DependencyMetadata;
 use ty_python_semantic::lint::{LintRegistry, RuleSelection};
 use ty_python_semantic::{AnalysisSettings, PythonVersionWithSource};
 
-use crate::exports;
+use crate::marker;
 
 /// Salsa database for a source root and its Python type-checking settings.
 #[salsa::db]
@@ -51,7 +51,7 @@ impl TranspilerDb {
         let marker_root = tempfile::tempdir().context("Cannot create marker stub directory")?;
         let marker_package = marker_root.path().join("ferropy");
         fs::create_dir(&marker_package)?;
-        fs::write(marker_package.join("__init__.py"), exports::SOURCE)?;
+        fs::write(marker_package.join("__init__.py"), marker::SOURCE)?;
         fs::write(
             marker_package.join("__init__.pyi"),
             include_str!("../python/ferropy/__init__.pyi"),
@@ -98,7 +98,7 @@ impl TranspilerDb {
             .expect("marker path is UTF-8")
     }
 
-    pub(crate) fn export_file(&self) -> File {
+    pub(crate) fn marker_file(&self) -> File {
         let path = self.marker_root.path().join("ferropy/__init__.pyi");
         let path = SystemPath::from_std_path(&path).expect("marker path is UTF-8");
         files::system_path_to_file(self, path).expect("embedded marker stub exists")

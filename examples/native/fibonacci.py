@@ -1,3 +1,7 @@
+from ferropy import native
+
+
+@native
 def fibonacci(count: int) -> list[int]:
     values: list[int] = []
     a, b = 0, 1
@@ -7,6 +11,7 @@ def fibonacci(count: int) -> list[int]:
     return values
 
 
+@native
 def total(values: list[int]) -> int:
     result = 0
     for value in values:

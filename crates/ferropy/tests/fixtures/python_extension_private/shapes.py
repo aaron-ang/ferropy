@@ -1,8 +1,8 @@
 import functools
-from ferropy import export
+
+__all__ = ["Cell", "Child", "Point", "_Sized", "__Anonymous", "___"]
 
 
-@export
 class Point:
     def __init__(self, x: int, y: int) -> None:
         self.__x = x
@@ -29,7 +29,6 @@ class Point:
         return (self.__x, self.__hidden__)
 
 
-@export
 class _Sized:
     def __init__(self, width: int) -> None:
         self.__width = width
@@ -41,7 +40,6 @@ class _Sized:
         return self.__width > other.__width
 
 
-@export
 class __Anonymous:
     def __init__(self) -> None:
         self.__value = 7
@@ -50,7 +48,6 @@ class __Anonymous:
         return self.__value
 
 
-@export
 class ___:
     def __init__(self) -> None:
         self.__value = 8
@@ -59,7 +56,6 @@ class ___:
         return self.__value
 
 
-@export
 class Cell:
     def __init__(self) -> None:
         self.__items: list[int] = []
@@ -75,7 +71,6 @@ class Cell:
         return self.__total
 
 
-@export
 class Child(Point):
     def __init__(self, x: int, y: int) -> None:
         super().__init__(x, y)

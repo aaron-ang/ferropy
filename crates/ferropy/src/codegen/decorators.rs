@@ -8,6 +8,7 @@ use ruff_text_size::Ranged;
 
 use super::{Emitter, Unsupported, expr, stmt, stored};
 use crate::analysis::decorators;
+use crate::marker;
 
 use crate::rust_type::RustType;
 
@@ -36,7 +37,13 @@ impl Emitter<'_, '_> {
         make: impl FnOnce(&mut Self) -> Result<TokenStream>,
     ) -> Result<TokenStream> {
         let mut callees = Vec::new();
-        for decorator in decorators::running(&self.model, def) {
+        // The marker returns its function unchanged, so it has no code.
+        let running = if marker::marked(self.program, self.module, def) {
+            Vec::new()
+        } else {
+            decorators::running(&self.model, def)
+        };
+        for decorator in running {
             let (code, ty) = self.expr(&decorator.expression)?;
             if ty != RustType::Function {
                 return Err(Unsupported::operation(

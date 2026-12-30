@@ -2,10 +2,7 @@ from abc import ABC, abstractmethod
 from functools import cached_property
 from typing import final
 
-from ferropy import export
 
-
-@export
 class Temperature:
     def __init__(self, celsius: float) -> None:
         self._celsius = celsius
@@ -28,9 +25,7 @@ class Temperature:
     def doubled(self) -> float:
         return self._celsius * 2
 
-    @(
-        staticmethod
-    )
+    @(staticmethod)
     def scale(value: float) -> float:
         return value * 10
 
@@ -39,14 +34,12 @@ class Temperature:
         return cls(100.0)
 
 
-@export
 class Shape(ABC):
     @abstractmethod
     def area(self) -> float:
         return 0.0
 
 
-@export
 class Gauge:
     def __init__(self) -> None:
         self._level = 1
@@ -60,14 +53,12 @@ class Gauge:
         return self._level + 1
 
 
-@export
 class Dial(Gauge):
     @Gauge.level.getter
     def level(self) -> int:
         return self._level + 2
 
 
-@export
 class Ruler(ABC):
     @property
     @abstractmethod
@@ -75,14 +66,12 @@ class Ruler(ABC):
         return 0.0
 
 
-@export
 class Meter(Ruler):
     @property
     def size(self) -> float:
         return 2.5
 
 
-@export
 class Square(Shape):
     def __init__(self, side: float) -> None:
         self.side = side
