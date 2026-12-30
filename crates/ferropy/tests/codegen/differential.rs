@@ -172,10 +172,16 @@ pub fn compare_error_with(program: impl Into<Program>, invocation: Invocation) {
             Ending::of(&native),
             Ending::of(&python),
             "{program:?} on {version}\n{}",
-            String::from_utf8_lossy(&native.stderr)
+            errors(&native, &python)
         );
     }
     assert!(raised, "{program:?} raises on no release");
+}
+
+// What both runs wrote to stderr, for the message of a failed comparison.
+fn errors(native: &Output, python: &Output) -> String {
+    let [native, python] = [native, python].map(|run| String::from_utf8_lossy(&run.stderr));
+    format!("native stderr:\n{native}\nCPython stderr:\n{python}")
 }
 
 // Compare stdout, the exit status and the last line of stderr on every
@@ -187,6 +193,7 @@ pub fn compare_report(program: impl Into<Program>) {
     let dir = support::test_dir();
     for version in RELEASES {
         let (_, python, native) = execute_with(&dir, &program, version, Invocation::default());
+        let errors = errors(&native, &python);
         let [python, native] = [python, native].map(|output| {
             let stderr = String::from_utf8_lossy(&output.stderr);
             (
@@ -195,7 +202,7 @@ pub fn compare_report(program: impl Into<Program>) {
                 stderr.lines().last().unwrap_or_default().to_owned(),
             )
         });
-        assert_eq!(native, python, "{program:?} on {version}");
+        assert_eq!(native, python, "{program:?} on {version}\n{errors}");
     }
 }
 
