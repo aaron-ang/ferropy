@@ -123,8 +123,26 @@ pub fn run_with(command: &mut Command, invocation: Invocation) -> Output {
 // longer than `limit`, a hang guard far above any run that belongs in a
 // test.
 pub fn run_within(command: &mut Command, limit: Duration) -> Result<Output, String> {
+    supervise(command.stdin(Stdio::null()), limit, None)
+}
+
+// Run `command` as `run_within` does, but write `input` to its standard input
+// once its standard output holds `ready`.
+pub fn write_once_ready(
+    command: &mut Command,
+    ready: &str,
+    input: &[u8],
+    limit: Duration,
+) -> Result<Output, String> {
+    supervise(command.stdin(Stdio::piped()), limit, Some((ready, input)))
+}
+
+fn supervise(
+    command: &mut Command,
+    limit: Duration,
+    handshake: Option<(&str, &[u8])>,
+) -> Result<Output, String> {
     let mut child = command
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -141,6 +159,18 @@ pub fn run_within(command: &mut Command, limit: Duration) -> Result<Output, Stri
         thread::sleep(Duration::from_millis(10));
         None
     };
+    if let Some((ready, input)) = handshake {
+        let mut stdin = child.stdin.take().unwrap();
+        while !String::from_utf8_lossy(&stdout.0.lock().unwrap()).contains(ready)
+            && !stdout.1.is_finished()
+        {
+            if let Some(stderr) = expired(&mut child) {
+                return Err(format!("no {ready:?} within {limit:?}: {stderr}"));
+            }
+        }
+        // A broken pipe means the program stopped reading, which is its choice.
+        let _ = io::Write::write_all(&mut stdin, input);
+    }
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
