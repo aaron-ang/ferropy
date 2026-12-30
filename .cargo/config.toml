@@ -1,3 +1,6 @@
 [alias]
 # Repository tasks, such as `cargo xtask corpus`.
 xtask = "run --locked --package xtask --"
+
+[target.'cfg(all(windows, target_env = "msvc"))']
+linker = "rust-lld"
