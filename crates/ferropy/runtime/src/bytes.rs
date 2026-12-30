@@ -7,7 +7,7 @@ use num_bigint::BigInt;
 
 use crate::{
     Exception, ExceptionKind, PyInt, Result, Slice, Source, Value, compare::Order, format::MEMORY,
-    raise, repeat, value::position,
+    object, raise, repeat, value::position,
 };
 
 mod case;
@@ -53,10 +53,23 @@ impl PyBytes {
             Value::Int(count) => Self::zeros(&count),
             Value::Str(_) => Err(raise!(TypeError, "string argument without an encoding")),
             value => {
-                if let Value::Object(object) = &value
-                    && let Some(count) = object.index()?
-                {
-                    return Self::zeros(&count);
+                if let Value::Object(object) = &value {
+                    match object.index() {
+                        Ok(Some(count)) => return Self::zeros(&count),
+                        Ok(None) => {}
+                        // CPython then tries to iterate over the object.
+                        Err(error) if error.is(ExceptionKind::TypeError) => {}
+                        Err(error) => return Err(error),
+                    }
+                    let items = object::object_items(object).map_err(|error| {
+                        if error.is(ExceptionKind::TypeError) {
+                            let class = object.class().name;
+                            raise!(TypeError, "cannot convert '{class}' object to bytes")
+                        } else {
+                            error
+                        }
+                    })?;
+                    return Self::from_source(Source::fallible(items));
                 }
                 Self::from_source(Source::fallible(value.iterable()?.iter()))
             }

@@ -10,7 +10,7 @@ use num_integer::Integer;
 use num_rational::BigRational;
 use num_traits::{FromPrimitive, ToPrimitive, Zero};
 
-use crate::{Exception, Result, format, raise, small_int};
+use crate::{Exception, Python, Result, format, raise, small_int};
 
 /// An integer with inline storage for signed 64-bit values.
 // Values that fit in i64 always use `Small`, so the derived `Hash` agrees with `Eq`.
@@ -344,29 +344,39 @@ impl PyInt {
     /// Raises `ValueError` for a negative count, and `OverflowError` or
     /// `MemoryError` for a result too large to hold.
     #[inline]
-    pub fn shift_left(self, count: &Self) -> Result<Self> {
+    pub fn shift_left(self, count: &Self, python: Python) -> Result<Self> {
         if let (Some(n), Some(count @ 0..64)) = (self.small(), count.small())
             && (n << count) >> count == n
         {
             return Ok(Self::from(n << count));
         }
-        self.shift_left_big(count)
+        self.shift_left_big(count, python)
     }
 
     #[inline(never)]
-    fn shift_left_big(self, count: &Self) -> Result<Self> {
+    fn shift_left_big(self, count: &Self, python: Python) -> Result<Self> {
         if *count < Self::from(0) {
             return Err(raise!(ValueError, "negative shift count"));
         }
         if self.is_zero() {
             return Ok(self);
         }
-        let count = count
-            .small()
-            .map(i64::unsigned_abs)
-            .ok_or_else(|| raise!(OverflowError, "too many digits in integer"))?;
+        // `MAX_LONG_DIGITS` in CPython's longintrepr.h, which 3.14 lowered. A
+        // result with more 30-bit digits overflows before memory runs out.
+        let limit = if python >= Python::V3_14 {
+            (i64::MAX - 1) / 30
+        } else {
+            (i64::MAX - 24) / 4
+        };
+        let value = self.into_big();
+        let count = count.clone().into_big();
+        let digits: BigInt = (&count + 29_u32) / 30_u32 + value.bits().div_ceil(30);
+        if digits > limit.into() {
+            return Err(raise!(OverflowError, "too many digits in integer"));
+        }
+        let count = u64::try_from(count).map_err(|_| format::MEMORY)?;
         format::reserve(count / 8)?;
-        Ok((self.into_big() << count).into())
+        Ok((value << count).into())
     }
 
     /// Shift right, rounding down, as Python's `>>` does.

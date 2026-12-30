@@ -1,6 +1,9 @@
 use indoc::{formatdoc, indoc};
 
-use crate::differential::{self, assert_translation};
+use crate::{
+    differential::{self, assert_translation},
+    support::Program,
+};
 
 #[test]
 fn float_widening() {
@@ -329,4 +332,9 @@ fn mixed_complex() {
 #[test]
 fn complex_division_by_zero_raises() {
     differential::compare_error("print(1j / 0)\n");
+}
+
+#[test]
+fn integer_operations_on_edge_values() {
+    differential::compare(Program::fixture("exhaustive", "integers.py"));
 }

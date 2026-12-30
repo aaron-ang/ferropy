@@ -78,11 +78,11 @@ the `or`, as the language reference describes. CPython 3.12 and 3.13 do the
 same, but other releases can skip the second test. The result differs only when
 `__bool__` has side effects.
 
-## Lengths that `list` and `tuple` ask for
+## Lengths that `list`, `tuple` and `bytes` ask for
 
-CPython calls the `__len__` or `__length_hint__` of an object that `list` or
-`tuple` reads, to reserve space, and raises its error. Python does not specify
-this, and native code does not call them.
+CPython calls the `__len__` or `__length_hint__` of an object that `list`,
+`tuple` or `bytes` reads, to reserve space, and raises its error. Python does not
+specify this, and native code does not call them.
 
 The iterator that `reversed` makes for an object with `__len__` and
 `__getitem__` calls `__len__` once, when `reversed` is called. CPython calls it

@@ -564,3 +564,8 @@ fn stored_functions_take_and_return_bytes() {
         print(isinstance(u, bytes))
     "#});
 }
+
+#[test]
+fn bytes_iterates_over_an_object_whose_index_method_raises_a_type_error() {
+    differential::compare(include_str!("../fixtures/bytes_of_objects.py"));
+}

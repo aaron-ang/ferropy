@@ -814,20 +814,43 @@ pub fn iterate(value: Value) -> Result<Generator> {
 }
 
 /// Start a pass over an object, the one place that knows how an object
-/// iterates: its `__iter__` gives the items, or it is not iterable.
+/// iterates: its `__iter__` gives the items, or its `__getitem__` does, or it
+/// is not iterable.
 ///
 /// # Errors
 ///
-/// Raises what `__iter__` raises, and `TypeError` for an object without one.
+/// Raises what `__iter__` raises, and `TypeError` for an object without either
+/// method.
 pub(crate) fn object_items(object: &AnyObject) -> Result<Generator> {
     match object.iterate()? {
         Some(generator) => Ok(generator),
+        None if object.subscriptable() => Ok(sequence_items(object.clone())),
         None => Err(raise!(
             TypeError,
             "'{}' object is not iterable",
             object.class().name
         )),
     }
+}
+
+// Read the items of a sequence from index 0 until `IndexError` or
+// `StopIteration`.
+fn sequence_items(object: AnyObject) -> Generator {
+    let mut index = 0;
+    Generator::new(iter::from_fn(move || {
+        match object.item(PyInt::from(index)) {
+            Err(error)
+                if error.is(ExceptionKind::IndexError)
+                    || error.is(ExceptionKind::StopIteration) =>
+            {
+                None
+            }
+            item => {
+                index += 1;
+                item.transpose()
+            }
+        }
+    }))
 }
 
 /// Search the items of `haystack` for `needle`, as `in` does for an object

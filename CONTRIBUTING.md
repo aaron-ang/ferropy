@@ -169,6 +169,10 @@ release and compare the output. Choose the helper by what the program does:
 - `compare_error` for errors. It compares stdout, the exit status and the
   exception type.
 
+For a new operation on built-in values, add cases to the programs in
+`tests/fixtures/exhaustive`, which compare the operation with CPython on every
+small input and on edge values.
+
 Depend on no other external program except the Rust toolchain. The C ABI
 integration test may also use the existing platform C compiler, and macOS tests
 may use `codesign`.

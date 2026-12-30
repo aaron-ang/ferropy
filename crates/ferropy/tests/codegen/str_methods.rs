@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::differential;
+use crate::{differential, support::Program};
 
 #[test]
 fn str_search_ascii_bounds() {
@@ -632,4 +632,9 @@ fn str_maketrans_key_errors() {
     differential::compare_error(indoc! {r"
         print(str.maketrans({'ab': 'x'}))
     "});
+}
+
+#[test]
+fn str_methods_on_every_short_string() {
+    differential::compare(Program::fixture("exhaustive", "str_methods.py"));
 }

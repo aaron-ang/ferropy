@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsStr,
-    fs, io,
+    fs, io, iter,
     path::Path,
     process::{Command, Output},
 };
@@ -278,12 +278,38 @@ fn compare_output(program: &Program, releases: &[&str], canonical: fn(&str) -> S
                     .replace("\r\n", "\n"),
             )
         });
-        assert_eq!(native, python, "{program:?} on {version}");
+        assert!(
+            native == python,
+            "{program:?} on {version}\n{}",
+            first_differences(&native, &python)
+        );
         if version == SNAPSHOT_RELEASE {
             rust = Some(snapshot_rust(&code, &dir));
         }
     }
     rust.unwrap()
+}
+
+// The first lines that differ, since a program can print thousands.
+fn first_differences(native: &str, python: &str) -> String {
+    let (mut native, mut python) = (native.split('\n'), python.split('\n'));
+    iter::from_fn(|| match (native.next(), python.next()) {
+        (None, None) => None,
+        lines => Some(lines),
+    })
+    .enumerate()
+    .filter(|(_, (native, python))| native != python)
+    .take(20)
+    .map(|(index, (native, python))| {
+        format!(
+            "line {}\n  native:  {}\n  CPython: {}\n",
+            index + 1,
+            native.unwrap_or("(none)"),
+            python.unwrap_or("(none)")
+        )
+    })
+    .collect::<Vec<_>>()
+    .concat()
 }
 
 pub fn snapshot_rust(rust: &str, dir: &Path) -> String {
@@ -315,6 +341,24 @@ fn snapshots_redact_paths_inside_macros_and_expressions() {
             println!("{}", "source.py");
         }
     "#}
+    );
+}
+
+#[test]
+fn a_mismatch_reports_only_the_lines_that_differ() {
+    assert_eq!(
+        first_differences("same\n1\n", "same\n2\nmore\n"),
+        indoc::indoc! {"
+            line 2
+              native:  1
+              CPython: 2
+            line 3
+              native:  
+              CPython: more
+            line 4
+              native:  (none)
+              CPython: 
+        "}
     );
 }
 

@@ -18,6 +18,7 @@
   - Where the documentation leaves a result unspecified, such as set iteration order or `str` hashes, use the smallest and fastest native behavior.
   - Where it permits several outcomes, such as which error a call with several invalid arguments reports, follow CPython.
   - Test against CPython, without depending on unspecified results.
+- When a native feature gives wrong results and cannot be fixed right away, reject it in the strict gate, so that the program uses the fallback, until it is fixed.
 - Pay for a dynamic feature only in programs that use it. Typed code keeps direct field access and calls.
 - Keep reference counting and interior mutability inside runtime types. Generated code never names the standard library's `Rc`, `Cell` or `RefCell`, so that a threaded runtime can replace them.
 - Hold no borrow of a Python value while user code may run, including `__eq__`, `__hash__` and `__del__`.
