@@ -89,6 +89,35 @@ pub fn combined_output(command: &mut Command, path: &Path) -> Output {
     output
 }
 
+/// The arguments and standard input that one run of a program gets.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Invocation<'a> {
+    pub args: &'a [&'a str],
+    pub stdin: &'a [u8],
+}
+
+// Run `command` with the arguments and standard input of `invocation`, and
+// capture its output. The input is written from a thread, so a process that
+// exits without reading it cannot block the caller.
+pub fn run_with(command: &mut Command, invocation: Invocation) -> Output {
+    let mut child = command
+        .args(invocation.args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| panic!("cannot run {command:?}: {error}"));
+    let mut stdin = child.stdin.take().unwrap();
+    let input = invocation.stdin.to_vec();
+    let writer = thread::spawn(move || {
+        // A broken pipe means the program stopped reading, which is its choice.
+        let _ = io::Write::write_all(&mut stdin, &input);
+    });
+    let output = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    output
+}
+
 // Run `command` with empty standard input until it and every process that
 // holds its pipes finish, or return its stderr so far once it runs for
 // longer than `limit`, a hang guard far above any run that belongs in a

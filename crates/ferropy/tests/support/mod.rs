@@ -25,8 +25,8 @@ pub use self::{
     cpython::cpython,
     dirs::{cache, target, tempdir, test_dir},
     process::{
-        Outcome, close_stdout_after_line, closed_stdout, combined_output, exe, run_within, stdout,
-        text_mode,
+        Invocation, Outcome, close_stdout_after_line, closed_stdout, combined_output, exe,
+        run_with, run_within, stdout, text_mode,
     },
     program::{Program, fixture},
     release::{RELEASES, SNAPSHOT_RELEASE},
