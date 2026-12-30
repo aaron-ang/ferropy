@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{ExprRef, PythonVersion};
+use ruff_python_ast::{ExprRef, PythonVersion, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{SemanticModel, types::Type};
 
@@ -14,9 +14,10 @@ use super::comprehensions::Frame;
 use super::expr::{Admitted, Typed};
 use super::loops::Exits;
 use super::scope::Local;
-use super::{Crate, Unsupported, finals, functions};
+use super::{Crate, Unsupported, classes, finals, functions};
 use crate::analysis::{
-    aliases::InferredType, classes::Classes, managers, ownership::Operations, rebinding::Rebound,
+    self, aliases::InferredType, classes::Classes, managers, ownership::Operations,
+    rebinding::Rebound,
 };
 use crate::diagnostics;
 use crate::program::{Module, Program};
@@ -103,9 +104,26 @@ pub(super) struct Signature {
     pub(super) needs_wide: bool,
     // Whether code reads the function as a value.
     pub(super) stored: bool,
-    // The name of the coroutines that calls of an `async` function make, whose
-    // result is `returns`.
-    pub(super) coroutine: Option<String>,
+    // The coroutines that calls of an `async` function make, whose result is
+    // `returns`.
+    pub(super) coroutine: Option<Coroutine>,
+}
+
+// What a call of an `async` function needs to know of its coroutine.
+#[derive(Clone)]
+pub(super) struct Coroutine {
+    pub(super) name: String,
+    pub(super) resists_exit: bool,
+}
+
+impl Coroutine {
+    // The coroutine of `def`, which is declared under `key`.
+    pub(super) fn of(def: &StmtFunctionDef, key: &str) -> Option<Self> {
+        def.is_async.then(|| Self {
+            name: classes::original(key).to_owned(),
+            resists_exit: analysis::resists_exit(def),
+        })
+    }
 }
 
 // How a call can pass a parameter.

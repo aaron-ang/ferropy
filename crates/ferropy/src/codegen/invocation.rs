@@ -340,8 +340,8 @@ impl Emitter<'_, '_> {
             values.push(value);
         }
         let id = sig.path(self.shared, self.module, wide);
-        if let Some(name) = &sig.coroutine {
-            return Ok(self.call_async(&sig, name, &id, &values));
+        if let Some(coroutine) = &sig.coroutine {
+            return Ok(self.call_async(&sig, coroutine, &id, &values));
         }
         let values = values.iter().zip(&sig.borrowed);
         let values = values.map(|(value, &borrowed)| coroutines::pass(value, borrowed));

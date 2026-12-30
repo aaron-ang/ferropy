@@ -826,6 +826,18 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // `__await__` returns the generator that an `await` delegates to.
+    fn check_await_method(&mut self, def: &StmtFunctionDef) {
+        let Some(returns) = def.returns.as_deref() else {
+            return;
+        };
+        let ty = returns.inferred_type(self.model);
+        if !ty.is_some_and(|ty| self.rust_type(ty) == Ok(RustType::Generator)) {
+            let construct = "`__await__` that returns a type other than a generator";
+            self.unsupported(returns.range(), &Unsupported::new(construct, false));
+        }
+    }
+
     // `__exit__` returns `bool` or `None`, which decides whether the statement
     // suppresses an exception. Its parameters can have the types of the
     // exception that a `with` statement passes, which a parameter with no type
@@ -1012,6 +1024,8 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.check_iterator_method(def, &member.name);
         } else if member.dunder == Some(Dunder::Exit) && role == Role::Method {
             self.check_exit_method(def);
+        } else if member.dunder == Some(Dunder::Await) && role == Role::Method {
+            self.check_await_method(def);
         } else if role == Role::Method
             && let Some(returns) = def.returns.as_deref()
             && self.confuses_deferral(class, def, member.dunder, returns)

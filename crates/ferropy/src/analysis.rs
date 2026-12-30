@@ -459,15 +459,46 @@ pub(crate) fn callable_annotation<'a>(
 
 /// Report whether `def` yields, so that a call of it makes a generator.
 pub(crate) fn yields(def: &StmtFunctionDef) -> bool {
-    let mut yields = Yield(false);
-    yields.visit_body(&def.body);
-    yields.0
+    let mut found = Suspensions::default();
+    found.visit_body(&def.body);
+    found.yields
 }
 
-// Finds the `yield` expressions of a function, not of those nested in it.
-struct Yield(bool);
+/// Report whether other code can run while `def` is suspended, at a `yield` or
+/// an `await`.
+pub(crate) fn suspends(def: &StmtFunctionDef) -> bool {
+    let mut found = Suspensions::default();
+    found.visit_body(&def.body);
+    found.yields || found.awaits
+}
 
-impl<'a> Visitor<'a> for Yield {
+/// Report whether the body of `def` can go on after the `GeneratorExit` that
+/// closes it, which takes a `try` or a `with` statement.
+pub(crate) fn resists_exit(def: &StmtFunctionDef) -> bool {
+    struct Clauses(bool);
+    impl<'a> Visitor<'a> for Clauses {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::Try(_) | Stmt::With(_) => self.0 = true,
+                Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+                _ => visitor::walk_stmt(self, stmt),
+            }
+        }
+    }
+    let mut clauses = Clauses(false);
+    clauses.visit_body(&def.body);
+    clauses.0
+}
+
+// Finds the `yield` and `await` expressions of a function, not of those nested
+// in it.
+#[derive(Default)]
+struct Suspensions {
+    yields: bool,
+    awaits: bool,
+}
+
+impl<'a> Visitor<'a> for Suspensions {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         match stmt {
             // The function evaluates the decorators, the defaults and the
@@ -491,7 +522,11 @@ impl<'a> Visitor<'a> for Yield {
     }
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
-            Expr::Yield(_) | Expr::YieldFrom(_) => self.0 = true,
+            Expr::Yield(_) | Expr::YieldFrom(_) => self.yields = true,
+            Expr::Await(awaited) => {
+                self.awaits = true;
+                self.visit_expr(&awaited.value);
+            }
             Expr::Lambda(lambda) => {
                 if let Some(parameters) = &lambda.parameters {
                     self.visit_defaults(parameters);
@@ -503,7 +538,7 @@ impl<'a> Visitor<'a> for Yield {
     }
 }
 
-impl Yield {
+impl Suspensions {
     fn visit_defaults(&mut self, parameters: &Parameters) {
         let parameters = parameters.iter_non_variadic_params();
         for default in parameters.filter_map(|parameter| parameter.default.as_deref()) {
@@ -514,9 +549,9 @@ impl Yield {
 
 /// Report whether `expr` yields, outside the lambdas in it.
 pub(crate) fn yields_in(expr: &Expr) -> bool {
-    let mut yields = Yield(false);
-    yields.visit_expr(expr);
-    yields.0
+    let mut found = Suspensions::default();
+    found.visit_expr(expr);
+    found.yields
 }
 
 /// Report whether `def` has a `return` with a value other than a literal

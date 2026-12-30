@@ -19,6 +19,11 @@ fn awaits_of_recursive_and_overridden_functions() {
 }
 
 #[test]
+fn awaits_of_objects_suspend_and_close() {
+    differential::compare(include_str!("../fixtures/coroutine_awaitables.py"));
+}
+
+#[test]
 fn async_functions_of_other_modules() {
     differential::compare([
         (
@@ -271,10 +276,10 @@ fn coroutines_that_are_values_are_rejected() {
 
         one()
     "}), @"
-    input.py:15:18: error[unsupported-syntax] `await` of anything but a call of an `async` function of the program is not supported yet
+    input.py:15:18: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
     input.py:18:28: error[unsupported-type] `Awaitable[int]` has type Awaitable[int]
-    input.py:19:18: error[unsupported-syntax] `await` of anything but a call of an `async` function of the program is not supported yet
-    input.py:23:18: error[unsupported-syntax] `await` of anything but a call of an `async` function of the program is not supported yet
+    input.py:19:18: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
+    input.py:23:18: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
     input.py:31:5: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
     input.py:31:14: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
     input.py:32:11: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
@@ -296,5 +301,68 @@ fn coroutines_that_are_values_are_rejected() {
     input.py:44:31: error[unsupported-syntax] `**` unpacking in a call is not supported
     input.py:45:14: error[unsupported-syntax] `await` in a generator expression is not supported yet
     input.py:48:1: warning[unused-coroutine] Object of type `CoroutineType[Any, Any, int]` is not awaited
+    ");
+}
+
+#[test]
+fn awaits_that_objects_cannot_answer_are_rejected() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Generator, Iterator
+
+
+        class Plain:
+            pass
+
+
+        class Ready:
+            def __await__(self) -> Generator[None, None, int]:
+                yield
+                return 1
+
+
+        class Wrong:
+            def __await__(self) -> int:
+                return 1
+
+
+        class Late:
+            async def __await__(self) -> int:
+                return 1
+
+
+        limit: int | None = 3
+
+
+        async def narrowed() -> int:
+            if limit is not None:
+                await Ready()
+                return limit
+            return 0
+
+
+        async def main(either: Ready | Plain) -> None:
+            await Plain()
+            await either
+            await Wrong()
+            await 1
+
+
+        limit = None
+    "}), @"
+    input.py:15:28: error[unsupported-syntax] `__await__` that returns a type other than a generator is not supported
+    input.py:20:15: error[unsupported-syntax] `async` method `__await__` is not supported yet
+    input.py:20:34: error[unsupported-syntax] `__await__` that returns a type other than a generator is not supported
+    input.py:30:16: error[unsupported-syntax] function that suspends and reads `limit`, which may hold another value when the function resumes is not supported yet
+    input.py:35:5: error[dynamic-type] `await Plain()` has type Unknown
+    input.py:35:11: error[invalid-await] `Plain` is not awaitable
+    input.py:35:11: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
+    input.py:36:5: error[dynamic-type] `await either` has type Unknown
+    input.py:36:11: error[invalid-await] `Ready | Plain` is not awaitable
+    input.py:36:11: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
+    input.py:37:5: error[dynamic-type] `await Wrong()` has type Unknown
+    input.py:37:11: error[invalid-await] `Wrong` is not awaitable
+    input.py:38:5: error[dynamic-type] `await 1` has type Unknown
+    input.py:38:11: error[invalid-await] `Literal[1]` is not awaitable
+    input.py:38:11: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
     ");
 }

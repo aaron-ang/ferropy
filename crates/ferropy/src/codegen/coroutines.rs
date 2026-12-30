@@ -12,31 +12,55 @@ use super::{
     Emitter, Signature, Unsupported,
     expr::{self, Typed},
     projection::Consumption,
-    state::FunctionKey,
+    state::{Coroutine, FunctionKey},
 };
-use crate::rust_type::RustType;
+use crate::{analysis::aliases::InferredType, rust_type::RustType};
 
 impl Emitter<'_, '_> {
     /// Run the body of the function that `expr` calls as part of the one that
-    /// awaits it.
+    /// awaits it, or delegate to the generator that an object's `__await__`
+    /// gives.
     pub(super) fn awaited(
         &mut self,
         expr: &ExprAwait,
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let Expr::Call(call) = expr.value.as_ref() else {
-            bail!("{}: await of a value", self.location(expr.start()));
-        };
-        self.called(call, inferred, consumption, true)
+        let operand = expr.value.as_ref();
+        if self.ty(operand)? == RustType::Coroutine {
+            let Expr::Call(call) = operand else {
+                bail!("{}: await of a value", self.location(expr.start()));
+            };
+            return self.called(call, inferred, consumption, true);
+        }
+        let items = self.awaitable(operand)?;
+        let value = quote!(({ let items = #items; yields.all(items).await? }));
+        self.resumed(value, expr.inferred_type(&self.model), inferred)
+    }
+
+    /// Await an object in a statement, which drops the result unchecked, or
+    /// return `None` for the call of an `async` function.
+    pub(super) fn await_object(&mut self, expr: &ExprAwait) -> Result<Option<TokenStream>> {
+        if self.ty(expr.value.as_ref())? == RustType::Coroutine {
+            return Ok(None);
+        }
+        let items = self.awaitable(&expr.value)?;
+        Ok(Some(quote!(let items = #items; yields.all(items).await?;)))
+    }
+
+    // The generator that the `__await__` of the object `operand` gives.
+    fn awaitable(&mut self, operand: &Expr) -> Result<TokenStream> {
+        let object = self.borrowed(operand)?;
+        let generator = self.object_await(operand.range(), object)?;
+        self.converted(generator, RustType::Iterable, operand.start())
     }
 
     /// Call the `async` function `sig`, whose Rust function is `id` and whose
-    /// coroutines are named `name`, with `values`.
+    /// coroutines are `coroutine`, with `values`.
     pub(super) fn call_async(
         &mut self,
         sig: &Signature,
-        name: &str,
+        coroutine: &Coroutine,
         id: &TokenStream,
         values: &[TokenStream],
     ) -> Typed {
@@ -47,9 +71,14 @@ impl Emitter<'_, '_> {
             if self.boxes((sig.module, sig.name.clone())) {
                 body = quote!(Box::pin(#body));
             }
-            let code = quote!(#body.await.map_err(rt::Coroutine::raised)?);
+            let code = if coroutine.resists_exit {
+                quote!(yields.awaited(#body).await?)
+            } else {
+                quote!(#body.await.map_err(rt::Coroutine::raised)?)
+            };
             return (code, sig.returns);
         }
+        let name = &coroutine.name;
         let ids: Vec<Ident> = (0..values.len())
             .map(|index| format_ident!("p{index}"))
             .collect();

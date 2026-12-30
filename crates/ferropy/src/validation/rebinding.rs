@@ -25,8 +25,9 @@ use crate::{
 impl<'a, 'db> Validator<'a, 'db> {
     // ty narrows the variables that a function reads from the scopes around it
     // as if no code could bind them before the function ends, but the code
-    // that consumes a generator runs at each `yield`. Accept a variable that
-    // this code can bind only where each read allows for every value.
+    // that drives a generator or a coroutine runs whenever it suspends. Accept
+    // a variable that this code can bind only where each read allows for every
+    // value.
     pub(super) fn check_resumed(&mut self, def: &'a StmtFunctionDef) {
         let enclosing: Vec<&StmtFunctionDef> = self.enclosing.iter().map(|(def, _)| *def).collect();
         for variable in closure::rebound(self.model, self.parsed, &enclosing, def) {
@@ -36,7 +37,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             });
             if let Some(read) = narrowed {
                 let construct = format!(
-                    "function that yields and reads `{}`, which may hold another value when the function resumes",
+                    "function that suspends and reads `{}`, which may hold another value when the function resumes",
                     read.id
                 );
                 self.unsupported(read.range(), &Unsupported::new(construct, true));
