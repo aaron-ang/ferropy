@@ -110,8 +110,10 @@ impl Emitter<'_, '_> {
                 ty => vec![ty],
             })
             .collect();
+        // A declared union can have aliases as elements, which a new union expands.
         let held = held.iter().flat_map(|&ty| rust_type::elements(db, ty));
-        let held: Vec<_> = held.collect();
+        let held = UnionType::from_elements(db, &env, held);
+        let held = rust_type::elements(db, held);
         held.iter().all(|&value| {
             read.iter().any(|&read| {
                 value.is_assignable_to(db, &env, read)
