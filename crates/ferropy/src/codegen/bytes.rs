@@ -82,6 +82,12 @@ impl Emitter<'_, '_> {
                 let value = self.boxed_operand(source)?;
                 quote!(PyBytes::from_value(#value)?)
             }
+            // The object, or one of a subclass, can be a count, an iterable
+            // or both.
+            Some(ty) if ty.receivers().is_some() => {
+                let value = self.boxed_operand(source)?;
+                quote!(PyBytes::from_value(#value)?)
+            }
             _ => {
                 let source = self.source_operand(source)?;
                 quote!(PyBytes::from_source(#source)?)

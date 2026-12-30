@@ -42,7 +42,7 @@ pub(crate) fn parameters(
 fn takes_integer(receiver: Option<RustType>, method: &str, index: usize) -> bool {
     match (method, index) {
         ("find" | "rfind" | "index" | "rindex" | "count", 0) => receiver == Some(RustType::Bytes),
-        ("bytes" | "center" | "expandtabs" | "ljust" | "rjust" | "zfill", 0)
+        ("center" | "expandtabs" | "ljust" | "rjust" | "zfill", 0)
         | ("hex" | "rsplit" | "split", 1)
         | ("replace", 2)
         | ("find" | "rfind" | "index" | "rindex" | "count" | "startswith" | "endswith", 1 | 2) => {
