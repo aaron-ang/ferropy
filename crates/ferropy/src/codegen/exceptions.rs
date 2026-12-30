@@ -40,12 +40,6 @@ struct Handling {
     handled: bool,
 }
 
-// The exception that a call of the class at `class` makes.
-fn called(class: &TokenStream) -> Result<TokenStream> {
-    let (made, _) = expr::checked(quote!(#class.call(&mut [])?), RustType::Exception)?;
-    Ok(made)
-}
-
 impl Emitter<'_, '_> {
     // Python evaluates the exception and then its cause, and only then makes
     // an instance of either that is a class.
@@ -64,7 +58,8 @@ impl Emitter<'_, '_> {
             self.push(quote!(return Err(#exception);));
             return Ok(());
         };
-        if self.held_class(raised) || self.is_class(raised)? && self.held_class(cause) {
+        let read = self.is_class(raised)? && self.reads_class(cause);
+        if read || self.reads_class(raised) {
             return self.raise_class(raised, cause);
         }
         let late = self.is_class(raised)? && !self.is_class(cause)?;
@@ -83,22 +78,28 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    // Raise an instance of the class `raised`, where a value holds that class or
-    // the class `cause`. Both values are read before either class is called.
+    // Report whether `expr` reads a value that is a class, or that can be one.
+    pub(super) fn reads_class(&self, expr: &Expr) -> bool {
+        let mixed = RustType::Optional(&RustType::Class);
+        self.held_class(expr)
+            || matches!(self.ty(expr), Ok(ty) if ty == RustType::Value || ty == mixed)
+    }
+
+    // Raise `raised` from `cause`, where either reads a value that can be a class.
+    // Both values are read before either class is called.
     fn raise_class(&mut self, raised: &Expr, cause: &Expr) -> Result<()> {
         let mut reads = TokenStream::new();
-        let exception = if self.held_class(raised) {
-            let class = self.expected(raised, RustType::Class)?;
-            reads.extend(quote!(let raised = #class;));
-            called(&quote!(raised))?
+        let exception = if self.reads_class(raised) {
+            let value = self.boxed(raised)?;
+            reads.extend(quote!(let raised = #value;));
+            quote!(raised.instance()?)
         } else {
             self.exception(raised)?
         };
-        let cause = if self.held_class(cause) {
-            let class = self.expected(cause, RustType::Class)?;
-            reads.extend(quote!(let cause = #class;));
-            let cause = called(&quote!(cause))?;
-            quote!(Some(#cause))
+        let cause = if self.reads_class(cause) {
+            let value = self.boxed(cause)?;
+            reads.extend(quote!(let cause = #value;));
+            quote!(cause.optional(Value::instance)?)
         } else {
             let made = self.cause(cause)?;
             if self.is_class(cause)? {
@@ -111,7 +112,8 @@ impl Emitter<'_, '_> {
         self.push(quote!({
             #reads
             let exception = #exception;
-            return Err(exception.caused_by(#cause));
+            let cause = #cause;
+            return Err(exception.raised_anew().caused_by(cause));
         }));
         Ok(())
     }
@@ -126,6 +128,10 @@ impl Emitter<'_, '_> {
         if self.constructs(expr)? {
             let cause = self.exception(expr)?;
             return Ok(quote!(Some(#cause)));
+        }
+        if self.reads_class(expr) {
+            let value = self.boxed(expr)?;
+            return Ok(quote!(#value.optional(Value::instance)?));
         }
         self.expected(expr, RustType::Exception.optional())
     }
@@ -182,9 +188,9 @@ impl Emitter<'_, '_> {
         if let Some(made) = self.builtin_exception(expr, &[])? {
             return Ok(made);
         }
-        if self.held_class(expr) {
-            let class = self.expected(expr, RustType::Class)?;
-            return called(&class);
+        if self.reads_class(expr) {
+            let value = self.boxed(expr)?;
+            return Ok(quote!(#value.raised()?));
         }
         let Some((class, true)) = self.class_of(expr)? else {
             let made = self.expected(expr, RustType::Exception)?;

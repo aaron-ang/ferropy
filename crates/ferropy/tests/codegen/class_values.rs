@@ -844,3 +844,8 @@ fn annotations_admit_classes() {
 fn generators_yield_receive_and_throw_classes() {
     differential::compare(include_str!("../fixtures/class_value_generators.py"));
 }
+
+#[test]
+fn raises_and_throws_make_the_exceptions_of_held_classes() {
+    differential::compare(include_str!("../fixtures/class_value_raises.py"));
+}

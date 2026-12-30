@@ -239,7 +239,10 @@ impl Emitter<'_, '_> {
                     let callable = (0..self.classes.entries.len())
                         .filter(|&class| self.classes.defined(class, Dunder::Call).is_some())
                         .map(classes::description);
-                    quote!(rt::Class::Function, rt::Class::Type #(, rt::Class::Program(&#callable))*)
+                    quote!(
+                        rt::Class::Function, rt::Class::BuiltinFunction,
+                        rt::Class::Type #(, rt::Class::Program(&#callable))*
+                    )
                 }
                 RustType::Class => quote!(rt::Class::Type),
                 RustType::Object(class) => {

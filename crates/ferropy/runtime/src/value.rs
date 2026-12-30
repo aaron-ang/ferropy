@@ -382,6 +382,27 @@ impl Value {
         self.try_into()
     }
 
+    /// The exception that the value is, or that it makes if it is a class.
+    ///
+    /// # Errors
+    /// Raises what the class raises, and a type error for a value or an instance
+    /// that is not an exception.
+    pub fn instance(self) -> Result<Exception> {
+        match self {
+            Self::Class(class) => class.call(&mut [])?.exception(),
+            other => other.exception(),
+        }
+    }
+
+    /// The exception that a `raise` of the value raises, which is the
+    /// [`instance`](Self::instance) with a new mark if it is a group.
+    ///
+    /// # Errors
+    /// Raises what `instance` raises.
+    pub fn raised(self) -> Result<Exception> {
+        self.instance().map(Exception::raised_anew)
+    }
+
     /// Unbox a value that may be `None`, unboxing anything else with `unbox`.
     ///
     /// # Errors

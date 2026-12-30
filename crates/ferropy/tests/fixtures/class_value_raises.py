@@ -1,57 +1,122 @@
-class Loud(Exception):
+# A class makes its exception where the `raise` or the `throw` runs, and a value
+# can hold either a class or an exception.
+from collections.abc import Generator
+
+
+class Broken(Exception):
     def __init__(self) -> None:
-        super().__init__("loud")
-        print("built", type(self).__name__)
+        raise OSError("broken")
 
 
-class Quiet(Loud):
-    pass
-
-
-def read(kinds: list[type[Loud]], n: int) -> list[type[Loud]]:
-    print("read", n)
-    return kinds
-
-
-def show(n: int, kinds: list[type[Loud]]) -> None:
-    raised = kinds[0]
-    cause = Quiet
+def handles() -> Generator[int]:
     try:
-        if n == 0:
-            raise read(kinds, 0)[0] from read(kinds, 1)[1]
-        if n == 1:
-            raise Loud from read(kinds, 1)[1]
-        if n == 2:
-            raise Loud() from read(kinds, 1)[1]
-        if n == 3:
-            raise raised from cause
-        if n == 4:
-            raise raised from None
-        if n == 5:
-            raise read(kinds, 0)[0] from ValueError
-        if n == 6:
-            raise ValueError from read(kinds, 0)[0]
-        if n == 7:
-            raise read(kinds, 0)[0] from Loud()
-        if n == 8:
-            raise read(kinds, 0)[0] from ValueError("v")
-        raise read(kinds, 0)[0] from read(kinds, 1)[7]
-    except Exception as e:
-        print(n, repr(e), repr(e.__cause__))
+        yield 1
+    except (OSError, ValueError) as error:
+        print("handled", repr(error))
+        yield 2
 
 
-for n in range(10):
-    show(n, [Loud, Quiet])
+def missing(classes: dict[str, type[Exception]]) -> type[Exception]:
+    return classes["x"]
 
 
-def cause(kinds: list[type[Exception]]) -> Exception:
-    print("cause")
-    kinds[0] = TypeError
-    return RuntimeError("c")
+# The generator receives what making the exception raises, and its caller what
+# reading the class raises.
+def throw(raised: type[Exception]) -> None:
+    g = handles()
+    next(g)
+    print(g.throw(raised))
+    h = handles()
+    next(h)
+    try:
+        h.throw(missing({}))
+    except KeyError as error:
+        print("caller", error)
 
 
-held: list[type[Exception]] = [ValueError]
+throw(Broken)
+
+
+def either(raised: type[Exception] | Exception) -> None:
+    g = handles()
+    next(g)
+    print(g.throw(raised))
+    try:
+        raise raised
+    except (OSError, ValueError) as error:
+        print("raised", repr(error))
+
+
+either(Broken)
+either(ValueError)
+either(ValueError(3))
+
+
+def logged(raised: type[Exception] | Exception, name: str) -> type[Exception] | Exception:
+    print(name)
+    return raised
+
+
+def chained(raised: type[Exception] | Exception, cause: type[Exception] | Exception | None) -> None:
+    try:
+        raise logged(raised, "exception") from cause
+    except Exception as error:
+        print(repr(error), repr(error.__cause__))
+    try:
+        raise KeyError from cause
+    except Exception as error:
+        print(repr(error), repr(error.__cause__))
+
+
+chained(ValueError, KeyError)
+chained(ValueError(1), KeyError(2))
+chained(TypeError, None)
+chained(Broken, KeyError)
+chained(KeyError, Broken)
+
+
+def caused(cause: type[Exception] | None) -> None:
+    try:
+        raise ValueError() from cause
+    except ValueError as error:
+        print(repr(error.__cause__))
+
+
+caused(KeyError)
+caused(None)
+
+
+# A cause is not raised, so the group that it is part of stays the same.
+def chain(cause: BaseException | type[BaseException]) -> None:
+    try:
+        raise RuntimeError() from cause
+    except RuntimeError as error:
+        print(repr(error.__cause__))
+
+
 try:
-    raise held[0] from cause(held)
-except Exception as e:
-    print(type(e), repr(e.__cause__))
+    try:
+        raise ExceptionGroup("g", [ValueError(), TypeError()])
+    except* ValueError as part:
+        chain(part)
+        raise
+except ExceptionGroup as result:
+    print(repr(result))
+
+
+# An exception whose cause fails is not raised either.
+def fail(raised: BaseException | type[BaseException], cause: type[Exception]) -> None:
+    try:
+        raise raised from cause
+    except OSError as error:
+        print(repr(error))
+
+
+try:
+    try:
+        raise ExceptionGroup("g", [ValueError(), TypeError()])
+    except* ValueError as part:
+        fail(part, Broken)
+        raise
+except ExceptionGroup as result:
+    print(repr(result))

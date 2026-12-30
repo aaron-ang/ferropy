@@ -99,6 +99,12 @@ impl Emitter<'_, '_> {
                 let value = self.boxed(value)?;
                 quote!(#generator.send(#value)?)
             }
+            ("throw", [exception]) if self.reads_class(exception) => {
+                let value = self.boxed(exception)?;
+                // The generator receives what creating the exception raises,
+                // but not what reading its class raises.
+                quote!(#generator.throw(#value.raised().unwrap_or_else(|error| error))?)
+            }
             ("throw", [exception]) => {
                 let exception = self.thrown(exception)?;
                 let throw = if self.python() < PythonVersion::PY312 {
