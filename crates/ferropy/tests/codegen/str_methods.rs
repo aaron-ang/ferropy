@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::differential;
+use crate::{differential, support::Program};
 
 #[test]
 fn str_search_ascii_bounds() {
@@ -636,5 +636,5 @@ fn str_maketrans_key_errors() {
 
 #[test]
 fn str_methods_on_every_short_string() {
-    differential::compare(include_str!("../fixtures/exhaustive_str_methods.py"));
+    differential::compare(Program::fixture("exhaustive", "str_methods.py"));
 }

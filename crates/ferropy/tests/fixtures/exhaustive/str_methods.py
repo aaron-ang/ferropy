@@ -1,14 +1,4 @@
-from collections.abc import Callable
-
-
-# The `repr` of the result, which also tells its type, or the exception.
-def show(operation: Callable[[], object]) -> str:
-    try:
-        return repr(operation())
-    except TypeError:
-        return "TypeError"
-    except ValueError:
-        return "ValueError"
+from show import show
 
 
 # Every string of up to `length` characters of `alphabet`.

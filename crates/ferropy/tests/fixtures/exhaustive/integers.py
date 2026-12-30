@@ -1,18 +1,4 @@
-from collections.abc import Callable
-
-
-# The `repr` of the result, which also tells its type, or the exception.
-def show(operation: Callable[[], object]) -> str:
-    try:
-        return repr(operation())
-    except ZeroDivisionError:
-        return "ZeroDivisionError"
-    except OverflowError:
-        return "OverflowError"
-    except MemoryError:
-        return "MemoryError"
-    except ValueError:
-        return "ValueError"
+from show import show
 
 
 def unary(n: int) -> None:

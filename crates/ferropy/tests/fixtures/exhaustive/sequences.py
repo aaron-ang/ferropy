@@ -1,16 +1,4 @@
-from collections.abc import Callable
-
-
-# The `repr` of the result, which also tells its type, or the exception.
-def show(operation: Callable[[], object]) -> str:
-    try:
-        return repr(operation())
-    except IndexError:
-        return "IndexError"
-    except OverflowError:
-        return "OverflowError"
-    except ValueError:
-        return "ValueError"
+from show import show
 
 
 def assign(source: list[int], i: int) -> list[int]:

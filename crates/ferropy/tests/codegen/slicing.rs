@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::differential;
+use crate::{differential, support::Program};
 
 #[test]
 fn slices() {
@@ -153,5 +153,5 @@ fn augmented_slice_assignment_errors() {
 
 #[test]
 fn every_index_and_slice_of_short_sequences() {
-    differential::compare(include_str!("../fixtures/exhaustive_sequences.py"));
+    differential::compare(Program::fixture("exhaustive", "sequences.py"));
 }
