@@ -421,7 +421,7 @@ fn bitwise(
     let a = convert((a.clone(), l), RustType::Int)?;
     let b = convert((b.clone(), r), RustType::Int)?;
     let code = match op {
-        LShift => quote!(#a.shift_left(&#b)?),
+        LShift => quote!(#a.shift_left(&#b, PYTHON)?),
         RShift => quote!(#a.shift_right(&#b)?),
         _ => {
             let op = operator(op);

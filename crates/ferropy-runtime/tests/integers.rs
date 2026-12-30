@@ -1,4 +1,4 @@
-use ferropy_runtime::{ExceptionKind, PyInt, PyList, PyNumber, Value, range_contains};
+use ferropy_runtime::{ExceptionKind, PyInt, PyList, PyNumber, Python, Value, range_contains};
 
 #[test]
 fn promotion_and_order() {
@@ -136,30 +136,50 @@ fn small_and_big_values() {
 #[test]
 fn shifts_cross_the_small_range() {
     let one = PyInt::from(1);
-    let wide = one.clone().shift_left(&PyInt::from(64)).unwrap();
+    let wide = one
+        .clone()
+        .shift_left(&PyInt::from(64), Python::V3_14)
+        .unwrap();
     assert_eq!(wide, "0x1_0000_0000_0000_0000".parse().unwrap());
     assert_eq!(wide.clone().shift_right(&PyInt::from(64)).unwrap(), one);
     for (value, count, expected) in [(-1, 63, i64::MIN), (3, 61, 3 << 61), (-5, 0, -5)] {
         assert_eq!(
-            PyInt::from(value).shift_left(&PyInt::from(count)).unwrap(),
+            PyInt::from(value)
+                .shift_left(&PyInt::from(count), Python::V3_14)
+                .unwrap(),
             expected.into()
         );
     }
     for (value, expected) in [(PyInt::from(7), 0), (-wide.clone(), -1), (wide.clone(), 0)] {
         assert_eq!(value.shift_right(&wide).unwrap(), expected.into());
     }
-    assert_eq!(PyInt::from(0).shift_left(&wide).unwrap(), PyInt::from(0));
+    assert_eq!(
+        PyInt::from(0).shift_left(&wide, Python::V3_14).unwrap(),
+        PyInt::from(0)
+    );
     let error = |result: ferropy_runtime::Result<PyInt>| result.unwrap_err().kind();
+    for (count, python, kind) in [
+        (wide.clone(), Python::V3_13, ExceptionKind::MemoryError),
+        (
+            wide.clone() * 4.into(),
+            Python::V3_13,
+            ExceptionKind::OverflowError,
+        ),
+        (
+            PyInt::from(1 << 62),
+            Python::V3_14,
+            ExceptionKind::MemoryError,
+        ),
+        (
+            PyInt::from(i64::MAX),
+            Python::V3_14,
+            ExceptionKind::OverflowError,
+        ),
+    ] {
+        assert_eq!(error(PyInt::from(1).shift_left(&count, python)), kind);
+    }
     assert_eq!(
-        error(PyInt::from(1).shift_left(&wide)),
-        ExceptionKind::OverflowError
-    );
-    assert_eq!(
-        error(PyInt::from(1).shift_left(&PyInt::from(i64::MAX))),
-        ExceptionKind::MemoryError
-    );
-    assert_eq!(
-        error(PyInt::from(0).shift_left(&PyInt::from(-1))),
+        error(PyInt::from(0).shift_left(&PyInt::from(-1), Python::V3_14)),
         ExceptionKind::ValueError
     );
 }
