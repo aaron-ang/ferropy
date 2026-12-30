@@ -172,6 +172,7 @@ impl<'a> Validator<'a, '_> {
             .any(|name| analysis::builtin(self.model, &call.func, name));
         match call.arguments.args.as_ref() {
             [iterable] if ordering => self.visit_iterated(iterable),
+            [value] if self.visit_measurement(call, value) => {}
             _ if matches => {}
             _ if self.throws(call) => self.visit_thrown(call),
             args => {

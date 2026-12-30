@@ -1,6 +1,8 @@
 //! Check loops and the other code that iterates a value.
 
-use ruff_python_ast::{Expr, ExprCall, ExprContext, ExprGenerator, StmtFor, visitor::Visitor};
+use ruff_python_ast::{
+    Expr, ExprCall, ExprContext, ExprGenerator, ExprIf, StmtFor, StmtIf, UnaryOp, visitor::Visitor,
+};
 use ruff_text_size::Ranged;
 
 use super::{Validator, names};
@@ -252,6 +254,60 @@ impl<'a> Validator<'a, '_> {
 
     pub(super) fn iterable_source(&self, value: &Expr) -> bool {
         matches!(self.form(value), Form::Range(_) | Form::View(..))
+    }
+
+    // Visit the argument of a `len` or `bool` call, and report whether `call` is
+    // one.
+    pub(super) fn visit_measurement(&mut self, call: &ExprCall, value: &'a Expr) -> bool {
+        let measured = ["len", "bool"]
+            .iter()
+            .any(|name| analysis::builtin(self.model, &call.func, name));
+        if measured {
+            self.visit_measured(value);
+        }
+        measured
+    }
+
+    // Visit an expression whose length or truth the code takes, which a `range`
+    // and a dict view have without a representation.
+    pub(super) fn visit_measured(&mut self, value: &'a Expr) {
+        if !self.visit_iterable_source(value) {
+            self.visit_expr(value);
+        }
+    }
+
+    // Visit an expression that decides a branch. `and` and `or` then test each
+    // operand, and make no value.
+    pub(super) fn visit_tested(&mut self, value: &'a Expr) {
+        if analysis::unreachable(self.model, value.range()) {
+            return;
+        }
+        match value {
+            Expr::BoolOp(boolean) => {
+                for operand in &boolean.values {
+                    self.visit_tested(operand);
+                }
+            }
+            Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => self.visit_tested(&unary.operand),
+            _ => self.visit_measured(value),
+        }
+    }
+
+    pub(super) fn visit_if(&mut self, statement: &'a StmtIf) {
+        self.visit_tested(&statement.test);
+        self.visit_body(&statement.body);
+        for clause in &statement.elif_else_clauses {
+            if let Some(test) = &clause.test {
+                self.visit_tested(test);
+            }
+            self.visit_body(&clause.body);
+        }
+    }
+
+    pub(super) fn visit_choice(&mut self, choice: &'a ExprIf) {
+        self.visit_tested(&choice.test);
+        self.visit_expr(&choice.body);
+        self.visit_expr(&choice.orelse);
     }
 
     // Check a `range` or a dict view, which becomes an `Iterable` where the

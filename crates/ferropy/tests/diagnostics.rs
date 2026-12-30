@@ -367,11 +367,10 @@ fn checks_builtin_value_contexts() {
         z = range(2)
     "});
     // Reads of the unannotated parameter repeat its missing annotation.
-    // Only `for` headers consume a range without a value type.
+    // `for` and `len` take a range without a value type.
     insta::assert_snapshot!(errors, @"
     input.py:1:5: error[missing-annotation] unannotated return for `f`
     input.py:1:7: error[missing-annotation] unannotated parameter `x`
-    input.py:4:13: error[unsupported-type] `range(2)` has type range
     input.py:5:5: error[unsupported-type] `range(2)` has type range
     ");
 }
@@ -496,9 +495,7 @@ fn union_operands_need_narrowing() {
         show('a')
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:2:16: error[unsupported-union] `x` has union type str | list[int] where it needs one type
     input.py:5:11: error[unsupported-union] `x` has union type str | list[str] where it needs one type
-    input.py:8:19: error[unsupported-union] `xs` has union type list[str] | str where it needs one type
     input.py:10:43: error[unsupported-class] `type(None)` is not a class that isinstance supports
     ");
 }

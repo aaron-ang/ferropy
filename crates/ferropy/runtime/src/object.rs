@@ -882,12 +882,17 @@ pub fn sized(length: PyInt) -> Result<PyInt> {
         return Err(raise!(ValueError, "__len__() should return >= 0"));
     }
     if length.small().is_none() {
-        return Err(raise!(
-            OverflowError,
-            "cannot fit 'int' into an index-sized integer"
-        ));
+        return Err(unindexable());
     }
     Ok(length)
+}
+
+// The error for a length that does not fit a signed 64-bit integer.
+pub(crate) fn unindexable() -> Exception {
+    raise!(
+        OverflowError,
+        "cannot fit 'int' into an index-sized integer"
+    )
 }
 
 /// The `TypeError` for a unary operator or `abs` that the operand's class does

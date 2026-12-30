@@ -464,6 +464,38 @@ impl Value {
         }
     }
 
+    /// Report whether `needle` is in a string or container, as `in` does. The
+    /// generated code calls the methods of an object itself.
+    ///
+    /// # Errors
+    /// Raises a type error for any other kind, for a needle that is not a string
+    /// in a string, and for an unhashable needle in a dict or set. Raises what
+    /// comparing an item raises.
+    pub fn contains(&self, needle: &Self) -> Result<bool> {
+        match self {
+            Self::Str(value) => match needle {
+                Self::Str(needle) => Ok(strings::contains(needle, value)),
+                other => Err(raise!(
+                    TypeError,
+                    "'in <string>' requires string as left operand, not {}",
+                    other.type_name()
+                )),
+            },
+            Self::Bytes(value) => value.contains(needle),
+            Self::List(list) => list.contains(needle),
+            Self::Dict(dict) => dict.contains(needle),
+            Self::Tuple(tuple) => tuple.contains(needle),
+            Self::Set(set) => set.contains(needle),
+            Self::FrozenSet(set) => set.contains(needle),
+            Self::Object(_) => Err(Exception::MISMATCH),
+            other => Err(raise!(
+                TypeError,
+                "argument of type '{}' is not a container or iterable",
+                other.type_name()
+            )),
+        }
+    }
+
     /// Unpack exactly `N` elements, as an assignment target does. A dict
     /// yields its keys, a string its characters and bytes their integers.
     ///

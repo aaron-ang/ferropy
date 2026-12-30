@@ -6,6 +6,8 @@ use std::{
     ops::{self, RangeInclusive},
 };
 
+use num_traits::Zero;
+
 use crate::{PyInt, Result, Value, compare, object};
 
 /// The integers of a Python `range`, in order.
@@ -61,18 +63,11 @@ pub fn range(start: PyInt, end: PyInt, step: i64) -> Range {
 pub fn reversed(start: PyInt, end: PyInt, step: i64) -> Range {
     assert_ne!(step, 0, "range step cannot be zero");
     let forward = PyInt::from(step);
-    let (span, width) = if step > 0 {
-        (end - start.clone(), forward.clone())
-    } else {
-        (start.clone() - end, -forward.clone())
-    };
-    if span <= PyInt::from(0) {
+    let count = count(start.clone(), end, step);
+    if count.is_zero() {
         return range(start.clone(), start, 1);
     }
-    let Ok((steps, _)) = (span - PyInt::from(1)).divmod(width) else {
-        unreachable!("the width of a range step is not zero")
-    };
-    let last = start.clone() + steps * forward.clone();
+    let last = start.clone() + (count - PyInt::from(1)) * forward.clone();
     let end = start - forward.clone();
     match step.checked_neg() {
         Some(step) => range(last, end, step),
@@ -82,6 +77,46 @@ pub fn reversed(start: PyInt, end: PyInt, step: i64) -> Range {
             step: -forward,
         }),
     }
+}
+
+// The number of integers in `range(start, end, step)`, for a nonzero step.
+fn count(start: PyInt, end: PyInt, step: i64) -> PyInt {
+    if !range_truth(&start, &end, step) {
+        return PyInt::from(0);
+    }
+    let forward = PyInt::from(step);
+    let (span, width) = if step > 0 {
+        (end - start, forward)
+    } else {
+        (start - end, -forward)
+    };
+    let Ok((steps, _)) = (span - PyInt::from(1)).divmod(width) else {
+        unreachable!("the width of a range step is not zero")
+    };
+    steps + PyInt::from(1)
+}
+
+/// The length of `range(start, end, step)`, as `len` returns it.
+///
+/// # Errors
+/// Raises an overflow error for a length that does not fit a signed 64-bit
+/// integer.
+///
+/// # Panics
+/// Panics when `step` is zero. The compiler rejects a zero step.
+pub fn range_length(start: PyInt, end: PyInt, step: i64) -> Result<PyInt> {
+    assert_ne!(step, 0, "range step cannot be zero");
+    let count = count(start, end, step);
+    if count.small().is_none() {
+        return Err(object::unindexable());
+    }
+    Ok(count)
+}
+
+/// The truth of `range(start, end, step)`, which is false for an empty range.
+#[must_use]
+pub fn range_truth(start: &PyInt, end: &PyInt, step: i64) -> bool {
+    if step > 0 { start < end } else { start > end }
 }
 
 /// Report whether `needle` is in `range(start, end, step)`, as `in` does. A
