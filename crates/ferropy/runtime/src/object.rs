@@ -1069,7 +1069,7 @@ pub fn refused<T>(class: &str, method: &str) -> Result<T> {
 /// through.
 pub fn items(mut next: impl FnMut() -> Result<Value> + 'static) -> Generator {
     Generator::new(
-        "iterator",
+        &"iterator",
         iter::from_fn(move || match next() {
             Err(error) if error.is(ExceptionKind::StopIteration) => None,
             item => Some(item),
@@ -1115,7 +1115,7 @@ pub(crate) fn object_items(object: &AnyObject) -> Result<Generator> {
 fn sequence_items(object: AnyObject) -> Generator {
     let mut index = 0;
     Generator::new(
-        "iterator",
+        &"iterator",
         iter::from_fn(move || match object.item(PyInt::from(index)) {
             Err(error)
                 if error.is(ExceptionKind::IndexError)

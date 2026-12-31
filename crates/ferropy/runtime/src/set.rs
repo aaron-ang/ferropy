@@ -313,14 +313,14 @@ impl Source {
         Ok(match self {
             Self::Generator(generator) => generator,
             Self::Iterable(iterable) => iterable.start()?,
-            Self::Set(set) => Generator::container("set_iterator", set.into_iter()),
+            Self::Set(set) => Generator::container(&"set_iterator", set.into_iter()),
             Self::Dict(dict) => Generator::container(View::Keys.iterator(), dict.view(View::Keys)),
             other => {
-                let class = match &other {
-                    Self::List(_) => "list_iterator",
-                    Self::Tuple(_) => "tuple_iterator",
-                    Self::FrozenSet(_) => "set_iterator",
-                    _ => "iterator",
+                let class: &&str = match &other {
+                    Self::List(_) => &"list_iterator",
+                    Self::Tuple(_) => &"tuple_iterator",
+                    Self::FrozenSet(_) => &"set_iterator",
+                    _ => &"iterator",
                 };
                 Generator::new(class, other.start()?)
             }

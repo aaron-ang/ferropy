@@ -359,6 +359,9 @@ impl Emitter<'_, '_> {
         let body = self.capture(|scope| {
             let cells = scope.declare_shared();
             scope.push(cells);
+            if !produces {
+                scope.push(scope.ending());
+            }
             scope.generator(&head, None, first, rest, |scope| {
                 let element = scope.boxed(&generator.elt)?;
                 scope.yield_value(&element, produces);

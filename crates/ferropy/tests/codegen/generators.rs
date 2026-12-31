@@ -744,6 +744,11 @@ fn dropping_a_container_closes_its_generators() {
 }
 
 #[test]
+fn generators_are_finished_while_their_variables_drop() {
+    differential::compare(include_str!("../fixtures/generator_endings.py"));
+}
+
+#[test]
 fn iterators_that_are_objects_keep_their_methods() {
     differential::compare(include_str!("../fixtures/generator_objects.py"));
 }

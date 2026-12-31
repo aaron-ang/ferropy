@@ -33,8 +33,9 @@ pub enum Class {
     AsyncGenerator,
     /// `generator`, the class of what a call of a function that yields gives.
     Generator,
-    /// The class of a built-in iterator, such as `zip` or `list_iterator`.
-    Iterator(&'static str),
+    /// The class of a built-in iterator, such as `zip` or `list_iterator`. The
+    /// reference to its name keeps a class at two words.
+    Iterator(&'static &'static str),
     /// `bool`.
     Bool,
     /// `int`, which `bool` subclasses.

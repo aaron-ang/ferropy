@@ -56,7 +56,7 @@ fn an_error_is_the_last_item_of_its_step() {
 
 #[test]
 fn handles_share_one_pass() {
-    let mut first = Generator::new("iterator", (0..3).map(|n| Ok(int(n))));
+    let mut first = Generator::new(&"iterator", (0..3).map(|n| Ok(int(n))));
     let mut second = first.clone();
     assert!(matches!(first.next(), Some(Ok(Value::Int(_)))));
     assert_eq!(second.by_ref().count(), 2);
@@ -66,7 +66,7 @@ fn handles_share_one_pass() {
 #[test]
 fn an_error_finishes_the_generator() {
     let items = [Err(raise!(ValueError, "boom")), Ok(int(1))];
-    let mut generator = Generator::new("iterator", items.into_iter());
+    let mut generator = Generator::new(&"iterator", items.into_iter());
     assert!(matches!(generator.next(), Some(Err(_))));
     assert!(generator.next().is_none());
 }
@@ -76,7 +76,7 @@ fn a_generator_that_advances_itself_raises() {
     let slot: Rc<RefCell<Option<Generator>>> = Rc::default();
     let inner = slot.clone();
     let generator = Generator::new(
-        "iterator",
+        &"iterator",
         (0..2).map(move |_| {
             let mut own = inner.borrow().clone().expect("the generator is stored");
             own.next().expect("an item")
@@ -296,7 +296,7 @@ impl Instance for Restarts {
     fn iter(object: &Object<Self>) -> Result<Option<Generator>> {
         object.passes.set(object.passes.get() + 1);
         Ok(Some(Generator::new(
-            "iterator",
+            &"iterator",
             iter::once(Ok(int(object.passes.get()))),
         )))
     }
@@ -322,7 +322,7 @@ fn restart_starts_a_pass_over_a_stepping_generator_with_iter() {
 
 #[test]
 fn restart_of_other_generators_is_the_same_generator() {
-    let generator = Generator::new("iterator", [Ok(int(1)), Ok(int(2))].into_iter());
+    let generator = Generator::new(&"iterator", [Ok(int(1)), Ok(int(2))].into_iter());
     let mut first = generator.restart().unwrap();
     assert!(is_int(first.next(), 1));
     let mut second = generator.restart().unwrap();
@@ -375,7 +375,7 @@ fn next_of_a_stepping_generator_can_reach_the_generator_again() {
 
 #[test]
 fn next_item_takes_items_then_raises_stop_iteration() {
-    let generator = Generator::new("iterator", vec![Ok(int(1))].into_iter());
+    let generator = Generator::new(&"iterator", vec![Ok(int(1))].into_iter());
     assert!(matches!(generator.next_item(), Ok(Value::Int(n)) if n == 1.into()));
     assert!(matches!(
         generator.next_item(),
@@ -385,14 +385,17 @@ fn next_item_takes_items_then_raises_stop_iteration() {
 
 #[test]
 fn next_or_returns_the_default_only_at_the_end() {
-    let generator = Generator::new("iterator", vec![Ok(int(1))].into_iter());
+    let generator = Generator::new(&"iterator", vec![Ok(int(1))].into_iter());
     assert!(matches!(generator.next_or(int(9)), Ok(Value::Int(n)) if n == 1.into()));
     assert!(matches!(generator.next_or(int(9)), Ok(Value::Int(n)) if n == 9.into()));
 }
 
 #[test]
 fn next_or_passes_other_errors() {
-    let generator = Generator::new("iterator", vec![Err(raise!(ValueError, "bad"))].into_iter());
+    let generator = Generator::new(
+        &"iterator",
+        vec![Err(raise!(ValueError, "bad"))].into_iter(),
+    );
     assert!(matches!(
         generator.next_or(int(9)),
         Err(error) if error.is(ExceptionKind::ValueError)
@@ -403,7 +406,7 @@ fn next_or_passes_other_errors() {
 fn a_lazy_generator_asks_its_step_again_after_an_error_or_the_end() {
     let calls = Rc::new(Cell::new(0));
     let counter = calls.clone();
-    let mut generator = Generator::lazy("iterator", move || {
+    let mut generator = Generator::lazy(&"iterator", move || {
         counter.set(counter.get() + 1);
         match counter.get() {
             1 => Some(Err(raise!(ValueError, "once"))),
@@ -524,7 +527,7 @@ fn delegation_to_an_object_returns_the_value_of_its_stop_iteration() {
 
 #[test]
 fn delegation_to_an_iterator_raises_what_it_cannot_forward() {
-    let items = Generator::new("iterator", (0..3).map(|n| Ok(int(n))));
+    let items = Generator::new(&"iterator", (0..3).map(|n| Ok(int(n))));
     let kept = items.clone();
     let outer = Generator::returning(|yields| async move {
         let error = yields.all(Iterable::from(items)).await.unwrap_err();
@@ -538,7 +541,7 @@ fn delegation_to_an_iterator_raises_what_it_cannot_forward() {
 
 #[test]
 fn closing_leaves_an_iterator_open() {
-    let items = Generator::new("iterator", (0..3).map(|n| Ok(int(n))));
+    let items = Generator::new(&"iterator", (0..3).map(|n| Ok(int(n))));
     let kept = items.clone();
     let outer =
         Generator::returning(|yields| async move { yields.all(Iterable::from(items)).await });
@@ -571,7 +574,7 @@ fn closing_an_unstarted_generator_releases_its_state_first() {
 
 #[test]
 fn an_exhausted_iterator_takes_no_value() {
-    let items = Generator::new("iterator", iter::once(Ok(int(1))));
+    let items = Generator::new(&"iterator", iter::once(Ok(int(1))));
     let delegate = Iterable::from(items.clone());
     let outer = Generator::returning(move |yields| async move { yields.all(delegate).await });
     assert!(is_int(Some(outer.next_item()), 1));
@@ -582,12 +585,12 @@ fn an_exhausted_iterator_takes_no_value() {
 
 #[test]
 fn values_keep_the_identity_of_a_generator() {
-    let generator = Generator::new("zip", iter::once(Ok(int(1))));
-    let other = Generator::new("zip", iter::once(Ok(int(1))));
+    let generator = Generator::new(&"zip", iter::once(Ok(int(1))));
+    let other = Generator::new(&"zip", iter::once(Ok(int(1))));
     let value = Value::from(generator.clone());
     assert!(compare::equal(&value, &Value::from(generator)).unwrap());
     assert!(!compare::equal(&value, &Value::from(other)).unwrap());
-    assert_eq!(value.class_of(), Class::Iterator("zip"));
+    assert_eq!(value.class_of(), Class::Iterator(&"zip"));
     assert_eq!(value.repr().unwrap(), "<zip object>");
     assert!(value.try_truth().unwrap());
 }

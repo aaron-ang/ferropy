@@ -47,7 +47,7 @@ enum Signal {
 
 /// What a suspended body and the code that resumes it hand to each other.
 #[derive(Default)]
-struct Channel {
+pub(super) struct Channel {
     // The item that the body yields or its return value, and then what the
     // consumer sends back. An exception is an object there, so that this cell
     // is all that a generator needs.
@@ -57,9 +57,15 @@ struct Channel {
     // Whether the body of an asynchronous generator suspends to yield an item
     // and not for an `await`.
     produced: Cell<bool>,
+    // Whether the body has ended and drops its variables.
+    ending: Cell<bool>,
 }
 
 impl Channel {
+    pub(super) fn is_ending(&self) -> bool {
+        self.ending.get()
+    }
+
     fn send(&self, signal: Signal, value: Option<Value>) {
         self.value.set(value);
         self.signal.set(signal);
@@ -114,7 +120,24 @@ pub(crate) enum Stop {
 /// The items that the body of a generator hands to its consumer.
 pub struct Yields(Rc<Channel>);
 
+/// Marks the end of a generator when it is dropped, before the variables that
+/// the body declares earlier.
+pub struct Ending<'a>(&'a Channel);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.0.ending.set(true);
+    }
+}
+
 impl Yields {
+    /// Make the generator finished as soon as its body ends, for a body whose
+    /// variables can run code that asks for the generator when they are dropped.
+    #[must_use]
+    pub fn ending(&self) -> Ending<'_> {
+        Ending(&self.0)
+    }
+
     /// Mark the item of the suspension that follows as one that the body yields.
     pub(super) fn produces(&self) {
         self.0.produced.set(true);
@@ -404,6 +427,10 @@ impl Suspended {
             Some(item) => item.map(Stop::Yielded),
             None => Ok(Stop::Returned(self.returned())),
         }
+    }
+
+    pub(super) fn channel(&self) -> Rc<Channel> {
+        self.channel.clone()
     }
 
     fn returned(&self) -> Value {

@@ -28,7 +28,7 @@ fn each_pass_over_a_list_starts_again_and_sees_its_changes() {
 
 #[test]
 fn passes_over_a_generator_share_its_items() {
-    let iterable = Iterable::from(Generator::new("iterator", (1..=3).map(|n| Ok(int(n)))));
+    let iterable = Iterable::from(Generator::new(&"iterator", (1..=3).map(|n| Ok(int(n)))));
     assert!(iterable.iter().next().is_some());
     assert_eq!(items(&iterable), "[2, 3]");
     assert_eq!(items(&iterable), "[]");

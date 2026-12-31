@@ -61,7 +61,7 @@ impl Iterable {
     #[must_use]
     pub fn iter(&self) -> Generator {
         self.start()
-            .unwrap_or_else(|error| Generator::new("iterator", iter::once(Err(error))))
+            .unwrap_or_else(|error| Generator::new(&"iterator", iter::once(Err(error))))
     }
 
     /// Start a pass over the items, as the built-in `iter` does.
@@ -71,12 +71,12 @@ impl Iterable {
     /// Raises what an object's `__iter__` raises.
     pub fn start(&self) -> Result<Generator> {
         Ok(match &self.0 {
-            Kind::List(list) => Generator::new("list_iterator", list.clone().into_iter().map(Ok)),
-            Kind::Set(set) => Generator::container("set_iterator", set.clone().into_iter()),
-            Kind::FrozenSet(set) => Generator::container("set_iterator", set.clone().into_iter()),
+            Kind::List(list) => Generator::new(&"list_iterator", list.clone().into_iter().map(Ok)),
+            Kind::Set(set) => Generator::container(&"set_iterator", set.clone().into_iter()),
+            Kind::FrozenSet(set) => Generator::container(&"set_iterator", set.clone().into_iter()),
             Kind::Dict(dict) => Generator::container(View::Keys.iterator(), dict.view(View::Keys)),
             Kind::Tuple(tuple) => {
-                Generator::new("tuple_iterator", tuple.clone().into_iter().map(Ok))
+                Generator::new(&"tuple_iterator", tuple.clone().into_iter().map(Ok))
             }
             Kind::Other(iter) => return iter(),
         })
@@ -114,7 +114,7 @@ impl From<String> for Iterable {
     fn from(string: String) -> Self {
         Self::new(move || {
             Generator::new(
-                "str_iterator",
+                &"str_iterator",
                 strings::characters(string.clone()).map(|character| Ok(character.into())),
             )
         })
@@ -125,7 +125,7 @@ impl From<PyBytes> for Iterable {
     fn from(bytes: PyBytes) -> Self {
         Self::new(move || {
             Generator::new(
-                "bytes_iterator",
+                &"bytes_iterator",
                 bytes.clone().integers().map(|byte| Ok(byte.into())),
             )
         })
@@ -135,7 +135,7 @@ impl From<PyBytes> for Iterable {
 impl From<Range> for Iterable {
     fn from(range: Range) -> Self {
         Self::new(move || {
-            Generator::new("range_iterator", range.clone().map(|item| Ok(item.into())))
+            Generator::new(&"range_iterator", range.clone().map(|item| Ok(item.into())))
         })
     }
 }

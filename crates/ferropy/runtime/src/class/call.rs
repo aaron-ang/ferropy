@@ -71,7 +71,7 @@ impl Class {
                     function::exact(name, ["object"], function::unnamed(name, arguments)?)?;
                 value.class_of().into()
             }
-            Self::Iterator("zip") => {
+            Self::Iterator(&"zip") => {
                 let iterables = function::unnamed(name, arguments)?;
                 let passes = iterables.positional().into_iter().map(object::iterate);
                 lazy::zip(passes.collect::<Result<_>>()?, false).into()

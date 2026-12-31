@@ -176,10 +176,6 @@ the parameter ends. Native code may close several generators in another order,
 and a function that raises closes its generators before the caller handles the
 exception. Generators that module variables hold when the program ends may not
 run their `finally` clauses.
-When a generator finishes and so closes one that it holds, a `finally`
-clause there that iterates over the finishing generator raises `ValueError`,
-which skips the rest of the clause. In CPython the finishing generator has
-no more items.
 
 When the program drops a coroutine that never ran, native code prints CPython's
 warning, such as `RuntimeWarning: coroutine 'work' was never awaited`, to
@@ -275,8 +271,8 @@ rejects where it knows the class: several arguments of an `OSError` or a
 object whose `keys` is not a method, and `type` with three arguments, which
 creates a class.
 
-Native code has no cycle collector. It never frees a nested function or a
-lambda that a variable or a container it reads also holds.
+Native code has no cycle collector. It never frees a nested function, a
+lambda or a generator that a variable or a container it reads also holds.
 
 ## Results of overloaded functions in native code
 

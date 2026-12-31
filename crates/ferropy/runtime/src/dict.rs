@@ -31,20 +31,20 @@ pub enum View {
 
 impl View {
     // The class of the iterator over the view.
-    pub(crate) fn iterator(self) -> &'static str {
+    pub(crate) fn iterator(self) -> &'static &'static str {
         match self {
-            Self::Keys => "dict_keyiterator",
-            Self::Values => "dict_valueiterator",
-            Self::Items => "dict_itemiterator",
+            Self::Keys => &"dict_keyiterator",
+            Self::Values => &"dict_valueiterator",
+            Self::Items => &"dict_itemiterator",
         }
     }
 
     // The class of what `reversed` makes from the view.
-    pub(crate) fn reverse_iterator(self) -> &'static str {
+    pub(crate) fn reverse_iterator(self) -> &'static &'static str {
         match self {
-            Self::Keys => "dict_reversekeyiterator",
-            Self::Values => "dict_reversevalueiterator",
-            Self::Items => "dict_reverseitemiterator",
+            Self::Keys => &"dict_reversekeyiterator",
+            Self::Values => &"dict_reversevalueiterator",
+            Self::Items => &"dict_reverseitemiterator",
         }
     }
 }
