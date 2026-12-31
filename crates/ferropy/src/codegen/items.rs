@@ -138,8 +138,7 @@ impl Emitter<'_, '_> {
         if matches!(place.kind, Kind::Slice(_)) {
             left.0 = Operations::allocate(left.0);
         }
-        let right = self.augmented_right(&assign.value, assign.op, left.1)?;
-        let mut value = self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
+        let mut value = self.augmented(assign, left)?;
         if !matches!(place.kind, Kind::Object(_) | Kind::Tagged(_)) {
             value = (expr::boxed(value), RustType::Value);
         }

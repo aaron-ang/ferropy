@@ -8,7 +8,7 @@ mod builtin;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{CmpOp, Expr, ExprBinOp, Operator};
+use ruff_python_ast::{CmpOp, Expr, ExprBinOp, Operator, StmtAugAssign};
 use ruff_text_size::{Ranged, TextRange};
 
 use self::builtin::is_count;
@@ -71,17 +71,16 @@ impl Emitter<'_, '_> {
         self.binary([&binary.left, &binary.right], left, binary.op, right)
     }
 
+    // Emit the update of an augmented assignment whose target holds `left`: the
+    // right side, then the operation, whose value the caller stores.
     // A `set` or `list` target updates in place, so every alias sees the
     // change; other targets rebind to the result.
     // An object of a class of the program runs its in-place method, or the
     // methods of the binary operator, and the target keeps its type.
-    pub(super) fn augmented(
-        &mut self,
-        operands: [&Expr; 2],
-        (a, l): Typed,
-        op: Operator,
-        (b, r): Typed,
-    ) -> Result<Typed> {
+    pub(super) fn augmented(&mut self, assign: &StmtAugAssign, (a, l): Typed) -> Result<Typed> {
+        let op = assign.op;
+        let operands = [assign.target.as_ref(), assign.value.as_ref()];
+        let (b, r) = self.augmented_right(&assign.value, op, l)?;
         if l == RustType::Set
             && r.is_set()
             && let Some(code) = sets::augmented(&a, op, &b)
@@ -128,6 +127,18 @@ impl Emitter<'_, '_> {
             }),
             l,
         ))
+    }
+
+    // The right operand of an augmented assignment. A list or dict takes the
+    // items of any iterable, which a `range` has no value for.
+    fn augmented_right(&mut self, value: &Expr, op: Operator, left: RustType) -> Result<Typed> {
+        if (op == Operator::Add && left == RustType::List)
+            || (op == Operator::BitOr && left == RustType::Dict)
+        {
+            self.iterable(value)
+        } else {
+            self.expr(value)
+        }
     }
 
     // The operand `expr` evaluates to `value`.

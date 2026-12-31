@@ -12,8 +12,7 @@ use ruff_text_size::{Ranged, TextRange};
 
 use super::sequence::Sequence;
 use super::{
-    Emitter, Unsupported, classes,
-    expr::{self, Typed},
+    Emitter, Unsupported, classes, expr,
     iteration::{Iterated, Kind},
     projection::Consumption,
 };
@@ -295,9 +294,7 @@ impl Emitter<'_, '_> {
                         && self.append(name, &assign.target, &assign.value)? => {}
                 Expr::Name(name) => {
                     let left = self.expr(&assign.target)?;
-                    let right = self.augmented_right(&assign.value, assign.op, left.1)?;
-                    let (value, ty) =
-                        self.augmented([&assign.target, &assign.value], left, assign.op, right)?;
+                    let (value, ty) = self.augmented(assign, left)?;
                     self.assign(name, value, ty)?;
                 }
                 Expr::Subscript(sub) => self.augment_item(assign, sub)?,
@@ -389,23 +386,6 @@ impl Emitter<'_, '_> {
 }
 
 impl Emitter<'_, '_> {
-    // The right operand of an augmented assignment. A list or dict takes the
-    // items of any iterable, which a `range` has no value for.
-    pub(super) fn augmented_right(
-        &mut self,
-        value: &Expr,
-        op: Operator,
-        left: RustType,
-    ) -> Result<Typed> {
-        if (op == Operator::Add && left == RustType::List)
-            || (op == Operator::BitOr && left == RustType::Dict)
-        {
-            self.iterable(value)
-        } else {
-            self.expr(value)
-        }
-    }
-
     fn assignment(&mut self, assign: &StmtAssign) -> Result<()> {
         let [target] = assign.targets.as_slice() else {
             return self.chained_assignment(&assign.targets, &assign.value);
