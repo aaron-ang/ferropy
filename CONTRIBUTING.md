@@ -89,7 +89,7 @@ Each workflow runs the same jobs whenever it starts:
 | [`macos.yml`](.github/workflows/macos.yml) | main, on request | the other releases on macOS, and the default release on Intel |
 | [`corpus.yml`](.github/workflows/corpus.yml) | main | the corpus acceptance report |
 | [`codspeed.yml`](.github/workflows/codspeed.yml) | pull requests, main, on request | benchmarks |
-| [`kani.yml`](.github/workflows/kani.yml) | pull requests and main, when the code it proves changes | [proofs of integer operations](#proving-integer-operations); not required to merge |
+| [`kani.yml`](.github/workflows/kani.yml) | pull requests and main, when the runtime changes | [proofs of integer operations](#proving-integer-operations); not required to merge |
 
 Workflows say when and where jobs run. The steps they share are in
 [`.github/actions`](.github/actions). Before merging a change to the CPython host,

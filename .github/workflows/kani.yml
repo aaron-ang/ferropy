@@ -1,19 +1,12 @@
 name: Kani
 
-# Not a required check, so it may run only when the code it proves changes.
+# Not a required check, so it may run only when the runtime changes.
 on:
   pull_request:
     paths: &paths
       - .github/workflows/kani.yml
-      - crates/ferropy-runtime/proofs.rs
-      - crates/ferropy/runtime/src/hash.rs
-      - crates/ferropy/runtime/src/int.rs
-      - crates/ferropy/runtime/src/power.rs
-      - crates/ferropy/runtime/src/range.rs
-      - crates/ferropy/runtime/src/repeat.rs
-      - crates/ferropy/runtime/src/slice.rs
-      - crates/ferropy/runtime/src/small_int.rs
-      - crates/ferropy/runtime/src/value.rs
+      - crates/ferropy-runtime/**
+      - crates/ferropy/runtime/**
   push:
     branches: [main]
     paths: *paths
