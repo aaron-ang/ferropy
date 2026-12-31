@@ -4,8 +4,7 @@ use anyhow::{Result, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    BoolOp, CmpOp, Expr, ExprAttribute, ExprBinOp, ExprBoolOp, ExprIf, ExprUnaryOp, Int, Number,
-    Operator, UnaryOp,
+    BoolOp, CmpOp, Expr, ExprAttribute, ExprBoolOp, ExprIf, ExprUnaryOp, Int, Number, UnaryOp,
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::types::Type;
@@ -13,7 +12,7 @@ use ty_python_semantic::types::Type;
 use super::sequence::Sequence;
 use super::{
     Emitter, Mismatch, Unsupported, classes, functions, imports, operands::Operand,
-    operators::Operation, projection::Consumption, scope::Access, sets, stdlib, stmt,
+    projection::Consumption, scope::Access, stdlib, stmt,
 };
 use crate::analysis::{
     self, aliases::InferredType, dunder::Dunder, exceptions, ownership::Operations,
@@ -23,7 +22,6 @@ use crate::rust_type::{
     self,
     RustType::{self, Bool, Complex, Dict, F64, List, Tuple},
 };
-use crate::syntax;
 
 pub(super) type Typed = (TokenStream, RustType);
 
@@ -421,77 +419,6 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
     })
 }
 
-// Report whether the emitter translates `left op right` for these operand
-// types. Strings and bytes only concatenate, and other operations need numbers.
-fn supports_binary(left: RustType, op: Operator, right: RustType) -> bool {
-    if left == right && matches!(left, RustType::String | RustType::Bytes | List | Tuple) {
-        return op == Operator::Add;
-    }
-    syntax::arithmetic(op) && left.is_numeric() && right.is_numeric()
-}
-
-// Emit a bitwise operation or a shift between two integers. Two booleans
-// give a boolean, except from a shift, so an operand that may be one keeps the
-// result tagged.
-fn bitwise(
-    (a, l): (&TokenStream, RustType),
-    op: Operator,
-    (b, r): (&TokenStream, RustType),
-) -> Option<Typed> {
-    use Operator::{BitAnd, BitOr, BitXor, LShift, RShift};
-    let logical = matches!(op, BitAnd | BitOr | BitXor);
-    if !logical && !matches!(op, LShift | RShift) {
-        return None;
-    }
-    if logical && l == Bool && r == Bool {
-        let op = operator(op);
-        return Some((quote!((#a #op #b)), Bool));
-    }
-    if logical && l != RustType::Int && r != RustType::Int {
-        let (a, b) = (number((a.clone(), l)), number((b.clone(), r)));
-        let op = operator(op);
-        return Some((quote!((#a #op #b)?), RustType::Number));
-    }
-    let a = convert((a.clone(), l), RustType::Int)?;
-    let b = convert((b.clone(), r), RustType::Int)?;
-    let code = match op {
-        LShift => quote!(#a.shift_left(&#b, PYTHON)?),
-        RShift => quote!(#a.shift_right(&#b)?),
-        _ => {
-            let op = operator(op);
-            quote!((#a #op #b))
-        }
-    };
-    Some((code, RustType::Int))
-}
-
-pub(super) fn is_count(ty: RustType) -> bool {
-    matches!(ty, Bool | RustType::Int | RustType::Number)
-}
-
-// Repeat a sequence. Python evaluates the left operand first, so a count on
-// the left is evaluated before the sequence.
-pub(super) fn repeat(sequence: Typed, count: Typed, count_first: bool) -> TokenStream {
-    let string = sequence.1 == RustType::String;
-    let sequence = sequence.0;
-    let count = convert(count, RustType::Int).expect("a count converts to int");
-    let call = |count: TokenStream| {
-        if string {
-            quote!(rt::strings::repeat(&#sequence, &#count)?)
-        } else {
-            quote!(#sequence.repeat(&#count)?)
-        }
-    };
-    if count_first {
-        let call = call(quote!(count));
-        let mut sequence = Sequence::default();
-        sequence.bind("count", Operations::owned(count));
-        sequence.block(call)
-    } else {
-        call(count)
-    }
-}
-
 // `inferred`, or the wider type that keeps the kind of a `bool` that one of
 // `operands` holds as an `int`.
 fn widest<'t>(
@@ -556,18 +483,6 @@ pub(super) fn float(n: f64) -> TokenStream {
             .parse::<Literal>()
             .expect("a finite float's debug text is a Rust literal");
         quote!(#literal)
-    }
-}
-
-fn operator(op: Operator) -> TokenStream {
-    match op {
-        Operator::Add => quote!(+),
-        Operator::Sub => quote!(-),
-        Operator::Mult => quote!(*),
-        Operator::BitAnd => quote!(&),
-        Operator::BitOr => quote!(|),
-        Operator::BitXor => quote!(^),
-        _ => unreachable!("no other Python operator maps to a Rust one"),
     }
 }
 
@@ -1075,191 +990,8 @@ impl Emitter<'_, '_> {
 
     // Mark a native float or complex result as a new object, as `CPython`
     // allocates one.
-    fn fresh(code: &TokenStream) -> TokenStream {
+    pub(super) fn fresh(code: &TokenStream) -> TokenStream {
         quote!(rt::fresh(#code))
-    }
-
-    // A `set` or `list` target updates in place, so every alias sees the
-    // change; other targets rebind to the result.
-    // An object of a class of the program runs its in-place method, or the
-    // methods of the binary operator, and the target keeps its type.
-    pub(super) fn augmented(
-        &mut self,
-        operands: [&Expr; 2],
-        (a, l): Typed,
-        op: Operator,
-        (b, r): Typed,
-    ) -> Result<Typed> {
-        if l == RustType::Set
-            && r.is_set()
-            && let Some(code) = sets::augmented(&a, op, &b)
-        {
-            return Ok((code, l));
-        }
-        let update = match op {
-            Operator::BitOr if l == Dict => {
-                return self.dict_augmented_union(operands[1], a, (b, r));
-            }
-            Operator::Add if l == List && !self.reflects_add(r) => {
-                let python = Some(self.python_type(operands[1]));
-                let source = self.source_of((b, r), operands[1].range(), python)?;
-                quote!(list.extend(#source)?;)
-            }
-            Operator::Mult if l == List && is_count(r) => {
-                let count = convert((b, r), RustType::Int).expect("a count converts to int");
-                quote!(list.repeat_in_place(&#count)?;)
-            }
-            _ if (l.receivers().is_some() || r.receivers().is_some())
-                && !analysis::operators::formats_text(op, l) =>
-            {
-                let operation = Operation {
-                    range: operands[0].range().cover(operands[1].range()),
-                    kind: analysis::operators::Operation::Augmented(op),
-                };
-                let left = self.operator_operand(operands[0], (a, l));
-                let right = self.operator_operand(operands[1], (b, r));
-                // A method can return an instance of a subclass of the target's class.
-                let result = match l {
-                    RustType::Object(class) => self.program.classes.object(class.index),
-                    _ => l,
-                };
-                return self.object_binary(operation, left, right, result);
-            }
-            _ => return self.binary(operands, (a, l), op, (b, r)),
-        };
-        let list = Operations::owned(a);
-        Ok((
-            quote!({
-                let list = #list;
-                #update
-                list
-            }),
-            l,
-        ))
-    }
-
-    // A binary operation. An object operand runs the methods of its class.
-    fn binary_expr(
-        &mut self,
-        expr: &Expr,
-        binary: &ExprBinOp,
-        inferred: RustType,
-    ) -> Result<Typed> {
-        let left = self.expr(&binary.left)?;
-        let right = self.expr(&binary.right)?;
-        let object = left.1.receivers().is_some() || right.1.receivers().is_some();
-        if object && !analysis::operators::formats_text(binary.op, left.1) {
-            let operation = Operation {
-                range: expr.range(),
-                kind: analysis::operators::Operation::Binary(binary.op),
-            };
-            let left = self.operator_operand(&binary.left, left);
-            let right = self.operator_operand(&binary.right, right);
-            return self.object_binary(operation, left, right, inferred);
-        }
-        self.binary([&binary.left, &binary.right], left, binary.op, right)
-    }
-
-    pub(super) fn binary(
-        &self,
-        operands: [&Expr; 2],
-        (a, l): Typed,
-        op: Operator,
-        (b, r): Typed,
-    ) -> Result<Typed> {
-        use Operator::{Add, Div, FloorDiv, Mod, Mult, Pow, Sub};
-        if (l, r, op) == (Dict, Dict, Operator::BitOr) {
-            let code = quote!({
-                let (left, right) = (&#a, &#b);
-                let merged = left.copy()?;
-                merged.update(right)?;
-                merged
-            });
-            return Ok((code, Dict));
-        }
-        if (l, r, op) == (RustType::String, RustType::String, Add) {
-            return Ok((quote!((#a + &#b)), RustType::String));
-        }
-        if (l, r, op) == (RustType::Bytes, RustType::Bytes, Add) {
-            return Ok((quote!(#a.concat(&#b)?), RustType::Bytes));
-        }
-        if (l, r, op) == (List, List, Add) {
-            return Ok((quote!(#a.concat(&#b)), List));
-        }
-        if (l, r, op) == (Tuple, Tuple, Add) {
-            return Ok((quote!(#a.concat(&#b)), Tuple));
-        }
-        if l.is_set()
-            && r.is_set()
-            && let Some(code) = sets::binary(&a, op, &b)
-        {
-            return Ok((code, l));
-        }
-        if op == Mult && l.is_sequence() && is_count(r) {
-            return Ok((repeat((a, l), (b, r), false), l));
-        }
-        if op == Mult && is_count(l) && r.is_sequence() {
-            return Ok((repeat((b, r), (a, l), true), r));
-        }
-        if is_count(l)
-            && is_count(r)
-            && let Some(result) = bitwise((&a, l), op, (&b, r))
-        {
-            return Ok(result);
-        }
-        if !supports_binary(l, op, r) {
-            let range = operands[0].range().cover(operands[1].range());
-            return Err(Unsupported::operation(
-                &range,
-                format!(
-                    "`{}` between `{}` and `{}`",
-                    op.as_str(),
-                    self.python_type(operands[0]),
-                    self.python_type(operands[1])
-                ),
-            ));
-        }
-        if (l, r, op) == (Complex, Complex, Mult) {
-            return Ok((quote!(rt::complex::multiply(#a, #b, PYTHON)), Complex));
-        }
-        if l == r && matches!(l, RustType::Int | F64 | Complex) && matches!(op, Add | Sub | Mult) {
-            let op = operator(op);
-            let code = quote!(#a #op #b);
-            return Ok(if l == RustType::Int {
-                (quote!((#code)), l)
-            } else {
-                (Self::fresh(&code), l)
-            });
-        }
-        if l == RustType::Int && r == l && op != Pow {
-            return Ok(match op {
-                Div => (quote!(#a.true_div(#b)?), F64),
-                FloorDiv => (quote!(#a.divmod(#b)?.0), l),
-                Mod => (quote!(#a.modulo(#b)?), l),
-                _ => unreachable!(),
-            });
-        }
-        let operation = match op {
-            Add => quote!(Add),
-            Sub => quote!(Sub),
-            Mult => quote!(Mul),
-            Div => quote!(Div),
-            FloorDiv => quote!(FloorDiv),
-            Mod => quote!(Mod),
-            Pow => quote!(Pow),
-            _ => unreachable!(),
-        };
-        let (a, b) = (number((a, l)), number((b, r)));
-        let result = quote!(#a.binary(Op::#operation, #b, PYTHON)?);
-        // An integer raised to a power that is not negative is an integer.
-        if op == Pow
-            && matches!(l, Bool | RustType::Int)
-            && matches!(r, Bool | RustType::Int)
-            && signed_literal(operands[1]).is_some_and(|exponent| exponent >= 0)
-        {
-            return Ok((quote!(#result.integer()?), RustType::Int));
-        }
-        Ok((result, RustType::Number))
     }
 }
 

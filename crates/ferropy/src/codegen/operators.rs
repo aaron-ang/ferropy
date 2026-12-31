@@ -3,19 +3,22 @@
 //! [`operators::attempts`] gives, and tries the next one only when a method
 //! returns `NotImplemented`.
 
+mod builtin;
+
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{CmpOp, Expr, Operator};
-use ruff_text_size::TextRange;
+use ruff_python_ast::{CmpOp, Expr, ExprBinOp, Operator};
+use ruff_text_size::{Ranged, TextRange};
 
+use self::builtin::is_count;
 use super::{
     Emitter,
     expr::{self, Typed},
-    functions,
+    functions, sets,
 };
 use crate::{
-    analysis::{classes::Role, dunder::Dunder, operators},
+    analysis::{classes::Role, dunder::Dunder, operators, ownership::Operations},
     rust_type::{Receivers, RustType},
 };
 
@@ -46,6 +49,87 @@ impl Operation {
 }
 
 impl Emitter<'_, '_> {
+    // A binary operation. An object operand runs the methods of its class.
+    pub(super) fn binary_expr(
+        &mut self,
+        expr: &Expr,
+        binary: &ExprBinOp,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let left = self.expr(&binary.left)?;
+        let right = self.expr(&binary.right)?;
+        let object = left.1.receivers().is_some() || right.1.receivers().is_some();
+        if object && !operators::formats_text(binary.op, left.1) {
+            let operation = Operation {
+                range: expr.range(),
+                kind: operators::Operation::Binary(binary.op),
+            };
+            let left = self.operator_operand(&binary.left, left);
+            let right = self.operator_operand(&binary.right, right);
+            return self.object_binary(operation, left, right, inferred);
+        }
+        self.binary([&binary.left, &binary.right], left, binary.op, right)
+    }
+
+    // A `set` or `list` target updates in place, so every alias sees the
+    // change; other targets rebind to the result.
+    // An object of a class of the program runs its in-place method, or the
+    // methods of the binary operator, and the target keeps its type.
+    pub(super) fn augmented(
+        &mut self,
+        operands: [&Expr; 2],
+        (a, l): Typed,
+        op: Operator,
+        (b, r): Typed,
+    ) -> Result<Typed> {
+        if l == RustType::Set
+            && r.is_set()
+            && let Some(code) = sets::augmented(&a, op, &b)
+        {
+            return Ok((code, l));
+        }
+        let update = match op {
+            Operator::BitOr if l == RustType::Dict => {
+                return self.dict_augmented_union(operands[1], a, (b, r));
+            }
+            Operator::Add if l == RustType::List && !self.reflects_add(r) => {
+                let python = Some(self.python_type(operands[1]));
+                let source = self.source_of((b, r), operands[1].range(), python)?;
+                quote!(list.extend(#source)?;)
+            }
+            Operator::Mult if l == RustType::List && is_count(r) => {
+                let count = expr::convert((b, r), RustType::Int).expect("a count converts to int");
+                quote!(list.repeat_in_place(&#count)?;)
+            }
+            _ if (l.receivers().is_some() || r.receivers().is_some())
+                && !operators::formats_text(op, l) =>
+            {
+                let operation = Operation {
+                    range: operands[0].range().cover(operands[1].range()),
+                    kind: operators::Operation::Augmented(op),
+                };
+                let left = self.operator_operand(operands[0], (a, l));
+                let right = self.operator_operand(operands[1], (b, r));
+                // A method can return an instance of a subclass of the target's class.
+                let result = match l {
+                    RustType::Object(class) => self.program.classes.object(class.index),
+                    _ => l,
+                };
+                return self.object_binary(operation, left, right, result);
+            }
+            _ => return self.binary(operands, (a, l), op, (b, r)),
+        };
+        let list = Operations::owned(a);
+        Ok((
+            quote!({
+                let list = #list;
+                #update
+                list
+            }),
+            l,
+        ))
+    }
+
     // The operand `expr` evaluates to `value`.
     pub(super) fn operator_operand(&self, expr: &Expr, (code, ty): Typed) -> Operand {
         let name = class_name(ty).map_or_else(|| self.python_type(expr), str::to_owned);
@@ -376,7 +460,7 @@ impl Emitter<'_, '_> {
             quote!({ #code.repeat_in_place(&#index)?; #code.clone() })
         } else {
             let sequence = (code.clone(), sequence.ty);
-            expr::repeat(sequence, (index, RustType::Int), false)
+            builtin::repeat(sequence, (index, RustType::Int), false)
         };
         let value = (repeated, sequence.ty);
         self.converted(value, result, operation.range.start())
