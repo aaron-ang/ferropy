@@ -13,6 +13,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{SemanticModel, types::Type};
 
+use self::runtime::Binding;
 use crate::analysis::aliases::InferredType;
 use crate::db::TranspilerDb;
 use crate::diagnostics::Report;
@@ -68,7 +69,7 @@ pub(crate) fn marked(program: &Program, module: usize, def: &StmtFunctionDef) ->
             &program.modules[module].model,
             &def.decorator_list[0].expression,
         )
-        && runtime::available(program, module, &def.decorator_list[0].expression)
+        && runtime::binding(program, module, &def.decorator_list[0].expression) == Binding::Runtime
 }
 
 /// How many top-level functions and methods of top-level classes the marker
@@ -102,8 +103,9 @@ pub(crate) fn count(program: &Program) -> usize {
 }
 
 /// Each marker that decorates something other than a top-level function or
-/// a method of a top-level class, the units that can run natively, or that
-/// shares a `def` with another decorator, as its module, its range and the
+/// a method of a top-level class, the units that can run natively, that
+/// shares a `def` with another decorator, or that an expression other than a
+/// name or an attribute computes, as its module, its range and the
 /// construct it makes. No build accepts one.
 pub(crate) fn misplaced(program: &Program) -> Vec<(usize, TextRange, &'static str)> {
     let mut found = Vec::new();
@@ -152,6 +154,9 @@ pub(crate) fn report_misplaced(program: &Program, report: &mut Report) {
     }
 }
 
+const COMPUTED: &str =
+    "native marker that an expression other than a name or an attribute computes";
+
 struct Misplaced<'a, 'db> {
     program: &'a Program<'db>,
     module: usize,
@@ -160,17 +165,17 @@ struct Misplaced<'a, 'db> {
 }
 
 impl Misplaced<'_, '_> {
-    fn marker(&self, decorators: &[Decorator]) -> Option<TextRange> {
-        decorators
-            .iter()
-            .find(|decorator| {
-                marker(
-                    self.program,
-                    &self.program.modules[self.module].model,
-                    &decorator.expression,
-                ) && runtime::available(self.program, self.module, &decorator.expression)
-            })
-            .map(Ranged::range)
+    // The range and binding of the marker among `decorators` that binds as
+    // the program runs, if any does.
+    fn marker(&self, decorators: &[Decorator]) -> Option<(TextRange, Binding)> {
+        decorators.iter().find_map(|decorator| {
+            let expr = &decorator.expression;
+            if !marker(self.program, &self.program.modules[self.module].model, expr) {
+                return None;
+            }
+            let binding = runtime::binding(self.program, self.module, expr);
+            (binding != Binding::Absent).then(|| (decorator.range(), binding))
+        })
     }
 }
 
@@ -178,8 +183,10 @@ impl<'a> Visitor<'a> for Misplaced<'_, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         match stmt {
             Stmt::FunctionDef(def) => {
-                if let Some(range) = self.marker(&def.decorator_list) {
-                    if def.decorator_list.len() > 1 {
+                if let Some((range, binding)) = self.marker(&def.decorator_list) {
+                    if binding == Binding::Computed {
+                        self.found.push((range, COMPUTED));
+                    } else if def.decorator_list.len() > 1 {
                         self.found
                             .push((range, "native marker with another decorator"));
                     } else if !self.units.contains(&ptr::from_ref(def)) {
@@ -190,8 +197,13 @@ impl<'a> Visitor<'a> for Misplaced<'_, '_> {
                 }
             }
             Stmt::ClassDef(class) => {
-                if let Some(range) = self.marker(&class.decorator_list) {
-                    self.found.push((range, "native marker on a class"));
+                if let Some((range, binding)) = self.marker(&class.decorator_list) {
+                    let construct = if binding == Binding::Computed {
+                        COMPUTED
+                    } else {
+                        "native marker on a class"
+                    };
+                    self.found.push((range, construct));
                 }
             }
             _ => {}

@@ -76,6 +76,8 @@ marker in these places:
 - On a class.
 - On a nested function, or on a function defined in a block.
 - With another decorator on the same function.
+- As the value of an expression other than a name or an attribute, such as
+  `mark = native if fast else native` followed by `@mark`.
 
 Strict builds and library builds already require native code, so the marker
 changes nothing there. It does not select library exports; see

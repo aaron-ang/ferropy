@@ -305,3 +305,32 @@ fn other_places_reject_the_marker() {
         ]
     );
 }
+
+#[test]
+fn computed_markers_are_rejected() {
+    let source = indoc! {"
+        from typing import TYPE_CHECKING
+        from ferropy import native
+        if TYPE_CHECKING:
+            from ferropy import native as checked
+        mark = native if True else native
+        @mark
+        def aliased(value):
+            return value
+        @(native,)[0]
+        def direct(value):
+            return value
+        @(checked,)[0]
+        def type_only(value):
+            return value
+        @checked
+        def named(value):
+            return value
+    "};
+    let computed = "native marker that an expression other than a name or an attribute computes";
+    assert_eq!(
+        misplaced_lines(source),
+        [(6, computed), (9, computed), (12, computed)]
+    );
+    assert_eq!(names(source, &[]), Vec::<String>::new());
+}
