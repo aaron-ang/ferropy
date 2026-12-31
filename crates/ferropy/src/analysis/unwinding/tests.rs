@@ -20,26 +20,7 @@ const STAR: &str = "ty follows one `except*` clause into the next. Delete the re
 // The type that ty gives the last read of `name` in `body`, a function that
 // takes `count: int`, `spec: str` and `text: str | None`.
 fn last_read(name: &str, body: &str) -> String {
-    struct Reads<'n>(&'n str, Option<ExprName>);
-    impl<'a> Visitor<'a> for Reads<'_> {
-        fn visit_expr(&mut self, expr: &'a Expr) {
-            if let Expr::Name(read) = expr
-                && read.ctx.is_load()
-                && read.id == self.0
-            {
-                self.1 = Some(read.clone());
-            }
-            visitor::walk_expr(self, expr);
-        }
-    }
-    let source = function(body);
-    testing::with_model(&[("input.py", &source)], |model, body| {
-        let mut reads = Reads(name, None);
-        reads.visit_body(body);
-        let ty = reads.1.unwrap().inferred_type(model).unwrap();
-        ty.display(model.db(), &model.program_environment())
-            .to_string()
-    })
+    testing::last_read(&function(body), name)
 }
 
 // Report whether ty finds the last clause of the `try` statement that ends

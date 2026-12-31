@@ -551,3 +551,6 @@ fn own_attribute(classes: &Classes, owner: usize, receiver: &str, expr: &Expr) -
     matches!(value.as_ref(), Expr::Name(name) if name.id.as_str() == receiver)
         .then(|| classes.mangled(Some(owner), attr))
 }
+
+#[cfg(test)]
+mod tests;

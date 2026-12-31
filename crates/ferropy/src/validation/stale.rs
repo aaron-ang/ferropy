@@ -665,3 +665,6 @@ impl<'v> Visitor<'v> for Tests<'_, '_, '_> {
         visitor::walk_comprehension(self, comprehension);
     }
 }
+
+#[cfg(test)]
+mod tests;

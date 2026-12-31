@@ -425,3 +425,6 @@ impl<'a> Validator<'a, '_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

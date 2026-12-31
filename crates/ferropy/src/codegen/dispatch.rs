@@ -414,3 +414,6 @@ pub(super) fn override_argument(
     }
     Ok(expr::specialized(value, general, target))
 }
+
+#[cfg(test)]
+mod tests;

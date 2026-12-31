@@ -424,7 +424,8 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     // A method of a base class reads the value that the class gives an
-    // attribute with the type from the base class, and ty does not compare them.
+    // attribute with the type from the base class, and ty compares only declared
+    // types.
     fn check_values(&mut self, index: usize) {
         let classes = self.classes;
         let entry = &classes.entries[index];
@@ -2005,3 +2006,6 @@ fn held_attribute(name: &str) -> Unsupported {
     let construct = format!("attribute `{name}` of a class that a value holds");
     Unsupported::new(construct, true)
 }
+
+#[cfg(test)]
+mod tests;
