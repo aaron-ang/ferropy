@@ -5,6 +5,8 @@ expression: translation
 thread_local! {
     /// LIMIT
     static G0: rt::Global<Option<PyInt>> = const { rt::Global::new() };
+}
+thread_local! {
     /// ITEMS
     static G1: rt::Global<PyList> = const { rt::Global::new() };
 }

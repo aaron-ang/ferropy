@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use indoc::indoc;
 
 use crate::differential::{self, assert_translation};
@@ -857,4 +859,17 @@ fn a_cycle_that_imports_two_functions_as_one_name_is_rejected() {
     };
     insta::assert_snapshot!(program("import first; first.action(7)"), @"second.py:2:19: error[unsupported-operation] calling `action`, which `first` binds in a block is not supported");
     insta::assert_snapshot!(program("from first import action; action(7)"), @"second.py:2:23: error[unsupported-operation] importing `action`, which `first` binds in a block is not supported");
+}
+
+#[test]
+fn modules_hold_many_variables() {
+    let names: Vec<_> = (0..300).map(|index| format!("v{index}")).collect();
+    let mut program = names.join(" = [1]\n") + " = [1]\n";
+    let values = names.join(", ");
+    writeln!(
+        program,
+        "\n\ndef total() -> int:\n    return len([{values}])\n\n\nprint(total())"
+    )
+    .unwrap();
+    differential::compare(&program);
 }
