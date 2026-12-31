@@ -17,7 +17,11 @@ use syn::Lifetime;
 
 use super::loops::Head;
 use super::stmt::{self, Source};
-use super::{Emitter, Unsupported, classes, expr::Typed, unwind};
+use super::{
+    Emitter, Unsupported, classes,
+    expr::{self, Typed},
+    unwind,
+};
 use crate::analysis::{self, aliases::InferredType, closure};
 use crate::rust_type::RustType;
 
@@ -138,30 +142,37 @@ impl Emitter<'_, '_> {
             .index(name)
             .expect("the frame binds the name");
         let id = variable(depth, index);
-        let shared = self.shares(depth, index);
+        let storage = self.shared(depth, index).map(|storage| storage.join(ty));
         let frame = &mut self.comprehensions[depth];
-        frame.bound.insert(name.to_owned(), (quote!(#id), ty));
-        let value = stmt::ungroup(value.clone());
-        self.push(if shared {
-            quote!({ let value: #ty = #value; #id.set(value); })
-        } else {
-            quote!(let #id: #ty = #value;)
-        });
+        let bound = (quote!(#id), storage.unwrap_or(ty));
+        frame.bound.insert(name.to_owned(), bound);
+        let Some(storage) = storage else {
+            let value = stmt::ungroup(value.clone());
+            self.push(quote!(let #id: #ty = #value;));
+            return true;
+        };
+        if let Some(key) = frame.targets[index].key() {
+            self.retry |= self.shared_targets.insert(key, storage) != Some(storage);
+        }
+        let value =
+            expr::convert((value.clone(), ty), storage).expect("storage holds every assigned type");
+        let value = stmt::ungroup(value);
+        self.push(quote!({ let value: #storage = #value; #id.set(value); }));
         true
     }
 
-    // Report whether the variable at `index` of the comprehension at `depth`
-    // is in a cell.
-    fn shares(&self, depth: usize, index: usize) -> bool {
-        let key = self.comprehensions[depth].targets[index].key();
-        key.is_some_and(|key| self.shared_targets.contains(&key))
+    // The type that the cell of the variable at `index` of the comprehension at
+    // `depth` holds, or `None` for a variable that is in no cell.
+    fn shared(&self, depth: usize, index: usize) -> Option<RustType> {
+        let key = self.comprehensions[depth].targets[index].key()?;
+        self.shared_targets.get(&key).copied()
     }
 
     // The variables of the innermost comprehension that are in cells.
     fn shared_variables(&self) -> Vec<Ident> {
         let depth = self.comprehensions.len() - 1;
         (0..self.comprehensions[depth].targets.len())
-            .filter(|&index| self.shares(depth, index))
+            .filter(|&index| self.shared(depth, index).is_some())
             .map(|index| variable(depth, index))
             .collect()
     }
@@ -183,7 +194,7 @@ impl Emitter<'_, '_> {
         };
         let frame = &self.comprehensions[depth];
         let index = frame.index(key).expect("the frame binds the name");
-        if !self.shares(depth, index) {
+        if self.shared(depth, index).is_none() {
             return Ok(None);
         }
         let read = name.inferred_type(&self.model);
@@ -277,7 +288,7 @@ impl Emitter<'_, '_> {
                     scope.push(quote!(let item = #item;));
                     scope.assign_target(&stmt.target, quote!(item), Source::Typed(ty))
                 } else {
-                    let item = super::expr::boxed((item, ty));
+                    let item = expr::boxed((item, ty));
                     scope.push(quote!(let item = #item;));
                     scope.bind_item(&stmt.target)
                 }
@@ -391,8 +402,11 @@ impl Emitter<'_, '_> {
             for (index, target) in frame.targets.iter().enumerate() {
                 if captured.contains(&variable(depth, index).to_string())
                     && let Some(key) = target.key()
+                    && let Some(&(_, ty)) = frame.bound.get(&target.name)
+                    && !self.shared_targets.contains_key(&key)
                 {
-                    self.retry |= self.shared_targets.insert(key);
+                    self.shared_targets.insert(key, ty);
+                    self.retry = true;
                 }
             }
         }

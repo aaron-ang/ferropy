@@ -368,8 +368,9 @@ pub(super) struct Emitter<'a, 'db> {
     // The comprehensions being emitted, innermost last.
     pub(super) comprehensions: Vec<Frame>,
     // The comprehension variables that a stored generator reads after their
-    // comprehension goes on, each by where the comprehension first binds it.
-    pub(super) shared_targets: HashSet<TextRange>,
+    // comprehension goes on, each by where the comprehension first binds it,
+    // with the type that its cell holds.
+    pub(super) shared_targets: HashMap<TextRange, RustType>,
     // The number of comprehensions around the innermost stored generator, whose
     // variables may change before the generator reads them.
     pub(super) stored_depth: usize,
@@ -434,7 +435,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             rebinding: HashSet::new(),
             exits: Exits::default(),
             comprehensions: Vec::new(),
-            shared_targets: HashSet::new(),
+            shared_targets: HashMap::new(),
             stored_depth: 0,
             rejected: Vec::new(),
             silenced: Vec::new(),

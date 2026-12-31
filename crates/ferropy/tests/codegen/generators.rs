@@ -757,6 +757,9 @@ fn stored_functions_take_and_return_generators() {
 #[test]
 fn generators_read_the_last_value_of_a_comprehension_variable() {
     differential::compare(include_str!("../fixtures/generator_comprehensions.py"));
+    differential::compare(include_str!(
+        "../fixtures/generator_comprehension_targets.py"
+    ));
 }
 
 #[test]
