@@ -115,6 +115,7 @@ impl Emitter<'_, '_> {
             | RustType::Object(_)
             | RustType::Function
             | RustType::Class
+            | RustType::Coroutine
             | RustType::Exception
                 if boxed =>
             {
@@ -194,7 +195,6 @@ impl Emitter<'_, '_> {
             RustType::Complex => quote!(rt::format::complex(#value, #spec, PYTHON)?),
             RustType::Callable(_) => bail!("a borrowed function has no text"),
             RustType::Generator => bail!("a generator has no text"),
-            RustType::Coroutine => bail!("a coroutine has no text"),
             RustType::Iterable => bail!("an iterable has no text"),
             RustType::List
             | RustType::Dict
@@ -205,6 +205,7 @@ impl Emitter<'_, '_> {
             | RustType::Object(_)
             | RustType::Function
             | RustType::Class
+            | RustType::Coroutine
             | RustType::Exception
             | RustType::None
             | RustType::Optional(_) => {
@@ -227,7 +228,9 @@ fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Res
             let value = expr::boxed((value, ty));
             quote!(#value.repr()?)
         }
-        RustType::Object(_) | RustType::Exception | RustType::Function if quoted => {
+        RustType::Object(_) | RustType::Exception | RustType::Function | RustType::Coroutine
+            if quoted =>
+        {
             quote!(Value::from(#value.clone()).repr()?)
         }
         RustType::Bool | RustType::F64 | RustType::Complex if owned => {

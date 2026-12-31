@@ -1,4 +1,4 @@
-use std::{iter, mem};
+use std::iter;
 
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
@@ -24,24 +24,10 @@ impl Emitter<'_, '_> {
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        self.called(call, inferred, consumption, false)
+        self.unawaited(|scope| scope.emit_call(call, inferred, consumption))
     }
 
-    // Emit a call, whose result an `await` takes if `awaiting`.
-    pub(super) fn called(
-        &mut self,
-        call: &ExprCall,
-        inferred: RustType,
-        consumption: Consumption,
-        awaiting: bool,
-    ) -> Result<Typed> {
-        let outer = mem::replace(&mut self.awaiting, awaiting);
-        let called = self.emit_call(call, inferred, consumption);
-        self.awaiting = outer;
-        called
-    }
-
-    fn emit_call(
+    pub(super) fn emit_call(
         &mut self,
         call: &ExprCall,
         inferred: RustType,
@@ -52,6 +38,7 @@ impl Emitter<'_, '_> {
             return self.call_held_class(call, inferred);
         }
         if let Some(called) = self.class_call(call, inferred)? {
+            let inferred = self.result_type(inferred);
             return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
         if let Some(function) = self.program.library_function(self.module, &call.func) {
@@ -77,7 +64,7 @@ impl Emitter<'_, '_> {
         if let Expr::Attribute(attr) = call.func.as_ref() {
             if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {
                 let called = self.invoke(call, sig, &attr.attr)?;
-                let called = specialized(called, inferred)?;
+                let called = specialized(called, self.result_type(inferred))?;
                 return Ok(imports::guarded(guard, called));
             }
             if containers::dict_class_method(&self.model, &call.func) {
@@ -117,7 +104,8 @@ impl Emitter<'_, '_> {
         let Some((sig, guard)) = self.named_function(call, name, "calling")? else {
             return Ok((quote!(unreachable!()), inferred));
         };
-        let called = specialized(self.invoke(call, sig, &name.id)?, inferred)?;
+        let called = self.invoke(call, sig, &name.id)?;
+        let called = specialized(called, self.result_type(inferred))?;
         Ok(imports::guarded(guard, called))
     }
 
@@ -331,8 +319,13 @@ impl Emitter<'_, '_> {
         if receiver == RustType::Exception && exceptions::is_group_method(&attr.attr) {
             return self.group_method(attr, args);
         }
-        if receiver == RustType::Generator {
-            return self.generator_method(attr, args, inferred);
+        let kind = match receiver {
+            RustType::Generator => Some("generator"),
+            RustType::Coroutine => Some("coroutine"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return self.generator_method(attr, args, inferred, kind);
         }
         let receiver = if receiver.is_numeric() {
             Operand::Expr(&attr.value)

@@ -23,11 +23,8 @@ use num_traits::Zero;
 
 use crate::{
     Class, Exception, ExceptionKind, Function, Generator, Global, Order, PyDict, PyInt, PyNumber,
-    Raisable, Result, Value, compare, eprintln, error,
-    function::{self, Passed},
-    hash,
-    key::Refusal,
-    raise, repr, value,
+    Raisable, Result, Value, compare, deferred, eprintln, error, function::Passed, hash,
+    key::Refusal, raise, repr, value,
 };
 
 /// What the runtime knows about a class of the program.
@@ -185,6 +182,16 @@ pub trait Instance: Sized + 'static {
     ///
     /// Raises what `__iter__` raises.
     fn iter(object: &Object<Self>) -> Result<Option<Generator>> {
+        let _ = object;
+        Ok(None)
+    }
+
+    /// Call the class's `__await__`, or return `None` for a class without one.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__await__` raises.
+    fn waits(object: &Object<Self>) -> Result<Option<Generator>> {
         let _ = object;
         Ok(None)
     }
@@ -440,7 +447,7 @@ impl<T: Instance> Drop for Body<T> {
 fn finalize<T: Instance>(object: &Object<T>) {
     if let Some(finalizer) = object.finalizer()
         && !finalizer.0.replace(true)
-        && let Err(error) = function::undeferred(|| T::finalize(object))
+        && let Err(error) = deferred::undeferred(|| T::finalize(object))
     {
         eprintln!("Exception ignored in {}.__del__: {error}", T::CLASS.name);
     }
@@ -545,6 +552,7 @@ trait Erased: Any {
     fn ceil(self: Rc<Self>) -> Result<Option<Value>>;
     fn trunc(self: Rc<Self>) -> Result<Option<Value>>;
     fn iterate(self: Rc<Self>) -> Result<Option<Generator>>;
+    fn waits(self: Rc<Self>) -> Result<Option<Generator>>;
     fn next_item(self: Rc<Self>) -> Result<Option<Value>>;
     fn subscriptable(&self) -> bool;
     fn reversed(self: Rc<Self>) -> Result<Option<Generator>>;
@@ -643,6 +651,10 @@ impl<T: Instance> Erased for Body<T> {
 
     fn iterate(self: Rc<Self>) -> Result<Option<Generator>> {
         T::iter(&Object(self))
+    }
+
+    fn waits(self: Rc<Self>) -> Result<Option<Generator>> {
+        T::waits(&Object(self))
     }
 
     fn merge(self: Rc<Self>, dict: &PyDict) -> Result<bool> {
@@ -754,6 +766,11 @@ impl AnyObject {
     // Call the class's `__iter__`, or return `None` for a class without one.
     pub(crate) fn iterate(&self) -> Result<Option<Generator>> {
         Rc::clone(&self.0).iterate()
+    }
+
+    // Call the class's `__await__`, or return `None` for a class without one.
+    pub(crate) fn waits(&self) -> Result<Option<Generator>> {
+        Rc::clone(&self.0).waits()
     }
 
     // Report whether the class has a `__getitem__`.

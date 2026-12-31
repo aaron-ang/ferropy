@@ -15,6 +15,7 @@ mod class;
 mod compare;
 pub mod complex;
 pub mod conversion;
+mod deferred;
 mod dict;
 mod error;
 mod float;

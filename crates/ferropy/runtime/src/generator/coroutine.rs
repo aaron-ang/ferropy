@@ -3,6 +3,8 @@
 
 use std::{
     cell::{RefCell, RefMut},
+    fmt,
+    hash::{Hash, Hasher},
     rc::Rc,
 };
 
@@ -59,6 +61,25 @@ impl Coroutine {
     /// does not handle it or has not started.
     pub fn throw(&self, exception: Exception) -> Result<Value> {
         super::item(self.step(Resume::Throw(exception))?)
+    }
+
+    /// [`Coroutine::throw`] as it was before Python 3.12, where a
+    /// `StopIteration` that ends a coroutine before it starts becomes a
+    /// `RuntimeError` too.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Coroutine::throw`] raises, with that replacement.
+    pub fn throw_replacing_stop(&self, exception: Exception) -> Result<Value> {
+        let unstarted = self
+            .state()?
+            .as_ref()
+            .is_some_and(|body| !body.is_started());
+        self.throw(if unstarted {
+            Self::raised(exception)
+        } else {
+            exception
+        })
     }
 
     /// Finish the coroutine, running the `finally` clauses around the place
@@ -118,9 +139,35 @@ impl Coroutine {
         leaked(error, Kind::Coroutine)
     }
 
+    /// The text of the coroutine.
+    #[must_use]
+    pub fn repr(&self) -> String {
+        format!("<coroutine object {}>", self.0.name)
+    }
+
     fn state(&self) -> Result<RefMut<'_, Option<Suspended>>> {
         let state = self.0.body.try_borrow_mut();
         state.map_err(|_| raise!(ValueError, "coroutine already executing"))
+    }
+}
+
+impl fmt::Debug for Coroutine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.repr())
+    }
+}
+
+impl PartialEq for Coroutine {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Coroutine {}
+
+impl Hash for Coroutine {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Rc::as_ptr(&self.0).hash(state);
     }
 }
 

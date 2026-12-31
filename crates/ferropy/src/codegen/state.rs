@@ -155,6 +155,16 @@ pub(super) struct Coroutine {
     pub(super) resists_exit: bool,
 }
 
+// The `await` whose operand is the call being emitted.
+#[derive(Clone, Copy)]
+pub(super) struct Awaiting {
+    // The type of the result of the `await`.
+    pub(super) result: RustType,
+    // Whether the body of the called function runs in place, so that the call
+    // gives that result and not a coroutine.
+    pub(super) in_place: bool,
+}
+
 impl Coroutine {
     // The coroutine of `def`, which is declared under `key`.
     pub(super) fn of(def: &StmtFunctionDef, key: &str) -> Option<Self> {
@@ -318,7 +328,7 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) defined: HashSet<String>,
     pub(super) returns: Option<RustType>,
     // Whether an `await` runs the innermost call being emitted in place.
-    pub(super) awaiting: bool,
+    pub(super) awaiting: Option<Awaiting>,
     // The function whose signature the scope's parameters follow, while
     // they can still widen.
     pub(super) function: Option<String>,
@@ -395,7 +405,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             nested: HashMap::new(),
             defined: HashSet::new(),
             returns: None,
-            awaiting: false,
+            awaiting: None,
             function: None,
             wide_body: false,
             locals: HashMap::new(),

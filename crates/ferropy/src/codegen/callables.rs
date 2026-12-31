@@ -15,7 +15,7 @@ use super::invocation;
 use super::operands::Operand;
 use super::state::Kind;
 use super::unpacking::unpacks;
-use super::{Emitter, Mismatch, Signature, Unsupported, stored, strings};
+use super::{Emitter, Mismatch, Signature, Unsupported, strings};
 use crate::analysis;
 use crate::rust_type::{Callable, RustType};
 
@@ -291,6 +291,15 @@ impl Emitter<'_, '_> {
         args: Vec<Typed>,
         returns: RustType,
     ) -> Result<Body> {
+        self.unawaited(|scope| scope.called_body(function, args, returns))
+    }
+
+    fn called_body(
+        &mut self,
+        function: &Expr,
+        args: Vec<Typed>,
+        returns: RustType,
+    ) -> Result<Body> {
         if let Expr::Lambda(lambda) = function {
             return self.lambda_body(lambda, args);
         }
@@ -399,9 +408,6 @@ impl Emitter<'_, '_> {
         let Some(targets) = self.receiver_targets(receivers, name) else {
             return Ok(None);
         };
-        for target in &targets {
-            stored::check_runs(&target.sig, function)?;
-        }
         let (code, receivers) = self.object_receivers(object)?;
         let id = format_ident!("h{}", function.start().to_u32());
         let value = self.dispatch(

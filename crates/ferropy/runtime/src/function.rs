@@ -1,9 +1,7 @@
 //! Functions that a program keeps as values.
 
 use std::{
-    array,
-    cell::RefCell,
-    fmt,
+    array, fmt,
     hash::{Hash, Hasher},
     iter, mem,
     rc::Rc,
@@ -12,7 +10,9 @@ use std::{
 use crate::{
     AnyObject, Class, Result, Value,
     arguments::{self, Arguments},
-    compare, object, raise,
+    compare,
+    deferred::{self, Waiting},
+    object, raise,
 };
 
 /// A function that a variable or a container holds, or that a function
@@ -25,7 +25,7 @@ use crate::{
 #[derive(Clone)]
 pub struct Function(Option<Object>);
 
-type Object = Rc<Named<dyn Fn(Passed<'_>) -> Result<Value>>>;
+pub(crate) type Object = Rc<Named<dyn Fn(Passed<'_>) -> Result<Value>>>;
 
 /// The arguments of a call, as a function's code receives them, in the style
 /// of `CPython`'s vectorcall: the values of the positional arguments, then the
@@ -74,7 +74,7 @@ impl<'a> From<&'a mut [Value]> for Passed<'a> {
     }
 }
 
-struct Named<F: ?Sized> {
+pub(crate) struct Named<F: ?Sized> {
     name: &'static str,
     origin: Origin,
     code: F,
@@ -414,44 +414,14 @@ impl fmt::Debug for Function {
     }
 }
 
-thread_local! {
-    // The functions that wait for the one being dropped.
-    static PENDING: RefCell<Option<Vec<Object>>> = const { RefCell::new(None) };
-}
-
 // A function can hold another function, and so on to any depth, so dropping
 // one drops those it holds afterwards instead of recursing.
 impl Drop for Function {
     fn drop(&mut self) {
-        let Some(object) = self.0.take_if(|object| Rc::strong_count(object) == 1) else {
-            return;
-        };
-        let mut object = Some(object);
-        // Once the thread has dropped the queue, `object` drops here.
-        let _ = PENDING.try_with(|pending| {
-            if let Some(waiting) = pending.borrow_mut().as_mut() {
-                waiting.extend(object.take());
-                return;
-            }
-            pending.replace(Some(Vec::new()));
-            while let Some(next) = object.take() {
-                drop(next);
-                object = pending.borrow_mut().as_mut().and_then(Vec::pop);
-            }
-            pending.replace(None);
-        });
+        if let Some(object) = self.0.take_if(|object| Rc::strong_count(object) == 1) {
+            deferred::release(Waiting::Function(object));
+        }
     }
-}
-
-/// Run `code`, in which functions drop at once even while another function is
-/// being dropped. A `__del__` that a drop runs needs this, since what it drops
-/// must be finalized before it goes on.
-pub(crate) fn undeferred<T>(code: impl FnOnce() -> T) -> T {
-    let waiting = PENDING.try_with(RefCell::take);
-    let result = code();
-    // Once the thread has dropped the queue, no function waits.
-    let _ = PENDING.try_with(|pending| pending.replace(waiting.unwrap_or_default()));
-    result
 }
 
 /// Take the arguments of a call of `function`, which requires every one of

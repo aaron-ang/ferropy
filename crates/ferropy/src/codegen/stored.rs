@@ -297,7 +297,8 @@ impl Emitter<'_, '_> {
         }
         let name = sig.name.clone();
         let reachable = vec![true; arguments.len()];
-        let result = expr::boxed(self.call_copy(sig, arguments, &reachable, &[])?);
+        let result = self.unawaited(|scope| scope.call_copy(sig, arguments, &reachable, &[]))?;
+        let result = expr::boxed(result);
         Ok(quote!({
             #setup
             #constructor(#name, move |arguments| { #bindings Ok(#result) })
@@ -305,7 +306,7 @@ impl Emitter<'_, '_> {
     }
 
     // Take every function that a parameter of `sig` borrows as a value.
-    fn hold_functions(&mut self, sig: &mut Signature) {
+    pub(super) fn hold_functions(&mut self, sig: &mut Signature) {
         for index in 0..sig.params.len() {
             if matches!(sig.params[index], RustType::Callable(_)) {
                 self.update_signature(sig.module, &sig.name, |sig| {
@@ -424,8 +425,8 @@ impl Emitter<'_, '_> {
         let arguments = iter::once(object).chain(values);
         let arguments: Vec<_> = arguments.map(|value| Some((at, value))).collect();
         let reachable = vec![true; arguments.len()];
-        let result = expr::boxed(self.call_copy(sig, arguments, &reachable, &[])?);
-        Ok((result, RustType::Value))
+        let result = self.unawaited(|scope| scope.call_copy(sig, arguments, &reachable, &[]))?;
+        Ok((expr::boxed(result), RustType::Value))
     }
 
     // Call the function in `sig` with the tagged arguments, whose number and
@@ -451,8 +452,9 @@ impl Emitter<'_, '_> {
         } else {
             let arguments: Vec<_> = values.into_iter().map(|value| Some((at, value))).collect();
             let reachable = vec![true; arguments.len()];
-            let result = expr::boxed(self.call_copy(sig, arguments, &reachable, &[])?);
-            (result, RustType::Value)
+            let result =
+                self.unawaited(|scope| scope.call_copy(sig, arguments, &reachable, &[]))?;
+            (expr::boxed(result), RustType::Value)
         };
         let code = match passing {
             Passing::Values { values, names } if names.is_empty() => quote!(({
@@ -668,7 +670,7 @@ impl Emitter<'_, '_> {
             let Some(local) = self.locals.values().find(|local| local.id() == name) else {
                 continue;
             };
-            if local.closes() {
+            if matches!(local.ty, RustType::Generator | RustType::Iterable) {
                 return Err(suspends(lambda));
             }
             let value = self.ownership.read(id.clone(), lambda.range());
@@ -824,7 +826,6 @@ fn held(setup: &mut TokenStream, index: usize, code: &TokenStream) -> TokenStrea
 }
 
 pub(super) fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
-    check_runs(sig, at)?;
     let first = sig.captures.len();
     let suspended = matches!(sig.returns, RustType::Generator | RustType::Iterable)
         || sig.params[first..].contains(&RustType::Generator)
@@ -832,15 +833,6 @@ pub(super) fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
             .iter()
             .any(|ty| matches!(ty, RustType::Generator | RustType::Iterable));
     if suspended { Err(suspends(at)) } else { Ok(()) }
-}
-
-/// Reject the function `sig` as a value if a call of it makes a coroutine, which
-/// no value holds.
-pub(super) fn check_runs(sig: &Signature, at: &impl Ranged) -> Result<()> {
-    if sig.coroutine.is_some() {
-        return Err(Unsupported::planned(at, "an `async` function as a value"));
-    }
-    Ok(())
 }
 
 fn suspends(at: &impl Ranged) -> anyhow::Error {

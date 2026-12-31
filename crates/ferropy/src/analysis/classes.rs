@@ -120,6 +120,8 @@ pub(crate) struct Classes<'a, 'db> {
     // For each attribute name, the classes that bind it or whose instances
     // do, each with the class whose storage they share.
     homes: HashMap<String, HashMap<usize, usize>>,
+    // Whether dropping a coroutine can run code of the program.
+    drops_coroutines: bool,
 }
 
 /// One class statement.
@@ -263,6 +265,12 @@ impl<'a, 'db> Classes<'a, 'db> {
             orders: Vec::new(),
             exceptions: HashMap::new(),
             homes: HashMap::new(),
+            drops_coroutines: analysis::drops_coroutines(
+                program
+                    .modules
+                    .iter()
+                    .map(|module| &**module.parsed.suite()),
+            ),
         };
         for (module, loaded) in program.modules.iter().enumerate() {
             let mut finder = Finder {
@@ -596,10 +604,11 @@ impl<'a, 'db> Classes<'a, 'db> {
         })
     }
 
-    /// Report whether any class defines `__del__`, so that dropping a value
-    /// can run the program's code.
+    /// Report whether dropping a value can run the program's code: a `__del__`
+    /// or what a coroutine still has to run.
     pub(crate) fn finalizes(&self) -> bool {
-        (0..self.entries.len()).any(|class| self.finalizer(class).is_some())
+        self.drops_coroutines
+            || (0..self.entries.len()).any(|class| self.finalizer(class).is_some())
     }
 
     /// Report whether any class defines how its objects convert to text, so

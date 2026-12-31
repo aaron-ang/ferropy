@@ -16,6 +16,7 @@ use std::{
     rc::Rc,
 };
 
+pub(crate) use self::suspended::Frame;
 use self::suspended::{Kind, Resume, Stop, Suspended};
 pub use self::{coroutine::Coroutine, suspended::Yields};
 use crate::{AnyObject, Exception, ExceptionKind, Result, Value, object::iterate, raise};

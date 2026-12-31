@@ -42,6 +42,7 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
         (Value::Set(x), Value::Set(y)) => x.ptr_eq(y),
         (Value::FrozenSet(x), Value::FrozenSet(y)) => x.ptr_eq(y),
         (Value::Object(x), Value::Object(y)) => x.id() == y.id(),
+        (Value::Coroutine(x), Value::Coroutine(y)) => x == y,
         _ => false,
     }
 }
@@ -105,6 +106,7 @@ pub(crate) fn scalar_equal(a: &Value, b: &Value) -> bool {
         (Value::Bytes(x), Value::Bytes(y)) => x == y,
         (Value::Function(x), Value::Function(y)) => x == y,
         (Value::Class(x), Value::Class(y)) => x == y,
+        (Value::Coroutine(x), Value::Coroutine(y)) => x == y,
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Object(_), Value::Object(_)) => same(a, b),
         _ => match (a.as_number(), b.as_number()) {

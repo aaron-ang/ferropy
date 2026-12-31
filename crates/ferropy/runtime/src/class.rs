@@ -26,6 +26,8 @@ pub enum Class {
     BuiltinFunction,
     /// `method`, the class of a function bound to an object.
     Method,
+    /// `coroutine`, the class of what a call of an `async` function gives.
+    Coroutine,
     /// `bool`.
     Bool,
     /// `int`, which `bool` subclasses.
@@ -83,6 +85,7 @@ impl Class {
             Self::Function => "function",
             Self::BuiltinFunction => "builtin_function_or_method",
             Self::Method => "method",
+            Self::Coroutine => "coroutine",
             Self::Bool => "bool",
             Self::Int => "int",
             Self::Float => "float",

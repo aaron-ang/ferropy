@@ -554,7 +554,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
         // ty compares functions and properties, and `check_values` compares an
         // attribute of the class itself with both.
-        if matches!(a, Bound::Body(Kind::Function { .. } | Kind::Property))
+        if matches!(a, Bound::Body(Kind::Function(_) | Kind::Property))
             || Bound::of(classes, class, name).is_some()
         {
             return false;
@@ -1115,8 +1115,6 @@ impl<'a, 'db> Validator<'a, 'db> {
             Some((annotation.range(), construct))
         } else if analysis::yields(def) {
             Some((running[0].range(), "decorator on a generator function"))
-        } else if def.is_async {
-            Some((running[0].range(), "decorator on an `async` function"))
         } else if returns
             .is_some_and(|ty| self.rust_type(ty).is_ok_and(|ty| ty != RustType::Function))
         {
@@ -1652,8 +1650,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     // Report whether code can read the method of `owner` that `attr` names as a
-    // value: a method, a static method or a class method without overloads, which
-    // is not `async`.
+    // value: a method, a static method or a class method without overloads.
     fn reads_method(&self, owner: usize, role: Role, name: &str) -> bool {
         let entry = &self.classes.entries[owner];
         let model = &self.program.modules[entry.module].model;
@@ -1661,11 +1658,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             role,
             Role::Method | Role::Static | Role::Class | Role::Decorated
         );
-        let is_async = entry.members.iter().any(|member| {
-            member.name == name
-                && matches!(member.kind, MemberKind::Function(def, _) if def.is_async)
-        });
-        readable && !is_async && !decorators::overloaded_method(model, entry.statement, name)
+        readable && !decorators::overloaded_method(model, entry.statement, name)
     }
 
     // Report whether a class can hold a function as the attribute `name` of
@@ -1808,7 +1801,7 @@ fn callable_text(parameters: &[String], returns: &str) -> String {
 enum Kind {
     Value,
     Property,
-    Function { role: Role, is_async: bool },
+    Function(Role),
     Other,
 }
 
@@ -1820,14 +1813,8 @@ impl Kind {
         bindings.next().map(|member| match member.kind {
             MemberKind::Function(_, Role::Getter | Role::Setter | Role::Deleter) => Self::Property,
             // Both bind the object that a call goes through.
-            MemberKind::Function(def, Role::Decorated) => Self::Function {
-                role: Role::Method,
-                is_async: def.is_async,
-            },
-            MemberKind::Function(def, role) => Self::Function {
-                role,
-                is_async: def.is_async,
-            },
+            MemberKind::Function(_, Role::Decorated) => Self::Function(Role::Method),
+            MemberKind::Function(_, role) => Self::Function(role),
             MemberKind::Value(_) => Self::Value,
             MemberKind::Declaration | MemberKind::Other => Self::Other,
         })

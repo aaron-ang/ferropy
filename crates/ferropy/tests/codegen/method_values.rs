@@ -316,8 +316,8 @@ fn rejects_an_object_whose_call_makes_a_generator_as_a_function() {
 }
 
 #[test]
-fn rejects_an_object_whose_call_makes_a_coroutine_as_a_function() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
+fn objects_whose_call_makes_a_coroutine_are_functions() {
+    differential::compare(indoc! {"
         from collections.abc import Callable
 
 
@@ -331,12 +331,9 @@ fn rejects_an_object_whose_call_makes_a_coroutine_as_a_function() {
 
 
         call(Double())
-        held: list[Callable[[int], int]] = [abs]
-        print(held[0](-1))
-    "}), @"
-    input.py:5:15: error[unsupported-operation] an `async` function as a value is not supported yet
-    input.py:13:6: error[unsupported-operation] an `async` function as a value is not supported yet
-    ");
+        held: list[Callable[[int], object]] = [abs, Double()]
+        print(held[0](-1), held[1](1) is None)
+    "});
 }
 
 #[test]
@@ -424,8 +421,8 @@ fn generator_method_values_are_rejected() {
 }
 
 #[test]
-fn async_method_values_are_rejected() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
+fn async_methods_are_values() {
+    differential::compare(indoc! {"
         class A:
             async def one(self, n: int) -> int:
                 return n
@@ -439,14 +436,18 @@ fn async_method_values_are_rejected() {
                 return 3
 
 
+        async def main() -> None:
+            bound, plain, two, three = A().one, A.one, A.two, A.three
+            print(await bound(1), await plain(A(), 4), await two(), await three())
+
+
         held: list[object] = [A().one, A.one, A.two, A.three]
         print(len(held))
-    "}), @"
-    input.py:14:23: error[unsupported-syntax] method `one` as a value is not supported yet
-    input.py:14:32: error[unsupported-syntax] method `one` as a value is not supported yet
-    input.py:14:39: error[unsupported-syntax] method `two` as a value is not supported yet
-    input.py:14:46: error[unsupported-syntax] method `three` as a value is not supported yet
-    ");
+        try:
+            main().send(None)
+        except StopIteration:
+            pass
+    "});
 }
 
 #[test]

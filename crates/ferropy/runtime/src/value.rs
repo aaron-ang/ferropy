@@ -4,7 +4,7 @@ use std::{array, mem};
 
 use crate::object::{class_of, no_index, no_item, no_length, object_items};
 use crate::{
-    AnyObject, Class, Complex64, Exception, Function, Handle, Iterable, PyBytes, PyDict,
+    AnyObject, Class, Complex64, Coroutine, Exception, Function, Handle, Iterable, PyBytes, PyDict,
     PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, compare, error,
     format, hash, raise, repr, strings,
 };
@@ -43,6 +43,8 @@ pub enum Value {
     Function(Function),
     /// A class.
     Class(Class),
+    /// A coroutine that the program holds.
+    Coroutine(Coroutine),
 }
 
 macro_rules! conversion {
@@ -64,6 +66,7 @@ conversion!(PyList, List);
 conversion!(PyDict, Dict);
 conversion!(PyTuple, Tuple);
 conversion!(Class, Class);
+conversion!(Coroutine, Coroutine);
 
 // A function that calls a class is that class, and one that calls an object
 // is that object.
@@ -137,6 +140,7 @@ impl Value {
             Self::Object(object) => object.class().name,
             Self::Function(function) => function.class_of().name(),
             Self::Class(_) => "type",
+            Self::Coroutine(_) => "coroutine",
         }
     }
 
@@ -160,6 +164,7 @@ impl Value {
             Self::Object(object) => class_of(object),
             Self::Function(function) => function.class_of(),
             Self::Class(_) => Class::Type,
+            Self::Coroutine(_) => Class::Coroutine,
         }
     }
 
@@ -185,7 +190,8 @@ impl Value {
             | Self::FrozenSet(_)
             | Self::Object(_)
             | Self::Function(_)
-            | Self::Class(_) => None,
+            | Self::Class(_)
+            | Self::Coroutine(_) => None,
         }
     }
 
@@ -210,7 +216,8 @@ impl Value {
             | Self::FrozenSet(_)
             | Self::Object(_)
             | Self::Function(_)
-            | Self::Class(_)) => Err(other.mismatch("a number")),
+            | Self::Class(_)
+            | Self::Coroutine(_)) => Err(other.mismatch("a number")),
         }
     }
 
@@ -346,6 +353,13 @@ impl Value {
         "frozenset",
         FrozenSet
     );
+    unbox!(
+        /// Unbox a coroutine.
+        coroutine,
+        Coroutine,
+        "coroutine",
+        Coroutine
+    );
     /// Unbox a function. A class becomes the function that calls it, and an
     /// object becomes the function that calls its `__call__`.
     ///
@@ -435,14 +449,15 @@ impl Value {
     }
 
     /// Report whether both values are the same object of the program's
-    /// classes, both are `None`, or both are equal classes, as `is` does when
-    /// one operand can only be such an object, `None` or a class.
+    /// classes, the same coroutine, both `None`, or equal classes, as `is` does
+    /// when one operand can only be one of these.
     #[must_use]
     pub fn is(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::None, Self::None) => true,
             (Self::Object(a), Self::Object(b)) => a.id() == b.id(),
             (Self::Class(a), Self::Class(b)) => a == b,
+            (Self::Coroutine(a), Self::Coroutine(b)) => a == b,
             _ => false,
         }
     }
@@ -779,7 +794,8 @@ impl Value {
             | Self::Set(_)
             | Self::FrozenSet(_)
             | Self::Function(_)
-            | Self::Class(_) => {
+            | Self::Class(_)
+            | Self::Coroutine(_) => {
                 format::object(self.type_name(), spec)?;
                 self.to_str()
             }

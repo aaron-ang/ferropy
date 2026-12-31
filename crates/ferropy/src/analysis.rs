@@ -570,6 +570,31 @@ pub(crate) fn resists_exit(def: &StmtFunctionDef) -> bool {
     clauses.0
 }
 
+/// Report whether dropping a coroutine can run code of a program made of
+/// `suites`: a coroutine holds its own body and the generators that it reads,
+/// and one of these can have a `try` or a `with` statement.
+pub(crate) fn drops_coroutines<'a>(suites: impl IntoIterator<Item = &'a [Stmt]>) -> bool {
+    #[derive(Default)]
+    struct Functions {
+        coroutines: bool,
+        clauses: bool,
+    }
+    impl<'a> Visitor<'a> for Functions {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            if let Stmt::FunctionDef(def) = stmt {
+                self.coroutines |= def.is_async;
+                self.clauses |= (def.is_async || yields(def)) && resists_exit(def);
+            }
+            visitor::walk_stmt(self, stmt);
+        }
+    }
+    let mut functions = Functions::default();
+    for suite in suites {
+        functions.visit_body(suite);
+    }
+    functions.coroutines && functions.clauses
+}
+
 // Finds the `yield` and `await` expressions of a function, not of those nested
 // in it.
 #[derive(Default)]

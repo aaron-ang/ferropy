@@ -61,6 +61,7 @@ impl Emitter<'_, '_> {
                 return matches!(
                     self.ty(expr),
                     Ok(RustType::Class
+                        | RustType::Coroutine
                         | RustType::None
                         | RustType::Bool
                         | RustType::Int

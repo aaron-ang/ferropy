@@ -1,7 +1,7 @@
 use num_traits::Zero;
 
 use crate::{
-    AnyObject, Class, Complex64, Exception, Function, Instance, Object, PyBytes, PyDict,
+    AnyObject, Class, Complex64, Coroutine, Exception, Function, Instance, Object, PyBytes, PyDict,
     PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Result, Source, Value,
 };
 
@@ -120,6 +120,12 @@ impl Truth for Class {
     }
 }
 
+impl Truth for Coroutine {
+    fn truth(&self) -> bool {
+        true
+    }
+}
+
 impl Truth for Exception {
     fn truth(&self) -> bool {
         true
@@ -176,7 +182,7 @@ impl Truth for Value {
             Self::Tuple(value) => value.truth(),
             Self::Set(value) => value.truth(),
             Self::FrozenSet(value) => value.truth(),
-            Self::Object(_) | Self::Class(_) => true,
+            Self::Object(_) | Self::Class(_) | Self::Coroutine(_) => true,
             Self::Function(value) => value.truth(),
         }
     }

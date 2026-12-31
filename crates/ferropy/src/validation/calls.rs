@@ -117,7 +117,14 @@ impl<'a> Validator<'a, '_> {
                     attr.value.inferred_type(self.model),
                     Some(Type::ModuleLiteral(_))
                 );
-                if self.generator_method(callee).is_some() {
+                if let Some(method) = self.generator_method(callee) {
+                    // A statement that calls it takes `visit_driven` instead.
+                    // ty gives `None`, though from Python 3.13 the result is
+                    // what the coroutine returns.
+                    if method == "close" && self.receiver(attr) == Some(RustType::Coroutine) {
+                        let construct = "result of a coroutine's `close`";
+                        self.unsupported(callee.range(), &Unsupported::new(construct, true));
+                    }
                     self.holders.insert(attr.value.range());
                 }
                 if !qualifier

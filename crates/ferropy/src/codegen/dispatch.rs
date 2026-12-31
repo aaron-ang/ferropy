@@ -88,9 +88,15 @@ impl Emitter<'_, '_> {
         &mut self,
         call: &ExprCall,
         name: &str,
-        (object, (value, selector)): (&Expr, (TokenStream, Selector)),
+        object: (&Expr, (TokenStream, Selector)),
         targets: &[Callee],
     ) -> Result<Typed> {
+        // One `await` takes the results of the bodies of all the methods or a
+        // coroutine of each.
+        if self.awaiting.is_some() && targets.iter().any(|target| target.sig.coroutine.is_none()) {
+            return self.unawaited(|scope| scope.invoke_dispatched(call, name, object, targets));
+        }
+        let (object, (value, selector)) = object;
         let general = general_position(targets, selector);
         let Some(bindings) = self.bind_targets(call, targets, name, general)? else {
             return Ok((quote!(unreachable!()), targets[0].sig.returns));
