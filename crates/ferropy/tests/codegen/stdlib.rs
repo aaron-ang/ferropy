@@ -108,11 +108,18 @@ fn unread_input_does_not_outlast_the_limit() {
     let mut command = support::cpython(SNAPSHOT_RELEASE);
     command.args([
         "-c",
-        "import time; print('ready', flush=True); time.sleep(60)",
+        indoc! {"
+            import sys, time
+            print('ready', flush=True)
+            print('waiting', file=sys.stderr, flush=True)
+            time.sleep(60)
+        "},
     ]);
     let input = vec![b'x'; 1 << 20];
-    let output = support::write_once_ready(&mut command, "ready", &input, Duration::from_secs(5));
-    assert!(output.is_err(), "{output:?}");
+    let output = support::write_once_ready(&mut command, "ready", &input, Duration::from_secs(10));
+    // The error is the process's stderr alone only if the limit passed after
+    // the process was ready.
+    assert_eq!(output.unwrap_err().trim_end(), "waiting");
 }
 
 #[test]
