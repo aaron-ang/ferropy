@@ -1,4 +1,4 @@
-//! Calls of `setattr`, `hasattr` and `delattr`.
+//! Calls of `getattr`, `setattr`, `hasattr` and `delattr`.
 //!
 //! A call tests the object's class, then the name, and uses the field of the
 //! attribute. An attribute that the program does not declare goes to storage
@@ -10,7 +10,10 @@ use quote::quote;
 use ruff_python_ast::{Expr, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
 
-use super::{Emitter, Unsupported, classes, expr, expr::Typed, functions, operands::Operand, stmt};
+use super::{
+    Emitter, Unsupported, classes, expr, expr::Typed, functions, operands::Operand,
+    projection::Consumption, stmt,
+};
 use crate::{
     analysis::{
         class_patterns,
@@ -54,6 +57,7 @@ const OBJECT: [&str; 25] = [
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
+    Get,
     Set,
     Has,
     Delete,
@@ -62,6 +66,7 @@ pub(super) enum Access {
 impl Access {
     fn builtin(self) -> &'static str {
         match self {
+            Self::Get => "getattr",
             Self::Set => "setattr",
             Self::Has => "hasattr",
             Self::Delete => "delattr",
@@ -70,6 +75,7 @@ impl Access {
 
     fn result(self) -> RustType {
         match self {
+            Self::Get => RustType::Value,
             Self::Has => RustType::Bool,
             Self::Set | Self::Delete => RustType::None,
         }
@@ -78,7 +84,7 @@ impl Access {
 
 impl Emitter<'_, '_> {
     // Emit a call of the builtin for `access` with an object, a name and, for
-    // `setattr`, a value.
+    // `setattr`, a value or, for `getattr`, a default.
     pub(super) fn reflect(
         &mut self,
         node: &impl Ranged,
@@ -90,6 +96,9 @@ impl Emitter<'_, '_> {
             Operand::Expr(Expr::StringLiteral(name)) => Some(name.value.to_str()),
             _ => None,
         };
+        if access == Access::Get && literal.is_some() {
+            return Err(Unsupported::planned(node, "`getattr` with a literal name"));
+        }
         let mut result = None;
         let block = self.capture(|scope| {
             let (target, receivers) = scope.reflected(object, access)?;
@@ -132,7 +141,17 @@ impl Emitter<'_, '_> {
                     Ok((code, access.result()))
                 },
             )?;
-            result = Some(stmt::ungroup(code));
+            let code = stmt::ungroup(code);
+            result = Some(if access == Access::Get && value.is_some() {
+                quote! {
+                    match (|| -> rt::Result<Value> { Ok(#code) })() {
+                        Err(raised) if raised.is(rt::ExceptionKind::AttributeError) => value,
+                        read => read?,
+                    }
+                }
+            } else {
+                code
+            });
             Ok(())
         })?;
         Ok((quote!({ #block #result }), access.result()))
@@ -150,7 +169,7 @@ impl Emitter<'_, '_> {
             _ => match self.borrowed_operand(object)? {
                 (code, RustType::Object(class)) => (code, Receivers::Class(class)),
                 (code, RustType::Union(union)) => (code, Receivers::Union(union)),
-                (code, ty) if access != Access::Has && fixed(ty) => {
+                (code, ty) if matches!(access, Access::Set | Access::Delete) && fixed(ty) => {
                     return Ok((expr::boxed((quote!(#code.clone()), ty)), None));
                 }
                 _ => {
@@ -188,10 +207,18 @@ impl Emitter<'_, '_> {
                 continue;
             }
             let lookup = self.classes.lookup(concrete, &name);
-            let code = if access == Access::Set
-                && matches!(lookup, Lookup::Function { .. } | Lookup::Other)
-                && self.classes.has_slot(concrete, &name)
-            {
+            let unsupported = match access {
+                Access::Get => match lookup {
+                    Lookup::Function { role, .. } => !classes::reads_as_value(role),
+                    lookup => matches!(lookup, Lookup::Other | Lookup::Exception(_)),
+                },
+                Access::Set => {
+                    matches!(lookup, Lookup::Function { .. } | Lookup::Other)
+                        && self.classes.has_slot(concrete, &name)
+                }
+                Access::Has | Access::Delete => false,
+            };
+            let code = if unsupported {
                 let description = classes::description(concrete);
                 quote!(return Err(#description.unsupported(#name)))
             } else {
@@ -227,6 +254,15 @@ impl Emitter<'_, '_> {
                 && (access != Access::Set || self.classes.has_slot(concrete, name));
             return self.access_undeclared(node, access, (concrete, object), &quote!(#name), open);
         }
+        if access == Access::Get {
+            let RustType::Object(class) = self.program.classes.exact(concrete) else {
+                unreachable!("a class has objects");
+            };
+            let consumption = Consumption::Tagged;
+            let read =
+                self.read_member(node, (object, class), name, RustType::Value, consumption)?;
+            return Ok(expr::boxed(read));
+        }
         let description = classes::description(concrete);
         let missing = quote!(return Err(#description.missing(#name)));
         Ok(match (self.classes.lookup(concrete, name), access) {
@@ -237,6 +273,7 @@ impl Emitter<'_, '_> {
                 let field = self.access_field(concrete, name)?.0;
                 quote!(#object.#field.is_set())
             }
+            (_, Access::Get) => unreachable!("the code above reads the attribute"),
             (_, Access::Has) => quote!(true),
             (Lookup::Instance | Lookup::Value { .. }, Access::Delete) => {
                 let field = self.access_field(concrete, name)?.0;
@@ -293,7 +330,7 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         let role = match access {
             Access::Set => Role::Setter,
-            Access::Has => Role::Getter,
+            Access::Get | Access::Has => Role::Getter,
             Access::Delete => Role::Deleter,
         };
         let mut members = self.classes.entries[owner].members.iter();
@@ -346,6 +383,7 @@ impl Emitter<'_, '_> {
         let description = classes::description(concrete);
         if open {
             return Ok(match access {
+                Access::Get => quote!(#object.extra.get(&#description, #name)?),
                 Access::Set => quote!(#object.extra.set(&#description, #name, value)?),
                 Access::Has => quote!(#object.extra.has(&#description, #name)?),
                 Access::Delete => quote!(#object.extra.delete(&#description, #name)?),

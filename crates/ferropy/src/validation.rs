@@ -55,6 +55,7 @@ use crate::{
         self,
         aliases::{InferredType, TypeName},
         classes::Classes,
+        dynamic::{self, Uses},
         managers,
         rebinding::Rebound,
     },
@@ -141,6 +142,7 @@ fn validate_module(
         ty_errors,
         holders: HashSet::new(),
         unpacked: HashSet::new(),
+        dynamic: dynamic::uses(program, classes, module),
     };
     validator.lazy_modules(parsed);
     validator.visit_body(parsed.suite());
@@ -214,6 +216,8 @@ struct Validator<'a, 'db> {
     // The values that a statement drops or unpacks, so that a list and a tuple
     // of the same items are the same.
     unpacked: HashSet<TextRange>,
+    // Where code can use a value of type `Any`.
+    dynamic: Uses<'db>,
 }
 
 impl<'a, 'db> Validator<'a, 'db> {
@@ -258,15 +262,23 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn rust_type(&self, ty: Type<'db>) -> Result<RustType, UnsupportedType> {
-        let db = self.model.db();
-        rust_type::to_rust_type(db, &self.environment, self.class_scope(), ty)
+        self.represented(self.class_scope(), ty)
     }
 
     // The type that an annotation of a method has for an object of `class`,
     // which `Self` stands for.
     fn type_for(&self, class: usize, ty: Type<'db>) -> Result<RustType, UnsupportedType> {
         let scope = self.program.classes.scope(Some(class));
-        rust_type::to_rust_type(self.model.db(), &self.environment, scope, ty)
+        self.represented(scope, ty)
+    }
+
+    // Only the places in `dynamic` take a value of type `Any`.
+    fn represented(&self, scope: ClassScope, ty: Type<'db>) -> Result<RustType, UnsupportedType> {
+        let db = self.model.db();
+        if rust_type::contains_dynamic(db, ty) {
+            return Err(UnsupportedType::Dynamic);
+        }
+        rust_type::to_rust_type(db, &self.environment, scope, ty)
     }
 
     fn visit_with(&mut self, statement: &'a StmtWith) {

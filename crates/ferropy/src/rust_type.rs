@@ -14,7 +14,10 @@ use ty_python_semantic::types::{
 };
 use ty_python_semantic::{Db, SemanticModel};
 
-use crate::analysis::aliases::{self, InferredType};
+use crate::analysis::{
+    aliases::{self, InferredType},
+    dynamic,
+};
 
 // TODO(https://github.com/aaron-ang/ferropy/issues/10): ty releases after 0.0.25
 // expose tuple element types (https://github.com/astral-sh/ruff/pull/31972).
@@ -738,8 +741,8 @@ fn object_or_class<'db>(
 ///
 /// # Errors
 ///
-/// Returns [`UnsupportedType::Dynamic`] for a dynamic type or a union containing one.
-/// This includes dynamic values narrowed by a branch condition.
+/// Returns [`UnsupportedType::Dynamic`] for a type with an unknown part, except
+/// `Any` and a union of it with known types, which are a [`RustType::Value`].
 /// Returns [`UnsupportedType::NotMapped`] when no supported type matches.
 pub fn to_rust_type<'db>(
     db: &'db dyn Db,
@@ -748,9 +751,10 @@ pub fn to_rust_type<'db>(
     ty: Type<'db>,
 ) -> Result<RustType, UnsupportedType> {
     let ty = aliases::expand(db, ty);
-    // Dynamic types are assignable to everything, so reject them before the assignability checks.
+    // Dynamic types are assignable to everything, so check them before the assignability checks.
     if contains_dynamic(db, ty) {
-        return Err(UnsupportedType::Dynamic);
+        let any = dynamic::is_any(db, ty).then_some(RustType::Value);
+        return any.ok_or(UnsupportedType::Dynamic);
     }
     // `Never` is assignable to every type, so it would match the first target.
     // ty gives it to code that cannot run, which the emitter skips.
@@ -760,9 +764,9 @@ pub fn to_rust_type<'db>(
     if ty.is_none(db) {
         return Ok(RustType::None);
     }
+    let not_mapped = || UnsupportedType::NotMapped(ty.display(db, environment).to_string());
     if let Type::Union(union) = ty {
-        return join_union(db, environment, classes, union)
-            .ok_or_else(|| UnsupportedType::NotMapped(ty.display(db, environment).to_string()));
+        return join_union(db, environment, classes, union).ok_or_else(not_mapped);
     }
 
     if let Some(value) = object_or_class(db, environment, classes, ty) {
@@ -771,7 +775,6 @@ pub fn to_rust_type<'db>(
     if is_function(db, ty) {
         return Ok(RustType::Function);
     }
-    let not_mapped = || UnsupportedType::NotMapped(ty.display(db, environment).to_string());
     // No other type has the attributes of the program's class.
     if let Type::Intersection(intersection) = ty
         && intersection

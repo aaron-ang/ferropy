@@ -650,7 +650,9 @@ impl Emitter<'_, '_> {
     // Formatting and string helpers borrow their inputs, so local names can
     // be used directly even for non-Copy values.
     pub(super) fn borrowed(&mut self, expr: &Expr) -> Result<Typed> {
-        if let Expr::Name(name) = expr {
+        if let Expr::Name(name) = expr
+            && !matches!(self.dynamic.get(&expr.range()), Some(Some(_)))
+        {
             match self.function_value(expr)? {
                 Some(function) => Ok(function),
                 None => self.read(name, false),
@@ -686,11 +688,21 @@ impl Emitter<'_, '_> {
         self.expression(expr, Consumption::Tagged)
     }
 
+    // Convert a value of type `Any` to the type that the code around `expr` takes.
+    fn checked_use(&self, expr: &Expr, value: Typed) -> Result<Typed> {
+        let Some(&Some(target)) = self.dynamic.get(&expr.range()) else {
+            return Ok(value);
+        };
+        let admitted = self.admitted_type(target);
+        conforming(boxed(value), self.rust_type(target)?, admitted.as_ref())
+    }
+
     fn expression(&mut self, expr: &Expr, consumption: Consumption) -> Result<Typed> {
         let (value, ty) = match self.function_value(expr)? {
             Some(function) => function,
             None => self.emit_expr(expr, consumption)?,
         };
+        let (value, ty) = self.checked_use(expr, (value, ty))?;
         let value = if matches!(
             expr,
             Expr::NumberLiteral(_)

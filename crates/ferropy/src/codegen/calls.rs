@@ -720,6 +720,16 @@ impl Emitter<'_, '_> {
                 }
                 (quote!({ #statements rt::print!("\n"); }), RustType::None)
             }
+            ("callable", [arg]) => {
+                let value = self.tagged_operand(arg)?;
+                (quote!(#value.callable()), Bool)
+            }
+            ("getattr", [object, name, default @ ..]) if default.len() < 2 => self.reflect(
+                node,
+                attributes::Access::Get,
+                [object, name],
+                default.first(),
+            )?,
             ("setattr", [object, name, value]) => {
                 self.reflect(node, attributes::Access::Set, [object, name], Some(value))?
             }

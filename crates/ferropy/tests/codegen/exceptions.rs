@@ -879,7 +879,6 @@ fn rejects_uses_of_exceptions_it_cannot_translate() {
     input.py:9:42: error[unsupported-syntax] attribute `__traceback__` of a built-in exception is not supported yet
     input.py:10:5: error[unsupported-syntax] attribute `add_note` of a built-in exception is not supported yet
     input.py:11:5: error[unsupported-syntax] attribute `with_traceback` of a built-in exception is not supported yet
-    input.py:12:11: error[dynamic-type] `error.args[0]` has type Any
     input.py:13:9: error[unsupported-syntax] attribute `args` of a built-in exception is not supported yet
     input.py:14:5: error[unsupported-syntax] `__init__` of a built-in exception called on another object is not supported
     input.py:21:15: error[unsupported-type] `error` has type Exception & Mixin

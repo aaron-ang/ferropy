@@ -203,7 +203,7 @@ fn rejects_keyword_unpacking_without_proven_values() {
         maybe: dict[str, int | None] = {'a': 1}
         print(g(**maybe))
     "}), @"
-    input.py:13:11: error[unsupported-operation] reading a mutable container item with dynamic Python type is not supported
+    input.py:13:7: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
     input.py:15:7: error[unsupported-operation] implicitly converting a value with an unproven runtime kind to `bool` is not supported
     input.py:17:11: error[unsupported-operation] `**` unpacking a mapping whose keys are not proven to be `str` is not supported
     input.py:19:7: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported

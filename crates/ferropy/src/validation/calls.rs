@@ -8,7 +8,7 @@ use ty_python_semantic::types::Type;
 use super::Validator;
 use super::function_values::simple_parameters;
 use crate::{
-    analysis::{self, aliases::InferredType, classes::specializes, exceptions, narrowing},
+    analysis::{self, aliases::InferredType, classes::specializes, dynamic, exceptions, narrowing},
     codegen::{arguments, bytes, containers, strings},
     library::{self, Operation},
     program::FunctionRead,
@@ -106,7 +106,12 @@ impl<'a> Validator<'a, '_> {
     // module, such as `__import__("m")`.
     pub(super) fn visit_callee(&mut self, callee: &'a Expr) {
         match callee {
-            Expr::Name(_) => {}
+            Expr::Name(_) => {
+                let ty = callee.inferred_type(self.model);
+                if ty.is_some_and(|ty| dynamic::is_any(self.model.db(), ty)) {
+                    self.check_type(callee);
+                }
+            }
             Expr::Subscript(_) if self.generic_class(callee).is_some() => {}
             Expr::Attribute(attr) if library::module_of(self.model, &attr.value).is_some() => {
                 self.library_attribute(callee, attr);

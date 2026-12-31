@@ -89,7 +89,6 @@ fn rejects_a_starred_zip_whose_items_are_dynamic() {
     "}), @"
     input.py:2:5: error[dynamic-type] `a` has type Any
     input.py:2:8: error[dynamic-type] `b` has type Any
-    input.py:3:11: error[dynamic-type] `a` has type Any
     ");
 }
 

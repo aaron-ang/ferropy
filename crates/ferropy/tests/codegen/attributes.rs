@@ -140,3 +140,156 @@ fn rejects_tests_and_receivers_that_ty_or_the_runtime_cannot_describe() {
     input.py:38:16: error[unsupported-operation] another test for the attribute `extra` of the same object is not supported
     ");
 }
+
+#[test]
+fn getattr_with_a_computed_name() {
+    differential::compare(include_str!("../fixtures/get_attributes.py"));
+}
+
+#[test]
+fn values_of_type_any() {
+    differential::compare(include_str!("../fixtures/any_values.py"));
+}
+
+// CPython binds, passes and returns a value of any type.
+#[test]
+fn a_value_of_type_any_converts_to_the_declared_type() {
+    let program = indoc! {r#"
+        class Sample:
+            def __init__(self) -> None:
+                self.ratio = 1.5
+                self.names = ["a"]
+                self.label = "text"
+
+
+        def double(value: int) -> int:
+            return value * 2
+
+
+        def label(sample: Sample, name: str) -> str:
+            return getattr(sample, name)
+
+
+        def bind(sample: Sample, name: str) -> None:
+            count: int = getattr(sample, name)
+            print(count)
+
+
+        def total(sample: Sample, name: str) -> None:
+            values: list[int] = getattr(sample, name)
+            print("bound", len(values))
+            print(values[0] + 1)
+
+
+        def attempt(step: int, sample: Sample) -> None:
+            try:
+                if step == 0:
+                    bind(sample, "ratio")
+                elif step == 1:
+                    print(double(getattr(sample, "la" + "bel")))
+                elif step == 2:
+                    print(label(sample, "label"), label(sample, "names"))
+                else:
+                    total(sample, "names")
+            except TypeError as error:
+                print("TypeError", error)
+
+
+        for step in range(4):
+            attempt(step, Sample())
+    "#};
+    let expected = indoc! {"
+        TypeError expected int, got float
+        TypeError expected int, got str
+        TypeError expected str, got list
+        bound 1
+        TypeError expected a number, got str
+    "};
+    differential::native_prints(program, "3.14", expected);
+}
+
+// A type checker could give `getattr` with a literal name the type of the
+// attribute, but ty gives it `Any`.
+#[test]
+fn rejects_getattr_with_a_literal_name_or_an_unknown_receiver() {
+    let program = indoc! {r#"
+        from typing import Any
+
+
+        class Node:
+            def __init__(self) -> None:
+                self.size = 1
+
+
+        def use(node: Node, maybe: Node | None, thing: object, name: str) -> None:
+            print(getattr(node, "size"))
+            print(getattr(node, "size", None))
+            print(getattr(maybe, name))
+            print(getattr(thing, name))
+            print(getattr(Node, name))
+            print(getattr("text", name))
+
+
+        def forward(node: Any, name: str) -> None:
+            print(getattr(node, name))
+    "#};
+    insta::assert_snapshot!(differential::rejected(program), @"
+    input.py:10:11: error[unsupported-operation] `getattr` with a literal name is not supported yet
+    input.py:11:11: error[unsupported-operation] `getattr` with a literal name is not supported yet
+    input.py:12:19: error[unsupported-operation] `getattr` of a value other than an object of the program's classes is not supported yet
+    input.py:13:19: error[unsupported-operation] `getattr` of a value other than an object of the program's classes is not supported yet
+    input.py:14:19: error[unsupported-operation] `getattr` of a value other than an object of the program's classes is not supported yet
+    input.py:15:19: error[unsupported-operation] `getattr` of a value other than an object of the program's classes is not supported yet
+    input.py:19:19: error[dynamic-type] `node` has type Any
+    ");
+}
+
+#[test]
+fn rejects_other_uses_of_a_value_of_type_any() {
+    let program = include_str!("../fixtures/any_values_rejected.py");
+    insta::assert_snapshot!(differential::rejected(program), @r#"
+    input.py:8:13: error[dynamic-type] `Any` has type Any
+    input.py:48:11: error[dynamic-type] `value` has type Any
+    input.py:48:11: error[unsupported-syntax] attribute access is not supported yet
+    input.py:49:11: error[dynamic-type] `value` has type Any
+    input.py:50:11: error[dynamic-type] `value` has type Any
+    input.py:51:11: error[dynamic-type] `value` has type Any
+    input.py:52:12: error[dynamic-type] `value` has type Any
+    input.py:53:11: error[dynamic-type] `value` has type Any
+    input.py:54:11: error[dynamic-type] `value` has type Any
+    input.py:54:11: error[unsupported-syntax] identity comparison where neither operand is known to be an object, a class or `None` is not supported yet
+    input.py:55:16: error[dynamic-type] `value` has type Any
+    input.py:56:15: error[dynamic-type] `value` has type Any
+    input.py:57:11: error[dynamic-type] `value` has type Any
+    input.py:58:11: error[dynamic-type] `value` has type Any
+    input.py:59:14: error[dynamic-type] `value` has type Any
+    input.py:60:12: error[dynamic-type] `value` has type Any
+    input.py:61:12: error[dynamic-type] `value` has type Any
+    input.py:62:17: error[dynamic-type] `value` has type Any
+    input.py:63:15: error[dynamic-type] `value` has type Any
+    input.py:63:27: error[dynamic-type] `value` has type Any
+    input.py:67:8: error[dynamic-type] `value` has type Any
+    input.py:69:11: error[dynamic-type] `value` has type Any
+    input.py:71:17: error[dynamic-type] `value` has type Any
+    input.py:73:12: error[dynamic-type] `value` has type Any
+    input.py:74:11: error[dynamic-type] `value` has type Any
+    input.py:77:10: error[unsupported-syntax] a `with` statement over a value that is not an object of the program's classes is not supported
+    input.py:79:11: error[dynamic-type] `value` has type Any
+    input.py:83:17: error[dynamic-type] `value` has type Any
+    input.py:84:5: error[dynamic-type] `items["a"]` has type Any
+    input.py:84:18: error[dynamic-type] `value` has type Any
+    input.py:85:21: error[dynamic-type] `value` has type Any
+    input.py:86:22: error[dynamic-type] `value` has type Any
+    input.py:88:14: error[dynamic-type] `value` has type Any
+    input.py:92:10: error[dynamic-type] `value` has type Any
+    input.py:93:9: error[dynamic-type] `value` has type Any
+    input.py:94:13: error[dynamic-type] `value` has type Any
+    input.py:95:10: error[dynamic-type] `value` has type Any
+    input.py:96:10: error[dynamic-type] `value` has type Any
+    input.py:97:13: error[dynamic-type] `value` has type Any
+    input.py:98:14: error[dynamic-type] `value` has type Any
+    input.py:99:20: error[dynamic-type] `value` has type Any
+    input.py:100:10: error[dynamic-type] `value` has type Any
+    input.py:101:13: error[dynamic-type] `value` has type Any
+    "#);
+}

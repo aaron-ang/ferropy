@@ -425,6 +425,16 @@ impl Value {
         }
     }
 
+    /// Report whether code can call the value.
+    #[must_use]
+    pub fn callable(&self) -> bool {
+        match self {
+            Self::Function(_) | Self::Class(_) => true,
+            Self::Object(object) => object.callable().is_some(),
+            _ => false,
+        }
+    }
+
     unbox!(
         /// Unbox a class.
         class,

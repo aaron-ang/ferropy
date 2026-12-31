@@ -9,9 +9,10 @@ use ty_python_semantic::{
     types::{KnownInstanceType, SpecialFormType, Type, TypeVarKind},
 };
 
-use crate::analysis;
+use crate::analysis::{self, dynamic};
 
-/// The type of a node, with an alias that names it replaced by its value.
+/// The type of a node, with an alias that names it replaced by its value, and
+/// what a test proved of a value of type `Any` in place of both.
 ///
 /// ty keeps an alias as a type of its own, which no match on the kind of a
 /// type expects. So this takes the place of [`HasType`].
@@ -23,7 +24,7 @@ pub(crate) trait InferredType {
 impl<T: HasType> InferredType for T {
     #[expect(clippy::disallowed_methods, reason = "this expands the alias")]
     fn inferred_type<'db>(&self, model: &SemanticModel<'db>) -> Option<Type<'db>> {
-        HasType::inferred_type(self, model).map(|ty| expand(model.db(), ty))
+        HasType::inferred_type(self, model).map(|ty| dynamic::proven(model, expand(model.db(), ty)))
     }
 }
 

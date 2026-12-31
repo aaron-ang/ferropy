@@ -204,7 +204,6 @@ fn rejects_other_uses_of_the_call_method() {
     "}), @"
     input.py:8:9: error[unsupported-syntax] decorator on `__call__` is not supported
     input.py:13:7: error[unsupported-syntax] attribute `__call__` is not supported yet
-    input.py:14:7: error[unsupported-operation] builtin `callable` is not supported yet
     ");
 }
 

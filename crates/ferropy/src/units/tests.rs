@@ -1374,7 +1374,7 @@ fn rejects_unsupported_shadow_module_initializers() {
         .collect::<Vec<_>>();
     insta::assert_snapshot!(errors.join("\n"), @r#"
     unsupported-syntax] importing `typing_extensions` from outside the source root is not supported yet
-    dynamic-type] `eval("1")` has type Any
+    unsupported-operation] builtin `eval` is not supported yet
     "#);
 }
 

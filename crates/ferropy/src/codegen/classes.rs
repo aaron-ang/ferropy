@@ -1858,7 +1858,7 @@ impl Emitter<'_, '_> {
     }
 
     // Read the attribute `name` of an instance of `class` at `receiver`.
-    fn read_member(
+    pub(super) fn read_member(
         &mut self,
         node: &impl Ranged,
         (receiver, class): (&TokenStream, &'static Class),
@@ -2835,7 +2835,7 @@ enum Target {
 }
 
 // Report whether code can read a method of `role` as a value.
-fn reads_as_value(role: Role) -> bool {
+pub(super) fn reads_as_value(role: Role) -> bool {
     matches!(
         role,
         Role::Method | Role::Static | Role::Class | Role::Decorated
