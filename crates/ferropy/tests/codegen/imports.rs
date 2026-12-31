@@ -740,3 +740,64 @@ fn rejects_first_party_stubs() {
     input.py:3:8: error[unsupported-syntax] importing `typed` from a stub file is not supported
     ");
 }
+
+#[test]
+fn rejects_caught_classes_from_outside_the_program() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {"
+                from asyncio import QueueEmpty
+
+                from helper import JSONDecodeError
+
+                try:
+                    print(1)
+                except QueueEmpty:
+                    print(2)
+                except (ValueError, JSONDecodeError):
+                    print(3)
+
+
+                def f() -> None:
+                    from helper import JSONDecodeError
+
+                    try:
+                        print(1)
+                    except* JSONDecodeError:
+                        print(2)
+            "},
+        ),
+        ("helper.py", "from json import JSONDecodeError\n"),
+    ]), @"
+    helper.py:1:6: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
+    input.py:1:6: error[unsupported-syntax] importing `asyncio` from outside the source root is not supported yet
+    ");
+}
+
+#[test]
+fn rejects_reads_of_a_class_that_several_imports_bind() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {"
+                import sys
+
+                if len(sys.argv) > 5:
+                    from first import Failure
+                else:
+                    from second import Failure
+
+                try:
+                    raise Failure()
+                except (ValueError, Failure):
+                    print(1)
+            "},
+        ),
+        ("first.py", "class Failure(Exception):\n    pass\n"),
+        ("second.py", "class Failure(Exception):\n    pass\n"),
+    ]), @"
+    input.py:9:11: error[unsupported-operation] reading the class `Failure`, which several statements can bind is not supported
+    input.py:10:21: error[unsupported-operation] reading the class `Failure`, which several statements can bind is not supported
+    ");
+}

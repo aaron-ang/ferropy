@@ -449,7 +449,10 @@ impl Emitter<'_, '_> {
         if live && !self.locals.contains_key(key) {
             self.add_local(key, narrowed);
         }
-        let storage = self.locals[key].ty;
+        let Some(local) = self.locals.get(key) else {
+            return self.read_unstored(name, narrowed);
+        };
+        let storage = local.ty;
         let storage = if holds(storage, narrowed) {
             storage
         } else {
@@ -523,6 +526,29 @@ impl Emitter<'_, '_> {
         }
         let module = &self.program.modules[self.module].name;
         Ok((quote!(String::from(#module)), RustType::String))
+    }
+
+    // Read a bound name that has no storage. It names a class of an import that
+    // the gate rejected, or one that several statements can bind.
+    fn read_unstored(&self, name: &ExprName, narrowed: RustType) -> Result<Typed> {
+        if narrowed != RustType::Class {
+            bail!(
+                "{}: `{}` has no storage",
+                self.location(name.start()),
+                name.id
+            );
+        }
+        // The import is already reported.
+        if self.shared.rejected() {
+            return Ok((quote!(unreachable!()), narrowed));
+        }
+        Err(Unsupported::operation(
+            name,
+            format!(
+                "reading the class `{}`, which several statements can bind",
+                name.id
+            ),
+        ))
     }
 
     // Imported modules retain every name. The entry retains globals read by functions.
