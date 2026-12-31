@@ -128,6 +128,9 @@ mode. Set the attribute in `__init__` instead, for example to `None`. `hasattr`
 works in a test for an attribute that the class does not declare, and for one
 that every object has.
 
+Strict mode also rejects `setattr` and `delattr` as values, as in
+`map(delattr, points, names)`. Call them directly, for example in a loop.
+
 A value of type `Any`, such as the result of `getattr(point, name)`, has a type
 only when the program runs. Strict mode lets code assign it to a variable, print
 it, compare it with `None`, test it with `isinstance` or `callable`, and pass it

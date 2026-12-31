@@ -456,3 +456,27 @@ fn rejects_what_a_change_through_a_subclass_makes_wrong() {
     input.py:38:16: error[unsupported-operation] narrowing the attribute `limit`, which other code can change, without first storing it in a local variable is not supported
     ");
 }
+
+#[test]
+fn rejects_setattr_and_delattr_as_values() {
+    let program = indoc! {r#"
+        class Point:
+            def __init__(self) -> None:
+                self.x = 1
+
+
+        point = Point()
+        print(list(map(delattr, [point], ["x"])))
+        print(list(map(setattr, [point], ["x"], [2])))
+        remove = delattr
+        changes = [setattr]
+        print(list(map(hasattr, [point], ["x"])))
+        print(list(map(getattr, [point], ["x"])))
+    "#};
+    insta::assert_snapshot!(differential::rejected(program), @"
+    input.py:7:16: error[unsupported-syntax] `delattr` as a value is not supported
+    input.py:8:16: error[unsupported-syntax] `setattr` as a value is not supported
+    input.py:9:10: error[unsupported-syntax] `delattr` as a value is not supported
+    input.py:10:12: error[unsupported-syntax] `setattr` as a value is not supported
+    ");
+}
