@@ -29,7 +29,7 @@ impl<'a> Validator<'a, '_> {
     // An overload signature has no native code, so of what runs when Python
     // defines it, only the check that its defaults are bound can have an effect.
     pub(super) fn overload_signature(&mut self, def: &StmtFunctionDef) {
-        for decorator in decorators::running(self.model, def) {
+        for decorator in decorators::running(self.program, self.module, def) {
             // In a class body these only choose how Python binds the method.
             let binds = self.class_body
                 && ["staticmethod", "classmethod"]
@@ -98,7 +98,7 @@ impl<'a> Validator<'a, '_> {
         } else {
             None
         };
-        let running = decorators::running(self.model, def);
+        let running = decorators::running(self.program, self.module, def);
         if let Some(construct) = construct {
             let unsupported = Unsupported::new(construct, false);
             self.unsupported(running[0].range(), &unsupported);

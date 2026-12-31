@@ -281,6 +281,7 @@ impl<'a, 'db> Classes<'a, 'db> {
         let mut assigned = Vec::new();
         for (module, loaded) in program.modules.iter().enumerate() {
             let mut resolver = Resolver {
+                program,
                 model: &loaded.model,
                 module,
                 enclosing: None,
@@ -920,6 +921,7 @@ struct Assigned<'a, 'db> {
 }
 
 struct Resolver<'f, 'a, 'db> {
+    program: &'f Program<'db>,
     model: &'f SemanticModel<'db>,
     module: usize,
     // The innermost class around the code, whose name mangles private names.
@@ -994,6 +996,7 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
                 let enclosing = self.enclosing.replace(position);
                 let mut body = Body {
                     model: self.model,
+                    program: Some((self.program, self.module)),
                     class,
                     members: Vec::new(),
                 };
@@ -1052,6 +1055,7 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
 pub(crate) fn names(model: &SemanticModel, class: &StmtClassDef) -> HashSet<String> {
     let mut body = Body {
         model,
+        program: None,
         class,
         members: Vec::new(),
     };
@@ -1063,6 +1067,9 @@ pub(crate) fn names(model: &SemanticModel, class: &StmtClassDef) -> HashSet<Stri
 // Collect what the statements of a class body bind in its namespace.
 struct Body<'f, 'a, 'db> {
     model: &'f SemanticModel<'db>,
+    // The program and the module of the class, which recognize the native
+    // marker. Without them, a marked method counts as decorated.
+    program: Option<(&'f Program<'db>, usize)>,
     class: &'a StmtClassDef,
     members: Vec<Member<'a>>,
 }
@@ -1094,7 +1101,11 @@ impl<'a> Visitor<'a> for Body<'_, 'a, '_> {
             // The implementation that follows an overload signature is the method.
             Stmt::FunctionDef(def) if analysis::decorators::overload(self.model, def) => {}
             Stmt::FunctionDef(def) => {
-                let kind = MemberKind::Function(def, role(self.model, def));
+                let running = match self.program {
+                    Some((program, module)) => analysis::decorators::running(program, module, def),
+                    None => analysis::decorators::applied(self.model, def),
+                };
+                let kind = MemberKind::Function(def, role_of(self.model, def, &running));
                 self.bind(&def.name, def.name.range(), kind);
             }
             Stmt::ClassDef(class) => {
@@ -1168,11 +1179,17 @@ impl<'a> Visitor<'a> for Body<'_, 'a, '_> {
     }
 }
 
-/// What `def` in a class body binds.
-pub(crate) fn role(model: &SemanticModel, def: &StmtFunctionDef) -> Role {
+/// What `def` in a class body of the module at `module` binds.
+pub(crate) fn role(program: &Program, module: usize, def: &StmtFunctionDef) -> Role {
+    let running = analysis::decorators::running(program, module, def);
+    role_of(&program.modules[module].model, def, &running)
+}
+
+// What `def` binds, given the decorators that run on it.
+fn role_of(model: &SemanticModel, def: &StmtFunctionDef, running: &[&Decorator]) -> Role {
     let builtin =
         |decorator: &Decorator, name| analysis::builtin(model, &decorator.expression, name);
-    match analysis::decorators::running(model, def).as_slice() {
+    match running {
         [] => match def.name.as_str() {
             "__new__" => Role::Static,
             "__init_subclass__" | "__class_getitem__" => Role::Class,

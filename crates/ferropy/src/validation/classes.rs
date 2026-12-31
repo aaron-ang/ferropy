@@ -1094,7 +1094,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // The value that the decorators of a method return replaces it in the
     // class, which calls it with the object as a function does.
     fn check_decorated(&mut self, index: usize, def: &'a StmtFunctionDef) {
-        let running = decorators::running(self.model, def);
+        let running = decorators::running(self.program, self.module, def);
         let descriptor = decorators::descriptor(self.model, def);
         let returns = def.inferred_type(self.model);
         // The method runs for objects of its own class only.

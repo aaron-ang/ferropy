@@ -5,9 +5,8 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 
-use ty_python_semantic::SemanticModel;
-
 use crate::analysis::{self, aliases, classes::Role, decorators};
+use crate::program::Program;
 
 use crate::syntax;
 
@@ -16,14 +15,23 @@ use crate::syntax;
 // gives. A def runs its decorators and defaults, and before Python 3.14 its
 // annotations and those of annotated assignments, while a subscript target
 // can call a function even with a literal value.
-pub(super) fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool, reads: Reads) -> bool {
+// `checked` says that the caller has already checked the decorators of a
+// `def`.
+pub(super) fn call_free(
+    program: &Program,
+    module: usize,
+    stmt: &Stmt,
+    checked: bool,
+    reads: Reads,
+) -> bool {
+    let model = &program.modules[module].model;
     let plain_value = |expr: &Expr| CallFree::check(expr, reads);
     match stmt {
         _ if aliases::type_name(model, stmt).is_some() => true,
         Stmt::FunctionDef(def) => {
-            (marker
+            (checked
                 || decorators::overload(model, def)
-                || decorators::running(model, def).is_empty())
+                || !decorators::decorated(program, module, def))
                 && def
                     .parameters
                     .iter_non_variadic_params()
@@ -43,8 +51,9 @@ pub(super) fn call_free(model: &SemanticModel, stmt: &Stmt, marker: bool, reads:
                 && class.body.iter().all(|stmt| {
                     let decorated = matches!(stmt, Stmt::FunctionDef(def)
                             if !decorators::overload(model, def)
-                                && analysis::classes::role(model, def) == Role::Decorated);
-                    !decorated && call_free(model, stmt, true, reads)
+                                && analysis::classes::role(program, module, def)
+                                    == Role::Decorated);
+                    !decorated && call_free(program, module, stmt, true, reads)
                 })
         }
         Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,

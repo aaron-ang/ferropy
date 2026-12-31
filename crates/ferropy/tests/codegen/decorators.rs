@@ -1247,19 +1247,29 @@ fn rejects_decorated_overrides_of_another_type() {
 fn native_markers_on_methods_leave_them_unchanged() {
     differential::native_prints(
         indoc! {"
+        from collections.abc import Iterator
+
         from ferropy import native
 
 
         class A:
             @native
+            def __init__(self, start: int) -> None:
+                self.start = start
+
+            @native
             def one(self) -> int:
-                return 1
+                return self.start
+
+            @native
+            def count(self, stop: int) -> Iterator[int]:
+                yield from range(self.start, stop)
 
 
-        print(A().one())
+        print(A(1).one(), list(A(1).count(3)))
     "},
         SNAPSHOT_RELEASE,
-        "1\n",
+        "1 [1, 2]\n",
     );
 }
 
