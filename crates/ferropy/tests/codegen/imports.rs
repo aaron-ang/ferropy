@@ -771,7 +771,7 @@ fn rejects_caught_classes_from_outside_the_program() {
         ("helper.py", "from json import JSONDecodeError\n"),
     ]), @"
     helper.py:1:6: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
-    input.py:1:6: error[unsupported-syntax] importing `asyncio` from outside the source root is not supported yet
+    input.py:1:21: error[unsupported-syntax] `asyncio.QueueEmpty` is not supported yet
     ");
 }
 

@@ -66,6 +66,11 @@ fn single(value: &Value) -> Result<i64, Refusal> {
             generator.hash(&mut state);
             signed(state.finish().cast_signed())
         }
+        Value::Future(future) => {
+            let mut state = state();
+            future.hash(&mut state);
+            signed(state.finish().cast_signed())
+        }
         Value::Tuple(tuple) => sequence(tuple)?,
         Value::List(_) | Value::Dict(_) | Value::Set(_) => {
             return Err(Refusal::Unhashable(value.type_name()));

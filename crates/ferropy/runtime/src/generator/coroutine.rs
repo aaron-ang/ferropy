@@ -111,7 +111,8 @@ impl Coroutine {
         self.step(Resume::Next)
     }
 
-    pub(super) fn step(&self, resume: Resume) -> Result<Stop> {
+    // Resume the coroutine, or start it.
+    pub(crate) fn step(&self, resume: Resume) -> Result<Stop> {
         let mut state = self.state()?;
         let Some(body) = &mut *state else {
             return Err(raise!(

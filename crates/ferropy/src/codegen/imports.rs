@@ -18,7 +18,7 @@ use super::{Emitter, Signature, Unsupported, expr::Typed, finals, scope::Access}
 use crate::analysis::{
     self,
     aliases::{self, InferredType},
-    decorators,
+    decorators, exceptions,
 };
 use crate::program::{self, Binding, Source, bound_name};
 use crate::rust_type::RustType;
@@ -147,7 +147,10 @@ impl Emitter<'_, '_> {
                 || matches!(ty, Some(Type::FunctionLiteral(_))),
                 |source| self.program.names_function(source, &alias.name),
             );
-            let class = matches!(ty, Some(Type::ClassLiteral(_)));
+            // A module holds an exception class of `asyncio` as a value.
+            let library = matches!(binding, Some(Binding::External))
+                && ty.is_some_and(|ty| exceptions::nearest(&self.model, ty).is_some());
+            let class = !library && matches!(ty, Some(Type::ClassLiteral(_)));
             // Calls reach a function by path, so the function a module binds
             // must not depend on the path the module took.
             if (function || class)

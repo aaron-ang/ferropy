@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 pub mod arguments;
+pub mod asyncio;
 mod bytes;
 mod cell;
 mod class;

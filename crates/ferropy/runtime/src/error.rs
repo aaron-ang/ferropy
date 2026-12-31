@@ -7,9 +7,19 @@ use crate::{
     function::Passed, strings,
 };
 
+// The module of an exception, which is `builtins` unless its class names another.
+macro_rules! module {
+    () => {
+        "builtins"
+    };
+    ($module:literal) => {
+        $module
+    };
+}
+
 macro_rules! kinds {
-    ($($kind:ident: $($base:ident)*;)+) => {
-        /// The class of a built-in Python exception.
+    ($($kind:ident $(in $module:literal)?: $($base:ident)*;)+) => {
+        /// The class of an exception that Python or `asyncio` raises.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         #[allow(
             missing_docs,
@@ -36,7 +46,7 @@ macro_rules! kinds {
                     $(Self::$kind => {
                         static CLASS: Description = Description {
                             name: stringify!($kind),
-                            module: "builtins",
+                            module: module!($($module)?),
                             bases: &[$(ExceptionKind::$base.class()),*],
                             construct: None,
                         };
@@ -59,6 +69,7 @@ kinds! {
     BrokenPipeError: ConnectionError OSError Exception BaseException;
     BufferError: Exception BaseException;
     BytesWarning: Warning Exception BaseException;
+    CancelledError in "asyncio.exceptions": BaseException;
     ChildProcessError: OSError Exception BaseException;
     ConnectionAbortedError: ConnectionError OSError Exception BaseException;
     ConnectionError: OSError Exception BaseException;
@@ -80,6 +91,7 @@ kinds! {
     IndentationError: SyntaxError Exception BaseException;
     IndexError: LookupError Exception BaseException;
     InterruptedError: OSError Exception BaseException;
+    InvalidStateError in "asyncio.exceptions": Exception BaseException;
     IsADirectoryError: OSError Exception BaseException;
     KeyError: LookupError Exception BaseException;
     LookupError: Exception BaseException;

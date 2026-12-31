@@ -10,7 +10,7 @@ use super::function_values::simple_parameters;
 use crate::{
     analysis::{self, aliases::InferredType, classes::specializes, exceptions, narrowing},
     codegen::{arguments, bytes, containers, strings},
-    library,
+    library::{self, Operation},
     program::FunctionRead,
     rust_type::RustType,
     syntax::{self, Unsupported},
@@ -216,8 +216,14 @@ impl<'a> Validator<'a, '_> {
         let forwards = own || passed || decorated;
         // The runtime's functions take the arguments that an own function does:
         // keywords by name, and starred and `**` arguments.
-        let library_function = self.program.library_function(self.module, &call.func);
-        let spreads = forwards || raisable || library_function.is_some();
+        // `asyncio.gather` takes starred arguments, and the other functions of
+        // `asyncio` neither.
+        let library_function = self
+            .program
+            .library_function(self.module, &call.func)
+            .filter(|function| function.operation.is_none());
+        let gathers = self.asyncio(&call.func) == Some(Operation::Gather);
+        let spreads = forwards || raisable || gathers || library_function.is_some();
         self.check_starred_arguments(call, spreads);
         // `iter` and `next` take a generator that a name holds, without
         // consuming its items in the call, and so do the lazy builtins, which
@@ -356,7 +362,9 @@ impl<'a> Validator<'a, '_> {
     // or method callee.
     fn builtin_keywords(&self, callee: &Expr) -> &'static [&'static str] {
         let builtin = |name| analysis::builtin(self.model, callee, name);
-        if builtin("min") || builtin("max") {
+        if let Some(operation) = self.asyncio(callee) {
+            operation.keywords()
+        } else if builtin("min") || builtin("max") {
             &["default", "key"]
         } else if builtin("sorted") || self.list_sort(callee) {
             &["reverse", "key"]
@@ -369,6 +377,9 @@ impl<'a> Validator<'a, '_> {
         } else if builtin("bytes") {
             arguments::parameters(None, "bytes").unwrap_or_default()
         } else if let Expr::Attribute(attr) = callee {
+            if attr.attr.as_str() == "cancel" && self.receiver(attr) == Some(RustType::Future) {
+                return &["msg"];
+            }
             arguments::parameters(self.receiver(attr), &attr.attr).unwrap_or_default()
         } else {
             &[]

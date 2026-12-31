@@ -7,7 +7,7 @@
 //! release's names.
 
 use ruff_python_ast::{Expr, PythonVersion, StmtImportFrom};
-use ty_module_resolver::{Module, ResolverFile, SearchPath};
+use ty_module_resolver::{Db, Module, ResolverFile, SearchPath};
 use ty_python_semantic::{SemanticModel, types::Type};
 
 use crate::{analysis::aliases::InferredType, rust_type::RustType};
@@ -82,6 +82,30 @@ pub(crate) struct Function {
     /// Whether the runtime takes the interpreter's `Python` as the last
     /// argument.
     pub(crate) python: bool,
+    /// What the emitter translates a call into by its arguments, for a function
+    /// that is not a value. The table lists every parameter of such a function,
+    /// also those that the strict gate rejects.
+    pub(crate) operation: Option<Operation>,
+}
+
+/// A function of `asyncio`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Operation {
+    Run,
+    CreateTask,
+    Gather,
+    Sleep,
+}
+
+impl Operation {
+    /// The keywords that the emitter translates.
+    pub(crate) fn keywords(self) -> &'static [&'static str] {
+        match self {
+            Self::Run | Self::CreateTask => &[],
+            Self::Gather => &["return_exceptions"],
+            Self::Sleep => &["result"],
+        }
+    }
 }
 
 /// A name that the runtime provides.
@@ -99,6 +123,8 @@ pub(crate) enum Item {
     Function(&'static Function),
     /// A submodule. Its names are listed under its full name in `MODULES`.
     Module,
+    /// A class that only annotations can name.
+    Annotation,
 }
 
 const fn parameter(
@@ -119,6 +145,31 @@ const fn parameter(
 // The names that each module provides, by module. `builtins` is the module
 // of the builtin functions that a name refers to when no code binds it.
 static MODULES: &[(&str, &[(&str, Item)])] = &[
+    (
+        "asyncio",
+        &[
+            ("run", Item::Function(&RUN)),
+            ("create_task", Item::Function(&CREATE_TASK)),
+            ("gather", Item::Function(&GATHER)),
+            ("sleep", Item::Function(&SLEEP)),
+            (
+                "CancelledError",
+                constant(
+                    RustType::Class,
+                    "Class::Program(rt::ExceptionKind::CancelledError.class())",
+                ),
+            ),
+            (
+                "InvalidStateError",
+                constant(
+                    RustType::Class,
+                    "Class::Program(rt::ExceptionKind::InvalidStateError.class())",
+                ),
+            ),
+            ("Future", Item::Annotation),
+            ("Task", Item::Annotation),
+        ],
+    ),
     ("builtins", &[("input", Item::Function(&INPUT))]),
     (
         "sys",
@@ -277,6 +328,7 @@ macro_rules! function {
             returns: $returns,
             path: $path,
             python: false,
+            operation: None,
         };
     };
     ($item:ident = $module:literal, $name:literal, [$($parameter:expr),* $(,)?], $returns:expr, $path:literal, python) => {
@@ -287,9 +339,79 @@ macro_rules! function {
             returns: $returns,
             path: $path,
             python: true,
+            operation: None,
         };
     };
 }
+
+// A function of `asyncio`, a call of which the emitter translates itself.
+const fn asyncio(
+    name: &'static str,
+    parameters: &'static [Parameter],
+    returns: RustType,
+    path: &'static str,
+    operation: Operation,
+) -> Function {
+    Function {
+        module: "asyncio",
+        name,
+        parameters,
+        returns,
+        path,
+        python: false,
+        operation: Some(operation),
+    }
+}
+
+static RUN: Function = asyncio(
+    "run",
+    &[
+        either("main", Conversion::Value),
+        named("debug", Conversion::Value),
+        Parameter {
+            since: PythonVersion::PY312,
+            ..named("loop_factory", Conversion::Value)
+        },
+    ],
+    RustType::Value,
+    "asyncio::run",
+    Operation::Run,
+);
+static CREATE_TASK: Function = asyncio(
+    "create_task",
+    &[
+        either("coro", Conversion::Value),
+        named("name", Conversion::Value),
+        named("context", Conversion::Value),
+        Parameter {
+            since: PythonVersion::PY314,
+            ..named("eager_start", Conversion::Value)
+        },
+    ],
+    RustType::Future,
+    "asyncio::create_task",
+    Operation::CreateTask,
+);
+static GATHER: Function = asyncio(
+    "gather",
+    &[
+        rest("coros_or_futures", Conversion::Value),
+        named("return_exceptions", Conversion::Value),
+    ],
+    RustType::Future,
+    "asyncio::gather",
+    Operation::Gather,
+);
+static SLEEP: Function = asyncio(
+    "sleep",
+    &[
+        either("delay", Conversion::Value),
+        parameter("result", Conversion::Value, Kind::Positional, false),
+    ],
+    RustType::Coroutine,
+    "asyncio::sleep",
+    Operation::Sleep,
+);
 
 function!(
     INPUT = "builtins",
@@ -792,7 +914,7 @@ pub(crate) fn item(module: &str, name: &str) -> Option<&'static Item> {
 pub(crate) fn function(module: &str, name: &str) -> Option<&'static Function> {
     match item(module, name)? {
         Item::Function(function) => Some(function),
-        Item::Constant { .. } | Item::Module => None,
+        Item::Constant { .. } | Item::Module | Item::Annotation => None,
     }
 }
 
@@ -816,14 +938,17 @@ pub(crate) fn module_of(model: &SemanticModel, expr: &Expr) -> Option<String> {
     standard(model, literal.module(model.db()))
 }
 
+/// Return the name of `module` if it is part of the standard library.
+pub(crate) fn standard_module(db: &dyn Db, module: Module) -> Option<String> {
+    let path = module.search_path(db);
+    path.is_some_and(SearchPath::is_standard_library)
+        .then(|| module.name(db).to_string())
+}
+
 /// Return the name of `module` if it is a listed module of the standard
 /// library, and not one of the program that shares the name.
 pub(crate) fn standard(model: &SemanticModel, module: Module) -> Option<String> {
-    let db = model.db();
-    module
-        .search_path(db)
-        .is_some_and(SearchPath::is_standard_library)
-        .then(|| module.name(db).to_string())
+    standard_module(model.db(), module)
         .filter(|name| MODULES.iter().any(|(listed, _)| listed == name))
 }
 

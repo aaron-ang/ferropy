@@ -33,10 +33,23 @@ enum Difference<'a> {
         listed: RustType,
         declared: RustType,
     },
+    // Typeshed spells out some of the positional arguments that the variadic
+    // parameter `rest` takes, to type each one.
+    Counted {
+        rest: &'a str,
+    },
 }
 
 // Each intended difference, by module and name, with its reason.
 const EXCEPTIONS: &[(&str, &str, Difference, &str)] = &[
+    (
+        "asyncio",
+        "gather",
+        Difference::Counted {
+            rest: "coros_or_futures",
+        },
+        "typeshed has an overload for each number of awaitables up to six",
+    ),
     (
         "math",
         "factorial",
@@ -81,6 +94,8 @@ fn join(shapes: &[Shape]) -> String {
 }
 
 struct Signature {
+    overloads: Vec<Vec<Shape>>,
+    // What the overloads take together.
     parameters: Vec<Shape>,
     returns: RustType,
 }
@@ -191,7 +206,12 @@ fn declared(model: &SemanticModel, attr: &ExprAttribute) -> Declared {
             .as_deref()
             .and_then(|annotation| annotation.inferred_type(&stub))
             .expect("typeshed annotates every result");
-        returns.push(representation(&stub, ty));
+        // The annotation of an `async` function is what its coroutine gives.
+        returns.push(if def.is_async {
+            RustType::Coroutine
+        } else {
+            representation(&stub, ty)
+        });
     }
     // Overloads that return different types give a `Value`.
     let returns = returns
@@ -200,7 +220,8 @@ fn declared(model: &SemanticModel, attr: &ExprAttribute) -> Declared {
     Declared {
         exists,
         signature: returns.map(|returns| Signature {
-            parameters: merge(overloads),
+            parameters: merge(overloads.clone()),
+            overloads,
             returns,
         }),
     }
@@ -238,6 +259,19 @@ fn listed(
         .collect()
 }
 
+// The parameters of a function with `overloads`, of which those without the
+// parameter `rest` name the values that it takes one by one.
+fn uncounted(overloads: &[Vec<Shape>], rest: &str) -> Vec<Shape> {
+    let variadic = |overload: &[Shape]| overload.iter().any(|shape| shape.name == rest);
+    let mut overloads = overloads.to_vec();
+    for overload in &mut overloads {
+        if !variadic(overload) {
+            overload.retain(|shape| shape.kind != Kind::PositionalOnly);
+        }
+    }
+    merge(overloads)
+}
+
 // Report how the table's `function` differs from typeshed's `signature`.
 fn compare(
     function: &Function,
@@ -247,7 +281,12 @@ fn compare(
 ) -> Vec<String> {
     let mut problems = Vec::new();
     let listed = listed(function, version, &mut except, &signature.parameters);
-    if listed != signature.parameters {
+    let rest = listed.iter().find(|shape| shape.kind == Kind::Rest);
+    let counted = rest.is_some_and(|rest| {
+        listed == uncounted(&signature.overloads, &rest.name)
+            && except(&Difference::Counted { rest: &rest.name })
+    });
+    if listed != signature.parameters && !counted {
         problems.push(format!(
             "takes [{}] in typeshed but [{}] in the table. Correct `parameters`, and set `since` \
              on a parameter that earlier releases lack",
@@ -262,6 +301,45 @@ fn compare(
         ));
     }
     problems
+}
+
+// How typeshed's type `ty` of a constant or a class differs from `item`.
+fn misrepresented(model: &SemanticModel, item: &Item, ty: Type) -> Option<String> {
+    match item {
+        Item::Constant { ty: listed, .. } => {
+            let declared = representation(model, ty);
+            (*listed != declared).then(|| {
+                format!(
+                    "is {declared:?} in typeshed but {listed:?} in the table. Correct `ty`, or \
+                     list it as a function."
+                )
+            })
+        }
+        Item::Annotation if !matches!(ty, Type::ClassLiteral(_)) => {
+            Some("is no class in typeshed.".to_owned())
+        }
+        Item::Annotation | Item::Function(_) | Item::Module => None,
+    }
+}
+
+#[test]
+fn only_overloads_without_the_rest_count_its_values() {
+    let shape = |name: &str, kind| Shape {
+        name: name.to_owned(),
+        kind,
+        required: kind == Kind::PositionalOnly,
+    };
+    let one = shape("one", Kind::PositionalOnly);
+    let rest = shape("rest", Kind::Rest);
+    let variadic = vec![rest.clone()];
+    assert_eq!(
+        uncounted(&[vec![one.clone()], variadic.clone()], "rest"),
+        variadic
+    );
+    assert_ne!(
+        uncounted(&[vec![one.clone()], vec![one, rest]], "rest"),
+        variadic
+    );
 }
 
 #[test]
@@ -296,16 +374,11 @@ fn table_matches_typeshed() {
                     found.insert((*module, *name));
                     let function = match item {
                         Item::Function(function) => function,
-                        Item::Constant { ty: listed, .. } => {
+                        Item::Constant { .. } | Item::Annotation => {
                             let ty = attr.inferred_type(model).unwrap();
-                            let declared = representation(model, ty);
-                            if *listed != declared {
-                                problems.push(format!(
-                                    "{module}.{name} on Python {release} is {declared:?} in \
-                                     typeshed but {listed:?} in the table. Correct `ty`, or list \
-                                     it as a function."
-                                ));
-                            }
+                            problems.extend(misrepresented(model, item, ty).map(|difference| {
+                                format!("{module}.{name} on Python {release} {difference}")
+                            }));
                             continue;
                         }
                         Item::Module => unreachable!("handled above"),

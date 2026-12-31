@@ -138,6 +138,7 @@ fn validate_module(
         rebound,
         ty_errors,
         holders: HashSet::new(),
+        unpacked: HashSet::new(),
     };
     validator.lazy_modules(parsed);
     validator.visit_body(parsed.suite());
@@ -208,6 +209,9 @@ struct Validator<'a, 'db> {
     // iterates, assigns to a name or returns, and arguments that a consumer
     // iterates or the program's own function receives.
     holders: HashSet<TextRange>,
+    // The values that a statement drops or unpacks, so that a list and a tuple
+    // of the same items are the same.
+    unpacked: HashSet<TextRange>,
 }
 
 impl<'a, 'db> Validator<'a, 'db> {
@@ -363,6 +367,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn visit_expression_statement(&mut self, value: &'a Expr) {
+        self.unpacked.insert(value.range());
         match value {
             Expr::Yield(item) => {
                 if let Some(item) = &item.value {
@@ -492,6 +497,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Stmt::Expr(s) if syntax::inert(&s.value) => {}
             Stmt::For(s) => {
                 self.check_rebound_reads(s);
+                self.unpacked.insert(s.iter.range());
                 if s.is_async {
                     self.visit_async_iteration(&s.iter, &s.target);
                 } else {
@@ -513,6 +519,9 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 }
             }
             Stmt::Assign(s) => {
+                if matches!(&*s.targets, [Expr::Tuple(_) | Expr::List(_)]) {
+                    self.unpacked.insert(s.value.range());
+                }
                 self.visit_assigned(&s.targets, &s.value);
                 for target in &s.targets {
                     self.visit_target(target, Some(&s.value));

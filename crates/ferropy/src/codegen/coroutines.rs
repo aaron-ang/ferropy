@@ -67,6 +67,11 @@ impl Emitter<'_, '_> {
         if let Some(value) = self.async_operation(operand)? {
             return Ok(Awaited::Value(value));
         }
+        if let Expr::Call(call) = operand
+            && let Some(value) = self.asyncio_awaited(call, result)?
+        {
+            return Ok(Awaited::Value(value));
+        }
         let ty = self.ty(operand)?;
         let (value, ty) = match operand {
             Expr::Call(call) if ty == RustType::Coroutine => {
@@ -92,6 +97,8 @@ impl Emitter<'_, '_> {
         };
         Ok(Awaited::Value(if ty == RustType::Coroutine {
             quote!(({ let coroutine = #value; yields.coroutine(coroutine).await? }))
+        } else if ty == RustType::Future {
+            quote!(({ let future = #value; yields.future(future).await? }))
         } else {
             let value = expr::boxed((value, ty));
             quote!(({ let value = #value; yields.awaitable(value).await? }))

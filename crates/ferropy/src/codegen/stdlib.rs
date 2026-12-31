@@ -90,6 +90,11 @@ fn is_prod(function: &Function) -> bool {
     function.module == "math" && function.name == "prod"
 }
 
+// Reject `callee`, which reads a function that is not a value.
+fn unread(callee: &Expr, function: &Function) -> anyhow::Error {
+    Unsupported::operation(callee, format!("`{}` as a value", function.name))
+}
+
 // The result of a call as ty infers it, for a function whose result depends on
 // its arguments.
 fn returned(called: Typed, inferred: RustType) -> Result<Typed> {
@@ -110,6 +115,11 @@ impl Emitter<'_, '_> {
         function: &Function,
         inferred: RustType,
     ) -> Result<Typed> {
+        if let Some(operation) = function.operation {
+            let guard = self.library_guard(&call.func)?;
+            let called = self.asyncio_call(call, operation, inferred)?;
+            return Ok(imports::guarded(guard, called));
+        }
         if unpacking::unpacks(call) {
             let (stored, _) = self.stored_library(&call.func, function)?;
             let passing = self.passing(call, inferred)?;
@@ -211,6 +221,9 @@ impl Emitter<'_, '_> {
         function: &Function,
         args: Vec<Operand>,
     ) -> Result<Typed> {
+        if function.operation.is_some() {
+            return Err(unread(callee, function));
+        }
         self.check_multiplies(function, callee.range())?;
         let mut givens = Vec::with_capacity(args.len());
         for (index, operand) in args.into_iter().enumerate() {
@@ -307,6 +320,9 @@ impl Emitter<'_, '_> {
     // Make a function that the runtime provides a value, which takes tagged
     // arguments, as a function value of the program does.
     pub(super) fn stored_library(&mut self, callee: &Expr, function: &Function) -> Result<Typed> {
+        if function.operation.is_some() {
+            return Err(unread(callee, function));
+        }
         self.check_multiplies(function, callee.range())?;
         let guard = self.library_guard(callee)?;
         let (module, name) = (function.module, function.name);
@@ -385,7 +401,9 @@ impl Emitter<'_, '_> {
                     let (value, ty) = constant(*ty, path, *call);
                     self.bind(name.as_str(), name.range(), value, ty)?;
                 }
-                Some(Item::Function(_) | Item::Module) => self.bind_import(name.as_str()),
+                Some(Item::Function(_) | Item::Module | Item::Annotation) => {
+                    self.bind_import(name.as_str());
+                }
                 None => {}
             }
         }

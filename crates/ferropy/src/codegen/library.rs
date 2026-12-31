@@ -216,6 +216,7 @@ pub(super) fn qualified(ty: &RustType) -> TokenStream {
         RustType::Generator => quote!(rt::Generator),
         RustType::Coroutine => quote!(rt::Coroutine),
         RustType::AsyncGenerator => quote!(rt::AsyncGenerator),
+        RustType::Future => quote!(rt::asyncio::Future),
         RustType::Iterable => quote!(rt::Iterable),
         other => quote!(rt::#other),
     }

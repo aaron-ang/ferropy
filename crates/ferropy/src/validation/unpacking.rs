@@ -241,6 +241,7 @@ impl<'db> Validator<'_, 'db> {
                         | RustType::Function
                         | RustType::Coroutine
                         | RustType::AsyncGenerator
+                        | RustType::Future
                         | RustType::Callable(_)
                         | RustType::Exception,
                     ) => {}

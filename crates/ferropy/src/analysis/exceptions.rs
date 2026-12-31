@@ -21,6 +21,7 @@ use ty_python_semantic::{
 
 use crate::{
     analysis::{self, aliases::InferredType, classes, dunder::Dunder},
+    library,
     syntax::Unsupported,
 };
 
@@ -78,8 +79,8 @@ fn texts(class: &str) -> &'static [Dunder] {
     }
 }
 
-/// The name of the built-in exception class that `ty` is or is an instance
-/// of. Add it and the classes it derives from to `known`.
+/// The name of the built-in exception class, or the one of `asyncio`, that `ty`
+/// is or is an instance of. Add it and the classes it derives from to `known`.
 pub(crate) fn hierarchy<'db>(
     model: &SemanticModel<'db>,
     ty: Type<'db>,
@@ -88,14 +89,30 @@ pub(crate) fn hierarchy<'db>(
     let (db, environment) = (model.db(), model.program_environment());
     let definition = |ty: Type<'db>| ty.definition(db, &environment)?.definition();
     let root = definition(KnownClass::BaseException.to_instance(db, &environment))?;
-    let definition = definition(ty).filter(|class| class.file(db) == root.file(db))?;
+    let definition = definition(ty)?;
+    let builtin = definition.file(db) == root.file(db);
+    let library = || {
+        let file = definition.program_file(db).resolver_file(db);
+        let module = ty_module_resolver::file_to_module(db, file)?;
+        library::standard_module(db, module).filter(|name| name == "asyncio.exceptions")
+    };
+    if !builtin && library().is_none() {
+        return None;
+    }
     let DefinitionKind::Class(class) = definition.kind(db) else {
         return None;
     };
     let module = parsed::parsed_module(db, definition.python_file(db)).load(db);
     let class = class.node(&module);
-    let name = builtins::python_builtins(u8::MAX, false)
-        .find(|&name| name == class.name.as_str() && builtins::is_exception(name, u8::MAX))?;
+    let named = |&name: &&str| name == class.name.as_str();
+    let name = if builtin {
+        builtins::python_builtins(u8::MAX, false)
+            .find(|name| named(name) && builtins::is_exception(name, u8::MAX))?
+    } else {
+        ["CancelledError", "InvalidStateError"]
+            .into_iter()
+            .find(named)?
+    };
     if !known.contains_key(name) {
         let source = SemanticModel::new(db, definition.program_file(db));
         let base = class.bases().first();
