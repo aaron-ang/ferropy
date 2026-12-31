@@ -69,6 +69,34 @@ fn a_run_cleans_up_what_the_main_coroutine_leaves() {
 }
 
 #[test]
+fn generators_read_what_later_arguments_change() {
+    differential::compare(include_str!("../fixtures/asyncio_later_arguments.py"));
+}
+
+#[test]
+fn rejects_consumed_generators_that_read_what_an_awaited_argument_assigns() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        import asyncio
+
+
+        async def double(value: int) -> int:
+            return value * 2
+
+
+        async def main() -> None:
+            x = 1
+            print(sum((x for _ in range(2)), await double(x := 3)))
+            print(max((x for _ in range(2)), default=await double(x := 4)))
+
+
+        asyncio.run(main())
+    "}), @"
+    input.py:10:16: error[unsupported-syntax] generator expression that reads `x`, which a later argument assigns is not supported yet
+    input.py:11:16: error[unsupported-syntax] generator expression that reads `x`, which a later argument assigns is not supported yet
+    ");
+}
+
+#[test]
 fn asyncio_through_other_modules() {
     differential::compare([
         (
