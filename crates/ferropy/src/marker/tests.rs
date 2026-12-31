@@ -2,8 +2,8 @@ use indoc::{formatdoc, indoc};
 use ruff_db::system::SystemPath;
 use ruff_python_ast::Stmt;
 
-use super::{marked, misplaced};
 use crate::analysis::{self, Purpose};
+use crate::marker;
 use crate::program::Program;
 use crate::testing;
 
@@ -29,7 +29,7 @@ fn names(source: &str, other: &[(&str, &str)]) -> Vec<String> {
                 let Stmt::FunctionDef(def) = stmt else {
                     return None;
                 };
-                marked(program, 0, def).then(|| def.name.to_string())
+                marker::marked(program, 0, def).then(|| def.name.to_string())
             })
             .collect()
     })
@@ -38,7 +38,7 @@ fn names(source: &str, other: &[(&str, &str)]) -> Vec<String> {
 // The line and construct of each misplaced marker in the entry module.
 fn misplaced_lines(source: &str) -> Vec<(usize, &'static str)> {
     with_program(source, &[], |program| {
-        misplaced(program)
+        marker::misplaced(program)
             .into_iter()
             .map(|(_, range, construct)| {
                 let line = source[..range.start().to_usize()].matches('\n').count() + 1;
