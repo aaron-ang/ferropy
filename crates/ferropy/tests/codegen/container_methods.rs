@@ -1039,8 +1039,9 @@ fn list_extend_and_add_take_a_snapshot_of_a_list_argument() {
             target.extend(source)
             target += source
 
-        def through_object(target: list[int], source: object) -> None:
-            target.extend(source)  # ty: ignore
+        def through_object(target: list[object], source: object) -> None:
+            if isinstance(source, list):
+                target.extend(source)
 
         xs = [1, 2]
         extend(xs, xs)
@@ -1049,7 +1050,7 @@ fn list_extend_and_add_take_a_snapshot_of_a_list_argument() {
         print(xs)
         through_union(xs, xs)
         print(xs)
-        ys = [1]
+        ys: list[object] = [1]
         through_object(ys, ys)
         print(ys)
         xs[1:1] = xs

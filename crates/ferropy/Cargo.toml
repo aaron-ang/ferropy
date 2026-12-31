@@ -28,6 +28,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 pulldown-cmark-to-cmark = "23"
 quote = "1"
 ruff_db = { workspace = true, features = ["os"] }
+ruff_diagnostics = { workspace = true }
 ruff_notebook = { workspace = true }
 ruff_python_ast = { workspace = true }
 ruff_python_parser = { workspace = true }

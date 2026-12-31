@@ -6,9 +6,10 @@ use anyhow::{Context, Result, anyhow};
 use ruff_db::Db as SourceDb;
 use ruff_db::diagnostic::Diagnostic;
 use ruff_db::files::{self, File, Files};
+use ruff_db::source::SourceText;
 use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
-use salsa::Storage;
+use salsa::{Setter, Storage};
 use tempfile::TempDir;
 use ty_module_resolver::{Db as ModuleResolverDb, FallibleStrategy, SearchPathSettings};
 use ty_python_core::platform::PythonPlatform;
@@ -91,6 +92,25 @@ impl TranspilerDb {
             .try_register_static_roots(&db);
 
         Ok(db)
+    }
+
+    /// A database with the same settings that has read no file yet.
+    pub(crate) fn fresh(&self) -> Self {
+        let fresh = Self {
+            storage: Storage::new(None),
+            files: Arc::default(),
+            ..self.clone()
+        };
+        fresh
+            .program_settings
+            .search_paths
+            .try_register_static_roots(&fresh);
+        fresh
+    }
+
+    /// Give `file` the source `text` instead of the one on disk.
+    pub(crate) fn replace(&mut self, file: File, text: SourceText) {
+        file.set_source_text_override(self).to(Some(text));
     }
 
     pub(crate) fn embedded_root(&self) -> SystemPathBuf {

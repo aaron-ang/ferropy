@@ -22,7 +22,7 @@ use ruff_db::{
 };
 use ruff_notebook::NotebookIndex;
 use ruff_text_size::{TextRange, TextSize};
-use ty_python_semantic::SemanticModel;
+use ty_python_semantic::{Db, SemanticModel};
 
 /// How a rejected program's diagnostics are printed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -57,7 +57,11 @@ pub(crate) fn position(db: &dyn SourceDb, file: File, offset: TextSize) -> Strin
 
 impl Report {
     pub(crate) fn from_ty(model: &SemanticModel) -> Self {
-        Self(model.db().check_file(model.file()))
+        Self::from_check(model.db(), model.file())
+    }
+
+    pub(crate) fn from_check(db: &dyn Db, file: File) -> Self {
+        Self(db.check_file(file))
     }
 
     pub(crate) fn invalid_syntax(model: &SemanticModel) -> Option<Self> {
@@ -84,7 +88,7 @@ impl Report {
         self.errors(file).map(|(range, _)| range)
     }
 
-    pub(crate) fn errors(&self, file: File) -> impl Iterator<Item = (TextRange, &str)> {
+    pub(crate) fn errors(&self, file: File) -> impl Iterator<Item = (TextRange, &Diagnostic)> {
         self.0
             .iter()
             .filter(|diagnostic| diagnostic.severity() >= Severity::Error)
@@ -93,7 +97,7 @@ impl Report {
                 let range = (*span.file() == UnifiedFile::Ty(file))
                     .then(|| span.range())
                     .flatten()?;
-                Some((range, diagnostic.id().as_str()))
+                Some((range, diagnostic))
             })
     }
 

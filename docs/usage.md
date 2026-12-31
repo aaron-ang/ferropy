@@ -128,6 +128,10 @@ mode. Set the attribute in `__init__` instead, for example to `None`. `hasattr`
 works in a test for an attribute that the class does not declare, and for one
 that every object has.
 
+Native code relies on the declared types, so strict mode rejects a type error that
+a comment such as `# type: ignore` or `# ty: ignore` hides. It allows the comment
+where the operation can only raise `TypeError`, such as `len` of an `int`.
+
 Strict mode also rejects `setattr` and `delattr` as values, as in
 `map(delattr, points, names)`. Call them directly, for example in a loop.
 

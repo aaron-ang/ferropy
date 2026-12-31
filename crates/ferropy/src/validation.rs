@@ -23,6 +23,7 @@ mod presence;
 mod rebinding;
 mod recursion;
 mod stale;
+mod suppressed;
 mod targets;
 mod type_checking;
 mod types;
@@ -60,6 +61,7 @@ use crate::{
         rebinding::Rebound,
     },
     codegen::Crate,
+    db::TranspilerDb,
     diagnostics::Report,
     marker,
     program::{self, Module, Program},
@@ -69,7 +71,12 @@ use crate::{
 
 /// Check every module of a program and its import cycles, and collect the
 /// findings in one report.
-pub(crate) fn validate(program: &Program, classes: &Classes, kind: Crate) -> Result<(), Report> {
+pub(crate) fn validate(
+    program: &Program,
+    db: &TranspilerDb,
+    classes: &Classes,
+    kind: Crate,
+) -> Result<(), Report> {
     let mut tainted = vec![HashSet::new(); program.modules.len()];
     let rebound: Vec<_> = program
         .modules
@@ -92,6 +99,7 @@ pub(crate) fn validate(program: &Program, classes: &Classes, kind: Crate) -> Res
         }
     };
     marker::report_misplaced(program, &mut report);
+    suppressed::check(program, db, &mut report);
     stale::check(program, classes, &mut report);
     presence::check(program, classes, &mut report);
     program.check_cycles(&mut report);

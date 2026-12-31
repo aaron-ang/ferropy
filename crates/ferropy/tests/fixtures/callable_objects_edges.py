@@ -99,7 +99,3 @@ for name, op in ops.items():
 opt: Oops | None = Oops(2) if c.n else None
 if opt:
     print(run(opt), sorted([2, 1], key=opt))
-try:
-    ops["b"](n=1)  # type: ignore
-except TypeError:
-    print("bad")

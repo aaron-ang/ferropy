@@ -260,7 +260,7 @@ fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
         }
     };
     let classes = Classes::collect(program);
-    let Err(mut report) = validation::validate(program, &classes, kind) else {
+    let Err(mut report) = validation::validate(program, db, &classes, kind) else {
         // Emitter rejections report like the gate's. Any other emitter error
         // means the gate missed a construct. ty's warnings show with them.
         let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
