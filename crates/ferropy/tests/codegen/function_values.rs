@@ -2323,3 +2323,35 @@ fn one_name_from_two_mappings_raises_type_error() {
         main()
     "#});
 }
+
+#[test]
+fn functions_that_are_objects_compare_with_their_methods() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class F:
+            def __call__(self) -> int:
+                return 1
+
+            def __eq__(self, other: object) -> bool:
+                print("eq")
+                return True
+
+            def __bool__(self) -> bool:
+                print("bool")
+                return False
+
+
+        def one() -> int:
+            return 1
+
+
+        fs: list[Callable[[], int]] = [F(), one]
+        print(fs[0] == fs[1], fs[1] == fs[1])
+        f = fs[0]
+        print(f == one, one == f)
+        if f:
+            print("yes")
+    "#});
+}
