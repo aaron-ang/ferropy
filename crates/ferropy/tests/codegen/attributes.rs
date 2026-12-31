@@ -550,3 +550,23 @@ fn callable_as_a_function_value_finds_the_call_method_of_an_object() {
         print(list(map(callable, [Caller(), 1])))
     "});
 }
+
+#[test]
+fn classes_in_code_that_never_runs() {
+    differential::compare(indoc! {"
+        if False:
+
+            class Hidden:
+                pass
+
+
+        def early() -> int:
+            return 1
+
+            class Late:
+                size: int = 1
+
+
+        print(early())
+    "});
+}

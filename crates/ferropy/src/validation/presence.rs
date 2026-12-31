@@ -111,6 +111,9 @@ impl Tests<'_, '_, '_> {
 
 impl<'v> Visitor<'v> for Tests<'_, '_, '_> {
     fn visit_stmt(&mut self, stmt: &'v Stmt) {
+        if analysis::unreachable(&self.module.model, stmt.range()) {
+            return;
+        }
         let outer = self.class;
         match stmt {
             Stmt::ClassDef(class) => {
