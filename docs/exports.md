@@ -25,10 +25,19 @@ def greet(name: str) -> str:
     return prefix() + name
 ```
 
-When any top-level function is marked, only marked functions are exported.
-A marker can export a leading-underscore name. Without markers, Ferropy exports
-every top-level function whose name does not start with an underscore. Import
-aliases of the export marker are supported. `typing.final` and
+Every library build selects its exports in this order:
+
+1. When any top-level function or class is marked, only marked ones.
+2. Otherwise, when the module assigns one literal list or tuple of strings to
+   `__all__`, the functions and classes that it names. The module must not
+   use the name `__all__` anywhere else, even to read it: a read can pass the
+   list to code that changes it, and a star import after the assignment can
+   replace it.
+   Any other use, such as `__all__ += [...]` or `print(__all__)`, is rejected.
+3. Otherwise, every top-level function and class whose name does not start
+   with an underscore.
+
+A marker or `__all__` can export a leading-underscore name. Import aliases of the export marker are supported. `typing.final` and
 `typing.override` run nothing. An `@overload` signature is skipped, and the
 implementation after it runs and is what a library exports. Native code
 [checks its results](differences.md#results-of-overloaded-functions-in-native-code).
@@ -39,8 +48,7 @@ functions, library exports and special methods.
 A Python extension accepts no decorator on a top-level function but the export
 marker, and only the decorators listed under [Python extensions](#python-extensions)
 on a method.
-Rust and C libraries do not export classes; a Python extension selects classes
-by the same rules.
+Rust and C libraries do not export classes.
 
 ## Rust libraries
 
@@ -144,8 +152,10 @@ bound on the public package only, so the entry's functions do not see it as a
 global.
 
 Without markers, a function or class that the entry imports from a bundled module
-is public under its bound name, by the same underscore rule. The public module has
-no `__all__`, so `from pkg import *` does not use the entry's `__all__`.
+is public under its bound name when the entry's `__all__` lists that name, or,
+without `__all__`, when the name does not start with an underscore. The public
+module has no `__all__`, so `from pkg import *` takes its public names without a
+leading underscore.
 `pkgutil.iter_modules` lists no bundled modules. `python -m pkg` needs
 `pkg/__main__.py` on disk, and `python -m pkg.core` runs the bundled source as Python, which needs the
 `ferropy` package if that source imports the export marker. A bundled submodule of

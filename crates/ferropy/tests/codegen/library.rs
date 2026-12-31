@@ -253,6 +253,16 @@ fn library_rejections() {
     mutation.py:4:5: info[fallback] `value` needs the interpreter: it reads `ferropy`, which code in the interpreter binds
     ");
 
+    let error = check(
+        "computed.py",
+        "__all__ = [\"value\"]\n__all__ += [\"other\"]\ndef value() -> int:\n    return 1\n",
+        "computed.py",
+    );
+    insta::assert_snapshot!(error, @"
+    computed.py:1:1: error[unsupported-syntax] an `__all__` other than one literal list or tuple of strings that the module uses nowhere else, in a module without export markers is not supported
+    computed.py:1:1: info[fallback] the top level of `computed` needs the interpreter: it has an error
+    ");
+
     // Python cannot import a module whose file name is not an identifier.
     let error = check("my-lib.py", "print(1)\n", "my-lib.py");
     insta::assert_snapshot!(error, @"Error: a library is named after its module, and `my-lib` is not a module name");
@@ -355,6 +365,32 @@ fn build_library_command() {
             .unwrap()
             .contains("cannot be used with")
     );
+}
+
+#[test]
+fn dunder_all_exports() {
+    let dir = support::test_dir();
+    fs::write(
+        dir.join("listed.py"),
+        indoc! {"
+            __all__ = [\"visible\", \"_chosen\"]
+            def visible() -> int:
+                return 1
+            def _chosen() -> int:
+                return 2
+            def hidden() -> int:
+                return 3
+        "},
+    )
+    .unwrap();
+    support::stdout(differential::ferropy(&dir, "check").args(["--lib", "listed.py"]));
+    let rust = fs::read_to_string(dir.join(".ferropy/listed.lib/src/lib.rs")).unwrap();
+    let exported: Vec<&str> = rust
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub fn "))
+        .filter_map(|rest| rest.split('(').next())
+        .collect();
+    assert_eq!(exported, ["visible", "_chosen", "__import__"]);
 }
 
 #[test]

@@ -43,6 +43,7 @@ per_release!(
     loads_packages_past_links,
     rejects_other_names_for_packages,
     bundled_marked_names,
+    listed_names,
 );
 per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: overrides, generics, exception_groups);
 per_release!(free_threaded_only: rejects_free_threaded);
@@ -412,6 +413,20 @@ fn reports_unsupported_extensions() {
     input.py:5:12: error[unsupported-syntax] a callable that may read the calling frame is not supported
     input.py:8:30: error[unsupported-syntax] a callable that may read the calling frame is not supported
     ");
+}
+
+#[test]
+fn reports_computed_dunder_all() {
+    let error = support::rejection(
+        indoc! {"
+        def first() -> int:
+            return 1
+        __all__ = ['first']
+        __all__ += ['first']
+    "},
+        &["--python", "--output-format", "concise"],
+    );
+    insta::assert_snapshot!(error, @"input.py:3:1: error[unsupported-syntax] an `__all__` other than one literal list or tuple of strings that the module uses nowhere else, in a module without export markers is not supported");
 }
 
 #[test]
@@ -1119,6 +1134,30 @@ fn bundled_marked_names(python: &str) {
             "{python}, optimize={optimize}"
         );
     }
+}
+
+// Without markers, the names in a literal `__all__` are the public ones,
+// whatever their underscores.
+fn listed_names(python: &str) {
+    let dir = support::test_dir();
+    Program::fixture("python_extension_listed", "listed.py").write(&dir);
+    let out = dir.join("moved");
+    fs::create_dir(&out).unwrap();
+    build_into(&dir, python, &out, &[("listed.py", "listed")]);
+    fs::copy(dir.join("caller.py"), out.join("caller.py")).unwrap();
+    let actual = support::cpython(python)
+        .current_dir(&out)
+        .env_remove("PYTHONPATH")
+        .env("FERROPY_EXTENSION", "1")
+        .arg("caller.py")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&actual.stdout).trim_end(),
+        support::text_mode("3 2 3\nFalse False"),
+        "{python}: {}",
+        String::from_utf8_lossy(&actual.stderr)
+    );
 }
 
 // The extensions built from `entries`, each a `(file, name)` pair, beside one

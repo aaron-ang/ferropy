@@ -236,6 +236,14 @@ impl<'a> Visitor<'a> for Scope<'_> {
 }
 
 pub(super) fn validate(program: &Program, report: &mut Report) {
+    if let exports::Selection::Computed(range) = program.exports {
+        report.add(
+            program.modules[0].model.file(),
+            range,
+            "unsupported-syntax",
+            Unsupported::new(exports::COMPUTED_DUNDER_ALL, false).message(),
+        );
+    }
     for module in 0..program.modules.len() {
         validate_module(program, module, report);
     }
