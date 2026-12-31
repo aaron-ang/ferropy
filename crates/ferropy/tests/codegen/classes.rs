@@ -3210,3 +3210,78 @@ fn rejects_super_in_a_method_that_binds_its_class_cell() {
     input.py:9:9: error[unsupported-syntax] `super()` in a method with a variable `__class__` is not supported
     ");
 }
+
+// ty checks the call against the method of `Base`, which takes the keyword.
+#[test]
+fn rejects_a_keyword_that_names_the_first_parameter_of_an_override() {
+    let program = indoc! {r#"
+        class Base:
+            def make(self, /, **kw: object) -> None:
+                print("base", kw)
+
+            @classmethod
+            def build(cls, /, *items: object, **kw: object) -> None:
+                print("base", items, kw)
+
+
+        class Child(Base):
+            def make(self, **kw: object) -> None:
+                print("child", kw)
+
+            @classmethod
+            def build(cls, *items: object, **kw: object) -> None:
+                print("child", items, kw)
+
+
+        def run(x: Base) -> None:
+            x.make(self=1)
+            x.build(cls=1)
+            x.make(cls=1)
+            x.build(self=1)
+
+
+        run(Child())
+    "#};
+    insta::assert_snapshot!(differential::rejected(program), @"
+    input.py:20:5: error[unsupported-operation] a keyword that names the first parameter of an override of `Base.make` is not supported
+    input.py:21:5: error[unsupported-operation] a keyword that names the first parameter of an override of `Base.build` is not supported
+    ");
+}
+
+#[test]
+fn an_override_whose_first_parameter_an_unpacked_keyword_names_raises() {
+    differential::compare(indoc! {r#"
+        class Base:
+            def make(self, /, *items: object, **kw: object) -> None:
+                print("base", items, sorted(kw))
+
+            @classmethod
+            def build(cls, /, **kw: object) -> None:
+                print("build", sorted(kw))
+
+
+        class Child(Base):
+            def make(self, *items: object, **kw: object) -> None:
+                print("child", items, sorted(kw))
+
+            @classmethod
+            def build(cls, **kw: object) -> None:
+                print("child build", sorted(kw))
+
+
+        def run(x: Base, names: dict[str, object]) -> None:
+            try:
+                x.make(**names)
+            except TypeError:
+                print("TypeError")
+            try:
+                x.build(**names)
+            except TypeError:
+                print("TypeError")
+
+
+        for name in ["self", "cls", "other"]:
+            run(Base(), {name: 1})
+            run(Child(), {name: 1})
+    "#});
+}

@@ -75,6 +75,15 @@ impl Emitter<'_, '_> {
                 Ok(binding) => bindings.push(Some(binding)),
                 Err(error) if !error.is::<Mismatch>() => return Err(error),
                 Err(_) if self.shared.rejected() => return Ok(None),
+                // ty checks the call against the method at `general` alone.
+                Err(_) if position != general && names_receiver(call, target) => {
+                    return Err(Unsupported::operation(
+                        call,
+                        format!(
+                            "a keyword that names the first parameter of an override of `{name}`"
+                        ),
+                    ));
+                }
                 Err(_) if collects && position != general => bindings.push(None),
                 Err(error) => return Err(error),
             }
@@ -308,6 +317,24 @@ pub(super) enum Passed {
     Explicit,
     // The method takes no object.
     Unused,
+}
+
+// Report whether a keyword of `call` names the parameter of `target` that takes
+// the object or its class, which already has a value.
+fn names_receiver(call: &ExprCall, target: &Callee) -> bool {
+    let first = match target.passed {
+        Passed::Bound => target.sig.names.first().and_then(Option::as_ref),
+        Passed::Explicit | Passed::Unused => target.sig.class_parameter.as_ref(),
+    };
+    let Some((first, Kind::Positional)) = first else {
+        return false;
+    };
+    let mut names = call
+        .arguments
+        .keywords
+        .iter()
+        .filter_map(|k| k.arg.as_ref());
+    names.any(|name| name == first.as_str())
 }
 
 // Raise the `TypeError` of a call whose arguments do not fit, in place of a
