@@ -328,6 +328,10 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
     // It widens the value `5` of a class body to `int`, and trusts a declaration
     // that nothing sets.
     fn member_type(self, class: usize, name: &str) -> Option<Type<'db>> {
+        // For a field in a slot, ty gives the type of the class's own attribute.
+        if let Some(field) = self.classes.slot_field(class, name) {
+            return field.annotation.inferred_type(self.model(class));
+        }
         if !matches!(self.classes.lookup(class, name), Lookup::Value { .. })
             && let Some(ty) = attribute_type(self.program, self.classes, class, name)
         {

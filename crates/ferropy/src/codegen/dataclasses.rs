@@ -4,12 +4,13 @@
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprName, PythonVersion, Stmt};
+use ruff_python_ast::{CmpOp, Expr, ExprName, PythonVersion, Stmt};
 use ruff_text_size::{Ranged, TextSize};
 
 use super::{
     Emitter, Signature, Unsupported,
     classes::method_key,
+    comparisons::order,
     defaults::default_key,
     expr,
     functions::{boundary, held, wide_id},
@@ -27,7 +28,16 @@ use crate::rust_type::{Class, RustType};
 use crate::syntax;
 
 // The methods that a dataclass can generate.
-const METHODS: [Dunder; 3] = [Dunder::Init, Dunder::Repr, Dunder::Eq];
+const METHODS: [Dunder; 8] = [
+    Dunder::Init,
+    Dunder::Repr,
+    Dunder::Eq,
+    Dunder::Lt,
+    Dunder::Le,
+    Dunder::Gt,
+    Dunder::Ge,
+    Dunder::Hash,
+];
 
 // What a statement in the body of a dataclass gives a field.
 pub(super) enum Given<'a> {
@@ -92,7 +102,11 @@ impl<'a> Emitter<'a, '_> {
                 signature.returns = RustType::String;
                 return Ok(signature);
             }
-            Dunder::Eq => {
+            Dunder::Hash => {
+                signature.returns = RustType::Int;
+                return Ok(signature);
+            }
+            Dunder::Eq | Dunder::Lt | Dunder::Le | Dunder::Gt | Dunder::Ge => {
                 signature.returns = RustType::Bool.optional();
                 (Kind::PositionalOnly, Vec::new())
             }
@@ -318,7 +332,12 @@ impl<'a> Emitter<'a, '_> {
         };
         let (parameters, body) = match name {
             Dunder::Repr => (TokenStream::new(), self.repr_body(class)?),
+            Dunder::Hash => (TokenStream::new(), self.hash_body(class)?),
             Dunder::Eq => (quote!(other: &Value), self.eq_body(class)?),
+            Dunder::Lt => (quote!(other: &Value), self.order_body(class, CmpOp::Lt)?),
+            Dunder::Le => (quote!(other: &Value), self.order_body(class, CmpOp::LtE)?),
+            Dunder::Gt => (quote!(other: &Value), self.order_body(class, CmpOp::Gt)?),
+            Dunder::Ge => (quote!(other: &Value), self.order_body(class, CmpOp::GtE)?),
             _ => self.init_body(class, &sig)?,
         };
         let (object, returns) = (sig.params[0], sig.returns);
@@ -408,12 +427,44 @@ impl<'a> Emitter<'a, '_> {
         Ok(quote!(object.repr_fields(&[#(#fields),*])))
     }
 
-    fn eq_body(&mut self, class: &'static Class) -> Result<TokenStream> {
-        let (mut left, mut right) = (Vec::new(), Vec::new());
+    // The values of the fields in the object that `object` borrows.
+    fn field_values(
+        &mut self,
+        class: &'static Class,
+        object: &TokenStream,
+    ) -> Result<Vec<TokenStream>> {
+        let fields = self.fields(class.index).iter();
+        fields
+            .map(|field| self.field_value(class, field, object))
+            .collect()
+    }
+
+    fn hash_body(&mut self, class: &'static Class) -> Result<TokenStream> {
+        let values = self.field_values(class, &quote!(object))?;
+        Ok(quote!(Value::from(PyTuple::new(vec![#(#values),*])).hash()))
+    }
+
+    fn order_body(&mut self, class: &'static Class, op: CmpOp) -> Result<TokenStream> {
         for field in self.fields(class.index) {
-            left.push(self.field_value(class, field, &quote!(object))?);
-            right.push(self.field_value(class, field, &quote!(other))?);
+            self.check_ordered_field(op, field.annotation)?;
         }
+        let left = self.field_values(class, &quote!(object))?;
+        let right = self.field_values(class, &quote!(other))?;
+        let ty = RustType::Object(class);
+        let order = order(op);
+        Ok(quote! {
+            let Some(other) = other.downcast::<#ty>() else {
+                return Ok(None);
+            };
+            let left = PyTuple::new(vec![#(#left),*]);
+            let right = PyTuple::new(vec![#(#right),*]);
+            left.compare(&right, #order).map(Some)
+        })
+    }
+
+    fn eq_body(&mut self, class: &'static Class) -> Result<TokenStream> {
+        let left = self.field_values(class, &quote!(object))?;
+        let right = self.field_values(class, &quote!(other))?;
         let ty = RustType::Object(class);
         let test = if self.python() >= PythonVersion::PY313 {
             quote! {

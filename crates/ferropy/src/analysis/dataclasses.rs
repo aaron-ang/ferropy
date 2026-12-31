@@ -1,5 +1,7 @@
 //! The fields and options of classes that `dataclasses.dataclass` decorates.
 
+use std::collections::HashMap;
+
 use ruff_python_ast::{
     Arguments, Decorator, Expr, ExprCall, ExprName, ExprRef, Stmt, StmtClassDef,
 };
@@ -33,8 +35,12 @@ pub(crate) struct Dataclass<'a> {
     pub(crate) names: Vec<&'a Expr>,
     /// The code that this does not describe, which the gate reports.
     pub(crate) problems: Vec<(TextRange, Unsupported)>,
-    init: bool,
-    repr: bool,
+    /// Whether the decorator keeps code from changing the objects.
+    pub(crate) frozen: bool,
+    /// Whether the decorator makes a class that holds each field in a slot.
+    pub(crate) slots: bool,
+    // The methods that the decorator adds to the class.
+    generated: Vec<Dunder>,
 }
 
 /// A field of a dataclass.
@@ -60,6 +66,27 @@ pub(crate) enum Default<'a> {
     Factory(&'a Expr),
 }
 
+// The options that this describes, with their defaults.
+const OPTIONS: [(&str, bool); 8] = [
+    ("init", true),
+    ("repr", true),
+    ("eq", true),
+    ("order", false),
+    ("unsafe_hash", false),
+    ("frozen", false),
+    ("slots", false),
+    ("kw_only", false),
+];
+
+// The value of each option.
+struct Options(HashMap<&'static str, bool>);
+
+impl Options {
+    fn on(&self, name: &str) -> bool {
+        self.0[name]
+    }
+}
+
 impl<'a> Dataclass<'a> {
     /// Read what `@dataclass` does to `class`, whose body binds `members`, and
     /// correct the members that `field()` calls give a value. `None` when
@@ -78,13 +105,18 @@ impl<'a> Dataclass<'a> {
             marker: None,
             names: vec![dataclass_function(decorator)],
             problems: Vec::new(),
-            init: true,
-            repr: true,
+            frozen: false,
+            slots: false,
+            generated: Vec::new(),
         };
-        let mut keyword_only = false;
+        let mut options = Options(HashMap::from(OPTIONS));
         if let Expr::Call(call) = &decorator.expression {
-            keyword_only = found.options(&call.arguments);
+            found.read_options(&mut options, &call.arguments);
         }
+        found.frozen = options.on("frozen");
+        found.slots = options.on("slots");
+        found.generate(&options, decorator, members);
+        let keyword_only = options.on("kw_only");
         found.collect(model, class, keyword_only);
         for field in &found.fields {
             let mut bound = members
@@ -104,22 +136,40 @@ impl<'a> Dataclass<'a> {
             }
         }
         found.check_post_init(members);
-        let mut explicit = members.iter().filter_map(|member| member.dunder);
-        found.init &= !explicit.clone().any(|name| name == Dunder::Init);
-        found.repr &= !explicit.any(|name| name == Dunder::Repr);
         Some(found)
     }
 
-    /// Report whether the decorator adds the method `name` to the class, whose
-    /// body binds `members`.
-    pub(super) fn generates(&self, members: &[Member], name: &str) -> bool {
-        self.problems.is_empty()
-            && match name {
-                "__init__" => self.init,
-                "__repr__" => self.repr,
-                "__eq__" => !members.iter().any(|member| member.name == name),
-                _ => false,
-            }
+    /// Report whether the decorator adds the method `name` to the class.
+    pub(super) fn generates(&self, name: &str) -> bool {
+        let mut generated = self.generated.iter();
+        self.problems.is_empty() && generated.any(|&generated| name == <&str>::from(generated))
+    }
+
+    // Find the methods that `options` add to the class, whose body binds
+    // `members`.
+    fn generate(&mut self, options: &Options, decorator: &Decorator, members: &[Member]) {
+        let binds = |name: Dunder| members.iter().any(|member| member.dunder == Some(name));
+        let kept = [
+            (Dunder::Init, options.on("init")),
+            (Dunder::Repr, options.on("repr")),
+            (Dunder::Eq, options.on("eq")),
+        ];
+        let kept = kept.into_iter().filter(|&(name, on)| on && !binds(name));
+        self.generated.extend(kept.map(|(name, _)| name));
+        // ty reports `order` without `eq` or in a class that defines one of these.
+        if options.on("order") {
+            let ordering = [Dunder::Lt, Dunder::Le, Dunder::Gt, Dunder::Ge];
+            self.generated.extend(ordering);
+        }
+        if options.on("unsafe_hash") && binds(Dunder::Hash) {
+            let construct = "`dataclass` with `unsafe_hash` in a class with a `__hash__`";
+            self.reject(decorator, construct, false);
+        }
+        if (options.on("unsafe_hash") || options.on("eq") && options.on("frozen"))
+            && !binds(Dunder::Hash)
+        {
+            self.generated.push(Dunder::Hash);
+        }
     }
 
     /// The names of the fields that positional patterns test, in order.
@@ -153,9 +203,8 @@ impl<'a> Dataclass<'a> {
         }
     }
 
-    // Read the arguments of the decorator, and return the value of `kw_only`.
-    fn options(&mut self, arguments: &Arguments) -> bool {
-        let mut keyword_only = false;
+    // Read the `arguments` of the decorator.
+    fn read_options(&mut self, options: &mut Options, arguments: &Arguments) {
         for arg in &arguments.args {
             self.reject(arg, "positional argument of `dataclass`", false);
         }
@@ -168,19 +217,18 @@ impl<'a> Dataclass<'a> {
                 );
                 continue;
             };
+            if let Some(option) = options.0.get_mut(name) {
+                *option = value;
+                continue;
+            }
             match (name, value) {
-                ("init", _) => self.init = value,
-                ("repr", _) => self.repr = value,
-                ("kw_only", _) => keyword_only = value,
-                ("eq" | "match_args", true)
-                | ("order" | "unsafe_hash" | "frozen" | "slots" | "weakref_slot", false) => {}
+                ("match_args", true) | ("weakref_slot", false) => {}
                 _ => {
                     let value = if value { "True" } else { "False" };
                     self.reject(keyword, format!("`dataclass` with `{name}={value}`"), true);
                 }
             }
         }
-        keyword_only
     }
 
     // Collect the fields that the body of `class` annotates.
@@ -275,7 +323,7 @@ impl<'a> Dataclass<'a> {
                 continue;
             }
             let required = matches!(field.default, Default::Required);
-            if required && defaults && self.init {
+            if required && defaults && self.generated.contains(&Dunder::Init) {
                 let construct = "dataclass field without a default after one with a default";
                 self.reject(field.target, construct, false);
             }

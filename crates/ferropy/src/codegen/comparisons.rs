@@ -184,14 +184,8 @@ impl Emitter<'_, '_> {
         }
         if l == r && ordering && matches!(l, List | Tuple) {
             self.check_ordered_pair(*op, &cmp.operands[index], &cmp.operands[index + 1])?;
-            let order = match op {
-                CmpOp::Lt => quote!(Lt),
-                CmpOp::LtE => quote!(Le),
-                CmpOp::Gt => quote!(Gt),
-                CmpOp::GtE => quote!(Ge),
-                _ => unreachable!("an ordering operator"),
-            };
-            return Ok(quote!(#a.compare(&#b, rt::Order::#order)?));
+            let order = order(*op);
+            return Ok(quote!(#a.compare(&#b, #order)?));
         }
         if !supports_comparison(*op, l, r) {
             return Err(Unsupported::operation(
@@ -304,6 +298,17 @@ pub(super) fn same_object(l: RustType, left: &Operand, r: RustType, right: &Oper
     let read =
         |operand: &Operand| matches!(operand, Operand::Expr(expr) if expr.is_attribute_expr());
     l == r && matches!(l, RustType::Object(class) if !class.extended) && !read(left) && !read(right)
+}
+
+// The runtime's name for the ordering operator `op`.
+pub(super) fn order(op: CmpOp) -> TokenStream {
+    match op {
+        CmpOp::Lt => quote!(rt::Order::Lt),
+        CmpOp::LtE => quote!(rt::Order::Le),
+        CmpOp::Gt => quote!(rt::Order::Gt),
+        CmpOp::GtE => quote!(rt::Order::Ge),
+        _ => unreachable!("an ordering operator"),
+    }
 }
 
 // Negate `test` when `negated`.
