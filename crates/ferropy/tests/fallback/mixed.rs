@@ -404,7 +404,7 @@ fn native_markers_require_native_code(python: &str) {
         print(typed(1), untyped(2))
     "};
     let result = try_build_with(&dir, Program::from(source), python, &[], &[]);
-    if matches!(python, "3.11" | "3.14t") {
+    if python == "3.11" || python.ends_with('t') {
         let (_, warning) = result.unwrap_or_else(|error| panic!("{python}: {error}"));
         assert!(
             warning.contains("warning: 2 functions that `@ferropy.native` marks run from source"),
