@@ -199,7 +199,9 @@ impl<'a> Validator<'a, '_> {
             // The iterators of these builtins have none of the methods.
             let plain = ["enumerate", "zip", "map", "filter"]
                 .iter()
-                .any(|name| analysis::builtin(self.model, &call.func, name));
+                .any(|name| analysis::builtin(self.model, &call.func, name))
+                || call.arguments.args.len() == 2
+                    && analysis::builtin(self.model, &call.func, "iter");
             if plain || self.makes_generator(&call.func) {
                 return None;
             }

@@ -249,6 +249,7 @@ impl<'a> Validator<'a, '_> {
             args => {
                 let map = analysis::builtin(self.model, &call.func, "map");
                 let filter = analysis::builtin(self.model, &call.func, "filter");
+                let calls = args.len() == 2 && analysis::builtin(self.model, &call.func, "iter");
                 // A builtin function takes one item of each iterable, and the
                 // emitter counts them, so it does not take starred ones.
                 if map && args.iter().any(Expr::is_starred_expr) && self.builtin_callee(&args[0]) {
@@ -256,7 +257,7 @@ impl<'a> Validator<'a, '_> {
                     self.unsupported(call.range(), &Unsupported::new(construct, false));
                 }
                 for (index, arg) in args.iter().enumerate() {
-                    if index == 0 && (map || filter) {
+                    if index == 0 && (map || filter || calls) {
                         if map && arg.is_starred_expr() {
                             self.unsupported(arg.range(), &syntax::starred_argument());
                         }
@@ -264,6 +265,8 @@ impl<'a> Validator<'a, '_> {
                         continue;
                     }
                     let consumes = self.consumes_argument(call, index);
+                    // The sentinel of `iter` is a value to compare with.
+                    let takes = takes && !calls;
                     if consumes || passed || takes {
                         self.holders.insert(arg.range());
                     }

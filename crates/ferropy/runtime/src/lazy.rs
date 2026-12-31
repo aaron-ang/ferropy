@@ -2,11 +2,14 @@
 //! `enumerate` and `zip`. Each step asks the iterables it reads for an item,
 //! and holds no borrow while it does.
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crate::{
     Exception, ExceptionKind, Generator, PyDict, PyInt, PyList, PyTuple, Result, TryTruth, Value,
-    View, object::AnyObject, object::no_length, raise, range,
+    View, compare, object::AnyObject, object::no_length, raise, range,
 };
 
 /// `enumerate(iterable, start)`, which pairs each item of `pass` with an
@@ -53,6 +56,39 @@ pub fn map(function: Callable, passes: Vec<Generator>, strict: bool) -> Result<G
     Ok(Generator::lazy(&"map", move || {
         zip_row(&passes, strict).map(|row| function(&mut row?))
     }))
+}
+
+/// `iter(function, sentinel)`, which yields what `function` returns until that
+/// equals `sentinel` or `function` raises `StopIteration`. Either ends the
+/// iterator for good and drops both values.
+#[must_use]
+pub fn calling(function: Callable, sentinel: Value) -> Generator {
+    let source = RefCell::new(Some((Rc::new(function), sentinel)));
+    Generator::lazy(&"callable_iterator", move || {
+        let function = Rc::clone(&source.borrow().as_ref()?.0);
+        let result = function(&mut []);
+        drop(function);
+        let item = match result {
+            Ok(item) => item,
+            Err(error) if error.is(ExceptionKind::StopIteration) => {
+                drop(error);
+                source.take();
+                return None;
+            }
+            Err(error) => return Some(Err(error)),
+        };
+        // The call can have ended the iterator itself, which drops the sentinel.
+        let sentinel = source.borrow().as_ref()?.1.clone();
+        match compare::matches(&sentinel, &item) {
+            Ok(true) => {}
+            Ok(false) => return Some(Ok(item)),
+            Err(error) => return Some(Err(error)),
+        }
+        drop(sentinel);
+        // The function and the sentinel drop before the last result.
+        source.take();
+        None
+    })
 }
 
 /// `filter(function, iterable)`, which yields the items that `function` makes

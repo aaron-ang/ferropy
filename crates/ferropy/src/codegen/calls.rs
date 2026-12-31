@@ -155,6 +155,9 @@ impl Emitter<'_, '_> {
         ) {
             return self.lazy_builtin(call, name.id.as_str());
         }
+        if name.id.as_str() == "iter" && args.len() == 2 {
+            return self.lazy_builtin(call, "iter");
+        }
         self.check_no_keywords(call)?;
         let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
         self.builtin(call, name.id.as_str(), &args, inferred)
@@ -595,7 +598,11 @@ impl Emitter<'_, '_> {
         inferred: RustType,
     ) -> Result<Typed> {
         match (name, args) {
-            ("iter", [_, _]) => Err(Unsupported::operation(node, "`iter` with a sentinel")),
+            // `lazy_builtin` emits a direct call.
+            ("iter", [_, _]) => Err(Unsupported::operation(
+                node,
+                "`iter` with a sentinel as a function that another builtin calls",
+            )),
             ("iter", [arg]) => {
                 let value = match arg {
                     Operand::Expr(expr) => self.iterable(expr)?,
