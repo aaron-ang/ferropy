@@ -373,6 +373,25 @@ pub(crate) fn reassigns(model: &SemanticModel, function: &StmtFunctionDef, name:
         .is_some_and(Symbol::is_reassigned)
 }
 
+/// The targets of the assignment expressions that bind variables of the body
+/// of `class`.
+pub(crate) fn named_in_body(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    class: &StmtClassDef,
+) -> Vec<TextRange> {
+    let db: &dyn ty_python_core::Db = model.db();
+    let index = semantic_index(db, model.program_file());
+    let body = index.node_scope(NodeWithScopeRef::Class(class));
+    index
+        .use_def_map(db, body)
+        .definitions_with_usage()
+        .map(|(_, definition, _)| definition.kind(db))
+        .filter(|kind| matches!(kind, DefinitionKind::NamedExpression(_)))
+        .map(|kind| kind.target_range(parsed))
+        .collect()
+}
+
 /// The names that the functions in `class` bind or read, as the source spells
 /// them.
 pub(crate) fn function_names(model: &SemanticModel, class: &StmtClassDef) -> HashSet<String> {

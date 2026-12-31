@@ -408,3 +408,27 @@ fn the_result_of_a_hook_drops_before_the_arguments_of_the_class_statement() {
         print("end")
     "#});
 }
+
+#[test]
+fn rejects_an_assignment_expression_that_binds_a_class_attribute() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        value = 1
+
+
+        class Base:
+            def __init_subclass__(cls) -> None:
+                print(value)
+
+
+        class Model(Base):
+            outer = (value := 2)
+            count = len([(listed := 3)])
+
+            def run(self, field: int = (default := 4)) -> None:
+                print((local := field) == field, local)
+    "}), @"
+    input.py:10:14: error[unsupported-syntax] assignment expression in a class body is not supported
+    input.py:11:19: error[unsupported-syntax] assignment expression in a class body is not supported
+    input.py:13:33: error[unsupported-syntax] assignment expression in a class body is not supported
+    ");
+}

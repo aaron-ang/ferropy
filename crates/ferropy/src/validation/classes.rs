@@ -99,6 +99,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         };
         private.visit_body(&class.body);
         self.check_private_names(index, class);
+        // The emitter would bind a variable of the module instead.
+        for target in analysis::named_in_body(self.model, self.parsed, class) {
+            let construct = "assignment expression in a class body";
+            self.unsupported(target, &Unsupported::new(construct, false));
+        }
     }
 
     // Python adds the class's name to a private name, so it can mean the same
