@@ -55,6 +55,23 @@ fn functions_compare_by_identity_and_builtins_by_name() {
 }
 
 #[test]
+fn library_functions_compare_by_module_and_name() {
+    let library = |module| Function::library(module, "pow", |_| Ok(Value::None));
+    assert_eq!(library("math"), library("math"));
+    assert_ne!(library("math"), library("builtins"));
+    assert_ne!(
+        library("math"),
+        Function::builtin("pow", |_| Ok(Value::None))
+    );
+    let hash = |function: &Function| {
+        let mut hasher = DefaultHasher::new();
+        function.hash(&mut hasher);
+        hasher.finish()
+    };
+    assert_eq!(hash(&library("math")), hash(&library("math")));
+}
+
+#[test]
 fn dropping_deeply_nested_functions_does_not_recurse() {
     let mut function = increment();
     for _ in 0..1_000_000 {

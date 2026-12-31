@@ -20,8 +20,8 @@ use crate::{
 /// value, so code calls one without knowing which function it holds.
 ///
 /// Copies share one function object. Each handle that [`Function::new`]
-/// makes is another object, while two of [`Function::builtin`] with the same
-/// name are the same one.
+/// makes is another object, while two of [`Function::builtin`] or
+/// [`Function::library`] with the same module and name are the same one.
 #[derive(Clone)]
 pub struct Function(Option<Object>);
 
@@ -84,8 +84,9 @@ struct Named<F: ?Sized> {
 enum Origin {
     // A `def` or a lambda.
     Python,
-    // A builtin function or method, which its name identifies.
-    Builtin,
+    // A function of `module` in the standard library, or an unbound method of a
+    // built-in type, which its name and the module identify.
+    Library { module: &'static str },
     // A method of a built-in type that holds its receiver, which its name and
     // the identity of the receiver tell apart.
     BuiltinMethod { object: Value },
@@ -133,9 +134,20 @@ impl Function {
         name: &'static str,
         code: impl Fn(Passed<'_>) -> Result<Value> + 'static,
     ) -> Self {
+        Self::library("builtins", name, code)
+    }
+
+    /// The function named `name` in the standard library module `module`.
+    /// Functions of different modules are different, even with one name.
+    #[must_use]
+    pub fn library(
+        module: &'static str,
+        name: &'static str,
+        code: impl Fn(Passed<'_>) -> Result<Value> + 'static,
+    ) -> Self {
         Self(Some(Rc::new(Named {
             name,
-            origin: Origin::Builtin,
+            origin: Origin::Library { module },
             code,
         })))
     }
@@ -279,7 +291,7 @@ impl Function {
         match &self.object().origin {
             Origin::Class(class) => Some(*class),
             Origin::Python
-            | Origin::Builtin
+            | Origin::Library { .. }
             | Origin::BuiltinMethod { .. }
             | Origin::Bound { .. }
             | Origin::Method
@@ -291,7 +303,7 @@ impl Function {
     pub(crate) fn class_of(&self) -> Class {
         match &self.object().origin {
             Origin::Python => Class::Function,
-            Origin::Builtin | Origin::BuiltinMethod { .. } => Class::BuiltinFunction,
+            Origin::Library { .. } | Origin::BuiltinMethod { .. } => Class::BuiltinFunction,
             Origin::Bound { .. } | Origin::Method => Class::Method,
             Origin::Class(_) => Class::Type,
             Origin::Object { object } => object::class_of(object),
@@ -305,7 +317,7 @@ impl Function {
             Origin::Class(class) => class.repr(),
             Origin::Bound { .. } | Origin::Method => format!("<bound method {}>", self.name()),
             Origin::Python
-            | Origin::Builtin
+            | Origin::Library { .. }
             | Origin::BuiltinMethod { .. }
             | Origin::Object { .. } => {
                 format!("<function {}>", self.name())
@@ -342,7 +354,9 @@ impl PartialEq for Function {
             return true;
         }
         match (&left.origin, &right.origin) {
-            (Origin::Builtin, Origin::Builtin) => left.name == right.name,
+            (Origin::Library { module: first }, Origin::Library { module: second }) => {
+                left.name == right.name && first == second
+            }
             (Origin::BuiltinMethod { object: first }, Origin::BuiltinMethod { object: second }) => {
                 left.name == right.name && compare::same_receiver(first, second)
             }
@@ -375,7 +389,8 @@ impl Hash for Function {
         let object = self.object();
         match &object.origin {
             Origin::Python | Origin::Method => Rc::as_ptr(object).cast::<()>().hash(state),
-            Origin::Builtin | Origin::BuiltinMethod { .. } => object.name.hash(state),
+            Origin::Library { module } => (module, object.name).hash(state),
+            Origin::BuiltinMethod { .. } => object.name.hash(state),
             Origin::Class(class) => class.hash(state),
             Origin::Object { object } => object.id().hash(state),
             Origin::Bound {

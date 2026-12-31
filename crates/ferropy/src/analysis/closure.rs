@@ -45,6 +45,17 @@ pub(crate) fn free_names<'a>(
     reads(model, parsed, def.range(), loads.0, false)
 }
 
+/// The first read of each name that a generator expression reads from the
+/// functions or the module around it after it evaluates its first iterable.
+pub(crate) fn generator_reads<'a>(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    generator: &'a ExprGenerator,
+) -> Vec<&'a ExprName> {
+    let names = generator_free_names(model, parsed, generator, true);
+    names.into_iter().map(|free| free.name).collect()
+}
+
 // The names a generator expression reads after it evaluates its first
 // iterable, from the functions around it, or also from the module when
 // `module` is set, in the order it first reads them.

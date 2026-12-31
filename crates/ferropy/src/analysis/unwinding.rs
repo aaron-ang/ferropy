@@ -31,6 +31,7 @@ use ty_python_semantic::{
 
 use crate::{
     analysis::{self, aliases::InferredType, exceptions, flow, managers, rebinding::Rebound},
+    library,
     rust_type::{self, ClassScope, RustType},
     syntax::Unsupported,
 };
@@ -359,14 +360,24 @@ impl<'db> Scope<'_, 'db> {
     fn converts_object(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Call(call) => {
-                ["int", "float", "round", "format"]
+                let converts = ["int", "float", "round", "format"]
                     .iter()
                     .any(|name| analysis::builtin(self.model, &call.func, name))
                     && call
                         .arguments
                         .args
                         .first()
-                        .is_some_and(|arg| self.object(arg))
+                        .is_some_and(|arg| self.object(arg));
+                // A function of a listed module converts a value that is not a
+                // scalar, as `float` does, and a starred one may hold objects.
+                converts
+                    || library::standard_callee(self.model, &call.func)
+                        && call
+                            .arguments
+                            .args
+                            .iter()
+                            .chain(call.arguments.keywords.iter().map(|keyword| &keyword.value))
+                            .any(|arg| !self.scalar(arg))
             }
             Expr::FString(string) => string
                 .value
@@ -375,6 +386,27 @@ impl<'db> Scope<'_, 'db> {
                 .any(|field| self.object(&field.expression)),
             _ => false,
         }
+    }
+
+    // Report whether `expr` is a value that a conversion reads without a
+    // method: an `int`, `float`, `complex`, `bool`, `str`, `bytes` or `None`.
+    fn scalar(&self, expr: &Expr) -> bool {
+        !expr.is_starred_expr()
+            && expr
+                .inferred_type(self.model)
+                .and_then(|ty| represented(self.model, self.classes, ty))
+                .is_some_and(|ty| {
+                    matches!(
+                        ty,
+                        RustType::Bool
+                            | RustType::Int
+                            | RustType::F64
+                            | RustType::Complex
+                            | RustType::String
+                            | RustType::Bytes
+                            | RustType::None
+                    )
+                })
     }
 
     fn place(&mut self, key: Key) -> &mut Place<'db> {

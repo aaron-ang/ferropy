@@ -425,6 +425,35 @@ fn sums_objects_with_add_and_radd() {
 }
 
 #[test]
+fn sums_objects_of_an_iterator_object_from_a_start() {
+    differential::compare(indoc! {r#"
+        class Length:
+            def __init__(self, value: int) -> None:
+                self.value = value
+
+            def __add__(self, other: "Length") -> "Length":
+                return Length(self.value + other.value)
+
+
+        class Lengths:
+            def __init__(self) -> None:
+                self.last = 0
+
+            def __iter__(self) -> "Lengths":
+                return self
+
+            def __next__(self) -> Length:
+                if self.last == 2:
+                    raise StopIteration
+                self.last += 1
+                return Length(self.last)
+
+
+        print(sum(Lengths(), start=Length(5)).value)
+    "#});
+}
+
+#[test]
 fn sums_start_once_and_in_order() {
     differential::compare(&program(indoc! {"
         def trace(label: str, value: int) -> int:

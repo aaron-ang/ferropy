@@ -11,9 +11,12 @@ use crate::{
     analysis::{
         self,
         aliases::InferredType,
+        closure,
         dunder::Dunder,
         iterables::{self, Form},
+        named,
     },
+    library::Conversion,
     rust_type::{self, RustType},
     syntax::Unsupported,
 };
@@ -148,12 +151,45 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
+    // A call that consumes a generator expression copies the variables that it
+    // reads before the call evaluates the arguments after it. Report one that
+    // reads a variable which a later argument assigns.
+    pub(super) fn check_later_assignments(&mut self, call: &'a ExprCall, index: usize) {
+        let Expr::Generator(generator) = &call.arguments.args[index] else {
+            return;
+        };
+        let assigned: Vec<_> = call
+            .arguments
+            .iter_source_order()
+            .filter(|argument| argument.start() > generator.start())
+            .flat_map(|argument| named::targets(argument.value()))
+            .map(|target| &target.id)
+            .collect();
+        if assigned.is_empty() {
+            return;
+        }
+        for read in closure::generator_reads(self.model, self.parsed, generator) {
+            if assigned.contains(&&read.id) {
+                let construct = format!(
+                    "generator expression that reads `{}`, which a later argument assigns",
+                    read.id
+                );
+                self.unsupported(read.range(), &Unsupported::new(construct, true));
+            }
+        }
+    }
+
     // Report whether a call iterates the positional argument at `index` where
     // it is written. `sum` iterates its first argument only, because its start
     // is not an iterable.
     pub(super) fn consumes_argument(&self, call: &ExprCall, index: usize) -> bool {
         if analysis::builtin(self.model, &call.func, "sum") {
             return index == 0;
+        }
+        if let Some(function) = self.program.library_function(self.module, &call.func) {
+            return function.position(index).is_some_and(|index| {
+                function.parameters[index].conversion == Conversion::Iterable
+            });
         }
         self.consumes_arguments(call)
     }

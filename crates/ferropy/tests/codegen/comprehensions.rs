@@ -848,3 +848,65 @@ fn rejects_generators_beside_unsupported_values() {
 fn stored_generators_call_functions_and_raise() {
     differential::compare(include_str!("../fixtures/generator_captures.py"));
 }
+
+#[test]
+fn rejects_consumed_generators_that_read_what_a_later_argument_assigns() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        import math
+
+
+        def calls() -> None:
+            x = 1
+            print(math.dist((x for _ in range(1)), [x := 3]))
+            print(math.prod((x for _ in range(2)), start=(x := 3)))
+            print(sum((y for y in (x for _ in range(2))), (x := 3)))
+            print(max((x for _ in range(2)), key=abs, default=(x := 3)))
+            print(sorted((x for _ in range(2)), reverse=bool(x := 0)))
+            print({0}.union((x for _ in range(2)), [x := 5]))
+            print(dict(((str(x), x) for _ in range(2)), a=(x := 3)))
+            print(sum((x for _ in range(2)), len([x := v for v in [4]])))
+
+
+        calls()
+        top = 1
+        print(sum((top for _ in range(2)), (top := 3)))
+    "}), @"
+    input.py:6:22: error[unsupported-syntax] generator expression that reads `x`, which a later argument assigns is not supported yet
+    input.py:7:22: error[unsupported-syntax] generator expression that reads `x`, which a later argument assigns is not supported yet
+    input.py:8:28: error[unsupported-syntax] generator expression that reads `x`, which a later argument assigns is not supported yet
+    input.py:9:16: error[unsupported-syntax] generator expression that reads `x`, which a later argument assigns is not supported yet
+    input.py:10:19: error[unsupported-syntax] generator expression that reads `x`, which a later argument assigns is not supported yet
+    input.py:11:22: error[unsupported-syntax] generator expression that reads `x`, which a later argument assigns is not supported yet
+    input.py:12:22: error[unsupported-syntax] generator expression that reads `x`, which a later argument assigns is not supported yet
+    input.py:13:16: error[unsupported-syntax] generator expression that reads `x`, which a later argument assigns is not supported yet
+    input.py:18:12: error[unsupported-syntax] generator expression that reads `top`, which a later argument assigns is not supported yet
+    ");
+}
+
+#[test]
+fn generators_read_what_other_arguments_assign() {
+    differential::compare(indoc! {"
+        def calls() -> None:
+            x = 1
+            print(sum((y for y in [x, x]), (x := 3)))
+            print(sum([x for _ in range(2)], (x := 4)))
+            print(sum(map(abs, (x for _ in range(2))), (x := 5)))
+            print(list(zip((x for _ in range(2)), [x := 6, 0])))
+            print(max((x := 7), sum(x for _ in range(2))))
+
+
+        def rebound() -> None:
+            x = 1
+
+            def assign() -> int:
+                nonlocal x
+                x = 3
+                return 0
+
+            print(sum((x for _ in range(2)), assign()))
+
+
+        calls()
+        rebound()
+    "});
+}

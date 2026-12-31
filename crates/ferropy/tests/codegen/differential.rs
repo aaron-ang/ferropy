@@ -248,12 +248,18 @@ impl Ending {
 // Run `program` natively and under CPython on every release, and require
 // both to succeed with the same stdout.
 pub fn compare(program: impl Into<Program>) {
-    compare_output(&program.into(), &RELEASES, ordered, Invocation::default());
+    compare_output(
+        &program.into(),
+        &RELEASES,
+        ordered,
+        exact,
+        Invocation::default(),
+    );
 }
 
 // As `compare`, with the arguments and standard input of `invocation`.
 pub fn compare_with(program: impl Into<Program>, invocation: Invocation) {
-    compare_output(&program.into(), &RELEASES, ordered, invocation);
+    compare_output(&program.into(), &RELEASES, ordered, exact, invocation);
 }
 
 // As `compare`, on `release` and later ones, for a program whose syntax or
@@ -261,7 +267,27 @@ pub fn compare_with(program: impl Into<Program>, invocation: Invocation) {
 pub fn compare_since(release: &str, program: impl Into<Program>) {
     let first = RELEASES.iter().position(|&known| known == release);
     let releases = &RELEASES[first.expect("a supported release")..];
-    compare_output(&program.into(), releases, ordered, Invocation::default());
+    compare_output(
+        &program.into(),
+        releases,
+        ordered,
+        exact,
+        Invocation::default(),
+    );
+}
+
+// As `compare`, on the releases before `release`, for a program that later
+// releases do not accept.
+pub fn compare_before(release: &str, program: impl Into<Program>) {
+    let end = RELEASES.iter().position(|&known| known == release);
+    let releases = &RELEASES[..end.expect("a supported release")];
+    compare_output(
+        &program.into(),
+        releases,
+        ordered,
+        exact,
+        Invocation::default(),
+    );
 }
 
 // As `compare`, but sort each set display in the stdout, since sets print
@@ -271,14 +297,98 @@ pub fn compare_unordered(program: impl Into<Program>) {
         &program.into(),
         &RELEASES,
         support::unordered,
+        exact,
         Invocation::default(),
     );
+}
+
+// As `compare`, but two tokens of the output that both parse as finite floats
+// may differ by a relative 2**-49, since the native runtime's transcendental
+// functions can differ from the C library's in the last digits. Every other
+// token, including zeros, infinities, NaN and errors, must be equal.
+pub fn compare_close(program: impl Into<Program>) {
+    compare_output(
+        &program.into(),
+        &RELEASES,
+        ordered,
+        close,
+        Invocation::default(),
+    );
+}
+
+fn exact(native: &str, python: &str) -> bool {
+    native == python
+}
+
+// Report whether the outputs agree up to the tolerance of `compare_close`.
+fn close(native: &str, python: &str) -> bool {
+    let delimiter = |c: char| c.is_whitespace() || ",()[]'".contains(c);
+    // Each piece ends with a delimiter, except perhaps the last.
+    let tokens = |output: &str| {
+        output
+            .split_inclusive(delimiter)
+            .flat_map(|piece| {
+                let token = piece.trim_end_matches(delimiter);
+                [token.to_owned(), piece[token.len()..].to_owned()]
+            })
+            .collect::<Vec<_>>()
+    };
+    let (native, python) = (tokens(native), tokens(python));
+    native.len() == python.len()
+        && native
+            .iter()
+            .zip(&python)
+            .all(|(native, python)| native == python || near(native, python))
+}
+
+// Report whether two different tokens are finite floats that differ by at most
+// a relative 2**-49. Zeros of opposite signs do not.
+fn near(native: &str, python: &str) -> bool {
+    let float = |token: &str| token.contains(['.', 'e']);
+    if !(float(native) && float(python)) {
+        return false;
+    }
+    match (native.parse::<f64>(), python.parse::<f64>()) {
+        (Ok(native), Ok(python))
+            if native.is_finite()
+                && python.is_finite()
+                && native.is_sign_negative() == python.is_sign_negative() =>
+        {
+            (native - python).abs() <= (2f64).powi(-49) * native.abs().max(python.abs())
+        }
+        _ => false,
+    }
+}
+
+#[test]
+fn close_accepts_only_last_digits() {
+    assert!(close("x 0.1, (1.0)", "x 0.10000000000000002, (1.0)"));
+    for (native, python) in [
+        ("0.0", "-0.0"),
+        ("0.0", "5e-324"),
+        ("2", "2.0"),
+        ("inf", "1.7976931348623157e+308"),
+        ("nan", "1.0"),
+        ("0.1", "0.1001"),
+        ("1.0", "1.0\n1.0"),
+        ("sin 0.1", "sin '0.1'"),
+        ("[0.1]", "(0.1,)"),
+    ] {
+        assert!(!close(native, python), "{native} {python}");
+    }
 }
 
 // As `compare`, and return the Rust for `SNAPSHOT_RELEASE`, without its
 // top-level imports, release constant, allocator and `main`.
 pub fn translation(program: impl Into<Program>) -> String {
-    let rust = compare_output(&program.into(), &RELEASES, ordered, Invocation::default());
+    let rust = compare_output(
+        &program.into(),
+        &RELEASES,
+        ordered,
+        exact,
+        Invocation::default(),
+    )
+    .expect("a translation runs on the snapshot release");
     let mut file = syn::parse_file(&rust).unwrap();
     let allocator = |item: &Item| matches!(item, Item::Static(item) if item.ident == "ALLOCATOR");
     // A program without it still prints the same, only slower.
@@ -309,8 +419,9 @@ fn compare_output(
     program: &Program,
     releases: &[&str],
     canonical: fn(&str) -> String,
+    same: fn(&str, &str) -> bool,
     invocation: Invocation,
-) -> String {
+) -> Option<String> {
     let mut rust = None;
     let dir = support::test_dir();
     for &version in releases {
@@ -328,7 +439,7 @@ fn compare_output(
             )
         });
         assert!(
-            native == python,
+            same(&native, &python),
             "{program:?} on {version}\n{}",
             first_differences(&native, &python)
         );
@@ -336,7 +447,7 @@ fn compare_output(
             rust = Some(snapshot_rust(&code, &dir));
         }
     }
-    rust.unwrap()
+    rust
 }
 
 // The first lines that differ, since a program can print thousands.

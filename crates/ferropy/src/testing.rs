@@ -36,11 +36,20 @@ pub(crate) fn with_model<T>(
     modules: &[(&str, &str)],
     use_module: impl FnOnce(&SemanticModel, &[Stmt]) -> T,
 ) -> T {
+    with_model_on(PythonVersion::PY314, modules, use_module)
+}
+
+/// Do what `with_model` does on Python `version`.
+pub(crate) fn with_model_on<T>(
+    version: PythonVersion,
+    modules: &[(&str, &str)],
+    use_module: impl FnOnce(&SemanticModel, &[Stmt]) -> T,
+) -> T {
     let directory = tempfile::tempdir().unwrap();
     write(directory.path(), modules);
     let path = directory.path().join(modules[0].0);
     let path = SystemPath::from_std_path(&path).unwrap();
-    let (db, file) = analysis::open(path, Some(PythonVersion::PY314), Purpose::Inspect).unwrap();
+    let (db, file) = analysis::open(path, Some(version), Purpose::Inspect).unwrap();
     let model = SemanticModel::new(&db, db.program_file(file));
     let parsed = parsed::parsed_module(&db, model.python_file()).load(&db);
     use_module(&model, parsed.suite())

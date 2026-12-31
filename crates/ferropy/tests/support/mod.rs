@@ -26,7 +26,7 @@ pub use self::{
     dirs::{cache, target, tempdir, test_dir},
     process::{
         Invocation, Outcome, close_stdout_after_line, closed_stdout, combined_output, exe,
-        run_with, run_within, stdout, text_mode,
+        run_with, run_within, stdout, text_mode, write_once_ready,
     },
     program::{Program, fixture},
     release::{RELEASES, SNAPSHOT_RELEASE},

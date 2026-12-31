@@ -123,6 +123,12 @@ pub(crate) enum Dunder {
     Int,
     #[strum(serialize = "__float__")]
     Float,
+    #[strum(serialize = "__floor__")]
+    Floor,
+    #[strum(serialize = "__ceil__")]
+    Ceil,
+    #[strum(serialize = "__trunc__")]
+    Trunc,
     #[strum(serialize = "__round__")]
     Round,
     #[strum(serialize = "__format__")]
@@ -182,7 +188,8 @@ enum Kind {
     /// `__index__`, which an index, a slice bound or a repeat count calls to
     /// take an object as an integer.
     Index,
-    /// `__int__` and `__float__`, which `int()` and `float()` call on an object.
+    /// `__int__`, `__float__`, `__floor__`, `__ceil__` and `__trunc__`, which
+    /// `int()`, `float()` and the functions of `math` call on an object.
     Convert,
     /// `__round__`, which `round()` calls with the optional number of digits.
     Round,
@@ -251,7 +258,7 @@ impl Dunder {
             Self::Bool | Self::Len => Kind::Truth,
             Self::Contains => Kind::Contains,
             Self::Index => Kind::Index,
-            Self::Int | Self::Float => Kind::Convert,
+            Self::Int | Self::Float | Self::Floor | Self::Ceil | Self::Trunc => Kind::Convert,
             Self::Round => Kind::Round,
             Self::Format => Kind::Format,
             Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,

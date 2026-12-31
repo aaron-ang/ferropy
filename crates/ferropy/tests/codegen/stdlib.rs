@@ -1,10 +1,12 @@
 //! The standard library names that the runtime provides: `input`, `sys.argv`,
 //! `sys.exit` and `sys.maxsize`, and the rejections of the names it lacks.
 
+use std::time::Duration;
+
 use indoc::indoc;
 
-use crate::differential;
-use crate::support::{Invocation, SNAPSHOT_RELEASE};
+use crate::support::{Invocation, Program, SNAPSHOT_RELEASE};
+use crate::{differential, native, support};
 
 // Standard input for the programs below, one line each.
 fn stdin(stdin: &[u8]) -> Invocation<'_> {
@@ -71,15 +73,53 @@ fn input_keeps_its_prompt_until_it_has_read_the_line() {
 
 #[test]
 fn input_flushes_standard_output_before_it_reads() {
-    differential::compare_with(
-        indoc! {r#"
-            print("before", end="")
-            value = input("prompt ")
-            print(value)
-            print("after")
-        "#},
-        stdin(b"line\n"),
-    );
+    let source = indoc! {r#"
+        print("before", end="")
+        value = input("prompt ")
+        print(value)
+        print("after")
+    "#};
+    differential::compare_with(source, stdin(b"line\n"));
+
+    // Send the line only once the prompt is on standard output, so a missing
+    // flush fails instead of passing with the input already waiting.
+    let dir = support::test_dir();
+    let program = Program::from(source);
+    let checked = differential::check(&dir, &program, SNAPSHOT_RELEASE);
+    assert!(checked.status.success(), "{checked:?}");
+    let rust = support::generated_rust(&dir, program.entry());
+    let mut native = native::native(&dir, &rust, SNAPSHOT_RELEASE);
+    let mut cpython = differential::cpython_command(SNAPSHOT_RELEASE, dir.join(program.entry()));
+    for (name, command) in [("native", &mut native), ("CPython", &mut cpython)] {
+        let output =
+            support::write_once_ready(command, "beforeprompt ", b"line\n", Duration::from_secs(30))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(output.status.success(), "{name}: {output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            support::text_mode("beforeprompt line\nafter\n"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn unread_input_does_not_outlast_the_limit() {
+    let mut command = support::cpython(SNAPSHOT_RELEASE);
+    command.args([
+        "-c",
+        indoc! {"
+            import sys, time
+            print('ready', flush=True)
+            print('waiting', file=sys.stderr, flush=True)
+            time.sleep(60)
+        "},
+    ]);
+    let input = vec![b'x'; 1 << 20];
+    let output = support::write_once_ready(&mut command, "ready", &input, Duration::from_secs(10));
+    // The error is the process's stderr alone only if the limit passed after
+    // the process was ready.
+    assert_eq!(output.unwrap_err().trim_end(), "waiting");
 }
 
 #[test]

@@ -10,8 +10,8 @@ use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::sequence::Sequence;
 use super::{
-    Emitter, Signature, Unsupported, bytes, containers, imports, projection::Consumption,
-    scope::Access, strings,
+    Emitter, Signature, Unsupported, bytes, containers, imports, iterables,
+    projection::Consumption, scope::Access, strings,
 };
 use crate::analysis::{self, dunder::Dunder, exceptions};
 use crate::program::Binding;
@@ -55,7 +55,7 @@ impl Emitter<'_, '_> {
             return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
         if let Some(function) = self.program.library_function(self.module, &call.func) {
-            return self.library_function_call(call, function);
+            return self.library_function_call(call, function, inferred);
         }
         let variable = match call.func.as_ref() {
             Expr::Name(name) => !analysis::builtin(&self.model, &call.func, &name.id),
@@ -147,7 +147,7 @@ impl Emitter<'_, '_> {
             return self.bytes_constructor(call, args, &call.arguments.keywords);
         }
         if name.id.as_str() == "sum" {
-            return self.sum(call);
+            return self.fold(call, &iterables::SUM);
         }
         if name.id.as_str() == "dict" {
             return self.dict_constructor(call);

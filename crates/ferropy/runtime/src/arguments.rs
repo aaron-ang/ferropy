@@ -443,6 +443,15 @@ impl Bound {
         self.0[index].take()
     }
 
+    /// Take the positional arguments that the variadic parameter at `index`
+    /// holds, in order. A call that binds none gives an empty list.
+    pub fn variadic(&mut self, index: usize) -> Vec<Value> {
+        match self.take(index) {
+            Some(Value::Tuple(tuple)) => tuple.into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Take the value bound to the required parameter at `index`, which
     /// binding has checked the call passes.
     ///

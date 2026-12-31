@@ -1,8 +1,8 @@
 //! The builtins that read every item of an iterable: `list`, `tuple`, `any`,
-//! `all` and `sum`.
+//! `all` and `sum`, and `math.prod`.
 
 use anyhow::{Result, bail};
-use proc_macro2::TokenStream;
+use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, Operator};
 use ruff_text_size::Ranged;
@@ -16,6 +16,38 @@ use crate::{
     analysis::{self, aliases::InferredType, dunder::Dunder},
     rust_type::{self, Class, RustType},
 };
+
+// A function that folds the items of an iterable into a start with an operator.
+pub(super) struct Fold {
+    name: &'static str,
+    operator: Operator,
+    // The start of a call that gives none.
+    start: u8,
+}
+
+pub(super) const SUM: Fold = Fold {
+    name: "sum",
+    operator: Operator::Add,
+    start: 0,
+};
+
+pub(super) const PROD: Fold = Fold {
+    name: "math.prod",
+    operator: Operator::Mult,
+    start: 1,
+};
+
+impl Fold {
+    // The call of the runtime that folds `source`, whose items are not objects
+    // of the program, into the boxed `start`.
+    fn call(&self, source: &TokenStream, start: &TokenStream) -> TokenStream {
+        if self.operator == Operator::Mult {
+            quote!(rt::math::prod(#source, Some(#start), PYTHON)?)
+        } else {
+            quote!(#source.sum(#start, PYTHON)?)
+        }
+    }
+}
 
 impl Emitter<'_, '_> {
     // Emit a call of `list`, `tuple`, `any` or `all`.
@@ -71,12 +103,13 @@ impl Emitter<'_, '_> {
         }
         let source = self.source_operand(iterable)?;
         let start = expr::boxed(start);
-        sum_result(quote!(#source.sum(#start, PYTHON)?), total)
+        fold_result(quote!(#source.sum(#start, PYTHON)?), total)
     }
 
-    // Emit a call of `sum`. Python evaluates the iterable, then the start,
-    // and then calls `iter` on the iterable, so the source is made last.
-    pub(super) fn sum(&mut self, call: &ExprCall) -> Result<Typed> {
+    // Emit a call of the function that `fold` describes. Python evaluates the
+    // iterable, then the start, and then calls `iter` on the iterable, so the
+    // source is made last.
+    pub(super) fn fold(&mut self, call: &ExprCall, fold: &Fold) -> Result<Typed> {
         let (iterable, start) = match (
             call.arguments.args.as_ref(),
             call.arguments.keywords.as_ref(),
@@ -86,19 +119,27 @@ impl Emitter<'_, '_> {
                 (iterable, Some(&keyword.value))
             }
             ([iterable, start], []) => (iterable, Some(start)),
-            _ => bail!("{}: unsupported sum call", self.location(call.start())),
+            _ => bail!(
+                "{}: unsupported {} call",
+                self.location(call.start()),
+                fold.name
+            ),
         };
         let unsupported = || {
             Unsupported::operation(
                 &call.range(),
-                format!("`sum` of `{}` values", self.python_type(call)),
+                format!("`{}` of `{}` values", fold.name, self.python_type(call)),
             )
         };
-        let Some(kinds) = self.sum_kinds(call) else {
+        let Some(kinds) = self.fold_kinds(call) else {
             return Err(unsupported());
         };
         if kinds.iter().any(|ty| ty.receivers().is_some()) {
-            // ty adds the default start to the result, for an empty iterable.
+            // The result alone does not tell an item that is an `int` from the
+            // default start, which ty adds to it for an empty iterable.
+            if start.is_none() && self.item_type(iterable).receivers().is_none() {
+                return Err(unsupported());
+            }
             let mut rest = kinds;
             if start.is_none()
                 && let Some(index) = rest.iter().position(|ty| *ty == RustType::Int)
@@ -113,7 +154,7 @@ impl Emitter<'_, '_> {
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(unsupported)?;
-            return self.sum_objects(call, iterable, start, classes);
+            return self.fold_objects(call, fold, iterable, start, classes);
         }
         let start_type = match start {
             Some(start) => self.ty(start)?,
@@ -138,30 +179,33 @@ impl Emitter<'_, '_> {
             {
                 RustType::Number
             }
+            // A product of a sequence is a repeat of it, or the start.
+            _ if fold.operator == Operator::Mult => RustType::Value,
             _ => return Err(unsupported()),
         };
-        let (start_code, start_ty) = self.sum_start(start)?;
+        let (start_code, start_ty) = self.fold_start(fold, start)?;
         let (value, source) = self.iterable_source(iterable, &format_ident!("iterable"), false)?;
         let start_value = expr::boxed((quote!(start), start_ty));
-        let (result, ty) = sum_result(quote!(total), target)?;
+        let total = fold.call(&source, &start_value);
+        let (result, ty) = fold_result(quote!(total), target)?;
         Ok((
             quote!({
                 let iterable = #value;
                 let start = #start_code;
-                let total = #source.sum(#start_value, PYTHON)?;
+                let total = #total;
                 #result
             }),
             ty,
         ))
     }
 
-    // Emit a `sum` whose items and totals are objects of
-    // one of `classes`. The first item adds to
-    // the start with the operator's methods, and each later item adds to the
-    // total. An empty source gives the start.
-    fn sum_objects(
+    // Emit a fold whose items and totals are objects of one of `classes`. The
+    // operator's methods combine the start with the first item, and the total
+    // with each later one. An empty source gives the start.
+    fn fold_objects(
         &mut self,
         call: &ExprCall,
+        fold: &Fold,
         iterable: &Expr,
         start: Option<&Expr>,
         classes: Vec<&'static Class>,
@@ -169,7 +213,7 @@ impl Emitter<'_, '_> {
         let names: Vec<_> = classes.iter().map(|class| class.name.as_str()).collect();
         let name = names.join(" | ");
         let object = rust_type::of_classes(classes);
-        let (mut start_code, mut start_ty) = self.sum_start(start)?;
+        let (mut start_code, mut start_ty) = self.fold_start(fold, start)?;
         if start_ty.receivers().is_some()
             && let Some(converted) = expr::convert((start_code.clone(), start_ty), object)
         {
@@ -179,8 +223,17 @@ impl Emitter<'_, '_> {
         let (value, source) = self.iterable_source(iterable, &format_ident!("iterable"), false)?;
         let operation = Operation {
             range: call.range(),
-            kind: analysis::operators::Operation::Binary(Operator::Add),
+            kind: analysis::operators::Operation::Binary(fold.operator),
         };
+        if !self.keeps_type(operation, start_ty, object, object)
+            || !self.keeps_type(operation, object, object, object)
+        {
+            let construct = format!(
+                "`{}` of `{name}` objects whose operator can return another type",
+                fold.name
+            );
+            return Err(Unsupported::operation(&call.range(), construct));
+        }
         let item = |code: TokenStream| -> Result<operators::Operand> {
             let (code, ty) = expr::unbox(code, object)?;
             Ok(operators::Operand {
@@ -234,17 +287,19 @@ impl Emitter<'_, '_> {
         ))
     }
 
-    // The start of a `sum`, which is `0` unless the call gives one.
-    fn sum_start(&mut self, start: Option<&Expr>) -> Result<Typed> {
-        match start {
-            Some(start) => self.expr(start),
-            None => Ok((quote!(PyInt::from(0)), RustType::Int)),
+    // The start of a fold, which is that of the function unless the call gives
+    // one.
+    fn fold_start(&mut self, fold: &Fold, start: Option<&Expr>) -> Result<Typed> {
+        if let Some(start) = start {
+            return self.expr(start);
         }
+        let start = Literal::u8_unsuffixed(fold.start);
+        Ok((quote!(PyInt::from(#start)), RustType::Int))
     }
 
-    // The representations of the types of a `sum`'s result, or `None` when
+    // The representations of the types of a fold's result, or `None` when
     // one has none.
-    fn sum_kinds(&self, call: &ExprCall) -> Option<Vec<RustType>> {
+    fn fold_kinds(&self, call: &ExprCall) -> Option<Vec<RustType>> {
         let elements = match call.inferred_type(&self.model)? {
             Type::Union(union) => union.elements(self.model.db()).to_vec(),
             ty => vec![ty],
@@ -260,8 +315,8 @@ impl Emitter<'_, '_> {
     }
 }
 
-// The value of a `sum`, converted to the representation of its type.
-fn sum_result(total: TokenStream, target: RustType) -> Result<Typed> {
+// The value of a fold, converted to the representation of its type.
+fn fold_result(total: TokenStream, target: RustType) -> Result<Typed> {
     let number = quote!(#total.number()?);
     Ok(match target {
         RustType::Int => (quote!(#number.integer()?), RustType::Int),
