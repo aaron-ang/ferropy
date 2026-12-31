@@ -12,6 +12,7 @@ use crate::support::{self, Program, per_release};
 per_release!(
     imports_without_source,
     keeps_captured_functions,
+    star_imports_the_marker,
     standard_operations,
     classes,
     descriptors,
@@ -202,6 +203,10 @@ fn split_definitions(python: &str) {
 
 fn keeps_captured_functions(python: &str) {
     imports_like_source(python, "python_extension_aliases", "aliases.py");
+}
+
+fn star_imports_the_marker(python: &str) {
+    imports_like_source(python, "python_extension_star_marker", "marked.py");
 }
 
 // `caller.py` prints the same with the extension built from `module` as with

@@ -499,9 +499,9 @@ fn without_marker(program: &Program, index: usize) -> (String, String) {
                             .asname
                             .as_ref()
                             .map_or(alias.name.as_str(), |name| name.as_str());
-                        let binding = if binding == "*" { "export" } else { binding };
+                        let binding = if binding == "*" { "native" } else { binding };
                         let name = if alias.name.as_str() == "*" {
-                            "export"
+                            "native"
                         } else {
                             alias.name.as_str()
                         };
