@@ -222,6 +222,10 @@ impl<'a, 'db> Validator<'a, 'db> {
             (assign.op, target),
             (Operator::Add, Some(RustType::List)) | (Operator::BitOr, Some(RustType::Dict))
         ) {
+            if !self.updates_with_any(assign) {
+                self.check_union(&assign.target);
+                self.check_union(&assign.value);
+            }
             return visitor::walk_stmt(self, stmt);
         }
         // A list takes the items of any iterable on `+=`, as `extend` does, and

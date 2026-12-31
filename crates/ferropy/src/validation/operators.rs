@@ -2,6 +2,8 @@
 //! defines: binary and augmented operators for every pair of classes that the
 //! operands can be, and unary operators and `abs` for every class.
 
+use std::collections::HashMap;
+
 use ruff_python_ast::{
     CmpOp, Expr, ExprBinOp, ExprCall, ExprCompare, ExprUnaryOp, Operator, StmtAugAssign,
     StmtFunctionDef,
@@ -12,8 +14,9 @@ use ty_python_semantic::{HasDefinition, ResolvedDefinition, types::Type};
 use super::{Validator, classes::unread_value, items::Access};
 use crate::{
     analysis::{
-        aliases::InferredType,
+        aliases::{self, InferredType},
         dunder::Dunder,
+        exceptions,
         operators::{self, Attempt, Operation, Side},
     },
     rust_type::{self, RustType},
@@ -377,6 +380,10 @@ impl<'a, 'db> Validator<'a, 'db> {
         if left.receivers().is_none() && right.receivers().is_none() || formats {
             return;
         }
+        if let Some(construct) = self.hidden_error(operation, left_expr, right_expr) {
+            self.unsupported(range, &Unsupported::new(construct, false));
+            return;
+        }
         // ty tells which method it chose for one pair of classes only.
         let union = |ty| matches!(ty, RustType::Union(_));
         let binary = binary.filter(|_| !union(left) && !union(right));
@@ -399,6 +406,127 @@ impl<'a, 'db> Validator<'a, 'db> {
                 }
             }
         }
+    }
+
+    // Report whether an augmented assignment to an object calls the same
+    // methods whichever class the right operand has.
+    pub(super) fn updates_with_any(&self, assign: &StmtAugAssign) -> bool {
+        let object = self
+            .operand_type(&assign.target)
+            .is_some_and(|target| target.receivers().is_some());
+        let operation = Operation::Augmented(assign.op);
+        // An object whose methods all give up can count the repetitions of a
+        // sequence.
+        let repeats = assign.op == Operator::Mult
+            && self.possible(&assign.target).into_iter().any(|class| {
+                let attempts = operation.attempts(self.program, self.classes, class, None);
+                class.is_some_and(|class| self.classes.defined(class, Dunder::Index).is_some())
+                    && attempts.last().is_none_or(|last| last.defers)
+            });
+        object
+            && !repeats
+            && self
+                .hidden_pair(operation, &assign.target, &assign.value)
+                .is_none()
+    }
+
+    // The construct that keeps the emitter from finding the method of an object
+    // whose type only says that it can be called or is an exception.
+    fn hidden_error(&self, operation: Operation, left: &Expr, right: &Expr) -> Option<String> {
+        let hides = |operand| {
+            matches!(
+                self.operand_type(operand),
+                Some(RustType::Function | RustType::Callable(_) | RustType::Exception)
+            )
+        };
+        if !hides(left) && !hides(right) {
+            return None;
+        }
+        let (a, b) = self.hidden_pair(operation, left, right)?;
+        let hidden = if hides(left) && a.is_some() { a } else { b };
+        let name = self.classes.entries[hidden?].statement.name.as_str();
+        Some(format!(
+            "an operator on a value that can be a `{name}` object with a method for it"
+        ))
+    }
+
+    // Find classes of the operands for which Python calls other methods than
+    // the emitter, which only knows the classes that the types name.
+    fn hidden_pair(
+        &self,
+        operation: Operation,
+        left: &Expr,
+        right: &Expr,
+    ) -> Option<(Option<usize>, Option<usize>)> {
+        let named = |operand| {
+            self.operand_type(operand)
+                .is_some_and(|ty| ty.receivers().is_some())
+        };
+        let (left_named, right_named) = (named(left), named(right));
+        let calls = |a, b| -> Vec<_> {
+            operation
+                .attempts(self.program, self.classes, a, b)
+                .iter()
+                .map(|attempt| (attempt.dunder, attempt.owner, attempt.concrete))
+                .collect()
+        };
+        let rights = self.possible(right);
+        self.possible(left).into_iter().find_map(|a| {
+            rights.iter().find_map(|&b| {
+                let known = calls(a.filter(|_| left_named), b.filter(|_| right_named));
+                (calls(a, b) != known).then_some((a, b))
+            })
+        })
+    }
+
+    // The classes that the object of an operand can have, also when its type
+    // does not name them, or `None` for a value of another type.
+    fn possible(&self, operand: &Expr) -> Vec<Option<usize>> {
+        match operand.inferred_type(self.model) {
+            Some(ty) => self.possible_for(ty),
+            None => self.classes_where(|_| true),
+        }
+    }
+
+    fn possible_for(&self, ty: Type<'db>) -> Vec<Option<usize>> {
+        let db = self.model.db();
+        let ty = aliases::expand(db, ty);
+        match ty {
+            // These are always functions.
+            Type::FunctionLiteral(_) | Type::BoundMethod(_) => return vec![None],
+            Type::Union(union) => {
+                return union
+                    .elements(db)
+                    .iter()
+                    .flat_map(|&member| self.possible_for(member))
+                    .collect();
+            }
+            _ => {}
+        }
+        match self.rust_type(ty) {
+            Ok(RustType::Function | RustType::Callable(_)) => {
+                self.classes_where(|class| self.classes.defined(class, Dunder::Call).is_some())
+            }
+            Ok(RustType::Exception) => {
+                let named = exceptions::hierarchy(self.model, ty, &mut HashMap::new());
+                self.classes_where(|class| {
+                    let bases = self.classes.exceptions(class);
+                    named.map_or(!bases.is_empty(), |name| bases.contains(&name))
+                })
+            }
+            Err(_) | Ok(RustType::Value | RustType::Optional(_)) => self.classes_where(|_| true),
+            Ok(ty) => self.concrete(ty),
+        }
+    }
+
+    // The classes of the program that `accepts` accepts, and `None` for a value
+    // of another type.
+    fn classes_where(&self, accepts: impl Fn(usize) -> bool) -> Vec<Option<usize>> {
+        (0..self.classes.entries.len())
+            .filter(|&class| accepts(class))
+            .map(Some)
+            .chain([None])
+            .collect()
     }
 
     // The construct that keeps the emitter from calling the methods for some

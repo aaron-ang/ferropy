@@ -32,6 +32,7 @@ per_release!(drops_in_handlers_like_cpython);
 per_release!(identity_like_cpython);
 per_release!(decorators_like_cpython);
 per_release!(except_star_like_cpython);
+per_release!(hidden_operator_methods_like_cpython);
 per_release!(global_lifetime_like_cpython);
 per_release!(native_lists_like_cpython);
 per_release!(exhaustive_cases_like_cpython);
@@ -512,6 +513,21 @@ fn type_variable_tests_like_cpython(python: &str) {
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);
+}
+
+// The interpreter runs an operator whose operand has a type that hides which
+// method comes first.
+fn hidden_operator_methods_like_cpython(python: &str) {
+    for source in [
+        include_str!("../fixtures/operands_that_hide_methods.py"),
+        include_str!("../fixtures/operand_of_the_same_hidden_class.py"),
+        include_str!("../fixtures/exceptions_that_hide_methods.py"),
+    ] {
+        let dir = support::test_dir();
+        let program = Program::from(source);
+        let (binary, _) = build(&dir, &program, python);
+        same_output(&dir, &binary, &program, python);
+    }
 }
 
 // `except*` clauses run natively: they split groups, wrap exceptions that are
