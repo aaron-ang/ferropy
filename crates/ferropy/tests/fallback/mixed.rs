@@ -446,11 +446,20 @@ fn native_markers_require_native_code(python: &str) {
 
         print(Shape())
     "};
-    let error = try_build_with(&dir, Program::from(source), python, &[], &[]).unwrap_err();
-    assert!(
-        error.contains("native marker on a class is not supported"),
-        "{python}: {error}"
-    );
+    for backend in ["auto", "source"] {
+        let error = try_build_with(
+            &dir,
+            Program::from(source),
+            python,
+            &["--backend", backend],
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("native marker on a class is not supported"),
+            "{python}, {backend}: {error}"
+        );
+    }
 }
 
 // Decorators run from source, and the functions they decorate run

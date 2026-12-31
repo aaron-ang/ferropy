@@ -358,6 +358,10 @@ pub(crate) struct Request<'a> {
 pub(crate) fn sources(request: &Request, native: Option<&Compiles>) -> Result<Sources> {
     load(request, |db, program, mut sources| {
         sources.marked = marker::count(program);
+        // Every backend rejects a misplaced marker.
+        let mut misplaced = Report::default();
+        marker::report_misplaced(program, &mut misplaced);
+        fail(db, program, request, misplaced)?;
         if let Some(compiles) = native {
             sources.native = mixed(db, program, request, &sources, compiles)?;
         }
@@ -528,7 +532,8 @@ fn report_missing(module: &Module, missing: &[&str], report: &mut Report) {
 pub(crate) type Compiles<'a> = dyn Fn(Release, &[cpython::Module]) -> Result<Vec<bool>> + 'a;
 
 // The native code of the program that `request` loads as `sources`, given
-// that the strict gate rejects it. Fails with the native marker's errors.
+// that the strict gate rejects it. Fails if a marked function needs the
+// interpreter.
 fn mixed(
     db: &TranspilerDb,
     program: &Program,
@@ -540,21 +545,24 @@ fn mixed(
         return Ok(None);
     };
     let (mixed, uncompilable) = native(program, &report, &sources.root, sources.python, compiles)?;
-    // Only these errors fail a fallback build.
-    let mut errors = Report::default();
-    marker::report_misplaced(program, &mut errors);
-    errors.extend(cpython::unmet(
+    let unmet = cpython::unmet(
         program,
         &report,
         &sources.root,
         &uncompilable,
         sources.python,
-    )?);
+    )?;
+    fail(db, program, request, unmet)?;
+    Ok(mixed)
+}
+
+// Fail with `errors` if it has any.
+fn fail(db: &TranspilerDb, program: &Program, request: &Request, errors: Report) -> Result<()> {
     errors.check().map_err(|errors| {
         let file = program.modules[0].model.file();
         errors.render(db, file, request.path, request.format)
     })?;
-    Ok(mixed)
+    Ok(())
 }
 
 /// The placement of a program that only a fallback build accepts, without
