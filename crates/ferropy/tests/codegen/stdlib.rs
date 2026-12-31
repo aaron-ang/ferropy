@@ -104,6 +104,18 @@ fn input_flushes_standard_output_before_it_reads() {
 }
 
 #[test]
+fn unread_input_does_not_outlast_the_limit() {
+    let mut command = support::cpython(SNAPSHOT_RELEASE);
+    command.args([
+        "-c",
+        "import time; print('ready', flush=True); time.sleep(60)",
+    ]);
+    let input = vec![b'x'; 1 << 20];
+    let output = support::write_once_ready(&mut command, "ready", &input, Duration::from_secs(5));
+    assert!(output.is_err(), "{output:?}");
+}
+
+#[test]
 fn input_ends_lines_as_the_platform_does() {
     differential::compare_with(
         indoc! {r"

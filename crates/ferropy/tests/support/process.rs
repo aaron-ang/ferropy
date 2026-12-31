@@ -168,8 +168,13 @@ fn supervise(
                 return Err(format!("no {ready:?} within {limit:?}: {stderr}"));
             }
         }
-        // A broken pipe means the program stopped reading, which is its choice.
-        let _ = io::Write::write_all(&mut stdin, input);
+        let input = input.to_vec();
+        // The input is written from a thread, so that the limit also holds for
+        // a process that does not read it.
+        thread::spawn(move || {
+            // A broken pipe means the program stopped reading, which is its choice.
+            let _ = io::Write::write_all(&mut stdin, &input);
+        });
     }
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
