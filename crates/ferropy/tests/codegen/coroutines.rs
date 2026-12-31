@@ -97,6 +97,24 @@ fn unsupported_async_managers_are_rejected() {
 }
 
 #[test]
+fn awaiting_outside_an_async_function_is_rejected() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        async def value() -> int:
+            return 1
+
+
+        def plain() -> int:
+            return await value()
+
+
+        print(await value())
+    "}), @"
+    input.py:6:12: error[invalid-syntax] `await` outside of an asynchronous function
+    input.py:9:7: error[invalid-syntax] `await` outside of an asynchronous function
+    ");
+}
+
+#[test]
 fn async_functions_of_other_modules() {
     differential::compare([
         (

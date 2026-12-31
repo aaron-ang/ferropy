@@ -167,7 +167,10 @@ impl Emitter<'_, '_> {
     // `callee`. A future holds the ones it awaits, so a cycle of them would
     // have no size.
     fn boxes(&mut self, callee: FunctionKey) -> bool {
-        let function = self.function.clone().expect("only functions await");
+        // The gate rejects an `await` outside a function.
+        let Some(function) = self.function.clone() else {
+            return false;
+        };
         let own = (self.module, function);
         let awaits = &mut self.shared.awaits;
         let mut seen = HashSet::new();
