@@ -5,7 +5,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
     Arguments, AtomicNodeIndex, ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprAttribute,
-    ExprCall, Stmt, StmtAssert, StmtRaise, StmtTry, WithItem,
+    ExprCall, Stmt, StmtAssert, StmtRaise, StmtTry, StmtWith, WithItem,
 };
 use ruff_text_size::Ranged;
 
@@ -22,6 +22,7 @@ use crate::analysis::{
     aliases::InferredType,
     classes::Lookup,
     deletions,
+    dunder::Dunder,
     exceptions::{self, Attribute},
     flow::{self, clauses_before_finally},
     managers,
@@ -751,14 +752,15 @@ impl Emitter<'_, '_> {
         quote!(#returned #broken #continued #other)
     }
 
-    // Emit a `with` statement. Each item holds the items after it and the body.
-    // `__exit__` is emitted twice, like a `finally` clause, so that Rust sees
-    // the names that the body binds as assigned where its end is reached.
-    pub(super) fn with_items(&mut self, items: &[WithItem], body: &[Stmt]) -> Result<()> {
+    // Emit `statement` from `items`, its last ones. Each item holds the items
+    // after it and the body. `__exit__` is emitted twice, like a `finally`
+    // clause, so that Rust sees the names that the body binds as assigned where
+    // its end is reached.
+    pub(super) fn with_items(&mut self, statement: &StmtWith, items: &[WithItem]) -> Result<()> {
         if let Some((item, rest)) = items.split_first() {
-            return self.with_item(item, rest, body);
+            return self.with_item(statement, item, rest);
         }
-        let block = self.block(body)?;
+        let block = self.block(&statement.body)?;
         self.push(block);
         Ok(())
     }
@@ -767,21 +769,28 @@ impl Emitter<'_, '_> {
     // `entered`, the items after it and the body.
     fn with_region(
         &mut self,
+        statement: &StmtWith,
         target: Option<&Expr>,
         entered: &Ident,
         rest: &[WithItem],
-        body: &[Stmt],
     ) -> Result<TokenStream> {
         self.capture(|scope| {
             if let Some(target) = target {
                 let bound = scope.capture(|scope| scope.bind_item(target))?;
                 scope.push(quote!({ let item = #entered; #bound }));
             }
-            scope.with_items(rest, body)
+            scope.with_items(statement, rest)
         })
     }
 
-    fn with_item(&mut self, item: &WithItem, rest: &[WithItem], body: &[Stmt]) -> Result<()> {
+    fn with_item(
+        &mut self,
+        statement: &StmtWith,
+        item: &WithItem,
+        rest: &[WithItem],
+    ) -> Result<()> {
+        let body = &statement.body;
+        let (enter, exit_method) = Dunder::managers(statement.is_async);
         let number = self.tries;
         self.tries += 1;
         let range = item.context_expr.range();
@@ -802,8 +811,8 @@ impl Emitter<'_, '_> {
         let manager_id = format_ident!("manager{number}");
         let entered_id = format_ident!("entered{number}");
         let object = (quote!(#manager_id), manager_ty);
-        let suppresses = managers::suppresses(&self.model, &item.context_expr);
-        let entered = self.object_enter(range, object.clone())?;
+        let suppresses = managers::suppresses(&self.model, &item.context_expr, statement.is_async);
+        let entered = self.object_enter(range, enter, object.clone())?;
         let entered_code = stmt::ungroup(entered.0);
         // Without a target, the statement drops the result before the body.
         let entered_code = if item.optional_vars.is_some() {
@@ -814,9 +823,9 @@ impl Emitter<'_, '_> {
         let before = self.bound.clone();
         let outside = self.exits.enter_finally(&before);
         let target = item.optional_vars.as_deref();
-        let mut region = self.with_region(target, &entered_id, rest, body)?;
+        let mut region = self.with_region(statement, target, &entered_id, rest)?;
         let inside = self.exits.leave_finally(outside);
-        let completes = !flow::diverges_within(&self.model, rest, body);
+        let completes = !flow::diverges_within(&self.model, statement, rest);
         let after = mem::replace(&mut self.bound, before);
         for name in deletions::within(body) {
             self.bound.remove(name);
@@ -835,7 +844,7 @@ impl Emitter<'_, '_> {
         let returns = self.returns.unwrap_or(RustType::None);
         let optional = RustType::Exception.optional();
         let arguments = vec![(quote!(error.clone()), optional); 3];
-        let exited = stmt::ungroup(self.object_exit(range, object, &arguments)?.0);
+        let exited = stmt::ungroup(self.object_exit(range, exit_method, object, &arguments)?.0);
         let normal = completes.then(|| {
             quote! {
                 let error: #optional = None;

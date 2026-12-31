@@ -49,6 +49,54 @@ fn long_chains_of_coroutines_drop_without_recursion() {
 }
 
 #[test]
+fn async_with_statements() {
+    differential::compare(include_str!("../fixtures/coroutine_managers.py"));
+}
+
+#[test]
+fn unsupported_async_managers_are_rejected() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from collections.abc import Coroutine
+        from typing import Any
+
+
+        async def entering() -> int:
+            return 1
+
+
+        class Late:
+            def __aenter__(self) -> Coroutine[Any, Any, int]:
+                return entering()
+
+            async def __aexit__(self, kind: int, error: object, trace: object) -> str:
+                print(error)
+                return ""
+
+
+        class Plain:
+            def __enter__(self) -> None:
+                pass
+
+            def __exit__(self, *args: object) -> None:
+                pass
+
+
+        async def main() -> None:
+            async with Late():
+                pass
+            async with Plain():
+                pass
+    "#}), @"
+    input.py:10:9: error[unsupported-syntax] `__aenter__` that is not `async` is not supported yet
+    input.py:13:37: error[unsupported-syntax] `__aexit__` parameter whose annotation is not `type[BaseException] | None`, `TracebackType | None`, `BaseException | None`, `Exception | None` or `object` is not supported
+    input.py:13:75: error[unsupported-syntax] `__aexit__` that does not return `bool` or `None` is not supported
+    input.py:14:15: error[unsupported-syntax] reading `error`, a parameter of `__aexit__` that has no type of its own, other than to test it or pass it to `super().__aexit__` is not supported
+    input.py:27:16: error[invalid-context-manager] Object of type `Late` cannot be used with `async with` because it does not correctly implement `__aexit__`
+    input.py:29:16: error[invalid-context-manager] Object of type `Plain` cannot be used with `async with` because it does not implement `__aenter__` and `__aexit__`
+    ");
+}
+
+#[test]
 fn async_functions_of_other_modules() {
     differential::compare([
         (
@@ -234,7 +282,7 @@ fn unsupported_async_functions_are_rejected() {
             async def value(self) -> int:
                 return 1
 
-            async def __aenter__(self) -> int:
+            async def __len__(self) -> int:
                 return 1
 
             async def run(self) -> int:
@@ -244,7 +292,7 @@ fn unsupported_async_functions_are_rejected() {
     input.py:14:26: error[unsupported-type] `AsyncIterator[int]` has type AsyncIterator[int]
     input.py:18:25: error[unsupported-syntax] `async` function that returns a generator or an `Iterable` is not supported yet
     input.py:37:15: error[unsupported-syntax] `async` method `value` is not supported yet
-    input.py:40:15: error[unsupported-syntax] method `__aenter__` is not supported yet
+    input.py:40:15: error[unsupported-syntax] `async` method `__len__` is not supported yet
     ");
 }
 

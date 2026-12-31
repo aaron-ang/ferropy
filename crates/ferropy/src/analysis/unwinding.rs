@@ -598,10 +598,9 @@ impl<'db> Scope<'_, 'db> {
     // The code after a `with` statement whose manager can suppress an exception
     // that ty does not see.
     fn with(&mut self, statement: &StmtWith) {
-        let mut items = statement
-            .items
-            .iter()
-            .skip_while(|item| !managers::suppresses(self.model, &item.context_expr));
+        let mut items = statement.items.iter().skip_while(|item| {
+            !managers::suppresses(self.model, &item.context_expr, statement.is_async)
+        });
         let Some(first) = items.next() else {
             return;
         };

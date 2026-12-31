@@ -369,7 +369,7 @@ impl Emitter<'_, '_> {
             Stmt::Raise(raise) => self.raise(raise)?,
             Stmt::Assert(assert) => self.assert(assert)?,
             Stmt::Try(clauses) => self.try_statement(clauses)?,
-            Stmt::With(statement) => self.with_items(&statement.items, &statement.body)?,
+            Stmt::With(statement) => self.with_items(statement, &statement.items)?,
             Stmt::Expr(s) if s.value.is_call_expr() || s.value.is_await_expr() => {
                 self.call_statement(&s.value)?;
             }

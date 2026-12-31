@@ -881,18 +881,19 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
-    // `__exit__` returns `bool` or `None`, which decides whether the statement
-    // suppresses an exception. Its parameters can have the types of the
-    // exception that a `with` statement passes, which a parameter with no type
-    // of its own holds, and which it can only test or pass on.
+    // `__exit__` and `__aexit__` return `bool` or `None`, which decides whether
+    // the statement suppresses an exception. Its parameters can have the types
+    // of the exception that a `with` statement passes, which a parameter with
+    // no type of its own holds, and which it can only test or pass on.
     fn check_exit_method(&mut self, def: &StmtFunctionDef) {
+        let name = &def.name;
         let returns = def.returns.as_deref();
         let result = returns
             .and_then(|returns| returns.inferred_type(self.model))
             .map(|ty| self.rust_type(ty));
         if !matches!(result, Some(Ok(RustType::Bool | RustType::None))) {
             let range = returns.map_or(def.name.range(), Ranged::range);
-            let construct = "`__exit__` that does not return `bool` or `None`";
+            let construct = format!("`{name}` that does not return `bool` or `None`");
             self.unsupported(range, &Unsupported::new(construct, false));
         }
         let mut exit_only = Vec::new();
@@ -917,7 +918,9 @@ impl<'a, 'db> Validator<'a, 'db> {
                 .and_then(|ty| self.rust_type(ty).ok())
                 == Some(RustType::Exception.optional());
             if !optional {
-                let construct = "`__exit__` parameter whose annotation is not `type[BaseException] | None`, `TracebackType | None`, `BaseException | None`, `Exception | None` or `object`";
+                let construct = format!(
+                    "`{name}` parameter whose annotation is not `type[BaseException] | None`, `TracebackType | None`, `BaseException | None`, `Exception | None` or `object`"
+                );
                 self.unsupported(annotation.range(), &Unsupported::new(construct, false));
             }
         }
@@ -928,14 +931,14 @@ impl<'a, 'db> Validator<'a, 'db> {
                 }
                 annotation => {
                     let range = annotation.map_or(vararg.range(), Ranged::range);
-                    let construct = "`__exit__` with `*args` annotated other than `object`";
+                    let construct = format!("`{name}` with `*args` annotated other than `object`");
                     self.unsupported(range, &Unsupported::new(construct, false));
                 }
             }
         }
-        for (range, name) in exits::disallowed_reads(def, &exit_only) {
+        for (range, parameter) in exits::disallowed_reads(def, &exit_only) {
             let construct = format!(
-                "reading `{name}`, a parameter of `__exit__` that has no type of its own, other than to test it or pass it to `super().__exit__`"
+                "reading `{parameter}`, a parameter of `{name}` that has no type of its own, other than to test it or pass it to `super().{name}`"
             );
             self.unsupported(range, &Unsupported::new(construct, false));
         }
@@ -988,10 +991,16 @@ impl<'a, 'db> Validator<'a, 'db> {
                         let construct = format!("decorator on `{}`", member.name);
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     } else if def.is_async
-                        && (special && member.dunder != Some(Dunder::Call)
+                        && (special
+                            && !member
+                                .dunder
+                                .is_some_and(|dunder| dunder == Dunder::Call || dunder.awaited())
                             || matches!(role, Role::Getter | Role::Setter | Role::Deleter))
                     {
                         let construct = format!("`async` method `{}`", member.name);
+                        self.unsupported(member.range, &Unsupported::new(construct, true));
+                    } else if !def.is_async && member.dunder.is_some_and(Dunder::awaited) {
+                        let construct = format!("`{}` that is not `async`", member.name);
                         self.unsupported(member.range, &Unsupported::new(construct, true));
                     } else if role == Role::Decorated {
                         self.check_decorated(index, def);
@@ -1020,7 +1029,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     let parameters = &def.parameters;
                     let positional = parameters.posonlyargs.len() + parameters.args.len();
                     // `__exit__` may take the instance and `*args` instead.
-                    let varargs = member.dunder == Some(Dunder::Exit)
+                    let varargs = member.dunder.is_some_and(Dunder::exits)
                         && role == Role::Method
                         && positional == 1
                         && parameters.vararg.is_some()
@@ -1065,7 +1074,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             && role == Role::Method
         {
             self.check_iterator_method(def, &member.name);
-        } else if member.dunder == Some(Dunder::Exit) && role == Role::Method {
+        } else if member.dunder.is_some_and(Dunder::exits) && role == Role::Method {
             self.check_exit_method(def);
         } else if member.dunder == Some(Dunder::Await) && role == Role::Method {
             self.check_await_method(def);

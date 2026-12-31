@@ -622,7 +622,10 @@ impl<'a> Visitor<'a> for Suspensions {
                     self.visit_arguments(arguments);
                 }
             }
-            _ => visitor::walk_stmt(self, stmt),
+            _ => {
+                self.awaits |= matches!(stmt, Stmt::With(with) if with.is_async);
+                visitor::walk_stmt(self, stmt);
+            }
         }
     }
     fn visit_expr(&mut self, expr: &'a Expr) {
