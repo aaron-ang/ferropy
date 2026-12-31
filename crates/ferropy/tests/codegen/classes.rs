@@ -3044,3 +3044,34 @@ fn rejects_private_parameters_that_a_keyword_can_name() {
         Base().run(1, 2, _Base__size=3, __size=4)
     "});
 }
+
+#[test]
+fn rejects_two_spellings_of_a_private_variable() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Base:
+            def __init_subclass__(cls, __tag: int = 0, /) -> None:
+                _Base__tag = 7
+                print(__tag, _Base__tag)
+
+            def run(self, *__rest: int) -> None:
+                __size = 1
+
+                def inner() -> None:
+                    _Base__size = 7
+                    print(__size, _Base__size)
+
+                try:
+                    inner()
+                except ValueError as _Base__rest:
+                    print(_Base__rest)
+
+
+        class Child(Base):
+            pass
+    "}), @"
+    input.py:1:7: error[unsupported-syntax] using both `__rest` and `_Base__rest` in a class is not supported
+    input.py:1:7: error[unsupported-syntax] using both `__size` and `_Base__size` in a class is not supported
+    input.py:1:7: error[unsupported-syntax] using both `__tag` and `_Base__tag` in a class is not supported
+    input.py:9:13: error[unsupported-syntax] nested function is not supported yet
+    ");
+}

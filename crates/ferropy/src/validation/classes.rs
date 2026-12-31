@@ -98,6 +98,24 @@ impl<'a, 'db> Validator<'a, 'db> {
             class: index,
         };
         private.visit_body(&class.body);
+        self.check_private_names(index, class);
+    }
+
+    // Python adds the class's name to a private name, so it can mean the same
+    // variable as another name, while ty and the emitter compare the names as
+    // written.
+    fn check_private_names(&mut self, index: usize, class: &StmtClassDef) {
+        let names = analysis::function_names(self.model, class);
+        let mut same: Vec<_> = names
+            .iter()
+            .map(|name| (name, self.classes.mangled(Some(index), name)))
+            .filter(|(name, mangled)| *name != mangled && names.contains(mangled))
+            .collect();
+        same.sort();
+        for (name, mangled) in same {
+            let construct = format!("using both `{name}` and `{mangled}` in a class");
+            self.unsupported(class.name.range(), &Unsupported::new(construct, false));
+        }
     }
 
     // The `__init_subclass__` that the class inherits takes the keyword arguments.
