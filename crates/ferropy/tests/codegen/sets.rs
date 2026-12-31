@@ -446,3 +446,36 @@ fn methods_know_the_set_that_an_iterable_parameter_receives() {
             print('changed', len(s))
     "});
 }
+
+// `x` has the type of the parameter and that of the test, in either order.
+#[test]
+fn values_are_hashable_through_one_type_of_an_intersection() {
+    differential::compare_since(
+        "3.13",
+        indoc! {"
+            from typing import TypeIs
+
+
+            def plain(x: tuple[object, ...]) -> TypeIs[tuple[int | str, ...]]:
+                return True
+
+
+            def nested(x: tuple[object, ...]) -> TypeIs[tuple[int | list[int], ...]]:
+                return True
+
+
+            def first(x: tuple[int | list[int], ...]) -> None:
+                if plain(x):
+                    print({x})
+
+
+            def last(x: tuple[int | str, ...]) -> None:
+                if nested(x):
+                    print({x})
+
+
+            first((1,))
+            last((1, 'a'))
+        "},
+    );
+}
