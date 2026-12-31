@@ -30,15 +30,28 @@ def insert(source: list[int], i: int) -> list[int]:
     return items
 
 
-def index(items: list[int], row: tuple[int, ...], text: str, data: bytes, i: int) -> None:
-    print(len(items), i, show(lambda: items[i]), show(lambda: row[i]))
-    print(len(items), i, show(lambda: text[i]), show(lambda: data[i]))
-    print(len(items), i, show(lambda: assign(items, i)), show(lambda: augment(items, i)))
-    print(len(items), i, show(lambda: delete(items, i)), show(lambda: insert(items, i)))
+def list_item(items: list[int], i: int) -> object:
+    return items[i]
 
 
-def search(items: list[int], row: tuple[int, ...], i: int, j: int) -> None:
-    print(len(items), i, j, show(lambda: items.index(2, i, j)), show(lambda: row.index(2, i, j)))
+def tuple_item(row: tuple[int, ...], i: int) -> object:
+    return row[i]
+
+
+def str_item(text: str, i: int) -> object:
+    return text[i]
+
+
+def bytes_item(data: bytes, i: int) -> object:
+    return data[i]
+
+
+def list_index(items: list[int], i: int, j: int) -> object:
+    return items.index(2, i, j)
+
+
+def tuple_index(row: tuple[int, ...], i: int, j: int) -> object:
+    return row.index(2, i, j)
 
 
 def assign_slice(
@@ -80,37 +93,39 @@ def delete_slice(
     return items
 
 
-def slices(
-    items: list[int],
-    row: tuple[int, ...],
-    text: str,
-    data: bytes,
-    i: int | None,
-    j: int | None,
-    k: int | None,
-) -> None:
-    print(
-        (len(items), i, j, k),
-        show(lambda: items[i:j:k]),
-        show(lambda: row[i:j:k]),
-        show(lambda: text[i:j:k]),
-        show(lambda: data[i:j:k]),
-        show(lambda: delete_slice(items, i, j, k)),
-        show(lambda: augment_slice(items, i, j, k)),
-    )
-    for size in range(4):
-        values = [7, 8, 9][:size]
-        print((len(items), i, j, k), size, show(lambda: assign_slice(items, i, j, k, values)))
+def list_slice(items: list[int], i: int | None, j: int | None, k: int | None) -> object:
+    return items[i:j:k]
 
 
-def open_slices(
-    items: list[int], row: tuple[int, ...], text: str, data: bytes, i: int | None
-) -> None:
-    print(len(items), i, items[i:], items[:i], row[i:], row[:i])
-    print(len(items), i, text[i:], text[:i], data[i:], data[:i])
+def tuple_slice(row: tuple[int, ...], i: int | None, j: int | None, k: int | None) -> object:
+    return row[i:j:k]
 
 
-HUGE = [2**63 - 1, -(2**63), 2**64, -(2**64)]
+def str_slice(text: str, i: int | None, j: int | None, k: int | None) -> object:
+    return text[i:j:k]
+
+
+def bytes_slice(data: bytes, i: int | None, j: int | None, k: int | None) -> object:
+    return data[i:j:k]
+
+
+def list_ends(items: list[int], i: int | None) -> object:
+    return items[i:], items[:i]
+
+
+def tuple_ends(row: tuple[int, ...], i: int | None) -> object:
+    return row[i:], row[:i]
+
+
+def str_ends(text: str, i: int | None) -> object:
+    return text[i:], text[:i]
+
+
+def bytes_ends(data: bytes, i: int | None) -> object:
+    return data[i:], data[:i]
+
+
+HUGE = [2**63 - 1, 2**63, -(2**63), -(2**63) - 1, 2**64, -(2**64)]
 positions = [-4, -3, -2, -1, 0, 1, 2, 3, 4, *HUGE]
 bounds: list[int | None] = [None, *positions]
 
@@ -120,18 +135,33 @@ for length in range(4):
     text = "a\u00e9\U0001f600"[:length]
     data = b"a\x00\xff"[:length]
     for position in positions:
-        index(items, row, text, data, position)
-        # Outside this range, native code raises `IndexError` where CPython
-        # raises `OverflowError`.
-        if -(2**63) <= position < 2**63:
-            print(length, position, show(lambda: pop(items, position)))
+        print(length, position, show(list_item, items, position), show(tuple_item, row, position))
+        print(length, position, show(str_item, text, position), show(bytes_item, data, position))
+        print(length, position, show(assign, items, position), show(augment, items, position))
+        print(length, position, show(delete, items, position), show(insert, items, position))
+        print(length, position, show(pop, items, position))
         for stop in positions:
-            search(items, row, position, stop)
+            print(length, position, stop, show(list_index, items, position, stop))
+            print(length, position, stop, show(tuple_index, row, position, stop))
     for lower in bounds:
-        open_slices(items, row, text, data, lower)
+        print(length, lower, show(list_ends, items, lower), show(tuple_ends, row, lower))
+        print(length, lower, show(str_ends, text, lower), show(bytes_ends, data, lower))
         for upper in bounds:
             for step in bounds:
-                slices(items, row, text, data, lower, upper, step)
-            print(length, lower, upper, delete_range(items, lower, upper))
+                print(
+                    (length, lower, upper, step),
+                    show(list_slice, items, lower, upper, step),
+                    show(tuple_slice, row, lower, upper, step),
+                    show(str_slice, text, lower, upper, step),
+                    show(bytes_slice, data, lower, upper, step),
+                    show(delete_slice, items, lower, upper, step),
+                    show(augment_slice, items, lower, upper, step),
+                )
+                for size in range(4):
+                    values = [7, 8, 9][:size]
+                    shown = show(assign_slice, items, lower, upper, step, values)
+                    print((length, lower, upper, step), size, shown)
+            print(length, lower, upper, show(delete_range, items, lower, upper))
             for size in range(4):
-                print(length, lower, upper, assign_range(items, lower, upper, [7, 8, 9][:size]))
+                values = [7, 8, 9][:size]
+                print(length, lower, upper, show(assign_range, items, lower, upper, values))

@@ -2,7 +2,7 @@ use std::{
     env,
     fs::{self, File},
     io::{self, BufRead as _, BufReader, ErrorKind, Read},
-    mem, panic,
+    iter, mem, panic,
     path::Path,
     process::{Child, Command, Output, Stdio},
     sync::{Arc, Mutex},
@@ -241,6 +241,28 @@ impl Outcome {
             error: stderr.lines().last().unwrap_or_default().to_owned(),
         }
     }
+}
+
+// The first lines that differ, since a program can print thousands.
+pub fn first_differences(native: &str, python: &str) -> String {
+    let (mut native, mut python) = (native.split('\n'), python.split('\n'));
+    iter::from_fn(|| match (native.next(), python.next()) {
+        (None, None) => None,
+        lines => Some(lines),
+    })
+    .enumerate()
+    .filter(|(_, (native, python))| native != python)
+    .take(20)
+    .map(|(index, (native, python))| {
+        format!(
+            "line {}\n  native:  {}\n  CPython: {}\n",
+            index + 1,
+            native.unwrap_or("(none)"),
+            python.unwrap_or("(none)")
+        )
+    })
+    .collect::<Vec<_>>()
+    .concat()
 }
 
 pub fn exe(name: &str) -> String {

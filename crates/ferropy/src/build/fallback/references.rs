@@ -41,6 +41,10 @@ use crate::{
 // writes each constant's `repr`, which the limit on an `int`'s digits
 // would stop for a long literal. A method's code is in its class body's
 // code, so the search descends into every nested code object.
+//
+// Where a function ends in a loop or a condition, the `None` that it returns
+// has the position of the iterable or the condition, so the search skips every
+// `None`. An expression without a constant is computed instead.
 const SCRIPT: &str = "\
 import dis, json, marshal, sys, sysconfig
 sys.set_int_max_str_digits(0)
@@ -78,6 +82,7 @@ def constant_index(instructions, span, usage):
         }
         return found.pop() if len(found) == 1 else None
     if usage[0] == 'value':
+        exact = [i for i in exact if i.opname not in constants or i.argval is not None]
         values = [i for i in exact if i.opname not in {'RETURN_VALUE', 'NOP', 'RESUME', 'EXTENDED_ARG'}]
         return values[-1].arg if values and values[-1].opname in constants else None
     kind = frozenset if usage[0] == 'set' else tuple

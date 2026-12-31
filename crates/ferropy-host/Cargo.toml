@@ -22,7 +22,7 @@ bench = false
 
 [dependencies]
 etcetera = { workspace = true }
-ferropy-cpython = { path = "../ferropy-cpython" }
+ferropy-cpython = { workspace = true }
 fs-mistrust = { workspace = true }
 libsui = { workspace = true }
 pyo3 = { workspace = true, default-features = false }

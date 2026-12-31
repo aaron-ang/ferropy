@@ -1,8 +1,8 @@
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use crate::{
     differential::{self, assert_translation},
-    support::RELEASES,
+    support::{Program, RELEASES},
 };
 
 #[test]
@@ -29,8 +29,31 @@ fn raises_built_in_exceptions() {
 }
 
 #[test]
-fn raises_every_exception_class() {
-    differential::compare_error(include_str!("../fixtures/raise_every_class.py"));
+fn raises_and_catches_every_exception_class() {
+    differential::compare(Program::fixture("exhaustive", "exceptions.py"));
+}
+
+#[test]
+fn raises_and_catches_the_exception_classes_of_later_releases() {
+    for (release, class, base) in [
+        ("3.13", "PythonFinalizationError", "RuntimeError"),
+        ("3.15", "ImportCycleError", "ImportError"),
+    ] {
+        differential::compare_since(
+            release,
+            &formatdoc! {"
+                for text in ['a', 'b']:
+                    try:
+                        if text == 'a':
+                            raise {class}(text)
+                        raise {base}(text)
+                    except {class} as error:
+                        print(repr(error), error, isinstance(error, {base}))
+                    except {base} as error:
+                        print(repr(error), error, isinstance(error, {class}))
+            "},
+        );
+    }
 }
 
 #[test]

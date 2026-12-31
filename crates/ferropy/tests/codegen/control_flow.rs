@@ -1,7 +1,7 @@
 use indoc::indoc;
 
 use crate::differential::{self, assert_translation};
-use crate::support;
+use crate::support::{self, Program};
 
 #[test]
 fn assignment() {
@@ -956,4 +956,9 @@ fn rejects_jumps_outside_a_loop_once() {
     input.py:5:9: error[invalid-syntax] `break` outside loop
     input.py:9:5: error[invalid-syntax] `continue` outside loop
     ");
+}
+
+#[test]
+fn functions_that_end_in_a_loop_or_a_condition() {
+    differential::compare(Program::fixture("exhaustive", "endings.py"));
 }

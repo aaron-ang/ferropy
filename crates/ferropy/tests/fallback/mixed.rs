@@ -34,6 +34,7 @@ per_release!(decorators_like_cpython);
 per_release!(except_star_like_cpython);
 per_release!(global_lifetime_like_cpython);
 per_release!(native_lists_like_cpython);
+per_release!(exhaustive_cases_like_cpython);
 per_release!(boolean_boundaries_like_cpython);
 per_release!(mutable_projections_like_cpython);
 per_release!(self_unions_like_cpython);
@@ -606,6 +607,75 @@ fn native_lists_like_cpython(python: &str) {
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);
+}
+
+// The strict tests of these programs cover the runtime's own values. Here the
+// same operations work on the interpreter's objects.
+fn exhaustive_cases_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::fixture("exhaustive", "mixed.py");
+    let (binary, _) = build(&dir, &program, python);
+    let native = support::run_within(Command::new(&binary).env("PYTHONUTF8", "1"), DEADLINE)
+        .unwrap_or_else(|stderr| panic!("{stderr}"));
+    let cpython = support::run_within(
+        support::cpython(python)
+            .current_dir(&dir)
+            .env("PYTHONUTF8", "1")
+            .arg(program.entry()),
+        DEADLINE,
+    )
+    .unwrap_or_else(|stderr| panic!("{stderr}"));
+    let sources = String::from_utf8(native.stderr).unwrap();
+    assert!(
+        native.status.success() && cpython.status.success(),
+        "{python}: {sources}"
+    );
+    let [native, cpython] =
+        [native.stdout, cpython.stdout].map(|stdout| String::from_utf8(stdout).unwrap());
+    assert!(
+        native == cpython,
+        "{python}\n{}",
+        support::first_differences(&native, &cpython)
+    );
+    // 3.11 has no function watchers, so nothing runs natively there.
+    if python == "3.11" {
+        return;
+    }
+    // The program reports the functions whose source ran, as
+    // `module.function`, with those of the standard library. The programs for
+    // `math` compare the runtime's own implementation, but this build calls
+    // the interpreter's.
+    let modules: Vec<_> = program
+        .modules()
+        .map(|(path, _)| path.trim_end_matches(".py"))
+        .filter(|module| !["mixed", "math_close", "math_exact"].contains(module))
+        .collect();
+    let (tops, functions): (Vec<_>, Vec<_>) = sources
+        .split_whitespace()
+        .filter_map(|name| name.split_once('.'))
+        .filter(|(module, _)| modules.contains(module))
+        .partition(|(_, function)| *function == "<module>");
+    for module in modules {
+        assert!(
+            tops.contains(&(module, "<module>")),
+            "import `{module}` in tests/fixtures/exhaustive/mixed.py"
+        );
+    }
+    assert_eq!(
+        functions,
+        [
+            ("bytes_methods", "sequences"),
+            ("endings", "Methods"),
+            ("sequences", "delete"),
+            ("sequences", "delete_range"),
+            ("sequences", "delete_slice"),
+            ("show", "show"),
+            ("str_methods", "strings"),
+        ],
+        "{python}: the source of other operations ran, so the comparison says nothing about \
+         native code; write each operation as a function that takes its operands, with no \
+         lambda, comprehension or other construct that `ferropy check` reports"
+    );
 }
 
 // The library writes the sources that a build compiles, which the

@@ -162,7 +162,12 @@ release and compare the output. Choose the helper by what the program does:
 
 For a new operation on built-in values, add cases to the programs in
 `tests/fixtures/exhaustive`, which compare the operation with CPython on every
-small input and on edge values.
+small input and on edge values. Write each one as a function that takes its
+operands. `mixed.py` imports every program and runs these functions on the
+interpreter's objects, as a build without `--strict` does, so import a new
+program there too. Its test fails when a function runs from source instead. It
+leaves out the programs for `math`, because such a build calls the
+interpreter's `math`.
 
 Depend on no other external program except the Rust toolchain and, for the
 [proofs](#proving-integer-operations), Kani. The C ABI

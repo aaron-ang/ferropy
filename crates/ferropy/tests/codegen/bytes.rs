@@ -2,7 +2,7 @@
 
 use indoc::{formatdoc, indoc};
 
-use crate::differential;
+use crate::{differential, support::Program};
 
 #[test]
 fn contents() {
@@ -568,4 +568,9 @@ fn stored_functions_take_and_return_bytes() {
 #[test]
 fn bytes_iterates_over_an_object_whose_index_method_raises_a_type_error() {
     differential::compare(include_str!("../fixtures/bytes_of_objects.py"));
+}
+
+#[test]
+fn every_method_of_short_bytes() {
+    differential::compare(Program::fixture("exhaustive", "bytes_methods.py"));
 }
