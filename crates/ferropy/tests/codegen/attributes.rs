@@ -516,3 +516,37 @@ fn a_value_of_type_any_as_an_argument_of_an_object_with_call() {
         print(Holder().run(4))
     "#});
 }
+
+// Nothing else here reads a function from a value, which would also make the
+// classes give their `__call__`.
+#[test]
+fn callable_alone_finds_the_call_method_of_an_object() {
+    differential::compare(indoc! {"
+        class Caller:
+            def __call__(self) -> int:
+                return 1
+
+
+        class Leaf(Caller):
+            pass
+
+
+        class Plain:
+            pass
+
+
+        print(callable(Caller()), callable(Leaf()), callable(Plain()))
+    "});
+}
+
+#[test]
+fn callable_as_a_function_value_finds_the_call_method_of_an_object() {
+    differential::compare(indoc! {"
+        class Caller:
+            def __call__(self) -> int:
+                return 1
+
+
+        print(list(map(callable, [Caller(), 1])))
+    "});
+}
