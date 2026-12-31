@@ -6,11 +6,8 @@ use ty_python_semantic::types::Type;
 
 use super::Validator;
 use crate::{
-    analysis::{
-        aliases::InferredType,
-        asynchronous::{self, Operation},
-        dunder::Dunder,
-    },
+    analysis::{aliases::InferredType, asynchronous, dunder::Dunder},
+    library::Operation,
     rust_type::{self, RustType},
     syntax::{self, Unsupported},
 };
@@ -46,6 +43,17 @@ impl<'a> Validator<'a, '_> {
             self.unsupported(value.range(), &Unsupported::new(construct, true));
         }
         if let Expr::Call(call) = value.as_ref()
+            && self.asyncio(&call.func) == Some(Operation::Gather)
+        {
+            if self.representation(expr) == Some(RustType::Tuple)
+                && !self.unpacked.contains(&expr.range())
+            {
+                let construct = "result of `asyncio.gather` that is not unpacked at once by an assignment or a `for`";
+                self.unsupported(value.range(), &Unsupported::new(construct, true));
+            }
+            self.visit_callee(&call.func);
+            self.visit_call_arguments(call, false);
+        } else if let Expr::Call(call) = value.as_ref()
             && let Some(operation) = asynchronous::operation(self.model, &self.environment, call)
         {
             self.visit_operation(call, &operation);
@@ -56,7 +64,7 @@ impl<'a> Validator<'a, '_> {
 
     // Check the parts of `call`, which advances or ends an asynchronous
     // iterator.
-    fn visit_operation(&mut self, call: &'a ExprCall, operation: &Operation<'a>) {
+    fn visit_operation(&mut self, call: &'a ExprCall, operation: &asynchronous::Operation<'a>) {
         self.visit_expr(operation.iterator);
         let starred = operation
             .arguments
@@ -77,14 +85,41 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
-    // Reject `call` if it advances or ends an asynchronous iterator where no
-    // `await` takes its result.
+    // Reject `call` if its result needs an `await` at once and has none.
     pub(super) fn check_operation(&mut self, call: &ExprCall) {
         if asynchronous::operation(self.model, &self.environment, call).is_some() {
             let construct =
                 "call of `anext` or of a method of an asynchronous generator outside an `await`";
             self.unsupported(call.range(), &Unsupported::new(construct, true));
+        } else if self.gathers_tuple(call) {
+            let construct =
+                "call of `asyncio.gather` with a fixed number of awaitables outside an `await`";
+            self.unsupported(call.range(), &Unsupported::new(construct, true));
         }
+    }
+
+    // The operation of `asyncio` that `callee` names, if it names one.
+    pub(super) fn asyncio(&self, callee: &Expr) -> Option<Operation> {
+        self.program
+            .library_function(self.module, callee)?
+            .operation
+    }
+
+    // Report whether ty can give the result of `call`, a call of
+    // `asyncio.gather`, as a tuple, since it knows how many awaitables there
+    // are. CPython gives a list.
+    fn gathers_tuple(&self, call: &ExprCall) -> bool {
+        let counted = |argument: &Expr| match argument {
+            Expr::Starred(starred) => {
+                matches!(*starred.value, Expr::List(_) | Expr::Set(_))
+                    || self.representation(&starred.value) == Some(RustType::Tuple)
+            }
+            _ => true,
+        };
+        let awaitables = &call.arguments.args;
+        self.asyncio(&call.func) == Some(Operation::Gather)
+            && !awaitables.is_empty()
+            && awaitables.iter().all(counted)
     }
 
     // Report whether a value of type `ty` is a coroutine, an `Awaitable` or an

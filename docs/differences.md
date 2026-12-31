@@ -188,6 +188,16 @@ control it. Native code prints a coroutine and an asynchronous generator
 without their address, as `<coroutine object work>` and
 `<async_generator object items>`.
 
+Native code prints the futures of `asyncio` with their class and state alone,
+such as `<Task pending>`. For an exception that no code retrieves from a task, or
+that a task raises while `asyncio.run` shuts down, it writes CPython's message
+and the last line of the traceback to standard error, without the future.
+`logging` does not control these messages.
+
+Outside a running event loop, `asyncio.gather` raises `RuntimeError` on every
+release unless its first argument is a future, as CPython does from 3.14. Earlier
+releases use a default event loop, which is deprecated.
+
 When the program closes a coroutine that awaits the next item of an asynchronous
 generator, native code closes the generator too, as CPython does from 3.13.
 Earlier releases leave that generator running, so each later use of it raises

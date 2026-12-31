@@ -78,7 +78,8 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         | RustType::Exception
         | RustType::Function
         | RustType::Coroutine
-        | RustType::AsyncGenerator => {
+        | RustType::AsyncGenerator
+        | RustType::Future => {
             quote!(Value::from(#value.clone()).to_str()?)
         }
         RustType::None | RustType::Optional(_) => {
@@ -129,6 +130,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::Generator => bail!("no value holds a generator"),
             RustType::Coroutine => ("coroutine", ty),
             RustType::AsyncGenerator => ("async_generator", ty),
+            RustType::Future => ("future", ty),
             RustType::Iterable => ("iterable", ty),
             RustType::Exception => ("exception", ty),
             RustType::Object(_) => return Ok((quote!(object::<#ty>), ty)),
@@ -251,6 +253,15 @@ impl Emitter<'_, '_> {
                 RustType::Class => quote!(rt::Class::Type),
                 RustType::Coroutine => quote!(rt::Class::Coroutine),
                 RustType::AsyncGenerator => quote!(rt::Class::AsyncGenerator),
+                RustType::Future => {
+                    let environment = self.model.program_environment();
+                    if rust_type::future(self.model.db(), &environment, part) == Some("Task") {
+                        narrow = true;
+                        quote!(rt::Class::Program(&rt::asyncio::TASK))
+                    } else {
+                        quote!(rt::Class::Program(&rt::asyncio::FUTURE))
+                    }
+                }
                 RustType::Object(class) => {
                     let description = classes::description(class.index);
                     quote!(rt::Class::Program(&#description))

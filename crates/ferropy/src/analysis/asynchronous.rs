@@ -1,4 +1,4 @@
-//! Find the calls that advance or end an asynchronous iterator.
+//! Find the calls that an `await` takes the result of at once.
 
 use ruff_python_ast::{Expr, ExprCall};
 use ty_python_semantic::{ProgramEnvironment, SemanticModel};

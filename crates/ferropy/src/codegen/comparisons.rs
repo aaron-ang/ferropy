@@ -63,6 +63,7 @@ impl Emitter<'_, '_> {
                     Ok(RustType::Class
                         | RustType::Coroutine
                         | RustType::AsyncGenerator
+                        | RustType::Future
                         | RustType::None
                         | RustType::Bool
                         | RustType::Int

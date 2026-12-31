@@ -74,6 +74,7 @@ impl Local {
                 | RustType::Iterable
                 | RustType::Coroutine
                 | RustType::AsyncGenerator
+                | RustType::Future
         )
     }
 

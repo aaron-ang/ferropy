@@ -62,6 +62,9 @@ impl Emitter<'_, '_> {
             }
         }
         if let Expr::Attribute(attr) = call.func.as_ref() {
+            if matches!(self.ty(attr.value.as_ref()), Ok(RustType::Future)) {
+                return self.future_method(call, attr, inferred);
+            }
             if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {
                 let called = self.invoke(call, sig, &attr.attr)?;
                 let called = specialized(called, self.result_type(inferred))?;

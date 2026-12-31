@@ -66,6 +66,8 @@ pub enum RustType {
     Coroutine,
     /// A call of an `async` function that yields.
     AsyncGenerator,
+    /// A future or a task of `asyncio`.
+    Future,
     /// An iterable that a parameter receives. Each pass over a container
     /// restarts it, while passes over a generator share its items.
     Iterable,
@@ -446,7 +448,8 @@ impl RustType {
             | RustType::Exception
             | RustType::Union(_)
             | RustType::Coroutine
-            | RustType::AsyncGenerator => true,
+            | RustType::AsyncGenerator
+            | RustType::Future => true,
             RustType::Optional(inner) => inner.is_object_or_none(),
             _ => false,
         }
@@ -501,6 +504,7 @@ impl RustType {
             RustType::Class => &RustType::Class,
             RustType::Coroutine => &RustType::Coroutine,
             RustType::AsyncGenerator => &RustType::AsyncGenerator,
+            RustType::Future => &RustType::Future,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
             RustType::Union(_) => return RustType::Value,
@@ -593,6 +597,7 @@ impl fmt::Display for RustType {
             RustType::Generator => f.write_str("Generator"),
             RustType::Coroutine => f.write_str("Coroutine"),
             RustType::AsyncGenerator => f.write_str("AsyncGenerator"),
+            RustType::Future => f.write_str("Future"),
             RustType::Iterable => f.write_str("Iterable"),
             RustType::Object(class) => f.write_str(&class.name),
             RustType::Exception => f.write_str("Exception"),
@@ -629,6 +634,7 @@ impl ToTokens for RustType {
             RustType::Generator => quote!(rt::Generator),
             RustType::Coroutine => quote!(rt::Coroutine),
             RustType::AsyncGenerator => quote!(rt::AsyncGenerator),
+            RustType::Future => quote!(rt::asyncio::Future),
             RustType::Iterable => quote!(rt::Iterable),
             RustType::Object(class) => {
                 let extended = class.extended;
@@ -706,7 +712,8 @@ pub(crate) fn holds_only_objects<'db>(
                 | RustType::Exception
                 | RustType::Class
                 | RustType::Coroutine
-                | RustType::AsyncGenerator)
+                | RustType::AsyncGenerator
+                | RustType::Future)
         )
     })
 }
@@ -857,8 +864,8 @@ pub fn to_rust_type<'db>(
     Err(not_mapped())
 }
 
-/// The representation of a value whose type is a coroutine or an `Awaitable`,
-/// which can be an object too, or `None` for any other type.
+/// The representation of a value whose type is a coroutine, a future or an
+/// `Awaitable`, which can be an object too, or `None` for any other type.
 pub(crate) fn awaitable<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -868,11 +875,27 @@ pub(crate) fn awaitable<'db>(
     let specializes = |class: KnownClass| ty.known_specialization(db, environment, class).is_some();
     if COROUTINES.into_iter().any(specializes) {
         Some(RustType::Coroutine)
+    } else if future(db, environment, ty).is_some() {
+        Some(RustType::Future)
     } else if specializes(KnownClass::Awaitable) {
         Some(RustType::Value)
     } else {
         None
     }
+}
+
+/// The class of `asyncio` that `ty` is an instance of: `Future` or `Task`.
+pub(crate) fn future<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> Option<&'static str> {
+    if !matches!(aliases::expand(db, ty), Type::NominalInstance(_)) {
+        return None;
+    }
+    ["Future", "Task"]
+        .into_iter()
+        .find(|name| builtin_class(db, environment, ty, &[(name, "_asyncio")]))
 }
 
 /// The representation of a value whose type is an asynchronous generator, an
@@ -1378,7 +1401,7 @@ pub(crate) fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
 
 /// Report whether every value of `ty` is one the runtime can hash: `None`,
 /// a number, a string, bytes, a function, a class, a coroutine, an asynchronous
-/// generator, a frozenset, an exception, an object of the program's classes, or a tuple of such values.
+/// generator, a future, a frozenset, an exception, an object of the program's classes, or a tuple of such values.
 pub(crate) fn hashable<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -1393,7 +1416,7 @@ pub(crate) fn hashable<'db>(
         || classes.instance(db, environment, ty).is_some()
         || matches!(
             to_rust_type(db, environment, classes, ty),
-            Ok(RustType::Class | RustType::Coroutine | RustType::AsyncGenerator)
+            Ok(RustType::Class | RustType::Coroutine | RustType::AsyncGenerator | RustType::Future)
         )
     {
         return true;

@@ -147,6 +147,11 @@ impl<'a> Validator<'a, '_> {
         {
             let construct = format!("`{module}.{}`", attr.attr);
             self.unsupported(expr.range(), &Unsupported::new(construct, true));
+        } else if let Some(module) = library::module_of(self.model, &attr.value)
+            && let Some(library::Item::Annotation) = library::item(&module, &attr.attr)
+        {
+            let construct = format!("`{module}.{}` as a value", attr.attr);
+            self.unsupported(expr.range(), &Unsupported::new(construct, true));
         }
     }
 
