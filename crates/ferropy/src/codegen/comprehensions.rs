@@ -9,56 +9,92 @@ use anyhow::{Result, bail};
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Comprehension, Expr, ExprDictComp, ExprGenerator, ExprListComp, ExprSetComp, PythonVersion,
-    StmtFor,
+    Comprehension, Expr, ExprDictComp, ExprGenerator, ExprListComp, ExprName, ExprSetComp,
+    PythonVersion, StmtFor,
 };
 use ruff_text_size::{Ranged, TextRange};
 use syn::Lifetime;
 
 use super::loops::Head;
 use super::stmt::{self, Source};
-use super::{Emitter, classes, expr::Typed, unwind};
-use crate::analysis::{self, closure};
+use super::{Emitter, Unsupported, classes, expr::Typed, unwind};
+use crate::analysis::{self, aliases::InferredType, closure};
 use crate::rust_type::RustType;
 
 // The names a comprehension's targets bind, which only its own code sees.
 #[derive(Clone)]
 pub(super) struct Frame {
-    names: Vec<String>,
+    targets: Vec<Target>,
     bound: HashMap<String, Typed>,
+}
+
+// A name that a comprehension binds.
+#[derive(Clone)]
+struct Target {
+    name: String,
+    // Where the comprehension binds the name.
+    bindings: Vec<ExprName>,
+}
+
+impl Target {
+    // Where the comprehension first binds the name, which identifies it.
+    fn key(&self) -> Option<TextRange> {
+        self.bindings.first().map(Ranged::range)
+    }
 }
 
 impl Frame {
     pub(super) fn diagnostic(bound: HashMap<String, Typed>) -> Self {
+        let targets = bound.keys().map(|name| Target {
+            name: name.clone(),
+            bindings: Vec::new(),
+        });
         Self {
-            names: bound.keys().cloned().collect(),
+            targets: targets.collect(),
             bound,
         }
     }
 
     fn new(generators: &[Comprehension]) -> Self {
-        fn collect(target: &Expr, names: &mut Vec<String>) {
+        fn collect(target: &Expr, targets: &mut Vec<Target>) {
             match target {
-                Expr::Name(name) if !names.contains(&name.id.to_string()) => {
-                    names.push(name.id.to_string());
+                Expr::Name(name) => {
+                    let known = targets.iter_mut().find(|target| target.name == *name.id);
+                    if let Some(target) = known {
+                        target.bindings.push(name.clone());
+                        return;
+                    }
+                    targets.push(Target {
+                        name: name.id.to_string(),
+                        bindings: vec![name.clone()],
+                    });
                 }
                 Expr::Tuple(tuple) => {
                     for element in &tuple.elts {
-                        collect(element, names);
+                        collect(element, targets);
                     }
                 }
                 _ => {}
             }
         }
-        let mut names = Vec::new();
+        let mut targets = Vec::new();
         for generator in generators {
-            collect(&generator.target, &mut names);
+            collect(&generator.target, &mut targets);
         }
         Self {
-            names,
+            targets,
             bound: HashMap::new(),
         }
     }
+
+    fn index(&self, name: &str) -> Option<usize> {
+        self.targets.iter().position(|target| target.name == name)
+    }
+}
+
+// The variable at `index` of the comprehension at `depth`.
+fn variable(depth: usize, index: usize) -> Ident {
+    format_ident!("c{depth}_{index}")
 }
 
 // A comprehension variable, before or after its target is assigned.
@@ -72,7 +108,7 @@ impl Emitter<'_, '_> {
     pub(super) fn frame(&self, name: &str) -> Option<usize> {
         self.comprehensions
             .iter()
-            .rposition(|frame| frame.names.iter().any(|bound| bound == name))
+            .rposition(|frame| frame.index(name).is_some())
     }
 
     // Return the variable of the innermost comprehension that binds `name`.
@@ -97,17 +133,79 @@ impl Emitter<'_, '_> {
         let Some(depth) = self.frame(name) else {
             return false;
         };
-        let frame = &mut self.comprehensions[depth];
-        let index = frame
-            .names
-            .iter()
-            .position(|bound| bound == name)
+        let index = self.comprehensions[depth]
+            .index(name)
             .expect("the frame binds the name");
-        let id = format_ident!("c{depth}_{index}");
+        let id = variable(depth, index);
+        let shared = self.shares(depth, index);
+        let frame = &mut self.comprehensions[depth];
         frame.bound.insert(name.to_owned(), (quote!(#id), ty));
         let value = stmt::ungroup(value.clone());
-        self.push(quote!(let #id: #ty = #value;));
+        self.push(if shared {
+            quote!({ let value: #ty = #value; #id.set(value); })
+        } else {
+            quote!(let #id: #ty = #value;)
+        });
         true
+    }
+
+    // Report whether the variable at `index` of the comprehension at `depth`
+    // is in a cell.
+    fn shares(&self, depth: usize, index: usize) -> bool {
+        let key = self.comprehensions[depth].targets[index].key();
+        key.is_some_and(|key| self.shared_targets.contains(&key))
+    }
+
+    // The variables of the innermost comprehension that are in cells.
+    fn shared_variables(&self) -> Vec<Ident> {
+        let depth = self.comprehensions.len() - 1;
+        (0..self.comprehensions[depth].targets.len())
+            .filter(|&index| self.shares(depth, index))
+            .map(|index| variable(depth, index))
+            .collect()
+    }
+
+    // Declare those cells, which one run of the comprehension uses for all of
+    // its items.
+    fn declare_shared(&self) -> TokenStream {
+        let ids = self.shared_variables();
+        quote!(#(let #ids = rt::Cell::default();)*)
+    }
+
+    // Read the comprehension variable `name` out of its cell, or return `None`
+    // for a variable that has none. A stored generator reads it when it runs,
+    // though ty gives the type that the variable has where the generator is.
+    pub(super) fn shared_variable(&self, name: &ExprName) -> Result<Option<TokenStream>> {
+        let key = name.id.as_str();
+        let Some(depth) = self.frame(key) else {
+            return Ok(None);
+        };
+        let frame = &self.comprehensions[depth];
+        let index = frame.index(key).expect("the frame binds the name");
+        if !self.shares(depth, index) {
+            return Ok(None);
+        }
+        let read = name.inferred_type(&self.model);
+        let environment = self.model.program_environment();
+        let steady = frame.targets[index].bindings.iter().all(|binding| {
+            binding
+                .inferred_type(&self.model)
+                .zip(read)
+                .is_some_and(|(bound, read)| {
+                    bound.is_assignable_to(self.model.db(), &environment, read)
+                })
+        });
+        if depth < self.stored_depth && !steady {
+            return Err(Unsupported::planned(
+                name,
+                format!(
+                    "generator expression that reads `{key}`, which may hold another type when \
+                     the generator runs"
+                ),
+            ));
+        }
+        let id = variable(depth, index);
+        Ok(Some(quote!(#id.get(#key)?)))
     }
 
     pub(super) fn list_comprehension(
@@ -199,8 +297,14 @@ impl Emitter<'_, '_> {
         let head = self.head(&first.iter, &first.target)?;
         self.comprehensions.push(Frame::new(&generator.generators));
         let step = self.lazy_step(&head, first, rest, &generator.elt);
+        let cells = self.declare_shared();
         self.comprehensions.pop();
-        Ok(head.flat_map(&step?))
+        let items = head.flat_map(&step?);
+        Ok(if cells.is_empty() {
+            items
+        } else {
+            quote!({ #cells #items })
+        })
     }
 
     // A generator expression that the program stores, returns or passes.
@@ -226,15 +330,23 @@ impl Emitter<'_, '_> {
         // A generator expression that this one iterates runs its steps later
         // too.
         let nested = usize::from(first.iter.is_generator_expr());
+        let depth = self.comprehensions.len();
+        let outside = self.stored_depth;
+        if nested > 0 {
+            self.stored_depth = depth;
+        }
         self.generating += nested;
         let head = self.clause_head(first);
         self.generating -= nested;
+        self.stored_depth = outside;
         let head = head?;
         let items = head.evaluate();
-        let depth = self.comprehensions.len();
+        self.stored_depth = depth;
         self.comprehensions.push(Frame::new(&generator.generators));
         self.generating += 1;
         let body = self.capture(|scope| {
+            let cells = scope.declare_shared();
+            scope.push(cells);
             scope.generator(&head, None, first, rest, |scope| {
                 let element = scope.boxed(&generator.elt)?;
                 scope.yield_value(&element, produces);
@@ -242,9 +354,14 @@ impl Emitter<'_, '_> {
             })
         });
         self.generating -= 1;
+        self.stored_depth = outside;
         self.comprehensions.pop();
         let body = body?;
         let outer = self.caught.iter().map(|(id, _)| id.to_string()).collect();
+        if nested > 0 {
+            self.share(&items, depth)?;
+        }
+        self.share(&body, depth)?;
         let clones = self.clones(&body, depth, &outer, generator.range())?;
         let created = if produces {
             let name = match &self.function {
@@ -262,6 +379,25 @@ impl Emitter<'_, '_> {
         Ok(quote!({ #items #clones #created }))
     }
 
+    // Keep in cells the variables of the first `depth` comprehensions that
+    // `code`, which a stored generator runs later, reads. The comprehensions
+    // may have bound them again by then.
+    fn share(&mut self, code: &TokenStream, depth: usize) -> Result<()> {
+        let mut captured = BTreeSet::new();
+        let code = self.ownership.places(code.clone())?;
+        captures(code, depth, &HashSet::new(), &mut captured);
+        for (depth, frame) in self.comprehensions.iter().enumerate() {
+            for (index, target) in frame.targets.iter().enumerate() {
+                if captured.contains(&variable(depth, index).to_string())
+                    && let Some(key) = target.key()
+                {
+                    self.retry |= self.shared_targets.insert(key);
+                }
+            }
+        }
+        Ok(())
+    }
+
     // The closure that maps an item of `head` to the items it yields. It
     // owns clones of the variables it reads from outside, so the iterator
     // outlives the scope that creates it.
@@ -277,6 +413,7 @@ impl Emitter<'_, '_> {
             .bound
             .values()
             .map(|(place, _)| place.to_string())
+            .chain(self.shared_variables().iter().map(Ident::to_string))
             .chain(self.caught.iter().map(|(id, _)| id.to_string()))
             .collect();
         let body = self.capture(|scope| {
@@ -353,6 +490,8 @@ impl Emitter<'_, '_> {
         self.comprehensions.push(Frame::new(generators));
         let result = self.capture(|scope| {
             scope.push(head.evaluate());
+            let cells = scope.declare_shared();
+            scope.push(cells);
             if !coroutine {
                 return scope.generator(&head, label, first, rest, finish);
             }

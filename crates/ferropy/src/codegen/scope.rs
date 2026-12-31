@@ -181,6 +181,7 @@ impl Emitter<'_, '_> {
         let silenced = self.silenced.len();
         self.widened.clear();
         self.cells.clear();
+        self.shared_targets.clear();
         loop {
             self.retry = false;
             self.ownership = Operations::default();
@@ -324,6 +325,7 @@ impl Emitter<'_, '_> {
             && let Some(variable) = self.comprehension_variable(key)
         {
             return match variable {
+                Variable::Bound(_) if !matches!(self.shared_variable(name), Ok(None)) => None,
                 Variable::Bound(stored) => Some(stored),
                 Variable::Unbound => None,
             };
@@ -399,6 +401,9 @@ impl Emitter<'_, '_> {
                     "{}: `{key}` narrowed to {narrowed}",
                     self.location(name.start())
                 );
+            }
+            if let Some(value) = self.shared_variable(name)? {
+                return load(&value, storage, narrowed, owned, |_| value.clone());
             }
             return load(&place, storage, narrowed, owned, |owned| {
                 if owned {
@@ -601,9 +606,9 @@ impl Emitter<'_, '_> {
             .expect("global exists");
         // A `del` or a check that a name is bound creates storage before any
         // value is known. The strict gate rejects a name that holds both
-        // `None` and a generator or an iterable.
+        // `None` and an iterable.
         let joined = match (entry.1, ty) {
-            (RustType::None, RustType::Generator | RustType::Iterable) => ty,
+            (RustType::None, RustType::Iterable) => ty,
             (storage, _) => storage.join(ty),
         };
         if joined != entry.1 {

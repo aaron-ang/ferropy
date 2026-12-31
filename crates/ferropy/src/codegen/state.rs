@@ -367,6 +367,12 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) exits: Exits,
     // The comprehensions being emitted, innermost last.
     pub(super) comprehensions: Vec<Frame>,
+    // The comprehension variables that a stored generator reads after their
+    // comprehension goes on, each by where the comprehension first binds it.
+    pub(super) shared_targets: HashSet<TextRange>,
+    // The number of comprehensions around the innermost stored generator, whose
+    // variables may change before the generator reads them.
+    pub(super) stored_depth: usize,
     pub(super) rejected: Vec<Unsupported>,
     // Statements in a rejected program that the emitter failed on without a
     // rejection, so their units fall back.
@@ -428,6 +434,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
             rebinding: HashSet::new(),
             exits: Exits::default(),
             comprehensions: Vec::new(),
+            shared_targets: HashSet::new(),
+            stored_depth: 0,
             rejected: Vec::new(),
             silenced: Vec::new(),
             poisoned: HashSet::new(),

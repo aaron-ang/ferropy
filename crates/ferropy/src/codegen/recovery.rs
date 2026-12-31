@@ -261,6 +261,8 @@ impl<'db> Emitter<'_, 'db> {
             rebinding: self.rebinding.clone(),
             exits: self.exits.clone(),
             comprehensions: self.comprehensions.clone(),
+            shared_targets: self.shared_targets.clone(),
+            stored_depth: self.stored_depth,
             rejected: Vec::new(),
             silenced: Vec::new(),
             poisoned: self.poisoned.clone(),

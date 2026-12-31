@@ -755,6 +755,11 @@ fn stored_functions_take_and_return_generators() {
 }
 
 #[test]
+fn generators_read_the_last_value_of_a_comprehension_variable() {
+    differential::compare(include_str!("../fixtures/generator_comprehensions.py"));
+}
+
+#[test]
 fn rejects_what_an_iterator_that_may_be_an_object_decides() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Iterable, Iterator
