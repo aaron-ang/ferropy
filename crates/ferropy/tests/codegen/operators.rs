@@ -174,6 +174,82 @@ fn methods_that_do_not_defer_give_none_and_union_results() {
     differential::compare(include_str!("../fixtures/arithmetic_deferral.py"));
 }
 
+// The right operand has the first method to run, which its type does not tell.
+#[test]
+fn rejects_operands_whose_type_hides_a_method() {
+    insta::assert_snapshot!(differential::rejected(include_str!(
+        "../fixtures/operands_that_hide_methods.py"
+    )), @"
+    input.py:25:13: error[unsupported-union] `right` has union type Base | int where it needs one type
+    input.py:30:13: error[unsupported-union] `right` has union type object where it needs one type
+    input.py:35:16: error[unsupported-syntax] an operator on a value that can be a `Derived` object with a method for it is not supported
+    input.py:36:11: error[unsupported-syntax] an operator on a value that can be a `Derived` object with a method for it is not supported
+    input.py:37:5: error[unsupported-syntax] an operator on a value that can be a `Derived` object with a method for it is not supported
+    ");
+}
+
+#[test]
+fn rejects_operands_that_can_have_the_same_hidden_class() {
+    insta::assert_snapshot!(differential::rejected(include_str!(
+        "../fixtures/operand_of_the_same_hidden_class.py"
+    )), @"input.py:15:15: error[unsupported-syntax] an operator on a value that can be a `Reflected` object with a method for it is not supported");
+}
+
+#[test]
+fn rejects_iterators_whose_type_hides_a_method() {
+    insta::assert_snapshot!(differential::rejected(include_str!(
+        "../fixtures/iterators_that_hide_methods.py"
+    )), @"
+    input.py:47:11: error[unsupported-syntax] an operator on a value that can be a `Steps` object with a method for it is not supported
+    input.py:48:11: error[unsupported-syntax] an operator on a value that can be a `Steps` object with a method for it is not supported
+    input.py:52:5: error[unsupported-union] `items` has union type Iterator[int] | int where it needs one type
+    input.py:57:11: error[unsupported-syntax] an operator on a value that can be a `Sending` object with a method for it is not supported
+    ");
+}
+
+#[test]
+fn rejects_managers_from_operands_that_hide_a_method() {
+    insta::assert_snapshot!(differential::rejected(include_str!(
+        "../fixtures/managers_that_hide_methods.py"
+    )), @"
+    input.py:29:10: error[unsupported-union] `left` has union type AsyncIterator[int] where it needs one type
+    input.py:34:10: error[unsupported-union] `left` has union type Left | int where it needs one type
+    ");
+}
+
+#[test]
+fn rejects_exceptions_whose_type_hides_a_method() {
+    insta::assert_snapshot!(differential::rejected(include_str!(
+        "../fixtures/exceptions_that_hide_methods.py"
+    )), @"
+    input.py:21:11: error[unsupported-syntax] an operator on a value that can be a `Failure` object with a method for it is not supported
+    input.py:25:11: error[unsupported-syntax] an operator on a value that can be a `Failure` object with a method for it is not supported
+    input.py:29:11: error[unsupported-syntax] an operator on a value that can be a `Failure` object with a method for it is not supported
+    ");
+}
+
+// Every class that an operand can have leads to the same methods.
+#[test]
+fn operands_whose_hidden_class_does_not_matter() {
+    differential::compare(include_str!("../fixtures/operands_of_unrelated_classes.py"));
+}
+
+#[test]
+fn rejects_built_in_values_that_update_themselves() {
+    insta::assert_snapshot!(differential::rejected(include_str!(
+        "../fixtures/built_in_values_that_update_themselves.py"
+    )), @"
+    input.py:77:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
+    input.py:82:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
+    input.py:87:5: error[unsupported-union] `value` has union type int | str where it needs one type
+    input.py:92:5: error[unsupported-union] `value` has union type Base | int where it needs one type
+    input.py:97:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
+    input.py:102:5: error[unsupported-union] `value` has union type int | str where it needs one type
+    input.py:107:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
+    input.py:113:5: error[unsupported-union] `value` has union type str | list[int] where it needs one type
+    ");
+}
+
 #[test]
 fn lists_try_a_reflected_method_before_they_extend() {
     differential::compare(include_str!("../fixtures/list_reflected_add.py"));

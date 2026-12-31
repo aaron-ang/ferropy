@@ -222,6 +222,10 @@ impl<'a, 'db> Validator<'a, 'db> {
             (assign.op, target),
             (Operator::Add, Some(RustType::List)) | (Operator::BitOr, Some(RustType::Dict))
         ) {
+            if !self.updates_with_any(assign) {
+                self.check_union(&assign.target);
+                self.check_union(&assign.value);
+            }
             return visitor::walk_stmt(self, stmt);
         }
         // A list takes the items of any iterable on `+=`, as `extend` does, and
@@ -265,13 +269,15 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     fn visit_with(&mut self, statement: &'a StmtWith) {
         for item in &statement.items {
-            self.untyped(|validator| validator.visit_with_item(item));
             // The emitter calls `__enter__` and `__exit__` of an object of
             // the program's classes, and of no other value.
             if self
                 .operand_type(&item.context_expr)
-                .is_none_or(|ty| ty.receivers().is_none())
+                .is_some_and(|ty| ty.receivers().is_some())
             {
+                self.visit_expr(&item.context_expr);
+            } else {
+                self.untyped(|validator| validator.visit_expr(&item.context_expr));
                 let construct = "a `with` statement over a value that is not an object of the program's classes";
                 self.unsupported(
                     item.context_expr.range(),
@@ -279,6 +285,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 );
             }
             if let Some(target) = &item.optional_vars {
+                self.untyped(|validator| validator.visit_expr(target));
                 self.visit_stored(target, None);
             }
         }
