@@ -107,6 +107,13 @@ pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> boo
     name.id == expected && unbound(model, name)
 }
 
+/// Report whether `expr` is `object.__setattr__`, which sets an attribute of
+/// an object whatever `__setattr__` its class has.
+pub(crate) fn object_setattr(model: &SemanticModel, expr: &Expr) -> bool {
+    matches!(expr, Expr::Attribute(attr)
+        if &attr.attr == "__setattr__" && builtin(model, &attr.value, "object"))
+}
+
 /// When Python evaluates the annotations of a module's code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Annotations {

@@ -34,6 +34,56 @@ fn setattr_of_a_literal_name_that_no_slot_holds() {
     "#});
 }
 
+#[test]
+fn object_setattr_with_a_literal_name() {
+    differential::compare(indoc! {r#"
+        class Base:
+            def __init__(self) -> None:
+                self.a = 1
+                self._b = 2
+
+            @property
+            def b(self) -> int:
+                return self._b
+
+            @b.setter
+            def b(self, value: int) -> None:
+                print("setter", value)
+                self._b = value
+
+
+        class Child(Base):
+            pass
+
+
+        class Slots:
+            __slots__ = ("held",)
+
+
+        def say(text: str) -> str:
+            print(text)
+            return text
+
+
+        def change(value: Base) -> Base:
+            object.__setattr__(value, "a", len(say("value")))
+            object.__setattr__(value, "b", 7)
+            object.__setattr__(value, "new", "n")
+            return value
+
+
+        for item in (Base(), Child()):
+            print(change(item).a, item.b, hasattr(item, "new"))
+        slots = Slots()
+        object.__setattr__(slots, "held", 1)
+        try:
+            object.__setattr__(slots, "other", 2)
+        except AttributeError:
+            print("no slot")
+        print(hasattr(slots, "held"))
+    "#});
+}
+
 // CPython stores any value under any name.
 #[test]
 fn setattr_checks_the_value_and_the_name() {

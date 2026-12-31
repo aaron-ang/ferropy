@@ -144,8 +144,8 @@ pub(crate) struct Class<'a, 'db> {
     /// The code anywhere in the program that sets, declares or deletes an
     /// attribute through a value whose type is this class.
     pub(crate) assignments: Vec<Assignment<'a>>,
-    /// The calls of `setattr` and `delattr` anywhere in the program that can
-    /// receive an object whose own class is this one.
+    /// The calls of `setattr`, `delattr` and `object.__setattr__` anywhere in
+    /// the program that can receive an object whose own class is this one.
     pub(crate) reflections: Vec<Reflection>,
 }
 
@@ -1189,11 +1189,10 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
         }
         if let Expr::Call(call) = expr
             && let [object, name, ..] = call.arguments.args.as_ref()
-            && let Some(deletes) = [("setattr", false), ("delattr", true)]
-                .into_iter()
-                .find_map(|(builtin, deletes)| {
-                    analysis::builtin(self.model, &call.func, builtin).then_some(deletes)
-                })
+            && let deletes = analysis::builtin(self.model, &call.func, "delattr")
+            && (deletes
+                || analysis::builtin(self.model, &call.func, "setattr")
+                || analysis::object_setattr(self.model, &call.func))
             && let Some(ty) = object.inferred_type(self.model)
         {
             let name = name.as_string_literal_expr();
