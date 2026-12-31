@@ -123,122 +123,213 @@ impl Mixed {
     }
 }
 
-/// Emit the native code of `program`, given its errors, with `files` naming each module's
-/// files relative to the program's directory in the archive: the entry
-/// module runs as `__main__.py` and imports by its own name too. A module
-/// without files runs from source, as does one whose file is in
-/// `uncompilable`. Returns `None` when no function runs natively.
-///
-/// Only functions run natively for now: every module's top level runs from
-/// source, and the function watcher gives each function its native body
-/// when the top level defines it. 3.11 has no function watchers, so there
-/// nothing would run natively.
-///
-/// # Errors
-///
-/// Returns an error if the emitter fails outside the constructs it rejects,
-/// which is a bug in ferropy.
-pub(crate) fn emit(
-    program: &Program,
-    report: &Report,
-    files: &[Vec<String>],
-    uncompilable: &HashSet<SystemPathBuf>,
+/// How a fallback build for one release runs each unit of a program.
+pub(crate) struct Plan<'a, 'db> {
+    program: &'a Program<'db>,
     release: Release,
-) -> Result<Option<Mixed>> {
-    let (emitted, dynamic, blocked) = functions(program)?;
-    let placements = placements(
-        program,
-        report,
-        &dynamic,
-        &blocked,
-        uncompilable,
-        release,
-        |module| files[module].is_empty(),
-    );
-    let modes: Vec<(String, Mode)> = placements
-        .iter()
-        .map(|placement| (name(program, placement), placement.mode.clone()))
-        .collect();
-    let mut modules: Vec<Vec<TokenStream>> = vec![Vec::new(); program.modules.len()];
-    let mut functions = Vec::new();
-    let mut sources: Vec<Module> = Vec::new();
-    let mut indices: HashMap<usize, usize> = HashMap::new();
-    let mut references = Vec::new();
-    let mut globals: Vec<BTreeSet<String>> = vec![BTreeSet::new(); program.modules.len()];
-    for (placement, (_, mode)) in placements.iter().zip(&modes) {
-        let (Some(def), Mode::Native) = (placement.function, mode) else {
-            continue;
-        };
-        let key = (placement.module, def.name.start());
-        let (_, code) = emitted
-            .iter()
-            .find(|(emitted, _)| *emitted == key)
-            .context("internal error: a native unit has no code")?;
-        let places = &code.places;
-        let count = code.sites.len();
-        let sites = format!("sites/{}", references.len());
-        modules[placement.module].push(code.body.clone());
-        modules[placement.module].push(quote!(static #places: [Site; #count] = include!(#sites);));
-        globals[placement.module].extend(code.globals.iter().cloned());
-        let module = module_ident(placement.module);
-        let entry = &code.entry;
-        let qualname = match placement.class {
-            Some(class) => format!("{}.{}", class.name, def.name),
-            None => def.name.to_string(),
-        };
-        let module_model = &program.modules[placement.module].model;
-        let line = source::line_index(module_model.db(), module_model.file())
-            .line_index(first_line(def))
-            .get();
-        let line = u32::try_from(line).context("internal error: a line number overflows")?;
-        let args = def.parameters.posonlyargs.len() + def.parameters.args.len();
-        let args = u32::try_from(args).context("internal error: a parameter count overflows")?;
-        let source_index = source_index(program, placement.module, &mut sources, &mut indices)?;
-        let reference = format!("references/{}", references.len());
-        references.push(Reference {
-            module: source_index,
-            qualname: qualname.clone(),
-            line,
-            sites: code.sites.clone(),
-        });
-        for file in &files[placement.module] {
-            functions.push(quote! {
-                ferropy_host::Function {
-                    file: #file,
-                    qualname: #qualname,
-                    line: #line,
-                    args: #args,
-                    reference: include_bytes!(#reference),
-                    entry: #module::#entry,
+    // Each module's files relative to the program's directory in the archive.
+    // The entry module runs as `__main__.py` and imports by its own name too.
+    // A module outside the directory has none and runs from source.
+    files: Vec<Vec<String>>,
+    emitted: Emitted,
+    placements: Vec<Placement<'a>>,
+}
+
+impl<'a, 'db> Plan<'a, 'db> {
+    /// Place each unit of `program`, whose directory is `root`, given its
+    /// errors in `report`.
+    ///
+    /// Only functions run natively for now: every module's top level runs from
+    /// source, and the function watcher gives each function its native body
+    /// when the top level defines it. 3.11 has no function watchers, so there
+    /// nothing would run natively.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the emitter fails outside the constructs it rejects,
+    /// which is a bug in ferropy.
+    pub(crate) fn new(
+        program: &'a Program<'db>,
+        report: &Report,
+        root: &SystemPath,
+        release: Release,
+    ) -> Result<Self> {
+        let files: Vec<Vec<String>> = (0..program.modules.len())
+            .map(|index| {
+                let relative = program
+                    .relative_module_path(index, root)
+                    .map(|path| path.as_str().replace('\\', "/"));
+                match relative {
+                    None => Vec::new(),
+                    Some(relative) if index == 0 && relative != "__main__.py" => {
+                        vec!["__main__.py".to_owned(), relative]
+                    }
+                    Some(relative) => vec![relative],
                 }
+            })
+            .collect();
+        let (emitted, dynamic, blocked) = functions(program)?;
+        let mut placements = units::mixed(program, report, &dynamic, &blocked);
+        for placement in &mut placements {
+            placement.mode = mode(placement, files[placement.module].is_empty(), release);
+        }
+        Ok(Self {
+            program,
+            release,
+            files,
+            emitted,
+            placements,
+        })
+    }
+
+    /// Run the modules whose files are in `uncompilable` from source.
+    pub(crate) fn exclude(&mut self, uncompilable: &HashSet<SystemPathBuf>) {
+        for placement in &mut self.placements {
+            let model = &self.program.modules[placement.module].model;
+            let path = model.file().path(model.db()).as_system_path();
+            if placement.mode == Mode::Native
+                && path.is_some_and(|path| uncompilable.contains(path))
+            {
+                placement.mode = Mode::Proven(
+                    TextRange::default(),
+                    "a module that CPython cannot compile".to_owned(),
+                );
+            }
+        }
+    }
+
+    /// The program's native code, or `None` when no function runs natively.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the emitted code is invalid, which is a bug in
+    /// ferropy.
+    pub(crate) fn emit(&self) -> Result<Option<Mixed>> {
+        let program = self.program;
+        let modes: Vec<(String, Mode)> = self
+            .placements
+            .iter()
+            .map(|placement| (name(self.program, placement), placement.mode.clone()))
+            .collect();
+        let mut modules: Vec<Vec<TokenStream>> = vec![Vec::new(); program.modules.len()];
+        let mut functions = Vec::new();
+        let mut sources: Vec<Module> = Vec::new();
+        let mut indices: HashMap<usize, usize> = HashMap::new();
+        let mut references = Vec::new();
+        let mut globals: Vec<BTreeSet<String>> = vec![BTreeSet::new(); program.modules.len()];
+        for (placement, (_, mode)) in self.placements.iter().zip(&modes) {
+            let (Some(def), Mode::Native) = (placement.function, mode) else {
+                continue;
+            };
+            let key = (placement.module, def.name.start());
+            let (_, code) = self
+                .emitted
+                .iter()
+                .find(|(emitted, _)| *emitted == key)
+                .context("internal error: a native unit has no code")?;
+            let places = &code.places;
+            let count = code.sites.len();
+            let sites = format!("sites/{}", references.len());
+            modules[placement.module].push(code.body.clone());
+            modules[placement.module]
+                .push(quote!(static #places: [Site; #count] = include!(#sites);));
+            globals[placement.module].extend(code.globals.iter().cloned());
+            let module = module_ident(placement.module);
+            let entry = &code.entry;
+            let qualname = match placement.class {
+                Some(class) => format!("{}.{}", class.name, def.name),
+                None => def.name.to_string(),
+            };
+            let module_model = &program.modules[placement.module].model;
+            let line = source::line_index(module_model.db(), module_model.file())
+                .line_index(first_line(def))
+                .get();
+            let line = u32::try_from(line).context("internal error: a line number overflows")?;
+            let args = def.parameters.posonlyargs.len() + def.parameters.args.len();
+            let args =
+                u32::try_from(args).context("internal error: a parameter count overflows")?;
+            let source_index = source_index(program, placement.module, &mut sources, &mut indices)?;
+            let reference = format!("references/{}", references.len());
+            references.push(Reference {
+                module: source_index,
+                qualname: qualname.clone(),
+                line,
+                sites: code.sites.clone(),
             });
+            for file in &self.files[placement.module] {
+                functions.push(quote! {
+                    ferropy_host::Function {
+                        file: #file,
+                        qualname: #qualname,
+                        line: #line,
+                        args: #args,
+                        reference: include_bytes!(#reference),
+                        entry: #module::#entry,
+                    }
+                });
+            }
         }
-    }
-    if functions.is_empty() {
-        return Ok(None);
-    }
-    let modules = rust_modules(modules, globals);
-    let count = functions.len();
-    let imports = runtime_imports();
-    let code = quote! {
-        #imports
-
-        fn main() -> std::process::ExitCode {
-            ferropy_host::main(&FUNCTIONS)
+        if functions.is_empty() {
+            return Ok(None);
         }
+        let modules = rust_modules(modules, globals);
+        let count = functions.len();
+        let imports = runtime_imports();
+        let code = quote! {
+            #imports
 
-        static FUNCTIONS: [ferropy_host::Function; #count] = [#(#functions),*];
+            fn main() -> std::process::ExitCode {
+                ferropy_host::main(&FUNCTIONS)
+            }
 
-        #(#modules)*
-    };
-    let file = syn::parse2::<syn::File>(code)
-        .context("internal error: the emitter produced invalid Rust")?;
-    Ok(Some(Mixed {
-        code: prettyplease::unparse(&file),
-        modes,
-        modules: sources,
-        references,
-    }))
+            static FUNCTIONS: [ferropy_host::Function; #count] = [#(#functions),*];
+
+            #(#modules)*
+        };
+        let file = syn::parse2::<syn::File>(code)
+            .context("internal error: the emitter produced invalid Rust")?;
+        Ok(Some(Mixed {
+            code: prettyplease::unparse(&file),
+            modes,
+            modules: sources,
+            references,
+        }))
+    }
+
+    /// Add a note to `report` for each unit that runs from source.
+    pub(crate) fn report(&self, report: &mut Report) {
+        units::report(self.program, report, &self.placements);
+    }
+
+    /// An error for each marked function that runs from source, unless every
+    /// function does on the release. Validation reports misplaced markers.
+    pub(crate) fn unmet(&self) -> Report {
+        let mut errors = Report::default();
+        if source_only_target(self.release).is_some() {
+            return errors;
+        }
+        for placement in &self.placements {
+            let (Some(def), Mode::Proven(_, reason) | Mode::Unproven(_, reason)) =
+                (placement.function, &placement.mode)
+            else {
+                continue;
+            };
+            if !marker::marked(self.program, placement.module, def) {
+                continue;
+            }
+            let label = match placement.class {
+                Some(class) => format!("{}.{}", class.name, def.name),
+                None => def.name.to_string(),
+            };
+            errors.add(
+                self.program.modules[placement.module].model.file(),
+                def.name.range(),
+                "native-marker",
+                format!("`{label}` is marked native but needs the interpreter: {reason}"),
+            );
+        }
+        errors
+    }
 }
 
 // Where the line that `CPython` gives the code of `def` first starts: its
@@ -323,116 +414,6 @@ fn functions(program: &Program) -> Result<Functions> {
         }
     }
     Ok((emitted, dynamic, blocked))
-}
-
-fn placements<'a>(
-    program: &'a Program,
-    report: &Report,
-    dynamic: &[(usize, TextRange)],
-    blocked: &[(usize, TextRange, String)],
-    uncompilable: &HashSet<SystemPathBuf>,
-    release: Release,
-    outside: impl Fn(usize) -> bool,
-) -> Vec<Placement<'a>> {
-    let mut placements = units::mixed(program, report, dynamic, blocked);
-    for placement in &mut placements {
-        placement.mode = mode(placement, outside(placement.module), release);
-        let model = &program.modules[placement.module].model;
-        let path = model.file().path(model.db()).as_system_path();
-        if placement.mode == Mode::Native && path.is_some_and(|path| uncompilable.contains(path)) {
-            placement.mode = Mode::Proven(
-                TextRange::default(),
-                "a module that CPython cannot compile".to_owned(),
-            );
-        }
-    }
-    placements
-}
-
-/// Add fallback notes using the same native emission and placement as a build
-/// that runs the modules whose files are in `uncompilable` from source.
-///
-/// # Errors
-///
-/// Returns internal native-emitter failures instead of hiding them in notes.
-pub(crate) fn report(
-    program: &Program,
-    report: &mut Report,
-    uncompilable: &HashSet<SystemPathBuf>,
-    release: Release,
-) -> Result<()> {
-    let (_, dynamic, blocked) = functions(program)?;
-    let model = &program.modules[0].model;
-    let root = model
-        .file()
-        .path(model.db())
-        .as_system_path()
-        .and_then(|path| path.parent())
-        .context("entry has no parent directory")?;
-    let placements = placements(
-        program,
-        report,
-        &dynamic,
-        &blocked,
-        uncompilable,
-        release,
-        |module| program.relative_module_path(module, root).is_none(),
-    );
-    units::report(program, report, &placements);
-    Ok(())
-}
-
-/// The errors of the native marker in a fallback build for `release` of
-/// `program`, given its errors in `report` and the modules that run from
-/// source because their files are in `uncompilable` or outside `root`: unless
-/// every function runs from source on `release`, each marked function that
-/// runs from source. Validation reports misplaced markers.
-///
-/// # Errors
-///
-/// Returns internal native-emitter failures.
-pub(crate) fn unmet(
-    program: &Program,
-    report: &Report,
-    root: &SystemPath,
-    uncompilable: &HashSet<SystemPathBuf>,
-    release: Release,
-) -> Result<Report> {
-    let mut errors = Report::default();
-    if source_only_target(release).is_some() || marker::count(program) == 0 {
-        return Ok(errors);
-    }
-    let (_, dynamic, blocked) = functions(program)?;
-    let placements = placements(
-        program,
-        report,
-        &dynamic,
-        &blocked,
-        uncompilable,
-        release,
-        |module| program.relative_module_path(module, root).is_none(),
-    );
-    for placement in &placements {
-        let (Some(def), Mode::Proven(_, reason) | Mode::Unproven(_, reason)) =
-            (placement.function, &placement.mode)
-        else {
-            continue;
-        };
-        if !marker::marked(program, placement.module, def) {
-            continue;
-        }
-        let label = match placement.class {
-            Some(class) => format!("{}.{}", class.name, def.name),
-            None => def.name.to_string(),
-        };
-        errors.add(
-            program.modules[placement.module].model.file(),
-            def.name.range(),
-            "native-marker",
-            format!("`{label}` is marked native but needs the interpreter: {reason}"),
-        );
-    }
-    Ok(errors)
 }
 
 // A Rust module for each module with native functions, which holds their

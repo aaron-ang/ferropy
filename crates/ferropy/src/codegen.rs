@@ -196,10 +196,9 @@ pub(crate) fn emit_program(
                                 free_threaded,
                             };
                             let root = entry.parent().context("entry has no directory")?;
-                            let none = HashSet::new();
-                            let unmet = cpython::unmet(program, &report, root, &none, target)?;
-                            cpython::report(program, &mut report, &none, target)?;
-                            report.extend(unmet);
+                            let plan = cpython::Plan::new(program, &report, root, target)?;
+                            plan.report(&mut report);
+                            report.extend(plan.unmet());
                         }
                     }
                     Crate::Library | Crate::CLibrary => {
@@ -381,11 +380,9 @@ pub(crate) fn explain(request: &Request, compiles: &Compiles) -> Result<Rejectio
         let Checked::Rejected(mut report, _) = check(program, db, Crate::Binary)? else {
             bail!("internal error: the strict gate accepts the program with its included modules");
         };
-        let release = sources.python;
-        let (_, uncompilable) = native(program, &report, &sources.root, release, compiles)?;
-        let unmet = cpython::unmet(program, &report, &sources.root, &uncompilable, release)?;
-        cpython::report(program, &mut report, &uncompilable, release)?;
-        report.extend(unmet);
+        let (plan, _) = plan(program, &report, &sources.root, sources.python, compiles)?;
+        plan.report(&mut report);
+        report.extend(plan.unmet());
         let file = program.modules[0].model.file();
         Ok(report.render(db, file, request.path, request.format))
     })
@@ -541,18 +538,14 @@ fn mixed(
     sources: &Sources,
     compiles: &Compiles,
 ) -> Result<Option<cpython::Mixed>> {
+    if cpython::source_only_target(sources.python).is_some() {
+        return Ok(None);
+    }
     let Checked::Rejected(report, Some(_)) = check(program, db, Crate::Binary)? else {
         return Ok(None);
     };
-    let (mixed, uncompilable) = native(program, &report, &sources.root, sources.python, compiles)?;
-    let unmet = cpython::unmet(
-        program,
-        &report,
-        &sources.root,
-        &uncompilable,
-        sources.python,
-    )?;
-    fail(db, program, request, unmet)?;
+    let (plan, mixed) = plan(program, &report, &sources.root, sources.python, compiles)?;
+    fail(db, program, request, plan.unmet())?;
     Ok(mixed)
 }
 
@@ -578,54 +571,35 @@ pub(crate) fn placement(
     let Checked::Rejected(report, Some(_)) = check(program, db, Crate::Binary)? else {
         return Ok(None);
     };
-    Ok(native(program, &report, root, release, compiles)?.0)
+    Ok(plan(program, &report, root, release, compiles)?.1)
 }
 
-// The native code of a program, given its errors, and the modules it leaves
-// to run from source because the release cannot compile them. `CPython`
-// rejects some modules that ty accepts, such as one with too many nested
-// blocks. Importing one raises its error, which the program may catch.
-fn native(
-    program: &Program,
+// How a fallback build runs a program, given its errors, and its native code.
+// Modules that the release cannot compile run from source. `CPython` rejects
+// some modules that ty accepts, such as one with too many nested blocks.
+// Importing one raises its error, which the program may catch.
+fn plan<'a, 'db>(
+    program: &'a Program<'db>,
     report: &Report,
     root: &SystemPath,
     release: Release,
     compiles: &Compiles,
-) -> Result<(Option<cpython::Mixed>, HashSet<SystemPathBuf>)> {
-    let mut uncompilable = HashSet::new();
-    if cpython::source_only_target(release).is_some() {
-        return Ok((None, uncompilable));
-    }
-    let files: Vec<Vec<String>> = program
-        .modules
-        .iter()
-        .enumerate()
-        .map(|(index, _)| {
-            let relative = program
-                .relative_module_path(index, root)
-                .map(|path| path.as_str().replace('\\', "/"));
-            match relative {
-                None => Vec::new(),
-                Some(relative) if index == 0 && relative != "__main__.py" => {
-                    vec!["__main__.py".to_owned(), relative]
-                }
-                Some(relative) => vec![relative],
-            }
-        })
-        .collect();
-    let mut mixed = cpython::emit(program, report, &files, &uncompilable, release)?;
+) -> Result<(cpython::Plan<'a, 'db>, Option<cpython::Mixed>)> {
+    let mut plan = cpython::Plan::new(program, report, root, release)?;
+    let mut mixed = plan.emit()?;
     if let Some(first) = &mixed {
-        uncompilable = compiles(release, &first.modules)?
+        let uncompilable: HashSet<_> = compiles(release, &first.modules)?
             .into_iter()
             .zip(&first.modules)
             .filter(|(compiles, _)| !compiles)
             .map(|(_, module)| module.path.clone())
             .collect();
         if !uncompilable.is_empty() {
-            mixed = cpython::emit(program, report, &files, &uncompilable, release)?;
+            plan.exclude(&uncompilable);
+            mixed = plan.emit()?;
         }
     }
-    Ok((mixed, uncompilable))
+    Ok((plan, mixed))
 }
 
 // The program the build compiles: the entry file, the modules `include` names
