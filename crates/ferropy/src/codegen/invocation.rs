@@ -55,6 +55,11 @@ impl Emitter<'_, '_> {
             let Some(arg) = &keyword.arg else {
                 continue;
             };
+            // The class that a class method takes already has a value.
+            if matches!(&sig.class_parameter, Some((name, Kind::Positional)) if name == arg.as_str())
+            {
+                return Err(invalid());
+            }
             let index = sig.keyword(arg).or(keywords).ok_or_else(invalid)?;
             bound.push((index, &keyword.value));
         }

@@ -2961,3 +2961,59 @@ fn sum_and_lazy_builtins_over_items_of_unions() {
         print([(x.n, y.n) for x, y in zip([A(1), B(2)], [B(3), A(4)])], [x.n for x in reversed([A(1), B(2)])])
     "#});
 }
+
+#[test]
+fn super_can_reach_a_class_method_that_names_its_class_as_the_keyword() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Root:
+            @classmethod
+            def make(cls, /, **kw: object) -> None:
+                print("root", sorted(kw))
+
+
+        class Left(Root):
+            @classmethod
+            def make(cls, /, **kw: object) -> None:
+                super().make(cls=1)
+
+
+        class Right(Root):
+            @classmethod
+            def make(cls, **kw: object) -> None:
+                print("right", sorted(kw))
+
+
+        class Both(Left, Right):
+            pass
+
+
+        Left.make()
+        Both.make()
+    "#}), @"input.py:9:9: error[unsupported-operation] inheriting `make` in class `Both`, which overrides what the method uses with other types, is not supported");
+    differential::compare(indoc! {r#"
+        class Root:
+            @classmethod
+            def make(cls, /, **kw: object) -> None:
+                print("root", sorted(kw))
+
+
+        class Left(Root):
+            @classmethod
+            def make(cls, /, **kw: object) -> None:
+                super().make(cls=1)
+
+
+        class Right(Root):
+            @classmethod
+            def make(cls, /, **kw: object) -> None:
+                print("right", sorted(kw))
+
+
+        class Both(Left, Right):
+            pass
+
+
+        Left.make()
+        Both.make()
+    "#});
+}
