@@ -219,6 +219,23 @@ fn aliases_shadowed_by_parameters_and_loops() {
 }
 
 #[test]
+fn values_of_recursive_types_are_hashable() {
+    differential::compare_since(
+        "3.12",
+        indoc! {"
+            type Nested = int | tuple[Nested, ...]
+
+
+            def make() -> Nested:
+                return (1, (2, 3))
+
+
+            print({make(): 1}, len({make()}))
+        "},
+    );
+}
+
+#[test]
 fn aliases_name_recursive_and_generic_types() {
     differential::compare_since(
         "3.12",
