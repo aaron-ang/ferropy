@@ -857,3 +857,14 @@ fn generators_read_what_other_arguments_assign() {
         rebound()
     "});
 }
+
+#[test]
+fn comprehensions_keep_every_target_to_themselves() {
+    differential::compare(indoc! {"
+        b = [7]
+        x = 9
+        print([a + sum(b) for a, *b in [[1, 2, 3], [4, 5]]], b)
+        print([x for [x] in [(1,), (2,)]], x)
+        print({x for (y, [x, *b]) in [(1, (2, 3))]}, x, b)
+    "});
+}

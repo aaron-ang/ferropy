@@ -9,8 +9,8 @@ use anyhow::{Result, bail};
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Comprehension, Expr, ExprDictComp, ExprGenerator, ExprListComp, ExprName, ExprSetComp,
-    PythonVersion, StmtFor,
+    Comprehension, Expr, ExprDictComp, ExprGenerator, ExprList, ExprListComp, ExprName,
+    ExprSetComp, ExprTuple, PythonVersion, StmtFor,
 };
 use ruff_text_size::{Ranged, TextRange};
 use syn::Lifetime;
@@ -69,11 +69,12 @@ impl Frame {
                         bindings: vec![name.clone()],
                     });
                 }
-                Expr::Tuple(tuple) => {
-                    for element in &tuple.elts {
+                Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                    for element in elts {
                         collect(element, targets);
                     }
                 }
+                Expr::Starred(starred) => collect(&starred.value, targets),
                 _ => {}
             }
         }
