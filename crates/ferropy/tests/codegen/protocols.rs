@@ -367,3 +367,46 @@ fn with_statements_leave_the_names_and_types_that_python_does() {
 fn with_statements_release_the_entered_value_and_the_manager() {
     differential::compare(include_str!("../fixtures/with_releases.py"));
 }
+
+// The runtime holds a copy of each of these methods for the subclass, though no
+// code calls it.
+#[test]
+fn a_subclass_that_no_code_uses_inherits_the_methods_that_the_runtime_calls() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Generator
+
+
+        class Waiting:
+            def __await__(self) -> Generator[None, None, int]:
+                yield
+                return 1
+
+
+        class Stream:
+            def __aiter__(self) -> "Stream":
+                return self
+
+            async def __anext__(self) -> int:
+                raise StopAsyncIteration
+
+
+        class Items:
+            def __getitem__(self, key: object) -> object:
+                return key
+
+
+        class UnusedWaiting(Waiting):
+            pass
+
+
+        class UnusedStream(Stream):
+            pass
+
+
+        class UnusedItems(Items):
+            pass
+
+
+        print(Items()["a"])
+    "#});
+}

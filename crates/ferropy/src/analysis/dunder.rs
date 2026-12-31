@@ -191,7 +191,8 @@ enum Kind {
     /// `__contains__`, which the `in` operator calls with the needle.
     Contains,
     /// `__getitem__`, `__setitem__` and `__delitem__`, which an item access
-    /// calls with the key, and `__setitem__` also with the value.
+    /// calls with the key, and `__setitem__` also with the value. The runtime
+    /// calls `__getitem__` to iterate over a sequence.
     Item,
     /// `__index__`, which an index, a slice bound or a repeat count calls to
     /// take an object as an integer.
@@ -211,8 +212,7 @@ enum Kind {
     Call,
     /// `__enter__` and `__exit__`, which a `with` statement calls, their
     /// `async` counterparts, `__aiter__` and `__anext__`, which an `async for`
-    /// loop calls, and `__await__`, which an `await` calls. The runtime does
-    /// not call them.
+    /// loop calls, and `__await__`, which an `await` calls.
     Context,
 }
 
@@ -335,6 +335,8 @@ impl Dunder {
     /// Report whether the runtime calls the method on an object.
     pub(crate) fn called_by_runtime(self) -> bool {
         match self.kind() {
+            Kind::Item => self == Self::GetItem,
+            Kind::Context => matches!(self, Self::Await | Self::AIter | Self::ANext),
             Kind::Del
             | Kind::Text
             | Kind::Eq
@@ -350,10 +352,8 @@ impl Dunder {
             | Kind::InPlace
             | Kind::Unary
             | Kind::Contains
-            | Kind::Item
             | Kind::Round
-            | Kind::Call
-            | Kind::Context => false,
+            | Kind::Call => false,
         }
     }
 
