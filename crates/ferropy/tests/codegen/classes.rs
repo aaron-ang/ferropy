@@ -3136,3 +3136,23 @@ fn stored_methods_and_classes_reject_a_keyword_that_names_their_receiver() {
             print("error")
     "#});
 }
+
+#[test]
+fn rejects_a_slot_with_the_name_of_a_special_method() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Slots:
+            __slots__ = ("__len__",)
+
+
+        class Sized:
+            def __len__(self) -> int:
+                return 3
+
+
+        class Child(Slots, Sized):
+            pass
+
+
+        print(len(Child()))
+    "#}), @"input.py:2:5: error[unsupported-syntax] `__slots__` with the special name `__len__` is not supported");
+}

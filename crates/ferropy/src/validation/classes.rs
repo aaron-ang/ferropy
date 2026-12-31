@@ -1214,6 +1214,13 @@ impl<'a, 'db> Validator<'a, 'db> {
             if !identifiers::is_identifier(&name) {
                 let construct = format!("`__slots__` with `{name}`, which is not a name");
                 self.unsupported(slots.range, &Unsupported::new(construct, false));
+            } else if name.starts_with("__")
+                && name.ends_with("__")
+                && !matches!(name.as_str(), "__dict__" | "__weakref__")
+            {
+                // The slot hides the method of that name in the classes after it.
+                let construct = format!("`__slots__` with the special name `{name}`");
+                self.unsupported(slots.range, &Unsupported::new(construct, false));
             } else if classes.entries[index].members.iter().any(|member| {
                 member.name == name && !matches!(member.kind, MemberKind::Declaration)
             }) {
