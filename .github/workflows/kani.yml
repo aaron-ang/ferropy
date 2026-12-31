@@ -1,0 +1,37 @@
+name: Kani
+
+# Not a required check, so it may run only when the runtime changes.
+on:
+  pull_request:
+    paths: &paths
+      - .github/workflows/kani.yml
+      - crates/ferropy-runtime/**
+      - crates/ferropy/runtime/**
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Installing takes seconds, so leave the cache quota to longer builds.
+      - uses: ./.github/actions/setup-rust
+        with:
+          tools: kani-verifier@0.69.0
+          cache: false
+      - name: Install Kani's compiler and solvers
+        run: cargo kani setup
+      - name: Prove the integer operations
+        run: cargo kani -p ferropy-runtime --no-default-features -Z stubbing

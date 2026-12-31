@@ -40,6 +40,7 @@ ty_vendored = "=0.0.25"
 zip = { version = "9", default-features = false }
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 unused_qualifications = "warn"
 
 [workspace.lints.clippy]

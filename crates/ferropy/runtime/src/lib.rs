@@ -79,3 +79,7 @@ pub use value::Value;
 /// mimalloc for small allocations.
 #[cfg(feature = "mimalloc")]
 pub use mimalloc::MiMalloc as Allocator;
+
+#[cfg(kani)]
+#[path = "../../../ferropy-runtime/proofs.rs"]
+mod proofs;
