@@ -88,17 +88,7 @@ pub(crate) fn count(program: &Program) -> usize {
     program
         .modules
         .iter()
-        .map(|module| {
-            let suite = module.parsed.suite();
-            1 + suite
-                .iter()
-                .map(|stmt| match stmt {
-                    Stmt::FunctionDef(_) => 1,
-                    Stmt::ClassDef(class) => methods(class).count(),
-                    _ => 0,
-                })
-                .sum::<usize>()
-        })
+        .map(|module| 1 + functions(module.parsed.suite()).count())
         .sum()
 }
 
@@ -160,6 +150,25 @@ fn classify<'a>(
     let (owners, bindings) = bindings::owners(program, &layout);
     references::collect(program, &mut units, &layout, &owners, &bindings);
     (units, layout)
+}
+
+/// The functions of `suite` that can run natively: each top-level function,
+/// and each method of a top-level class with its class.
+pub(crate) fn functions(
+    suite: &[Stmt],
+) -> impl Iterator<Item = (&StmtFunctionDef, Option<&StmtClassDef>)> {
+    suite.iter().flat_map(|stmt| {
+        let (def, class) = match stmt {
+            Stmt::FunctionDef(def) => (Some(def), None),
+            Stmt::ClassDef(class) => (None, Some(class)),
+            _ => (None, None),
+        };
+        def.map(|def| (def, None)).into_iter().chain(
+            class
+                .into_iter()
+                .flat_map(|class| methods(class).map(move |def| (def, Some(class)))),
+        )
+    })
 }
 
 /// The functions in a class's body, which are its methods, as Python binds

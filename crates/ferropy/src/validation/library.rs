@@ -19,14 +19,7 @@ use crate::{
 // library resets its state.
 pub(super) fn check_library(program: &Program, report: &mut Report) {
     let entry = &program.modules[0];
-    if let exports::Selection::Computed(range) = program.exports {
-        report.add(
-            entry.model.file(),
-            range,
-            "unsupported-syntax",
-            Unsupported::new(exports::COMPUTED_DUNDER_ALL, false).message(),
-        );
-    }
+    exports::report_computed(program, report);
     for stmt in entry.parsed.suite() {
         if let Stmt::FunctionDef(def) = stmt
             && exports::selected(program, def)
