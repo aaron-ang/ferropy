@@ -36,6 +36,8 @@ pub(super) struct Shared {
     pub(super) constants: HashMap<(usize, String), finals::Constant>,
     pub(super) globals: HashMap<(usize, String), (usize, RustType)>,
     pub(super) slots: HashMap<usize, usize>,
+    // The names that the entry's own code keeps in locals, in this pass.
+    pub(super) unshared: HashSet<String>,
     // Whether a global's storage or a signature widened, which changes code
     // already emitted for other modules.
     pub(super) retry: bool,
@@ -85,6 +87,7 @@ impl Shared {
             constants: HashMap::new(),
             globals: HashMap::new(),
             slots: HashMap::new(),
+            unshared: HashSet::new(),
             retry: false,
             gated,
             undeclared: Vec::new(),

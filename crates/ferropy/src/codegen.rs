@@ -891,6 +891,7 @@ fn emit<'db>(
     // Each transition moves up a finite lattice, so retries terminate.
     let emitted = loop {
         shared.retry = false;
+        shared.unshared.clear();
         let mut emitted = Vec::new();
         for index in 0..program.modules.len() {
             emitted.push(emit_module(program, index, classes, &mut shared)?);
