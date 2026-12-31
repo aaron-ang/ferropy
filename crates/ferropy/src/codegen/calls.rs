@@ -6,6 +6,7 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::Ranged;
 
+use super::attributes;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::sequence::Sequence;
@@ -718,6 +719,15 @@ impl Emitter<'_, '_> {
                     statements.extend(quote!(rt::print!("{}", #value.to_str()?);));
                 }
                 (quote!({ #statements rt::print!("\n"); }), RustType::None)
+            }
+            ("setattr", [object, name, value]) => {
+                self.reflect(node, attributes::Access::Set, [object, name], Some(value))?
+            }
+            ("hasattr", [object, name]) => {
+                self.reflect(node, attributes::Access::Has, [object, name], None)?
+            }
+            ("delattr", [object, name]) => {
+                self.reflect(node, attributes::Access::Delete, [object, name], None)?
             }
             _ => {
                 return Err(Unsupported::planned(node, format!("builtin `{name}`")));

@@ -170,7 +170,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                         self.unsupported(range, &Unsupported::new(construct, true));
                     }
                 }
-            } else if !special(name) && classes.inherits_builtin(index, name) {
+            } else if !syntax::special_name(name) && classes.inherits_builtin(index, name) {
                 let construct = format!(
                     "binding `{name}`, which a built-in exception defines, in a class body"
                 );
@@ -183,7 +183,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             let bound = entry.members.iter().map(|member| &member.name);
             let assigned = entry.assignments.iter().map(|assignment| &assignment.name);
             let hidden = bound.chain(assigned).find(|name| {
-                !special(name)
+                !syntax::special_name(name)
                     && classes.inherits_builtin(index, name)
                     && !classes.inherits_builtin(base, name)
             });
@@ -374,7 +374,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             for (position, member) in classes.entries[index].members.iter().enumerate() {
                 let name = &member.name;
                 let earlier = &classes.entries[index].members[..position];
-                if special(name)
+                if syntax::special_name(name)
                     || matches!(member.kind, MemberKind::Declaration)
                     || earlier.iter().any(|earlier| earlier.name == *name)
                 {
@@ -451,7 +451,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             });
         let mut reported = HashSet::new();
         for (name, range, value) in bound.chain(assigned) {
-            if special(name) || reported.contains(name) {
+            if syntax::special_name(name) || reported.contains(name) {
                 continue;
             }
             let own = [value, self.stored_type(index, name)];
@@ -499,7 +499,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 let bound = entry.members.iter().map(|member| &member.name);
                 let assigned = entry.assignments.iter().map(|assignment| &assignment.name);
                 for name in bound.chain(assigned) {
-                    if special(name)
+                    if syntax::special_name(name)
                         || reported.contains(name)
                         || !self.conflict(index, first, second, name)
                     {
@@ -990,7 +990,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 let construct = format!("binding `{}` twice in a class body", member.name);
                 self.unsupported(member.range, &Unsupported::new(construct, false));
             }
-            let special = special(&member.name);
+            let special = syntax::special_name(&member.name);
             match member.kind {
                 MemberKind::Function(def, role) => {
                     if special && member.dunder.is_none() {
@@ -1364,7 +1364,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 _ => None,
             })
             .collect();
-        let error = if special(&name) {
+        let error = if syntax::special_name(&name) {
             Some(held_attribute(&name))
         } else if called && methods.len() > 1 {
             // The object can be of a class that the held class does not have.
@@ -1442,7 +1442,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Report whether `attr` reads a function that an attribute of an object or
     // a class holds, rather than one of the class's methods.
     pub(super) fn holds_function(&self, attr: &ExprAttribute) -> bool {
-        !special(&attr.attr)
+        !syntax::special_name(&attr.attr)
             && self
                 .found(attr)
                 .is_some_and(|lookup| !matches!(lookup, Lookup::Function { .. }))
@@ -1615,7 +1615,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         // A base class's own version of a method that Python calls.
         let base = called && on_class && matches!(dunder, Some(Dunder::Init | Dunder::Del))
             || called && text;
-        if special(name) && !base {
+        if syntax::special_name(name) && !base {
             return Some(Unsupported::new(format!("attribute `{name}`"), true));
         }
         let (construct, planned) = match (&lookup, attr.ctx) {
@@ -1755,7 +1755,7 @@ impl Validator<'_, '_> {
             let known = called && !on_class && default;
             return (!known).then(|| builtin_attribute(&name));
         }
-        if special(&name) && !(called && dunder.is_some()) {
+        if syntax::special_name(&name) && !(called && dunder.is_some()) {
             return unsupported(format!("attribute `{name}`"), true);
         }
         // The method that `super()` finds depends on the class of the object.
@@ -1960,11 +1960,6 @@ fn returns_result(dunder: Dunder) -> bool {
             | Dunder::Float
             | Dunder::Format
     )
-}
-
-// Report whether Python gives `name` a meaning of its own.
-pub(super) fn special(name: &str) -> bool {
-    name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
 
 // Report whether every argument of `Generic[...]` is a `TypeVar` or a

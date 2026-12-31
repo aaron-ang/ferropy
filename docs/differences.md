@@ -274,6 +274,19 @@ creates a class.
 Native code has no cycle collector. It never frees a nested function, a
 lambda or a generator that a variable or a container it reads also holds.
 
+## Attributes that `setattr` sets in native code
+
+`setattr` converts the value to the type of an attribute that the class declares
+or assigns. A value that does not convert raises `TypeError` at the call, where
+CPython stores it. As for functions held as values, the conversion does not check
+the whole annotation. An attribute that the class does not declare holds any
+value.
+
+`setattr`, `hasattr` and `delattr` raise `NotImplementedError` if the program
+computes a name such as `__class__` or `__dict__`, which starts and ends with two
+underscores, except that `hasattr` finds one that the class defines. So does
+`setattr` if the computed name is that of a method.
+
 ## Results of overloaded functions in native code
 
 A call of a function with `@overload` signatures converts the result to the

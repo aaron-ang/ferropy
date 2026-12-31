@@ -2,7 +2,7 @@
 //! what their bodies bind, and every place that sets an attribute.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     iter, mem, ptr, slice,
 };
 
@@ -136,6 +136,18 @@ pub(crate) struct Class<'a, 'db> {
     /// The code anywhere in the program that sets, declares or deletes an
     /// attribute through a value whose type is this class.
     pub(crate) assignments: Vec<Assignment<'a>>,
+    /// The calls of `setattr` and `delattr` anywhere in the program that can
+    /// receive an object whose own class is this one.
+    pub(crate) reflections: Vec<Reflection>,
+}
+
+/// What a call of `setattr` or `delattr` does to an attribute.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Reflection {
+    /// The literal name that the call gives, or `None` when it computes one.
+    pub(crate) name: Option<String>,
+    /// Whether the call deletes the attribute rather than sets it.
+    pub(crate) deletes: bool,
 }
 
 /// Where a class statement runs.
@@ -287,6 +299,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     pub(crate) fn collect(program: &'a Program<'db>) -> Self {
         let mut found = Self::find(program);
         let mut assigned = Vec::new();
+        let mut reflected = Vec::new();
         for (module, loaded) in program.modules.iter().enumerate() {
             let mut resolver = Resolver {
                 program,
@@ -296,6 +309,7 @@ impl<'a, 'db> Classes<'a, 'db> {
                 action: None,
                 found: &mut found,
                 assigned: &mut assigned,
+                reflected: &mut reflected,
             };
             resolver.visit_body(loaded.parsed.suite());
         }
@@ -309,6 +323,18 @@ impl<'a, 'db> Classes<'a, 'db> {
                     on_class,
                     ..assigned.assignment.clone()
                 });
+            }
+        }
+        for (module, object, enclosing, reflection) in reflected {
+            let model = &program.modules[module].model;
+            for (general, _) in found.assigned(model, object, enclosing) {
+                for class in 0..found.entries.len() {
+                    if found.line(class).contains(&general)
+                        && !found.entries[class].reflections.contains(&reflection)
+                    {
+                        found.entries[class].reflections.push(reflection.clone());
+                    }
+                }
             }
         }
         found.share_storage();
@@ -548,14 +574,66 @@ impl<'a, 'db> Classes<'a, 'db> {
         }
     }
 
+    /// Report whether a call of `setattr`, or of `delattr` when `deletes` is
+    /// set, can receive an object of `class` itself and the name `name`.
+    pub(crate) fn reflects(&self, class: usize, name: &str, deletes: bool) -> bool {
+        self.entries[class].reflections.iter().any(|reflection| {
+            reflection.deletes == deletes
+                && reflection.name.as_deref().is_none_or(|given| given == name)
+        })
+    }
+
+    /// The names of the attributes that the program gives the instances of
+    /// `class`, in order.
+    pub(crate) fn names(&self, class: usize) -> BTreeSet<String> {
+        let line = self.line(class);
+        let entries = line.into_iter().map(|class| &self.entries[class]);
+        entries.flat_map(Self::declared).cloned().collect()
+    }
+
+    /// Report whether the program declares or assigns the attribute `name` of
+    /// the instances of `class`, other than with `setattr`.
+    pub(crate) fn declares(&self, class: usize, name: &str) -> bool {
+        let mut line = self.line(class).into_iter();
+        line.any(|class| Self::declared(&self.entries[class]).any(|declared| declared == name))
+    }
+
+    fn declared<'c>(class: &'c Class<'a, 'db>) -> impl Iterator<Item = &'c String> {
+        let bound = class.members.iter().map(|member| &member.name);
+        bound.chain(class.assignments.iter().map(|assignment| &assignment.name))
+    }
+
+    /// The names in the `__slots__` of `class` and its bases that the program
+    /// does not declare elsewhere.
+    pub(crate) fn undeclared_slots(&self, class: usize) -> BTreeSet<String> {
+        let line = self.line(class).into_iter();
+        line.filter_map(|class| self.slots(class))
+            .flatten()
+            .filter(|name| !self.declares(class, name))
+            .collect()
+    }
+
+    /// Report whether objects of `class` itself need room for attributes that
+    /// the program does not declare, which only `setattr` gives them.
+    pub(crate) fn holds_undeclared(&self, class: usize) -> bool {
+        self.entries[class].reflections.iter().any(|reflection| {
+            !reflection.deletes
+                && reflection.name.as_ref().map_or_else(
+                    || self.has_slot(class, "__dict__") || !self.undeclared_slots(class).is_empty(),
+                    |name| !self.declares(class, name) && self.has_slot(class, name),
+                )
+        })
+    }
+
     // Report whether code assigns the attribute `name` of an instance of `class`.
     fn stored_on_instances(&self, class: usize, name: &str) -> bool {
         self.sharing(class, name).any(|other| {
-            self.entries[other].assignments.iter().any(|assignment| {
-                assignment.name == name
-                    && !assignment.on_class
-                    && matches!(assignment.action, Action::Bind | Action::Augment)
-            })
+            self.reflects(other, name, false)
+                || self.entries[other].assignments.iter().any(|assignment| {
+                    assignment.name == name
+                        && !assignment.on_class
+                        && matches!(assignment.action, Action::Bind | Action::Augment)
+                })
         })
     }
 
@@ -905,6 +983,7 @@ impl<'a> Visitor<'a> for Finder<'_, 'a, '_> {
                     bases: Vec::new(),
                     members: Vec::new(),
                     assignments: Vec::new(),
+                    reflections: Vec::new(),
                 });
                 self.scope = Scope::Class;
             }
@@ -939,6 +1018,9 @@ struct Resolver<'f, 'a, 'db> {
     action: Option<Action>,
     found: &'f mut Classes<'a, 'db>,
     assigned: &'f mut Vec<Assigned<'a, 'db>>,
+    // The calls of `setattr` and `delattr`: the module, the object's type and
+    // the class around the call.
+    reflected: &'f mut Vec<(usize, Type<'db>, Option<usize>, Reflection)>,
 }
 
 impl<'db> Resolver<'_, '_, 'db> {
@@ -1053,6 +1135,23 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
                 enclosing: self.enclosing,
                 assignment,
             });
+        }
+        if let Expr::Call(call) = expr
+            && let [object, name, ..] = call.arguments.args.as_ref()
+            && let Some(deletes) = [("setattr", false), ("delattr", true)]
+                .into_iter()
+                .find_map(|(builtin, deletes)| {
+                    analysis::builtin(self.model, &call.func, builtin).then_some(deletes)
+                })
+            && let Some(ty) = object.inferred_type(self.model)
+        {
+            let name = name.as_string_literal_expr();
+            let reflection = Reflection {
+                name: name.map(|name| name.value.to_str().to_owned()),
+                deletes,
+            };
+            self.reflected
+                .push((self.module, ty, self.enclosing, reflection));
         }
         visitor::walk_expr(self, expr);
     }

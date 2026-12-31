@@ -144,21 +144,23 @@ impl<'db> Tests<'_, '_, 'db> {
         if holds(attribute) {
             return false;
         }
-        self.classes.sharing(class, &name).any(|class| {
-            let class = &self.classes.entries[class];
-            class
-                .assignments
-                .iter()
-                .filter(|assignment| assignment.name == name)
-                .any(|assignment| match assignment.action {
-                    Action::Bind => {
-                        let model = &self.program.modules[assignment.module].model;
-                        !holds(assignment.target.inferred_type(model))
-                    }
-                    // The attribute holds the result, which its type covers.
-                    Action::Augment => true,
-                    Action::Declare | Action::Delete => false,
-                })
+        self.classes.sharing(class, &name).any(|index| {
+            let class = &self.classes.entries[index];
+            // `setattr` can assign any value of the attribute's own type.
+            self.classes.reflects(index, &name, false)
+                || class
+                    .assignments
+                    .iter()
+                    .filter(|assignment| assignment.name == name)
+                    .any(|assignment| match assignment.action {
+                        Action::Bind => {
+                            let model = &self.program.modules[assignment.module].model;
+                            !holds(assignment.target.inferred_type(model))
+                        }
+                        // The attribute holds the result, which its type covers.
+                        Action::Augment => true,
+                        Action::Declare | Action::Delete => false,
+                    })
                 || class.members.iter().any(|member| {
                     let model = &self.program.modules[class.module].model;
                     member.name == name

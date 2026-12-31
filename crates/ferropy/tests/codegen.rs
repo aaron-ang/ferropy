@@ -2,6 +2,8 @@
 mod aliases;
 #[path = "codegen/asyncio.rs"]
 mod asyncio;
+#[path = "codegen/attributes.rs"]
+mod attributes;
 #[path = "codegen/bindings.rs"]
 mod bindings;
 #[path = "codegen/boolean.rs"]

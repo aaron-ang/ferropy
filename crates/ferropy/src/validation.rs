@@ -19,6 +19,7 @@ mod module_getattr;
 mod named;
 mod operators;
 mod patterns;
+mod presence;
 mod rebinding;
 mod recursion;
 mod stale;
@@ -91,6 +92,7 @@ pub(crate) fn validate(program: &Program, classes: &Classes, kind: Crate) -> Res
     };
     marker::report_misplaced(program, &mut report);
     stale::check(program, classes, &mut report);
+    presence::check(program, classes, &mut report);
     program.check_cycles(&mut report);
     if kind.is_library() {
         check_library(program, &mut report);

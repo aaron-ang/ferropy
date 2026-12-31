@@ -121,6 +121,13 @@ wrong type, as in `self.done = False; self.run(); if self.done: ...`, Ferropy
 rejects the test in strict mode. To avoid that, read the value through a function
 or method. Without strict mode, rejected code behaves as in CPython.
 
+A type checker takes an object to have every attribute that its class assigns
+anywhere. It finds that code after `if not hasattr(self, "cache"):` never runs if
+another method assigns `self.cache`, so Ferropy rejects such a test in strict
+mode. Set the attribute in `__init__` instead, for example to `None`. `hasattr`
+works in a test for an attribute that the class does not declare, and for one
+that every object has.
+
 Open an issue with a small example if you need a construct compiled.
 
 [Why Ferropy embeds CPython](fallback.md) explains the execution model.

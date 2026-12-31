@@ -15,7 +15,7 @@ use crate::{
         classes::Lookup,
         exceptions::{self, Attribute},
     },
-    syntax::Unsupported,
+    syntax::{self, Unsupported},
 };
 
 impl<'a> Validator<'a, '_> {
@@ -93,7 +93,7 @@ impl<'a> Validator<'a, '_> {
     // The construct that keeps a pattern of `class` from reading `name`.
     fn pattern_attribute(&self, class: usize, name: &str) -> Option<Unsupported> {
         // Python does not mangle the names in a pattern.
-        if classes::special(name) || name.starts_with("__") {
+        if syntax::special_name(name) || name.starts_with("__") {
             let construct = format!("attribute `{name}` in a class pattern");
             return Some(Unsupported::new(construct, false));
         }
