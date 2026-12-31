@@ -9,7 +9,7 @@ use ruff_text_size::{Ranged, TextSize};
 
 use super::{
     Emitter, Mismatch, Signature,
-    expr::Typed,
+    expr::{self, Typed},
     library,
     state::{Capture, Fallback},
 };
@@ -137,6 +137,11 @@ impl Emitter<'_, '_> {
             Some(Fallback::Captured(key)) => self
                 .captured_value(key, key)
                 .ok_or_else(|| anyhow!("{}: unbound default {key}", self.location(at)))?,
+            Some(Fallback::Called(key)) => {
+                let (path, _) = self.global(sig.module, key, RustType::Function);
+                let called = quote!(rt::Global::get(&#path).call(&mut [])?);
+                expr::checked(called, boundary(sig.params[index]))?
+            }
             None => {
                 return Err(Mismatch::error(format!(
                     "{}: missing argument",

@@ -16,6 +16,8 @@ use crate::{
         self,
         aliases::InferredType,
         classes::{Action, Classes, Lookup, MemberKind, Role},
+        dataclasses::Dataclass,
+        dunder::Dunder,
     },
     program::Program,
     syntax::Unsupported,
@@ -66,7 +68,11 @@ fn names(classes: &Classes, class: usize) -> Result<Vec<String>, Unsupported> {
         Unsupported::new(construct, false)
     };
     let owner = match classes.lookup(class, "__match_args__") {
-        Lookup::Instance => return Ok(Vec::new()),
+        Lookup::Instance => {
+            let dataclass = classes.entries[class].dataclass.as_ref();
+            let fields = dataclass.into_iter().flat_map(Dataclass::positional);
+            return Ok(fields.map(|field| field.name.clone()).collect());
+        }
         Lookup::Value { owner, .. } => owner,
         _ => return Err(unknown()),
     };
@@ -120,6 +126,10 @@ pub(crate) fn attribute_type<'db>(
             let mut owners: Vec<_> = classes.sharing(class, name).collect();
             owners.sort_unstable();
             owners.into_iter().find_map(|owner| {
+                if let Some(field) = classes.initialized_field(owner, name) {
+                    let module = classes.entries[owner].module;
+                    return field.annotation.inferred_type(model(module));
+                }
                 let mut assignments = classes.entries[owner].assignments.iter();
                 let set = assignments.find(|set| {
                     set.name == name
@@ -374,7 +384,18 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
 
     fn start(self, class: usize, method: &Lookup, name: &str) -> Start {
         let (owner, def) = match method {
-            Lookup::Function { owner, def, .. } => (*owner, *def),
+            Lookup::Function {
+                owner,
+                def: Some(def),
+                ..
+            } => (*owner, *def),
+            Lookup::Function { owner, .. } => {
+                if self.classes.initialized_field(*owner, name).is_some() {
+                    return Start::Sets;
+                }
+                let end = self.classes.lookup(class, Dunder::PostInit.into());
+                return self.start(class, &end, name);
+            }
             // `object.__init__` does nothing, and that of a built-in exception
             // sets only what every exception has.
             Lookup::Instance | Lookup::Exception(_) => return Start::Skips,

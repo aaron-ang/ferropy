@@ -302,7 +302,7 @@ impl<'a> Validator<'a, '_> {
                 matches!(
                     self.classes.lookup(concrete, &name),
                     Lookup::Function {
-                        def,
+                        def: Some(def),
                         role: Role::Method | Role::Static | Role::Class,
                         ..
                     } if analysis::yields(def)

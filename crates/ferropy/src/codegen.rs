@@ -19,6 +19,7 @@ mod comprehensions;
 pub(crate) mod containers;
 mod conversions;
 mod coroutines;
+mod dataclasses;
 mod declarations;
 mod decorators;
 mod defaults;

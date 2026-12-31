@@ -8,7 +8,7 @@ use ruff_python_ast::{
 use crate::analysis::{
     self, aliases,
     classes::{Classes, Lookup, Role},
-    decorators,
+    dataclasses, decorators,
     dunder::Dunder,
 };
 use crate::program::Program;
@@ -76,7 +76,15 @@ pub(super) fn call_free(
         Stmt::AnnAssign(s) => {
             s.target.is_name_expr()
                 && plain_annotation(&s.annotation)
-                && s.value.as_deref().is_none_or(plain_value)
+                && s.value.as_deref().is_none_or(|value| match value {
+                    // `field` only keeps its arguments.
+                    Expr::Call(call) if dataclasses::is_field(model, &call.func) => {
+                        let mut keywords = call.arguments.keywords.iter();
+                        call.arguments.args.is_empty()
+                            && keywords.all(|keyword| plain_value(&keyword.value))
+                    }
+                    value => plain_value(value),
+                })
         }
         _ => false,
     }

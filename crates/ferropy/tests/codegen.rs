@@ -40,6 +40,8 @@ mod conversions;
 mod coroutines;
 #[path = "codegen/cycles.rs"]
 mod cycles;
+#[path = "codegen/dataclasses.rs"]
+mod dataclasses;
 #[path = "codegen/decorators.rs"]
 mod decorators;
 #[path = "codegen/deletion.rs"]

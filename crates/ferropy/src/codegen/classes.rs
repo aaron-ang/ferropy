@@ -27,6 +27,7 @@ use super::{
     Emitter, Mismatch, Shared, Signature, Unsupported, calls,
     class_hooks::Bound,
     class_values, comparisons, containers, coroutines,
+    dataclasses::Given,
     dispatch::{self, Callee, Passed, Selector},
     exceptions,
     expr::{self, Typed},
@@ -236,7 +237,7 @@ fn hook<'a>(
     index: usize,
     name: Dunder,
 ) -> Option<&'a Signature> {
-    let (defining, _) = classes.defined(index, name)?;
+    let defining = classes.method_owner(index, name)?;
     let owner = &classes.entries[defining];
     let key = method_key(&owner.statement.name, name.into(), Role::Method);
     shared.signatures[owner.module].get(&copy_key(key, defining, index))
@@ -2501,7 +2502,16 @@ impl Emitter<'_, '_> {
         let Some(member) = member else {
             return Ok(None);
         };
-        if !matches!(member.kind, MemberKind::Value(value) if value.end() <= name.start())
+        // Until the class statement ends, the name holds what `field` returned.
+        let described = self.classes.entries[class]
+            .dataclass
+            .as_ref()
+            .is_some_and(|dataclass| {
+                let mut fields = dataclass.fields.iter();
+                fields.any(|field| field.name == key && field.call.is_some())
+            });
+        if described
+            || !matches!(member.kind, MemberKind::Value(value) if value.end() <= name.start())
             || !self.lambda_parameters.is_empty()
             || !self.comprehensions.is_empty()
         {
@@ -2526,6 +2536,7 @@ impl Emitter<'_, '_> {
         if let Err(error) = self.check_markers(&class.decorator_list) {
             self.rejected.push(error.downcast()?);
         }
+        self.check_dataclass_names(index)?;
         for base in class.bases() {
             if generic_base(&self.model, base) {
                 let checks = self.check_bound(base)?;
@@ -2558,6 +2569,7 @@ impl Emitter<'_, '_> {
         });
         self.class_body = outer;
         self.init_subclass(class, body?)?;
+        self.store_field_defaults(index)?;
         self.bind_import(&class.name);
         Ok(())
     }
@@ -2565,6 +2577,10 @@ impl Emitter<'_, '_> {
     // Run a statement of a class body, and return the value that it binds.
     fn class_statement<'c>(&mut self, class: usize, stmt: &'c Stmt) -> Result<Option<Bound<'c>>> {
         if self.gated(stmt) || analysis::unreachable(&self.model, stmt.range()) {
+            return Ok(None);
+        }
+        let field = self.field_statement(class, stmt)?;
+        if matches!(field, Some(Given::Other)) {
             return Ok(None);
         }
         let (target, value) = match stmt {
@@ -2587,10 +2603,13 @@ impl Emitter<'_, '_> {
                     .map(|()| None);
             }
             Stmt::Assign(assign) if let [target] = assign.targets.as_slice() => {
-                (target, &assign.value)
+                (target, assign.value.as_ref())
             }
             Stmt::AnnAssign(assign) => match &assign.value {
-                Some(value) => (assign.target.as_ref(), value),
+                Some(value) => match field {
+                    Some(Given::Value(value)) => (assign.target.as_ref(), value),
+                    _ => (assign.target.as_ref(), value.as_ref()),
+                },
                 None => return Ok(None),
             },
             Stmt::Pass(_) => return Ok(None),

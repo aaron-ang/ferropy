@@ -1,0 +1,445 @@
+//! Emit the methods that `dataclass` adds to a class: the functions that code
+//! and the runtime call as if the class's body defined them.
+
+use anyhow::Result;
+use proc_macro2::{Ident, TokenStream};
+use quote::{format_ident, quote};
+use ruff_python_ast::{Expr, ExprName, PythonVersion, Stmt};
+use ruff_text_size::{Ranged, TextSize};
+
+use super::{
+    Emitter, Signature, Unsupported,
+    classes::method_key,
+    defaults::default_key,
+    expr,
+    functions::{boundary, held, wide_id},
+    projection::Consumption,
+    state::{Fallback, Kind},
+    stmt,
+};
+use crate::analysis::{
+    self,
+    classes::Role,
+    dataclasses::{Default, Field},
+    dunder::Dunder,
+};
+use crate::rust_type::{Class, RustType};
+use crate::syntax;
+
+// The methods that a dataclass can generate.
+const METHODS: [Dunder; 3] = [Dunder::Init, Dunder::Repr, Dunder::Eq];
+
+// What a statement in the body of a dataclass gives a field.
+pub(super) enum Given<'a> {
+    // The value of the class attribute.
+    Value(&'a Expr),
+    // A function that makes the value for each object, or nothing.
+    Other,
+}
+
+impl<'a> Emitter<'a, '_> {
+    // Declare the methods that the class at `index` generates.
+    pub(super) fn declare_generated(&mut self, index: usize, last_effect: TextSize) -> Result<()> {
+        for name in METHODS {
+            if !self.classes.generates(index, name.into()) {
+                continue;
+            }
+            match self.generated_signature(index, name, last_effect) {
+                Ok(signature) => {
+                    self.functions.insert(signature.name.clone(), signature);
+                }
+                // The gate reports what the class holds.
+                Err(_) if self.shared.rejected() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn generated_signature(
+        &mut self,
+        index: usize,
+        name: Dunder,
+        last_effect: TextSize,
+    ) -> Result<Signature> {
+        let object = self.program.classes.exact(index);
+        let key = method_key(
+            &self.classes.entries[index].statement.name,
+            name.into(),
+            Role::Method,
+        );
+        // Fields can have the name `self`, which no keyword gives the object.
+        let mut signature = Signature {
+            module: self.module,
+            name: key.clone(),
+            last_effect,
+            index: self.functions.len(),
+            block: false,
+            captures: Vec::new(),
+            params: vec![object],
+            annotated: vec![(object, None)],
+            borrowed: vec![true],
+            names: vec![Some(("self".to_owned(), Kind::PositionalOnly))],
+            class_parameter: None,
+            defaults: vec![None],
+            returns: RustType::None,
+            needs_wide: false,
+            stored: false,
+            coroutine: None,
+        };
+        let (kind, fields) = match name {
+            Dunder::Repr => {
+                signature.returns = RustType::String;
+                return Ok(signature);
+            }
+            Dunder::Eq => {
+                signature.returns = RustType::Bool.optional();
+                (Kind::PositionalOnly, Vec::new())
+            }
+            _ => (Kind::Positional, self.initialized(index)),
+        };
+        if kind == Kind::PositionalOnly {
+            signature.params.push(RustType::Value);
+            signature.annotated.push((RustType::Value, None));
+            signature.borrowed.push(true);
+            signature.names.push(Some(("other".to_owned(), kind)));
+            signature.defaults.push(None);
+        }
+        for field in fields {
+            let mut ty = held(self.annotation(field.annotation)?);
+            signature
+                .annotated
+                .push((ty, self.admitted(field.annotation)));
+            let default = self.field_default(field, &mut ty, default_key(&key, &field.name))?;
+            signature.params.push(ty);
+            signature.borrowed.push(false);
+            let kind = if field.keyword_only {
+                Kind::KeywordOnly
+            } else {
+                kind
+            };
+            signature.names.push(Some((field.name.clone(), kind)));
+            signature.defaults.push(default);
+        }
+        Ok(signature)
+    }
+
+    // The fields of the class at `index`, in the order of the parameters of its
+    // `__init__`.
+    fn initialized(&self, index: usize) -> Vec<&'a Field<'a>> {
+        let dataclass = self.classes.entries[index].dataclass.as_ref();
+        dataclass.map_or_else(Vec::new, |dataclass| dataclass.parameters().collect())
+    }
+
+    // Find how a call takes the default of `field`, which `key` names in the
+    // module state, and widen `ty` to hold it.
+    fn field_default(
+        &mut self,
+        field: &Field,
+        ty: &mut RustType,
+        key: String,
+    ) -> Result<Option<Fallback>> {
+        Ok(match field.default {
+            Default::Required => None,
+            // `__set_name__` can replace any value that the class holds.
+            Default::Value(value) if syntax::constant(value) && self.classes.names_values() => {
+                if ty.join(self.ty(value)?) != *ty {
+                    *ty = boundary(*ty);
+                }
+                Some(Fallback::Stored(key))
+            }
+            Default::Value(value) => Some(self.declare_default(value, ty, key, None)?),
+            Default::Factory(factory) => Some(match self.empty_container(factory) {
+                Some(value) => Fallback::Constant(value),
+                None => Fallback::Called(key),
+            }),
+        })
+    }
+
+    // The container that a call of `factory` makes, if it names a built-in class.
+    fn empty_container(&self, factory: &Expr) -> Option<expr::Typed> {
+        Some(
+            match analysis::dataclasses::container(&self.model, factory)? {
+                "list" => (quote!(PyList::new(Vec::new())), RustType::List),
+                "dict" => (quote!(PyDict::new()), RustType::Dict),
+                _ => (quote!(PySet::new()), RustType::Set),
+            },
+        )
+    }
+
+    // Check that the names that `dataclass` reads for the class at `index`,
+    // including its own, are bound.
+    pub(super) fn check_dataclass_names(&mut self, index: usize) -> Result<()> {
+        let Some(dataclass) = &self.classes.entries[index].dataclass else {
+            return Ok(());
+        };
+        for name in &dataclass.names {
+            match self.check_bound(name) {
+                Ok(checks) => self.push(checks),
+                Err(error) => self.rejected.push(error.downcast()?),
+            }
+        }
+        Ok(())
+    }
+
+    // Run what the statement `stmt` in the body of the class at `index` does
+    // for a field, and return what it leaves to the class. `None` when it
+    // declares no field.
+    pub(super) fn field_statement(
+        &mut self,
+        index: usize,
+        stmt: &Stmt,
+    ) -> Result<Option<Given<'a>>> {
+        let Some(dataclass) = &self.classes.entries[index].dataclass else {
+            return Ok(None);
+        };
+        let Some(target) = stmt
+            .as_ann_assign_stmt()
+            .map(|assign| assign.target.range())
+        else {
+            return Ok(None);
+        };
+        let mut fields = dataclass.fields.iter();
+        let Some(field) = fields.find(|field| field.target.range() == target) else {
+            return Ok(None);
+        };
+        Ok(Some(match field.default {
+            Default::Value(value) => Given::Value(value),
+            Default::Required => Given::Other,
+            Default::Factory(factory) => {
+                if self.empty_container(factory).is_some() {
+                    let checks = self.check_bound(factory)?;
+                    self.push(checks);
+                } else {
+                    let function = self.expected(factory, RustType::Function)?;
+                    if self.classes.generates(index, Dunder::Init.into()) {
+                        let key = self.stored_default(index, field);
+                        self.bind(&key, factory.range(), function, RustType::Function)?;
+                    } else {
+                        self.push(quote!(let _ = #function;));
+                    }
+                }
+                Given::Other
+            }
+        }))
+    }
+
+    fn stored_default(&self, index: usize, field: &Field) -> String {
+        let class = &self.classes.entries[index].statement.name;
+        let init = method_key(class, Dunder::Init.into(), Role::Method);
+        default_key(&init, &field.name)
+    }
+
+    // Store the defaults of the fields of the class at `index`, which its
+    // attributes hold when the decorator runs.
+    pub(super) fn store_field_defaults(&mut self, index: usize) -> Result<()> {
+        let init = method_key(
+            &self.classes.entries[index].statement.name,
+            Dunder::Init.into(),
+            Role::Method,
+        );
+        let Some(sig) = self.functions.get(&init).cloned() else {
+            return Ok(());
+        };
+        if !self.classes.generates(index, Dunder::Init.into()) {
+            return Ok(());
+        }
+        for (field, default) in self.initialized(index).into_iter().zip(&sig.defaults[1..]) {
+            let (Default::Value(value), Some(Fallback::Stored(key))) = (field.default, default)
+            else {
+                continue;
+            };
+            let ty = self.ty(value)?;
+            let (value, ty) = self.read_class_value(index, &field.name, ty, Consumption::Tagged)?;
+            self.bind(key, field.target.range(), value, ty)?;
+        }
+        Ok(())
+    }
+
+    // Emit the methods that the class at `index` generates.
+    pub(super) fn generated(&mut self, index: usize) -> Result<TokenStream> {
+        match self.generated_methods(index) {
+            Err(error) if error.is::<Unsupported>() => self.rejected.push(error.downcast()?),
+            // The gate reports what the class holds.
+            Err(_) if self.shared.rejected() => {}
+            result => return result,
+        }
+        Ok(TokenStream::new())
+    }
+
+    fn generated_methods(&mut self, index: usize) -> Result<TokenStream> {
+        for field in self.fields(index) {
+            let ty = held(self.annotation(field.annotation)?);
+            Self::storable(field.target, ty)?;
+        }
+        let mut items = TokenStream::new();
+        for name in METHODS {
+            let class = &self.classes.entries[index].statement.name;
+            let key = method_key(class, name.into(), Role::Method);
+            if !self.classes.generates(index, name.into()) || !self.functions.contains_key(&key) {
+                continue;
+            }
+            items.extend(self.scope(|scope| {
+                scope.in_class(index, index, |scope| {
+                    scope.generated_method(index, name, &key, false)
+                })
+            })?);
+            if self.functions[&key].needs_wide {
+                self.wide_body = true;
+                let wide = self.scope(|scope| {
+                    scope.in_class(index, index, |scope| {
+                        scope.generated_method(index, name, &key, true)
+                    })
+                });
+                self.wide_body = false;
+                items.extend(wide?);
+            }
+        }
+        Ok(items)
+    }
+
+    fn generated_method(
+        &mut self,
+        index: usize,
+        name: Dunder,
+        key: &str,
+        wide: bool,
+    ) -> Result<TokenStream> {
+        let mut sig = self.functions[key].clone();
+        let mut id = sig.id();
+        if wide {
+            id = wide_id(&sig);
+            for ty in &mut sig.params {
+                *ty = boundary(*ty);
+            }
+        }
+        let RustType::Object(class) = self.program.classes.exact(index) else {
+            unreachable!("a class has objects");
+        };
+        let (parameters, body) = match name {
+            Dunder::Repr => (TokenStream::new(), self.repr_body(class)?),
+            Dunder::Eq => (quote!(other: &Value), self.eq_body(class)?),
+            _ => self.init_body(class, &sig)?,
+        };
+        let (object, returns) = (sig.params[0], sig.returns);
+        let visibility = self.shared.visibility(self.module);
+        Ok(quote! {
+            #visibility fn #id(object: &#object, #parameters) -> rt::Result<#returns> {
+                #body
+            }
+        })
+    }
+
+    fn init_body(
+        &mut self,
+        class: &'static Class,
+        sig: &Signature,
+    ) -> Result<(TokenStream, TokenStream)> {
+        let parameters = self.initialized(class.index);
+        let ids: Vec<Ident> = (0..parameters.len())
+            .map(|position| format_ident!("p{position}"))
+            .collect();
+        let types = &sig.params[1..];
+        let declared = quote!(#(#ids: #types),*);
+        let body = self.capture(|scope| {
+            for field in scope.fields(class.index) {
+                let position = parameters
+                    .iter()
+                    .position(|parameter| parameter.target == field.target)
+                    .expect("every field has a parameter");
+                let (id, ty) = (&ids[position], types[position]);
+                // An object's own value hides the one its class has.
+                if let Default::Value(_) = field.default {
+                    scope.class_value(class.index, &field.name, ty);
+                }
+                let (slot, storage) = scope.attribute_storage(class.index, &field.name, ty);
+                let value = scope.converted((quote!(#id), ty), storage, field.target.start())?;
+                let value = stmt::ungroup(value);
+                scope.push(quote!(object.#slot.set(#value);));
+            }
+            let range = scope.classes.entries[class.index].statement.name.range();
+            let hook = scope.method_call(
+                range,
+                Dunder::PostInit,
+                class.index,
+                &quote!(object),
+                Vec::new(),
+            )?;
+            if let Some((call, _)) = hook {
+                scope.push(quote!(#call;));
+            }
+            Ok(())
+        })?;
+        Ok((declared, quote!(#body Ok(()))))
+    }
+
+    // The fields of the class at `index`, in the order of its body.
+    fn fields(&self, index: usize) -> &'a [Field<'a>] {
+        let dataclass = self.classes.entries[index].dataclass.as_ref();
+        dataclass.map_or(&[], |dataclass| &dataclass.fields)
+    }
+
+    // The value of `field`, a tagged one, in the object that `object` borrows.
+    fn field_value(
+        &mut self,
+        class: &'static Class,
+        field: &Field,
+        object: &TokenStream,
+    ) -> Result<TokenStream> {
+        let target: &ExprName = field.target;
+        let ty = held(self.annotation(field.annotation)?);
+        let read = self.read_member(
+            target,
+            (object, class),
+            &field.name,
+            ty,
+            Consumption::Tagged,
+        )?;
+        Ok(expr::boxed(read))
+    }
+
+    fn repr_body(&mut self, class: &'static Class) -> Result<TokenStream> {
+        let mut fields = Vec::new();
+        for field in self.fields(class.index) {
+            let value = self.field_value(class, field, &quote!(object))?;
+            let name = &field.name;
+            fields.push(quote!((#name, |object| Ok(#value))));
+        }
+        Ok(quote!(object.repr_fields(&[#(#fields),*])))
+    }
+
+    fn eq_body(&mut self, class: &'static Class) -> Result<TokenStream> {
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for field in self.fields(class.index) {
+            left.push(self.field_value(class, field, &quote!(object))?);
+            right.push(self.field_value(class, field, &quote!(other))?);
+        }
+        let ty = RustType::Object(class);
+        let test = if self.python() >= PythonVersion::PY313 {
+            quote! {
+                if object.is(&other) {
+                    return Ok(Some(true));
+                }
+                #(
+                    let (left, right) = (#left, #right);
+                    if !left.equals(&right)? {
+                        return Ok(Some(false));
+                    }
+                )*
+                Ok(Some(true))
+            }
+        } else {
+            quote! {
+                let left = PyTuple::new(vec![#(#left),*]);
+                let right = PyTuple::new(vec![#(#right),*]);
+                left.equals(&right).map(Some)
+            }
+        };
+        Ok(quote! {
+            let Some(other) = other.downcast::<#ty>() else {
+                return Ok(None);
+            };
+            #test
+        })
+    }
+}

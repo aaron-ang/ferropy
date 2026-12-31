@@ -332,6 +332,7 @@ impl Emitter<'_, '_> {
             let default = match &sig.defaults[index] {
                 None => None,
                 Some(Fallback::Constant(value)) => Some(value.clone()),
+                Some(Fallback::Called(_)) => Some(self.fallback(sig, index, at)?),
                 Some(_) => {
                     let (code, ty) = self.fallback(sig, index, at)?;
                     Some((held(setup, index, &code), ty))

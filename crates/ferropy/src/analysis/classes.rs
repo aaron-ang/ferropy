@@ -25,6 +25,7 @@ use crate::{
     analysis::{
         self,
         aliases::{self, InferredType, is_type_variable},
+        dataclasses::{Dataclass, Field},
         dunder::Dunder,
         exceptions::{self, Builtin},
     },
@@ -57,8 +58,13 @@ pub(crate) fn defers(
             return false;
         };
         match classes.lookup_after(concrete, owner, &function.attr) {
-            Lookup::Function { owner, def, .. } => defers(program, classes, concrete, owner, def),
-            // The methods of `object` return `NotImplemented`.
+            Lookup::Function {
+                owner,
+                def: Some(def),
+                ..
+            } => defers(program, classes, concrete, owner, def),
+            // The methods of `object` and the `__eq__` of a dataclass return
+            // `NotImplemented`.
             _ => true,
         }
     })
@@ -133,6 +139,8 @@ pub(crate) struct Class<'a, 'db> {
     pub(crate) bases: Vec<Base<'db>>,
     /// The names that the body binds or declares, in source order.
     pub(crate) members: Vec<Member<'a>>,
+    /// What the `dataclass` decorator does to the class, if it has one.
+    pub(crate) dataclass: Option<Dataclass<'a>>,
     /// The code anywhere in the program that sets, declares or deletes an
     /// attribute through a value whose type is this class.
     pub(crate) assignments: Vec<Assignment<'a>>,
@@ -204,10 +212,11 @@ pub(crate) enum Lookup<'a> {
     /// A value that the body of the class at `owner` assigns, and that an
     /// instance can hide with its own when `instance` is set.
     Value { owner: usize, instance: bool },
-    /// A function in the body of the class at `owner`.
+    /// A function in the body of the class at `owner`, or one without a `def`
+    /// that `dataclass` adds to the class.
     Function {
         owner: usize,
-        def: &'a StmtFunctionDef,
+        def: Option<&'a StmtFunctionDef>,
         role: Role,
     },
     /// A property that the body of the class at `owner` defines.
@@ -490,9 +499,9 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// `name`, with those bindings and any deletions in source order. A
     /// declaration binds nothing.
     ///
-    /// Returns `None` when no such class exists, and when the order is
-    /// unknown or a base from outside the program that may bind the name comes
-    /// before it.
+    /// A method that `dataclass` adds has no bindings. Returns `None` when no
+    /// such class exists, and when the order is unknown or a base from outside
+    /// the program that may bind the name comes before it.
     pub(crate) fn member(&self, class: usize, name: &str) -> Option<(usize, Vec<&Member<'a>>)> {
         self.member_of(self.resolution_order(class)?, name)
     }
@@ -511,11 +520,18 @@ impl<'a, 'db> Classes<'a, 'db> {
                     member.name == name && !matches!(member.kind, MemberKind::Declaration)
                 })
                 .collect();
-            if !bindings.is_empty() {
+            if !bindings.is_empty() || self.generates(owner, name) {
                 return Some((owner, bindings));
             }
         }
         None
+    }
+
+    /// Report whether `dataclass` adds the method `name` to `class`.
+    pub(crate) fn generates(&self, class: usize, name: &str) -> bool {
+        let class = &self.entries[class];
+        let dataclass = class.dataclass.as_ref();
+        dataclass.is_some_and(|dataclass| dataclass.generates(&class.members, name))
     }
 
     /// Find what `name` names on `class` and its instances.
@@ -550,6 +566,11 @@ impl<'a, 'db> Classes<'a, 'db> {
             )
         };
         match members.as_slice() {
+            [] => Lookup::Function {
+                owner,
+                def: None,
+                role: Role::Method,
+            },
             members if members.iter().all(accessor) => Lookup::Property { owner },
             [
                 Member {
@@ -558,7 +579,7 @@ impl<'a, 'db> Classes<'a, 'db> {
                 },
             ] => Lookup::Function {
                 owner,
-                def,
+                def: Some(def),
                 role: *role,
             },
             [
@@ -629,15 +650,25 @@ impl<'a, 'db> Classes<'a, 'db> {
         })
     }
 
+    /// The field `name` of the dataclass `class`, if its generated `__init__`
+    /// sets it.
+    pub(crate) fn initialized_field(&self, class: usize, name: &str) -> Option<&Field<'a>> {
+        let dataclass = self.entries[class].dataclass.as_ref()?;
+        let mut fields = dataclass.fields.iter();
+        let field = fields.find(|field| field.name == name)?;
+        self.generates(class, "__init__").then_some(field)
+    }
+
     // Report whether code assigns the attribute `name` of an instance of `class`.
     fn stored_on_instances(&self, class: usize, name: &str) -> bool {
         self.reflects(class, name, false)
             || self.sharing(class, name).any(|other| {
-                self.entries[other].assignments.iter().any(|assignment| {
-                    assignment.name == name
-                        && !assignment.on_class
-                        && matches!(assignment.action, Action::Bind | Action::Augment)
-                })
+                self.initialized_field(other, name).is_some()
+                    || self.entries[other].assignments.iter().any(|assignment| {
+                        assignment.name == name
+                            && !assignment.on_class
+                            && matches!(assignment.action, Action::Bind | Action::Augment)
+                    })
             })
     }
 
@@ -697,7 +728,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     pub(crate) fn formats(&self) -> bool {
         (0..self.entries.len()).any(|class| {
             Dunder::iter()
-                .any(|name| name.converts_to_text() && self.defined(class, name).is_some())
+                .any(|name| name.converts_to_text() && self.method_owner(class, name).is_some())
         })
     }
 
@@ -707,7 +738,7 @@ impl<'a, 'db> Classes<'a, 'db> {
         (0..self.entries.len()).any(|class| {
             [Dunder::Eq, Dunder::Hash]
                 .into_iter()
-                .any(|name| self.defined(class, name).is_some())
+                .any(|name| self.method_owner(class, name).is_some())
         })
     }
 
@@ -723,7 +754,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     pub(crate) fn unhashable(&self, class: usize) -> bool {
         let binds = |class: usize, name: Dunder| {
             let mut members = self.entries[class].members.iter();
-            members.any(|member| member.dunder == Some(name))
+            members.any(|member| member.dunder == Some(name)) || self.generates(class, name.into())
         };
         self.line(class)
             .into_iter()
@@ -737,6 +768,19 @@ impl<'a, 'db> Classes<'a, 'db> {
         self.defined(class, Dunder::Del)
     }
 
+    /// The class that supplies the method `name` of the class at `class`: one
+    /// whose body defines it, or a dataclass that generates it.
+    pub(crate) fn method_owner(&self, class: usize, name: Dunder) -> Option<usize> {
+        match self.lookup(class, name.into()) {
+            Lookup::Function {
+                owner,
+                role: Role::Method,
+                ..
+            } => Some(owner),
+            _ => None,
+        }
+    }
+
     /// The method `name` of the class at `class`, with the class whose body
     /// defines it.
     pub(crate) fn defined(
@@ -747,7 +791,7 @@ impl<'a, 'db> Classes<'a, 'db> {
         match self.lookup(class, name.into()) {
             Lookup::Function {
                 owner,
-                def,
+                def: Some(def),
                 role: Role::Method,
             } => Some((owner, def)),
             _ => None,
@@ -983,6 +1027,7 @@ impl<'a> Visitor<'a> for Finder<'_, 'a, '_> {
                     scope,
                     bases: Vec::new(),
                     members: Vec::new(),
+                    dataclass: None,
                     assignments: Vec::new(),
                     reflections: Vec::new(),
                 });
@@ -1092,9 +1137,10 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
                     members: Vec::new(),
                 };
                 body.visit_body(&class.body);
-                let members = body.members;
+                let mut members = body.members;
+                let dataclass = Dataclass::read(self.model, class, &mut members);
                 let found = &mut self.found.entries[position];
-                (found.bases, found.members) = (bases, members);
+                (found.bases, found.members, found.dataclass) = (bases, members, dataclass);
                 self.visit_body(&class.body);
                 self.enclosing = enclosing;
             }

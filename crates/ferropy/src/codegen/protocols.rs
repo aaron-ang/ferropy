@@ -1019,7 +1019,7 @@ impl Emitter<'_, '_> {
         receiver: &TokenStream,
         arguments: Vec<Typed>,
     ) -> Result<Option<Typed>> {
-        let Some((owner, _)) = self.classes.defined(concrete, dunder) else {
+        let Some(owner) = self.classes.method_owner(concrete, dunder) else {
             return Ok(None);
         };
         let name: &str = dunder.into();

@@ -158,7 +158,8 @@ impl Emitter<'_, '_> {
 
     // Report whether a class of the program defines `dunder`.
     pub(super) fn defines(&self, dunder: Dunder) -> bool {
-        (0..self.classes.entries.len()).any(|class| self.classes.defined(class, dunder).is_some())
+        (0..self.classes.entries.len())
+            .any(|class| self.classes.method_owner(class, dunder).is_some())
     }
 
     // As `check_unknown_object`, for an argument that converts to a `float`.

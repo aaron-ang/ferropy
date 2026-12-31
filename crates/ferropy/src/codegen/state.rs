@@ -237,7 +237,8 @@ pub(super) struct Capture {
 // The value a call passes for a parameter it gives no argument.
 #[derive(Clone)]
 pub(super) enum Fallback {
-    // A literal constant, which evaluates to an equal value every time.
+    // A literal constant or a new empty container, which evaluates to an equal
+    // value every time.
     Constant(Typed),
     // The value the def evaluated, which it stores in the module state that
     // this key names.
@@ -245,6 +246,9 @@ pub(super) enum Fallback {
     // The value a nested function's def evaluated, which it stores in the
     // local that this key names. The function captures it too.
     Captured(String),
+    // What the function in the module state that this key names returns, which
+    // each call that needs the default calls.
+    Called(String),
 }
 
 impl Signature {

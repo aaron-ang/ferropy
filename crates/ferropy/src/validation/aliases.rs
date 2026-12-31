@@ -17,6 +17,7 @@ use crate::{
         self, Annotations,
         aliases::{self, TypeName},
         classes::{generic_base, origin},
+        dataclasses,
     },
     diagnostics::Report,
     program::Program,
@@ -92,9 +93,19 @@ impl<'a> Visitor<'a> for Reads<'_, '_> {
                     }
                     self.visit_expr(&assign.target);
                 }
-                Stmt::ClassDef(_) => {
+                Stmt::ClassDef(class) => {
                     let local = mem::replace(&mut self.local, false);
+                    let annotations = self.annotations;
+                    // `dataclass` reads the annotations of the fields and of
+                    // `__init__`.
+                    let mut decorators = class.decorator_list.iter();
+                    if annotations == Annotations::Deferred
+                        && decorators.any(|item| dataclasses::is_dataclass(self.model, item))
+                    {
+                        self.annotations = Annotations::Evaluated;
+                    }
                     visitor::walk_stmt(self, stmt);
+                    self.annotations = annotations;
                     self.local = local;
                 }
                 _ => visitor::walk_stmt(self, stmt),

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use ruff_python_ast::{
-    CmpOp, Expr, ExprCall, ExprCompare, Stmt, StmtFunctionDef,
+    Arguments, CmpOp, Expr, ExprCall, ExprCompare, Stmt, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -216,7 +216,12 @@ impl<'a, 'db> Finder<'a, 'db> {
         let db = model.db();
         let ty = callee.inferred_type(model)?;
         let method = |class: usize, name: &str| {
-            let Lookup::Function { owner, def, role } = self.classes.lookup(class, name) else {
+            let Lookup::Function {
+                owner,
+                def: Some(def),
+                role,
+            } = self.classes.lookup(class, name)
+            else {
                 return None;
             };
             let bound = match role {
@@ -265,6 +270,43 @@ impl<'a, 'db> Finder<'a, 'db> {
         calls_def.then_some((index, def, 0))
     }
 
+    // The class that a call of `callee` makes an object of, if the `__init__`
+    // is one that `dataclass` adds.
+    fn dataclass(&self, callee: &Expr) -> Option<usize> {
+        let model = &self.module.model;
+        let ty = callee.inferred_type(model)?;
+        let (class, true) = self.classes.exact(model, ty, self.class)? else {
+            return None;
+        };
+        match self.classes.lookup(class, "__init__") {
+            Lookup::Function {
+                owner, def: None, ..
+            } => Some(owner),
+            _ => None,
+        }
+    }
+
+    // Check the arguments of a call that makes an object of the dataclass
+    // `owner` against its fields.
+    fn fields(&mut self, owner: usize, arguments: &Arguments) {
+        let class = &self.classes.entries[owner];
+        let Some(dataclass) = &class.dataclass else {
+            return;
+        };
+        let model = &self.program.modules[class.module].model;
+        let positional = arguments.args.iter().zip(dataclass.positional());
+        for (value, field) in positional {
+            self.check(value, field.annotation.inferred_type(model));
+        }
+        for keyword in &arguments.keywords {
+            let name = keyword.arg.as_deref();
+            let mut fields = dataclass.fields.iter();
+            if let Some(field) = fields.find(|field| Some(field.name.as_str()) == name) {
+                self.check(&keyword.value, field.annotation.inferred_type(model));
+            }
+        }
+    }
+
     // Check the arguments of a call against the parameters that take them.
     fn arguments(&mut self, call: &ExprCall) {
         let arguments = &call.arguments;
@@ -279,6 +321,10 @@ impl<'a, 'db> Finder<'a, 'db> {
                 .any(|keyword| keyword.arg.is_none())
             || !values.any(|value| self.is_any(value))
         {
+            return;
+        }
+        if let Some(owner) = self.dataclass(&call.func) {
+            self.fields(owner, arguments);
             return;
         }
         let Some((index, def, bound)) = self.callee(&call.func) else {

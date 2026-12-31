@@ -139,7 +139,7 @@ impl<'a> Validator<'a, '_> {
                 self.unsupported(exception.range(), &Unsupported::new(construct, planned));
             }
         } else if let Some(class) = self.named_class(exception) {
-            if let Lookup::Function { def, .. } = self.classes.lookup(class, "__init__")
+            if let Lookup::Function { def: Some(def), .. } = self.classes.lookup(class, "__init__")
                 && def
                     .parameters
                     .iter_non_variadic_params()

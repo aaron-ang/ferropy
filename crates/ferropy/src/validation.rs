@@ -5,6 +5,7 @@ mod calls;
 mod classes;
 mod computed_modules;
 mod coroutines;
+mod dataclasses;
 mod exceptions;
 mod exits;
 mod function_values;
