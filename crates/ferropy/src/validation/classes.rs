@@ -1930,6 +1930,8 @@ impl Bound {
 pub(super) struct Supers<'m, 'db> {
     model: &'m SemanticModel<'db>,
     pub(super) found: Vec<TextRange>,
+    // The names that the statements delete.
+    pub(super) deleted: HashSet<String>,
 }
 
 impl<'m, 'db> Supers<'m, 'db> {
@@ -1937,6 +1939,7 @@ impl<'m, 'db> Supers<'m, 'db> {
         Self {
             model,
             found: Vec::new(),
+            deleted: HashSet::new(),
         }
     }
 }
@@ -1951,6 +1954,11 @@ impl<'a> Visitor<'a> for Supers<'_, '_> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         if analysis::is_super(self.model, expr) {
             self.found.push(expr.range());
+        }
+        if let Expr::Name(name) = expr
+            && name.ctx.is_del()
+        {
+            self.deleted.insert(name.id.to_string());
         }
         if !matches!(
             expr,

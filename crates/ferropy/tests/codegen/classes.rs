@@ -3156,3 +3156,35 @@ fn rejects_a_slot_with_the_name_of_a_special_method() {
         print(len(Child()))
     "#}), @"input.py:2:5: error[unsupported-syntax] `__slots__` with the special name `__len__` is not supported");
 }
+
+#[test]
+fn rejects_super_in_a_method_that_changes_its_first_parameter() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Base:
+            def __init_subclass__(cls) -> None:
+                cls = 3
+                super().__init_subclass__()
+
+            @classmethod
+            def make(cls) -> None:
+                print("base")
+
+            def run(self) -> None:
+                print("base")
+
+
+        class Child(Base):
+            @classmethod
+            def make(cls) -> None:
+                del cls
+                super().make()
+
+            def run(self) -> None:
+                self = Child()
+                super().run()
+    "#}), @"
+    input.py:4:9: error[unsupported-syntax] `super()` in a method that rebinds or deletes its first parameter is not supported
+    input.py:18:9: error[unsupported-syntax] `super()` in a method that rebinds or deletes its first parameter is not supported
+    input.py:22:9: error[unsupported-syntax] `super()` in a method that rebinds or deletes its first parameter is not supported
+    ");
+}

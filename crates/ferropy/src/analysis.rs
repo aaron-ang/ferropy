@@ -363,6 +363,16 @@ pub(crate) fn global_definitions<'db>(
     definitions
 }
 
+/// Report whether `function` assigns its parameter `name`.
+pub(crate) fn reassigns(model: &SemanticModel, function: &StmtFunctionDef, name: &str) -> bool {
+    let index = semantic_index(model.db(), model.program_file());
+    let scope = index.node_scope(NodeWithScopeRef::Function(function));
+    index
+        .place_table(scope)
+        .symbol_by_name(name)
+        .is_some_and(Symbol::is_reassigned)
+}
+
 /// The names that the functions in `class` bind or read, as the source spells
 /// them.
 pub(crate) fn function_names(model: &SemanticModel, class: &StmtClassDef) -> HashSet<String> {

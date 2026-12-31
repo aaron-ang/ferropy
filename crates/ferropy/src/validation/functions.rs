@@ -205,6 +205,17 @@ impl<'a> Validator<'a, '_> {
         if role != Role::Static {
             let mut supers = classes::Supers::new(self.model);
             supers.visit_body(&def.body);
+            // `super()` looks a name up from the parameter's current value.
+            let changes = implicit.is_some_and(|param| {
+                let name = param.name().as_str();
+                supers.deleted.contains(name) || analysis::reassigns(self.model, def, name)
+            });
+            if changes {
+                let construct = "`super()` in a method that rebinds or deletes its first parameter";
+                for &call in &supers.found {
+                    self.unsupported(call, &Unsupported::new(construct, false));
+                }
+            }
             self.supers.extend(supers.found);
         }
         let in_method = mem::replace(&mut self.in_method, true);
