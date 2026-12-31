@@ -322,25 +322,23 @@ fn exact(native: &str, python: &str) -> bool {
 
 // Report whether the outputs agree up to the tolerance of `compare_close`.
 fn close(native: &str, python: &str) -> bool {
-    let (native, python) = (
-        native.split('\n').collect::<Vec<_>>(),
-        python.split('\n').collect::<Vec<_>>(),
-    );
+    let delimiter = |c: char| c.is_whitespace() || ",()[]'".contains(c);
+    // Each piece ends with a delimiter, except perhaps the last.
+    let tokens = |output: &str| {
+        output
+            .split_inclusive(delimiter)
+            .flat_map(|piece| {
+                let token = piece.trim_end_matches(delimiter);
+                [token.to_owned(), piece[token.len()..].to_owned()]
+            })
+            .collect::<Vec<_>>()
+    };
+    let (native, python) = (tokens(native), tokens(python));
     native.len() == python.len()
-        && native.iter().zip(&python).all(|(native, python)| {
-            let tokens = |line: &str| {
-                line.split(|c: char| c.is_whitespace() || ",()[]'".contains(c))
-                    .filter(|token| !token.is_empty())
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            };
-            let (native, python) = (tokens(native), tokens(python));
-            native.len() == python.len()
-                && native
-                    .iter()
-                    .zip(&python)
-                    .all(|(native, python)| native == python || near(native, python))
-        })
+        && native
+            .iter()
+            .zip(&python)
+            .all(|(native, python)| native == python || near(native, python))
 }
 
 // Report whether two different tokens are finite floats that differ by at most
@@ -373,6 +371,8 @@ fn close_accepts_only_last_digits() {
         ("nan", "1.0"),
         ("0.1", "0.1001"),
         ("1.0", "1.0\n1.0"),
+        ("sin 0.1", "sin '0.1'"),
+        ("[0.1]", "(0.1,)"),
     ] {
         assert!(!close(native, python), "{native} {python}");
     }
