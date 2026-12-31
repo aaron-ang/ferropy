@@ -168,13 +168,14 @@ reported one was raised from. The exit status is the same. It reports an
 exception that leaves a generator or coroutine in the same way when the program
 drops it before it finishes, which runs its `finally` clauses.
 
-Native code closes a generator when the last variable that holds it goes
-away: at a `del`, or when the function returns. A `del` of a parameter has
-no such effect, so that generator stays open at least until the call or the
-generator that has the parameter ends. Native code may close several
-generators in another order, and a function that raises closes its
-generators before the caller handles the exception. Generators that module
-variables hold when the program ends may not run their `finally` clauses.
+Native code closes a generator or a suspended coroutine when the last variable
+or container that holds it goes away: at a `del`, or when the function returns.
+A `del` of a parameter has no such effect, so that generator stays open at
+least until the call or the generator that has the parameter ends. Native code
+may close several generators in another order, and a function that raises
+closes its generators before the caller handles the exception. Generators that
+module variables hold when the program ends may not run their `finally`
+clauses.
 When a generator finishes and so closes one that it holds, a `finally`
 clause there that iterates over the finishing generator raises `ValueError`,
 which skips the rest of the clause. In CPython the finishing generator has
@@ -183,7 +184,8 @@ no more items.
 When the program drops a coroutine that never ran, native code prints CPython's
 warning, such as `RuntimeWarning: coroutine 'work' was never awaited`, to
 standard error without the line of the call. The `warnings` module does not
-control it.
+control it. Native code prints a coroutine without its address, as
+`<coroutine object work>`.
 
 ## Values that a generator receives and returns
 
@@ -213,7 +215,8 @@ cannot write its output. The program ends instead. A sequence repetition whose
 result does not fit in memory raises `MemoryError`, which they do handle.
 Generators and objects with a `__next__` share the stack when one iterates over
 another, so a chain of 20,000 of them can overflow it where CPython has no such
-limit.
+limit. So can the drop of a long chain of suspended generators or coroutines
+that each hold the next one.
 
 Recursion has no limit in such a program. A call that recurses deeper than
 CPython allows goes on, and a recursion that never ends overflows the stack and

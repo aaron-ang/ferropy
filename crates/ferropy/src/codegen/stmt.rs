@@ -209,19 +209,20 @@ impl Emitter<'_, '_> {
         } else if let Expr::Call(call) = expr
             && let Some(driven) = self.drive(call)?
         {
-            driven
-        } else if let Expr::Await(awaited) = expr
-            && let Some(code) = self.await_object(awaited)?
-        {
-            code
+            quote!(#driven;)
+        } else if let Expr::Await(awaited) = expr {
+            if analysis::never(&self.model, expr) {
+                let code = self.await_statement(awaited, RustType::None)?;
+                quote!(#code unreachable!();)
+            } else {
+                let ty = self.ty(expr)?;
+                self.await_statement(awaited, ty)?
+            }
         } else if analysis::never(&self.model, expr) {
-            let (value, _) = match expr {
-                Expr::Call(call) => self.call(call, RustType::None, Consumption::Typed)?,
-                Expr::Await(awaited) => {
-                    self.awaited(awaited, RustType::None, Consumption::Typed)?
-                }
-                _ => bail!("{}: expected a call", self.location(expr.start())),
+            let Expr::Call(call) = expr else {
+                bail!("{}: expected a call", self.location(expr.start()));
             };
+            let (value, _) = self.call(call, RustType::None, Consumption::Typed)?;
             quote!(#value; unreachable!();)
         } else {
             let (value, _) = self.expr(expr)?;

@@ -68,7 +68,10 @@ impl Local {
     // Whether dropping the value can close a generator, which runs its
     // `finally` clauses.
     pub(super) fn closes(&self) -> bool {
-        matches!(self.ty, RustType::Generator | RustType::Iterable)
+        matches!(
+            self.ty,
+            RustType::Generator | RustType::Iterable | RustType::Coroutine
+        )
     }
 
     pub(super) fn borrowable(&self) -> bool {

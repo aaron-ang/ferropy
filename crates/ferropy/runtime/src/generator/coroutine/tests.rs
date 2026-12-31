@@ -214,3 +214,51 @@ fn dropping_the_last_handle_closes_the_coroutine() {
     drop(coroutine);
     assert_eq!(*log.borrow(), [ExceptionKind::GeneratorExit; 2]);
 }
+
+#[test]
+fn a_coroutine_equals_and_hashes_as_itself() {
+    let (first, second) = (asks(), asks());
+    let kept = first.clone();
+    assert_eq!(first, kept);
+    assert_ne!(first, second);
+    let (first, second) = (Value::Coroutine(first), Value::Coroutine(second));
+    let kept = Value::Coroutine(kept);
+    assert!(first.is(&kept) && !first.is(&second));
+    assert_eq!(first.hash().unwrap(), kept.hash().unwrap());
+    assert_eq!(asks().repr(), "<coroutine object asks>");
+}
+
+#[test]
+fn awaiting_a_value_needs_an_awaitable() {
+    let awaits = |value: Value| {
+        Coroutine::new(
+            "awaits",
+            |yields| async move { yields.awaitable(value).await },
+        )
+    };
+    let coroutine = awaits(Value::Coroutine(asks()));
+    assert!(is_int(&coroutine.send(Value::None).unwrap(), 1));
+    assert!(returned(coroutine.send(int(5)), 5));
+    assert_eq!(
+        raised(awaits(int(1)).send(Value::None)),
+        Some(ExceptionKind::TypeError)
+    );
+}
+
+#[test]
+fn stop_iteration_thrown_before_the_start_was_replaced() {
+    let stop = || raise!(StopIteration, "done");
+    assert_eq!(asks().throw(stop()).unwrap_err(), stop());
+    assert_eq!(
+        raised(asks().throw_replacing_stop(stop())),
+        Some(ExceptionKind::RuntimeError)
+    );
+    let started = Coroutine::new("catches", |yields| async move {
+        yields.sent(int(1)).await.or_else(|error| {
+            assert!(error.is(ExceptionKind::StopIteration));
+            Ok(int(2))
+        })
+    });
+    started.send(Value::None).unwrap();
+    assert!(returned(started.throw_replacing_stop(stop()), 2));
+}

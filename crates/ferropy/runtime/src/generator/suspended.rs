@@ -210,6 +210,23 @@ impl Yields {
         }
     }
 
+    /// Await a value that is a coroutine or an object with an `__await__`, and
+    /// return the result.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Yields::coroutine`] and [`Yields::all`] raise, and
+    /// `TypeError` for any other value.
+    pub async fn awaitable(&self, value: Value) -> Result<Value> {
+        let items = match value {
+            Value::Coroutine(coroutine) => return self.coroutine(coroutine).await,
+            Value::Object(object) => object.waits()?,
+            _ => None,
+        };
+        let items = items.ok_or_else(|| raise!(TypeError, "object can't be awaited"))?;
+        self.all(items.into()).await
+    }
+
     /// Run the body of an awaited call in place, where that body can go on
     /// after an exception. Closing a coroutine closes the one that it awaits
     /// and then raises `GeneratorExit` in it, even if the inner one catches

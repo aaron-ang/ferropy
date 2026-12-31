@@ -86,18 +86,35 @@ impl Emitter<'_, '_> {
         expr::conforming(value, inferred, admitted.as_ref())
     }
 
-    // Emit `send`, `throw` or `close` of a generator.
+    // Emit `send`, `throw` or `close` of the generator or coroutine that `attr`
+    // reads the method of.
     pub(super) fn generator_method(
         &mut self,
         attr: &ExprAttribute,
         args: &[Expr],
         inferred: RustType,
+        kind: &str,
     ) -> Result<Typed> {
-        let (generator, _) = self.borrowed(&attr.value)?;
-        let result = match (attr.attr.as_str(), args) {
+        let result = self.resumption(attr, args, kind)?;
+        if attr.attr.as_str() == "close" && inferred == RustType::None {
+            return Ok((quote!(({ #result; })), inferred));
+        }
+        expr::checked(result, inferred)
+    }
+
+    // Emit a call that resumes a generator or a coroutine, which `kind` names in
+    // a rejection.
+    pub(super) fn resumption(
+        &mut self,
+        attr: &ExprAttribute,
+        args: &[Expr],
+        kind: &str,
+    ) -> Result<TokenStream> {
+        let (resumed, _) = self.borrowed(&attr.value)?;
+        Ok(match (attr.attr.as_str(), args) {
             ("send", [value]) => {
                 let value = self.boxed(value)?;
-                quote!(#generator.send(#value)?)
+                quote!(#resumed.send(#value)?)
             }
             ("throw", [exception]) => {
                 let exception = self.thrown(exception)?;
@@ -106,15 +123,11 @@ impl Emitter<'_, '_> {
                 } else {
                     quote!(throw)
                 };
-                quote!(#generator.#throw(#exception)?)
+                quote!(#resumed.#throw(#exception)?)
             }
-            ("close", []) if inferred == RustType::None => {
-                return Ok((quote!(({ #generator.close()?; })), inferred));
-            }
-            ("close", []) => quote!(#generator.close()?),
-            _ => return Err(coroutines::unknown_method(attr, "generator")),
-        };
-        expr::checked(result, inferred)
+            ("close", []) => quote!(#resumed.close()?),
+            _ => return Err(coroutines::unknown_method(attr, kind)),
+        })
     }
 
     // The exception that a call of `throw` passes.

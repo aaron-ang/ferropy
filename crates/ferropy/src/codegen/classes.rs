@@ -495,8 +495,8 @@ fn number(
     Ok(Some(value))
 }
 
-// Emit the iterator and the item that the runtime takes from an object of the
-// class at `index`, when the class defines `__iter__` or `__next__`. An iterator
+// Emit the iterators and the item that the runtime takes from an object of the
+// class at `index`, when the class defines `__iter__`, `__await__` or `__next__`. An iterator
 // that is an object steps through its own `__next__`.
 fn iteration(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
     let iter = hook(classes, shared, index, Dunder::Iter).map(|sig| {
@@ -516,7 +516,15 @@ fn iteration(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
             }
         }
     });
-    quote!(#iter #next)
+    let waits = hook(classes, shared, index, Dunder::Await).map(|sig| {
+        let iterator = iterator(sig, &run(sig, shared, None));
+        quote! {
+            fn waits(object: &rt::Object<Self>) -> rt::Result<Option<rt::Generator>> {
+                #iterator
+            }
+        }
+    });
+    quote!(#iter #next #waits)
 }
 
 // Emit the generator of an iterator method's call `call`, where a method that
@@ -1046,6 +1054,7 @@ impl Emitter<'_, '_> {
         inferred: RustType,
     ) -> Result<Option<Typed>> {
         let called = self.called_class(call, inferred)?;
+        let inferred = self.result_type(inferred);
         called
             .map(|value| calls::specialized(value, inferred))
             .transpose()

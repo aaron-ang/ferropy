@@ -162,19 +162,22 @@ impl<'a> Validator<'a, '_> {
             .filter(|ty| matches!(ty, RustType::Generator | RustType::Iterable))
     }
 
-    // The method of a generator that `callee` names, if the emitter calls it.
+    // The method of a generator or a coroutine that `callee` names, if the emitter calls it.
     pub(super) fn generator_method(&self, callee: &'a Expr) -> Option<&'a str> {
         let Expr::Attribute(attr) = callee else {
             return None;
         };
         let name = attr.attr.as_str();
         let found = matches!(name, "send" | "throw" | "close")
-            && self.receiver(attr) == Some(RustType::Generator)
+            && matches!(
+                self.receiver(attr),
+                Some(RustType::Generator | RustType::Coroutine)
+            )
             && !self.ty_errors.contains(&attr.range());
         found.then_some(name)
     }
 
-    // Report whether `call` calls the `throw` of a generator.
+    // Report whether `call` calls the `throw` of a generator or a coroutine.
     pub(super) fn throws(&self, call: &'a ExprCall) -> bool {
         self.generator_method(&call.func) == Some("throw")
     }

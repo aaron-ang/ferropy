@@ -125,16 +125,6 @@ fn misplaced(kind: &str) -> Unsupported {
     )
 }
 
-// A call of an `async` function anywhere but where its body runs in place or
-// the program drives the coroutine at once.
-pub(crate) fn misplaced_coroutine() -> Unsupported {
-    Unsupported::new(
-        "coroutine outside an `await`, an expression statement or a call of its `send`, `throw` \
-         or `close`",
-        PLANNED,
-    )
-}
-
 /// Name an unsupported expression, judged by its syntax alone.
 pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));

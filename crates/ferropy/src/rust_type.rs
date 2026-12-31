@@ -62,7 +62,7 @@ pub enum RustType {
     Function,
     /// A generator expression's iterator, shared by every name that holds it.
     Generator,
-    /// A call of an `async` function that the program drives itself.
+    /// A call of an `async` function that the program holds.
     Coroutine,
     /// An iterable that a parameter receives. Each pass over a container
     /// restarts it, while passes over a generator share its items.
@@ -440,13 +440,11 @@ impl RustType {
     #[must_use]
     pub fn is_object_or_none(self) -> bool {
         match self {
-            RustType::Object(_) | RustType::Exception | RustType::Union(_) => true,
-            RustType::Optional(inner) => {
-                matches!(
-                    *inner,
-                    RustType::Object(_) | RustType::Exception | RustType::Union(_)
-                )
-            }
+            RustType::Object(_)
+            | RustType::Exception
+            | RustType::Union(_)
+            | RustType::Coroutine => true,
+            RustType::Optional(inner) => inner.is_object_or_none(),
             _ => false,
         }
     }
@@ -498,16 +496,14 @@ impl RustType {
             RustType::Object(_) => intern(&OBJECTS, self),
             RustType::Function => &RustType::Function,
             RustType::Class => &RustType::Class,
+            RustType::Coroutine => &RustType::Coroutine,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
             RustType::Union(_) => return RustType::Value,
             // A borrowed function, a generator or an iterable joins nothing else.
             // Code that converts one to this tagged value fails, since no
             // conversion exists.
-            RustType::Callable(_)
-            | RustType::Generator
-            | RustType::Coroutine
-            | RustType::Iterable => {
+            RustType::Callable(_) | RustType::Generator | RustType::Iterable => {
                 return RustType::Value;
             }
         })
@@ -679,7 +675,7 @@ pub(crate) fn contains_dynamic<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
 }
 
 /// Report whether `ty` can only be an object of the program's classes, an
-/// exception, a class, or `None`, where a union must hold only such members. An
+/// exception, a class, a coroutine, or `None`, where a union must hold only such members. An
 /// identity test against such a type needs no other type, so it compares values
 /// that have identity.
 pub(crate) fn holds_only_objects<'db>(
@@ -700,7 +696,7 @@ pub(crate) fn holds_only_objects<'db>(
         }
         matches!(
             to_rust_type(db, environment, classes, element),
-            Ok(RustType::Object(_) | RustType::Exception | RustType::Class)
+            Ok(RustType::Object(_) | RustType::Exception | RustType::Class | RustType::Coroutine)
         )
     })
 }
@@ -786,8 +782,8 @@ pub fn to_rust_type<'db>(
     if specializes(&GENERATORS) || builtin_iterator(db, environment, ty) {
         return Ok(RustType::Generator);
     }
-    if specializes(&COROUTINES) {
-        return Ok(RustType::Coroutine);
+    if let Some(awaitable) = awaitable(db, environment, ty) {
+        return Ok(awaitable);
     }
     if specializes(&[KnownClass::Iterable]) {
         return Ok(RustType::Iterable);
@@ -848,6 +844,31 @@ pub fn to_rust_type<'db>(
     Err(not_mapped())
 }
 
+/// The representation of a value whose type is a coroutine or an `Awaitable`,
+/// which can be an object too, or `None` for any other type.
+pub(crate) fn awaitable<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> Option<RustType> {
+    // A test for another class leaves the type with an exclusion.
+    let ty = match aliases::expand(db, ty) {
+        Type::Intersection(intersection) => {
+            let mut parts = intersection.iter_positive(db);
+            parts.next().filter(|_| parts.next().is_none())?
+        }
+        ty => ty,
+    };
+    let specializes = |class: KnownClass| ty.known_specialization(db, environment, class).is_some();
+    if COROUTINES.into_iter().any(specializes) {
+        Some(RustType::Coroutine)
+    } else if specializes(KnownClass::Awaitable) {
+        Some(RustType::Value)
+    } else {
+        None
+    }
+}
+
 // A `float` annotation means `int | float` under the typing spec, so it joins to
 // a tagged number and values keep their runtime kind.
 fn join_union<'db>(
@@ -864,15 +885,10 @@ fn join_union<'db>(
         .iter()
         .filter(|&&element| !impossible(db, environment, classes, element));
     let types = elements.map(|&element| {
-        // No tagged value holds a generator, a coroutine or an iterable.
+        // No tagged value holds a generator or an iterable.
         to_rust_type(db, environment, classes, element)
             .ok()
-            .filter(|element| {
-                !matches!(
-                    element,
-                    RustType::Generator | RustType::Coroutine | RustType::Iterable
-                )
-            })
+            .filter(|element| !matches!(element, RustType::Generator | RustType::Iterable))
     });
     types
         .collect::<Option<Vec<_>>>()?
@@ -1186,7 +1202,7 @@ fn builtin_iterator<'db>(
 }
 
 // Report whether `ty` is a container, generator or iterable whose items may
-// be generators, coroutines or iterables. `enclosing` holds the types being
+// be generators or iterables. `enclosing` holds the types being
 // walked, so that a recursive alias ends the walk.
 fn holds_generator<'db>(
     db: &'db dyn Db,
@@ -1201,7 +1217,6 @@ fn holds_generator<'db>(
     let holds = items(db, environment, ty).into_iter().any(|item| {
         GENERATORS
             .into_iter()
-            .chain(COROUTINES)
             .chain([KnownClass::Iterable])
             .any(|class| item.known_specialization(db, environment, class).is_some())
             || builtin_iterator(db, environment, item)
@@ -1321,8 +1336,8 @@ pub(crate) fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
 }
 
 /// Report whether every value of `ty` is one the runtime can hash: `None`,
-/// a number, a string, bytes, a function, a class, a frozenset, an exception,
-/// an object of the program's classes, or a tuple of such values.
+/// a number, a string, bytes, a function, a class, a coroutine, a frozenset, an
+/// exception, an object of the program's classes, or a tuple of such values.
 pub(crate) fn hashable<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -1335,7 +1350,10 @@ pub(crate) fn hashable<'db>(
     }
     if is_function(db, ty)
         || classes.instance(db, environment, ty).is_some()
-        || to_rust_type(db, environment, classes, ty) == Ok(RustType::Class)
+        || matches!(
+            to_rust_type(db, environment, classes, ty),
+            Ok(RustType::Class | RustType::Coroutine)
+        )
     {
         return true;
     }

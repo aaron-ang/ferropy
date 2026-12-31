@@ -1,6 +1,6 @@
 //! Collect signatures before bodies so recursive calls resolve.
 
-use std::{ptr, slice};
+use std::{collections::HashSet, ptr, slice};
 
 use anyhow::{Result, anyhow, bail};
 
@@ -30,10 +30,16 @@ impl Emitter<'_, '_> {
         } else {
             Reads::Names
         };
+        let mut stored = HashSet::new();
         for &stmt in suite {
-            // Replacing a global can drop an object, whose `__del__` runs.
-            let drops =
-                self.classes.finalizes() && matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_));
+            // Replacing a global can drop a value, which runs code.
+            let names = analysis::stored_names(stmt);
+            let drops = self.classes.finalizes()
+                && matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_))
+                && names
+                    .iter()
+                    .any(|name| stored.contains(name) || self.rebound.contains(*name));
+            stored.extend(names);
             if drops || !call_free(self.program, self.module, stmt, false, reads) {
                 last_effect = stmt.end();
             }

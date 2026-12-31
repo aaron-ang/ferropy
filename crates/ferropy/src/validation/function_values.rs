@@ -39,7 +39,7 @@ impl<'a> Validator<'a, '_> {
             _ => {
                 matches!(
                     expr.inferred_type(self.model),
-                    Some(ty @ Type::FunctionLiteral(_)) if !self.is_async(ty)
+                    Some(Type::FunctionLiteral(_))
                 ) && !self.own_method(expr)
                     && self.own_function(expr)
             }
@@ -89,14 +89,7 @@ impl<'a> Validator<'a, '_> {
             return false;
         }
         if !self.function_value(expr) {
-            let construct = if expr
-                .inferred_type(self.model)
-                .is_some_and(|ty| self.is_async(ty))
-            {
-                "an `async` function as a value"
-            } else {
-                "a function the program does not define as a value"
-            };
+            let construct = "a function the program does not define as a value";
             self.unsupported(expr.range(), &Unsupported::new(construct, true));
         }
         true

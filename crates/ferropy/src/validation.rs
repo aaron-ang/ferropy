@@ -138,7 +138,6 @@ fn validate_module(
         rebound,
         ty_errors,
         holders: HashSet::new(),
-        driven: HashSet::new(),
     };
     validator.lazy_modules(parsed);
     validator.visit_body(parsed.suite());
@@ -209,9 +208,6 @@ struct Validator<'a, 'db> {
     // iterates, assigns to a name or returns, and arguments that a consumer
     // iterates or the program's own function receives.
     holders: HashSet<TextRange>,
-    // The calls of `async` functions that an `await` or the statement around
-    // them runs.
-    driven: HashSet<TextRange>,
 }
 
 impl<'a, 'db> Validator<'a, 'db> {
@@ -360,7 +356,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             {
                 self.visit_call_arguments(call, false);
             }
-            Expr::Await(awaited) => self.visit_awaited(&awaited.value),
+            Expr::Await(awaited) => self.visit_awaited(value, awaited),
             _ => return false,
         }
         true
@@ -375,14 +371,12 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
             Expr::YieldFrom(delegation) => self.visit_delegate(&delegation.value),
             _ => {
-                // A generator or a coroutine that the program drops never
-                // starts.
+                // A generator that the program drops never starts.
                 if let Expr::Call(call) = value {
                     if self.visit_driven(call) {
                         return;
                     }
                     self.holders.insert(value.range());
-                    self.driven.insert(value.range());
                 }
                 self.visit_expr(value);
             }
@@ -712,7 +706,6 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         {
             return;
         }
-        self.check_coroutine(expr);
         if self.generator(expr) || self.module_attribute(expr) || self.own_attribute(expr) {
             return;
         }
@@ -781,7 +774,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 self.visit_haystack(&compare.operands[1]);
             }
             Expr::YieldFrom(delegation) => self.visit_delegate(&delegation.value),
-            Expr::Await(awaited) => self.visit_awaited(&awaited.value),
+            Expr::Await(awaited) => self.visit_awaited(expr, awaited),
             _ => visitor::walk_expr(self, expr),
         }
     }

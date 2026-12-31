@@ -24,6 +24,31 @@ fn awaits_of_objects_suspend_and_close() {
 }
 
 #[test]
+fn coroutines_and_async_functions_are_values() {
+    differential::compare(include_str!("../fixtures/coroutine_values.py"));
+}
+
+#[test]
+fn coroutines_in_containers_and_attributes() {
+    differential::compare(include_str!("../fixtures/coroutine_containers.py"));
+}
+
+#[test]
+fn async_methods_and_decorated_functions_as_callables() {
+    differential::compare(include_str!("../fixtures/coroutine_callables.py"));
+}
+
+// CPython before 3.14 overflows its stack here.
+#[test]
+fn long_chains_of_coroutines_drop_without_recursion() {
+    differential::native_prints(
+        include_str!("../fixtures/coroutine_chains.py"),
+        SNAPSHOT_RELEASE,
+        "built\nclosed\ndropped\n",
+    );
+}
+
+#[test]
 fn async_functions_of_other_modules() {
     differential::compare([
         (
@@ -154,12 +179,15 @@ fn coroutines_that_nothing_awaits_warn() {
 
         fail()
         Task().run()
+        stored = [fail()]
+        stored.clear()
         main().close()
         main().send(None)
         "#},
         SNAPSHOT_RELEASE,
         "RuntimeWarning: coroutine 'fail' was never awaited\n\
          RuntimeWarning: coroutine 'Task.run' was never awaited\n\
+         RuntimeWarning: coroutine 'fail' was never awaited\n\
          ValueError: failed\n",
     );
 }
@@ -212,22 +240,18 @@ fn unsupported_async_functions_are_rejected() {
             async def run(self) -> int:
                 return 1
     "}), @"
-    input.py:9:1: error[unsupported-syntax] decorator on an `async` function is not supported
     input.py:14:11: error[unsupported-syntax] asynchronous generator is not supported yet
     input.py:14:26: error[unsupported-type] `AsyncIterator[int]` has type AsyncIterator[int]
     input.py:18:25: error[unsupported-syntax] `async` function that returns a generator or an `Iterable` is not supported yet
-    input.py:26:18: error[unsupported-syntax] function that returns a coroutine is not supported yet
-    input.py:27:12: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
     input.py:37:15: error[unsupported-syntax] `async` method `value` is not supported yet
     input.py:40:15: error[unsupported-syntax] method `__aenter__` is not supported yet
-    input.py:43:15: error[unsupported-syntax] overriding `run` of `Base` with another kind of attribute is not supported
     ");
 }
 
 #[test]
-fn coroutines_that_are_values_are_rejected() {
+fn unsupported_uses_of_coroutines_are_rejected() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Awaitable, Callable, Coroutine
+        from collections.abc import Awaitable, Coroutine, Iterator
         from typing import Any
 
 
@@ -235,72 +259,49 @@ fn coroutines_that_are_values_are_rejected() {
             return 1
 
 
-        class Task:
-            async def run(self) -> int:
-                return 1
-
-
-        async def parameter(coroutine: Coroutine[Any, Any, int]) -> int:
-            return await coroutine
-
-
-        async def awaitable(value: Awaitable[int]) -> int:
-            return await value
-
-
-        async def called(function: Callable[[], Coroutine[Any, Any, int]]) -> int:
-            return await function()
-
-
         def keywords() -> dict[str, int]:
             return {}
 
 
-        async def main(task: Task) -> None:
+        async def items(value: Awaitable[Iterator[int]]) -> None:
+            for item in await value:
+                print(item)
+
+
+        async def main(either: Awaitable[int] | int) -> None:
+            await either
             stored = one()
-            print(one())
-            many = [one()]
-            function = one
-            method = task.run
-            await called(task.run)
-            make = lambda: one()
-            if one():
-                pass
-            sent = one().send(None)
-            one().cr_frame
-            one().close(**keywords())
-            one().send(*[None])
-            one().throw(ValueError(), **keywords())
+            stored.cr_frame
+            isinstance(stored, Coroutine)
+            stored.close(**keywords())
+            print(stored.close())
+            stored.send(*[None])
+            stored.throw(ValueError(), **keywords())
+            send = stored.send
             values = (await one() for _ in [1])
+            len(stored)
+            stored()
 
 
-        one()
+        class Custom(Coroutine[Any, Any, int]):
+            pass
     "}), @"
-    input.py:15:18: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
-    input.py:18:28: error[unsupported-type] `Awaitable[int]` has type Awaitable[int]
-    input.py:19:18: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
-    input.py:23:18: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
-    input.py:31:5: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
-    input.py:31:14: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
-    input.py:32:11: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
-    input.py:33:12: error[unsupported-type] `[one()]` has type list[CoroutineType[Any, Any, int]]
-    input.py:33:13: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
-    input.py:34:16: error[unsupported-syntax] an `async` function as a value is not supported yet
-    input.py:35:14: error[unsupported-syntax] method `run` as a value is not supported yet
-    input.py:36:18: error[unsupported-syntax] method `run` as a value is not supported yet
-    input.py:37:20: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
-    input.py:38:8: warning[redundant-condition] Expression `one()` is always truthy (has type `CoroutineType[Any, Any, int]`)
-    input.py:38:8: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
-    input.py:40:12: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
-    input.py:40:12: error[dynamic-type] `one().send(None)` has type Any
-    input.py:41:5: error[unsupported-syntax] coroutine outside an `await`, an expression statement or a call of its `send`, `throw` or `close` is not supported yet
-    input.py:41:5: error[unsupported-syntax] attribute access is not supported yet
-    input.py:41:5: error[unsupported-syntax] expression statement other than a call, an `await` or a `yield` is not supported
-    input.py:42:17: error[unsupported-syntax] `**` unpacking in a call is not supported
-    input.py:43:16: error[unsupported-syntax] starred argument is not supported yet
-    input.py:44:31: error[unsupported-syntax] `**` unpacking in a call is not supported
-    input.py:45:14: error[unsupported-syntax] `await` in a generator expression is not supported yet
-    input.py:48:1: warning[unused-coroutine] Object of type `CoroutineType[Any, Any, int]` is not awaited
+    input.py:14:23: error[unsupported-syntax] `await` whose result is a generator is not supported yet
+    input.py:19:5: error[dynamic-type] `await either` has type Unknown
+    input.py:19:11: error[invalid-await] `Awaitable[int] | int` is not awaitable
+    input.py:19:11: error[unsupported-syntax] `await` of anything but a coroutine, an `Awaitable` or an object with an `__await__` is not supported yet
+    input.py:21:5: error[unsupported-syntax] attribute access is not supported yet
+    input.py:21:5: error[unsupported-syntax] expression statement other than a call, an `await` or a `yield` is not supported
+    input.py:22:24: error[unsupported-syntax] `isinstance` with a value other than a class or a tuple is not supported yet
+    input.py:23:18: error[unsupported-syntax] `**` unpacking in a call is not supported
+    input.py:24:11: error[unsupported-syntax] result of a coroutine's `close` is not supported yet
+    input.py:25:17: error[unsupported-syntax] starred argument is not supported yet
+    input.py:26:32: error[unsupported-syntax] `**` unpacking in a call is not supported
+    input.py:27:12: error[unsupported-syntax] attribute access is not supported yet
+    input.py:28:14: error[unsupported-syntax] `await` in a generator expression is not supported yet
+    input.py:29:9: error[invalid-argument-type] Argument to function `len` is incorrect: Expected `Sized`, found `CoroutineType[Any, Any, int]`
+    input.py:30:5: error[not-callable] Object of type `CoroutineType[Any, Any, int]` is not callable
+    input.py:33:14: error[unsupported-syntax] base class from outside the program is not supported yet
     ");
 }
 
@@ -355,14 +356,14 @@ fn awaits_that_objects_cannot_answer_are_rejected() {
     input.py:30:16: error[unsupported-syntax] function that suspends and reads `limit`, which may hold another value when the function resumes is not supported yet
     input.py:35:5: error[dynamic-type] `await Plain()` has type Unknown
     input.py:35:11: error[invalid-await] `Plain` is not awaitable
-    input.py:35:11: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
+    input.py:35:11: error[unsupported-syntax] `await` of anything but a coroutine, an `Awaitable` or an object with an `__await__` is not supported yet
     input.py:36:5: error[dynamic-type] `await either` has type Unknown
     input.py:36:11: error[invalid-await] `Ready | Plain` is not awaitable
-    input.py:36:11: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
+    input.py:36:11: error[unsupported-syntax] `await` of anything but a coroutine, an `Awaitable` or an object with an `__await__` is not supported yet
     input.py:37:5: error[dynamic-type] `await Wrong()` has type Unknown
     input.py:37:11: error[invalid-await] `Wrong` is not awaitable
     input.py:38:5: error[dynamic-type] `await 1` has type Unknown
     input.py:38:11: error[invalid-await] `Literal[1]` is not awaitable
-    input.py:38:11: error[unsupported-syntax] `await` of anything but an object with an `__await__` or a call of an `async` function of the program is not supported yet
+    input.py:38:11: error[unsupported-syntax] `await` of anything but a coroutine, an `Awaitable` or an object with an `__await__` is not supported yet
     ");
 }
