@@ -270,6 +270,7 @@ pub static FUTURE: Description = Description {
     module: "_asyncio",
     bases: &[],
     construct: None,
+    members: None,
 };
 
 /// The class of tasks.
@@ -278,6 +279,7 @@ pub static TASK: Description = Description {
     module: "_asyncio",
     bases: &[&FUTURE],
     construct: None,
+    members: None,
 };
 
 static GATHERING: Description = Description {
@@ -285,6 +287,7 @@ static GATHERING: Description = Description {
     module: "asyncio.tasks",
     bases: &[&FUTURE],
     construct: None,
+    members: None,
 };
 
 impl fmt::Debug for Future {

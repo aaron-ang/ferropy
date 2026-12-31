@@ -6,6 +6,8 @@ mod aliases;
 mod classes;
 #[path = "diagnostics/dataclasses.rs"]
 mod dataclasses;
+#[path = "diagnostics/enums.rs"]
+mod enums;
 #[path = "diagnostics/suppressed.rs"]
 mod suppressed;
 

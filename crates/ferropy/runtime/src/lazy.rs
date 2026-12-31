@@ -136,6 +136,7 @@ pub fn reversed(value: Value) -> Result<Generator> {
             items.reverse();
             Generator::new(&"reversed", items.into_iter().map(Ok))
         }
+        Value::Class(class) if let Some(members) = class.members() => reversed(members.into())?,
         other => return Err(not_reversible(other.type_name())),
     })
 }

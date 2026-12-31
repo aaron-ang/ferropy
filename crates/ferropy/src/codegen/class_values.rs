@@ -323,6 +323,13 @@ impl Emitter<'_, '_> {
         let new = classes::new(class);
         let init = self.classes.lookup(class, Dunder::Init.into());
         let body = match init {
+            _ if self.classes.entries[class].enumeration.is_some() => {
+                let found = self.found_by_value(class, &quote!(value));
+                quote! {
+                    let [value] = rt::function::exact(#name, ["value"], arguments)?;
+                    let object = #found;
+                }
+            }
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, Dunder::Init.into(), role)
                 else {

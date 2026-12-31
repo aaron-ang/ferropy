@@ -27,6 +27,7 @@ use crate::{
         aliases::{self, InferredType},
         dataclasses::{Dataclass, Field},
         dunder::Dunder,
+        enums::{self, Enumeration},
         exceptions::{self, Builtin},
     },
     program::Program,
@@ -80,6 +81,7 @@ pub(crate) fn origin<'e>(model: &SemanticModel, expr: &'e Expr) -> &'e Expr {
 
 /// Report whether `expr` gives a class type arguments, as `Box[int]` does. That
 /// makes an alias object, while a subscript of a container reads a class.
+/// `type[Color]` of a class that nothing inherits from means the class itself.
 pub(crate) fn specializes(model: &SemanticModel, expr: &Expr) -> bool {
     let is_class = |expr: &Expr| {
         matches!(
@@ -87,7 +89,8 @@ pub(crate) fn specializes(model: &SemanticModel, expr: &Expr) -> bool {
             Some(Type::ClassLiteral(_) | Type::GenericAlias(_))
         )
     };
-    matches!(expr, Expr::Subscript(subscript) if is_class(expr) && is_class(&subscript.value))
+    matches!(expr, Expr::Subscript(subscript) if is_class(expr) && is_class(&subscript.value)
+            && !analysis::builtin(model, &subscript.value, "type"))
 }
 
 /// Report whether `expr` is `Generic[...]`, which only declares the type
@@ -141,6 +144,8 @@ pub(crate) struct Class<'a, 'db> {
     pub(crate) members: Vec<Member<'a>>,
     /// What the `dataclass` decorator does to the class, if it has one.
     pub(crate) dataclass: Option<Dataclass<'a>>,
+    /// The members of the class, if it inherits from `enum.Enum`.
+    pub(crate) enumeration: Option<Enumeration<'a, 'db>>,
     /// The code anywhere in the program that sets, declares or deletes an
     /// attribute through a value whose type is this class.
     pub(crate) assignments: Vec<Assignment<'a>>,
@@ -274,6 +279,7 @@ impl<'a, 'db> Classes<'a, 'db> {
             .map(|(index, class)| Declared {
                 file: program.modules[class.module].model.file(),
                 position: class.statement.name.start(),
+                members: enums::member_names(&program.modules[class.module].model, class.statement),
                 name: class.statement.name.to_string(),
                 bases: found.line(index)[1..].to_vec(),
                 exception: !found.exceptions(index).is_empty(),
@@ -530,11 +536,13 @@ impl<'a, 'db> Classes<'a, 'db> {
         None
     }
 
-    /// Report whether `dataclass` adds the method `name` to `class`.
+    /// Report whether `dataclass` or `Enum` adds the method `name` to `class`.
     pub(crate) fn generates(&self, class: usize, name: &str) -> bool {
         let class = &self.entries[class];
         let dataclass = class.dataclass.as_ref();
+        let enumeration = class.enumeration.as_ref();
         dataclass.is_some_and(|dataclass| dataclass.generates(name))
+            || enumeration.is_some_and(|enumeration| enumeration.generates(name))
     }
 
     /// Find what `name` names on `class` and its instances.
@@ -616,7 +624,8 @@ impl<'a, 'db> Classes<'a, 'db> {
     pub(crate) fn names(&self, class: usize) -> BTreeSet<String> {
         let line = self.line(class);
         let entries = line.into_iter().map(|class| &self.entries[class]);
-        entries.flat_map(Self::declared).cloned().collect()
+        let names = entries.flat_map(Self::declared);
+        names.map(str::to_owned).collect()
     }
 
     /// Report whether the program declares or assigns the attribute `name` of
@@ -626,9 +635,13 @@ impl<'a, 'db> Classes<'a, 'db> {
         line.any(|class| Self::declared(&self.entries[class]).any(|declared| declared == name))
     }
 
-    fn declared<'c>(class: &'c Class<'a, 'db>) -> impl Iterator<Item = &'c String> {
-        let bound = class.members.iter().map(|member| &member.name);
-        bound.chain(class.assignments.iter().map(|assignment| &assignment.name))
+    fn declared<'c>(class: &'c Class<'a, 'db>) -> impl Iterator<Item = &'c str> {
+        let bound = class.members.iter().map(|member| member.name.as_str());
+        let assigned = class.assignments.iter();
+        let given = class.enumeration.iter().flat_map(|_| enums::ATTRIBUTES);
+        bound
+            .chain(assigned.map(|assignment| assignment.name.as_str()))
+            .chain(given)
     }
 
     /// The names in the `__slots__` of `class` and its bases that the program
@@ -866,6 +879,10 @@ impl<'a, 'db> Classes<'a, 'db> {
             {
                 enclosing.map(|class| (class, false)).into_iter().collect()
             }
+            Type::EnumComplement(complement) => complement
+                .remaining_literal_types(db, &model.program_environment())
+                .first()
+                .map_or_else(Vec::new, |&member| self.of_type(model, member, enclosing)),
             // `type[Self]`, which ty gives an unannotated `cls` and exposes
             // only as text.
             Type::SubclassOf(_)
@@ -1053,6 +1070,7 @@ impl<'a> Visitor<'a> for Finder<'_, 'a, '_> {
                     bases: Vec::new(),
                     members: Vec::new(),
                     dataclass: None,
+                    enumeration: None,
                     assignments: Vec::new(),
                     reflections: Vec::new(),
                 });
@@ -1149,7 +1167,7 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
                     self.visit_arguments(arguments);
                 }
                 let position = self.found.position(self.model.file(), class);
-                let bases = class
+                let mut bases: Vec<_> = class
                     .bases()
                     .iter()
                     .filter_map(|base| self.base(base))
@@ -1164,8 +1182,17 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
                 body.visit_body(&class.body);
                 let mut members = body.members;
                 let dataclass = Dataclass::read(self.model, class, &mut members);
+                let enumeration = Enumeration::read(self.model, class, &members);
+                if enumeration.is_some() {
+                    bases.clear();
+                }
+                // ty gives a member a type of its own, which names the member.
+                for name in enums::member_names(self.model, class) {
+                    self.found.index.insert((self.model.file(), name), position);
+                }
                 let found = &mut self.found.entries[position];
-                (found.bases, found.members, found.dataclass) = (bases, members, dataclass);
+                (found.bases, found.members) = (bases, members);
+                (found.dataclass, found.enumeration) = (dataclass, enumeration);
                 self.visit_body(&class.body);
                 self.enclosing = enclosing;
             }

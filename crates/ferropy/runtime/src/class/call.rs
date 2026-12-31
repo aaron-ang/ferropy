@@ -71,6 +71,12 @@ impl Class {
                     function::exact(name, ["object"], function::unnamed(name, arguments)?)?;
                 value.class_of().into()
             }
+            Self::EnumType => {
+                return Err(raise!(
+                    NotImplementedError,
+                    "creating a class with `EnumType` is not supported"
+                ));
+            }
             Self::Iterator(&"zip") => {
                 let iterables = function::unnamed(name, arguments)?;
                 let passes = iterables.positional().into_iter().map(object::iterate);

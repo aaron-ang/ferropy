@@ -23,7 +23,7 @@ use num_traits::Zero;
 
 use crate::{
     Class, Exception, ExceptionKind, Function, Generator, Global, Order, PyDict, PyInt, PyNumber,
-    Raisable, Result, Value, compare, deferred, eprintln, error, function::Passed, hash,
+    PyTuple, Raisable, Result, Value, compare, deferred, eprintln, error, function::Passed, hash,
     key::Refusal, raise, repr, value,
 };
 
@@ -42,6 +42,8 @@ pub struct Description {
     /// Make an instance from the arguments of a call that does not name the
     /// class. A program sets it for the classes that it reads as values.
     pub construct: Option<Construct>,
+    /// Read the members, if the class inherits from `enum.Enum`.
+    pub members: Option<fn() -> PyTuple>,
 }
 
 /// A function that makes an instance of a class of the program.
@@ -391,6 +393,7 @@ impl Instance for Plain {
             module: "builtins",
             bases: &[],
             construct: None,
+            members: None,
         };
         &CLASS
     };

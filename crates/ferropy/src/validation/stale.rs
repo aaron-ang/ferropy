@@ -132,6 +132,10 @@ impl<'db> Tests<'_, '_, 'db> {
         else {
             return false;
         };
+        // The gate rejects assignments to the attributes of an enumeration.
+        if self.classes.entries[class].enumeration.is_some() {
+            return false;
+        }
         let Some(read) = attr.inferred_type(model) else {
             return true;
         };

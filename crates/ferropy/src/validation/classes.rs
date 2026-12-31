@@ -72,7 +72,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             let construct = format!("class `{}` with the name of an import", class.name);
             self.unsupported(name, &Unsupported::new(construct, false));
         }
-        self.check_decorators(class);
+        self.check_decorators(index, class);
         if let Some(unsupported) = syntax::type_parameters(class.type_params.as_deref()) {
             self.unsupported(name, &unsupported);
         }
@@ -80,6 +80,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         self.check_bases(index, class);
         self.check_exception(index, class);
         self.check_dataclass(index, class);
+        self.check_enumeration(index, class);
         self.check_members(index);
         self.check_overrides(index);
         self.check_siblings(index, class);
@@ -1238,7 +1239,9 @@ impl<'a, 'db> Validator<'a, 'db> {
                 self.method(def, role);
             }
             Stmt::Assign(assign) if let [Expr::Name(name)] = assign.targets.as_slice() => {
-                if &name.id != "__slots__" {
+                let enumeration = self.classes.entries[index].enumeration.as_ref();
+                let numbered = enumeration.is_some_and(|found| found.numbers(name));
+                if &name.id != "__slots__" && !numbered {
                     self.visit_stmt(stmt);
                 }
             }
@@ -1646,6 +1649,9 @@ impl<'a, 'db> Validator<'a, 'db> {
         name: &str,
         called: bool,
     ) -> Option<Unsupported> {
+        if let Some(construct) = self.enum_attribute_error(class, on_class, name) {
+            return Some(construct);
+        }
         let lookup = self.classes.lookup(class, name);
         let dunder = name.parse::<Dunder>().ok();
         let text = dunder.is_some_and(Dunder::converts_to_text);

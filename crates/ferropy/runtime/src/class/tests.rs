@@ -9,6 +9,7 @@ static A: Description = Description {
     module: "__main__",
     bases: &[],
     construct: None,
+    members: None,
 };
 
 // Same name as `A`, but a different class.
@@ -17,6 +18,7 @@ static B: Description = Description {
     module: "__main__",
     bases: &[],
     construct: None,
+    members: None,
 };
 
 static SUB: Description = Description {
@@ -24,6 +26,7 @@ static SUB: Description = Description {
     module: "__main__",
     bases: &[&A],
     construct: None,
+    members: None,
 };
 
 static POINT: Description = Description {
@@ -31,6 +34,7 @@ static POINT: Description = Description {
     module: "__main__",
     bases: &[],
     construct: None,
+    members: None,
 };
 
 #[derive(Default)]

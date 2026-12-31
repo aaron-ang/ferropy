@@ -183,6 +183,14 @@ static MODULES: &[(&str, &[(&str, Item)])] = &[
         ],
     ),
     (
+        "enum",
+        &[
+            ("Enum", Item::ClassSyntax),
+            ("auto", Item::ClassSyntax),
+            ("unique", Item::ClassSyntax),
+        ],
+    ),
+    (
         "sys",
         &[
             (

@@ -49,6 +49,7 @@ macro_rules! kinds {
                             module: module!($($module)?),
                             bases: &[$(ExceptionKind::$base.class()),*],
                             construct: None,
+                            members: None,
                         };
                         &CLASS
                     })+

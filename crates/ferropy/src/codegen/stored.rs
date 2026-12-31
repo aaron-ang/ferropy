@@ -18,7 +18,7 @@ use super::functions::{self, boundary};
 use super::operands::Operand;
 use super::state::{Capture, Fallback, Kind};
 use super::unpacking::{self, unpacks};
-use super::{Emitter, Signature, Unsupported, classes, comprehensions, imports};
+use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
 use crate::analysis::{self, aliases::InferredType, closure, decorators};
 use crate::program::FunctionRead;
 use crate::rust_type::{Class, Receivers, RustType};
@@ -728,6 +728,7 @@ impl Emitter<'_, '_> {
     // The arguments of a call of a function that a variable, a container or a
     // class holds.
     pub(super) fn passing(&mut self, call: &ExprCall) -> Result<Passing> {
+        self.check_enum_call(call)?;
         if unpacks(call) {
             return self.merged(call).map(Passing::Merged);
         }
@@ -809,6 +810,9 @@ impl Emitter<'_, '_> {
         args: Vec<Typed>,
         returns: RustType,
     ) -> Result<(TokenStream, Typed)> {
+        if args.len() > 1 && self.may_hold_enum(function) {
+            return Err(Unsupported::planned(function, enums::HELD_CALL));
+        }
         let code = match self.expr(function)? {
             (code, RustType::Function | RustType::Class) => code,
             value @ (_, RustType::Value) => {

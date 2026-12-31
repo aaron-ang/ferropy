@@ -1,4 +1,4 @@
-//! Emit the methods that `dataclass` adds to a class: the functions that code
+//! Emit the methods that `dataclass` or `Enum` adds to a class: the functions that code
 //! and the runtime call as if the class's body defined them.
 
 use anyhow::Result;
@@ -27,10 +27,12 @@ use crate::analysis::{
 use crate::rust_type::{Class, RustType};
 use crate::syntax;
 
-// The methods that a dataclass can generate.
-const METHODS: [Dunder; 8] = [
+// The methods that a dataclass or an enumeration can generate.
+const METHODS: [Dunder; 10] = [
     Dunder::Init,
     Dunder::Repr,
+    Dunder::Str,
+    Dunder::Format,
     Dunder::Eq,
     Dunder::Lt,
     Dunder::Le,
@@ -98,8 +100,18 @@ impl<'a> Emitter<'a, '_> {
             coroutine: None,
         };
         let (kind, fields) = match name {
-            Dunder::Repr => {
+            Dunder::Repr | Dunder::Str => {
                 signature.returns = RustType::String;
+                return Ok(signature);
+            }
+            Dunder::Format => {
+                signature.returns = RustType::String;
+                signature.params.push(RustType::String);
+                signature.annotated.push((RustType::String, None));
+                signature.borrowed.push(true);
+                let spec = ("format_spec".to_owned(), Kind::Positional);
+                signature.names.push(Some(spec));
+                signature.defaults.push(None);
                 return Ok(signature);
             }
             Dunder::Hash => {
@@ -181,13 +193,13 @@ impl<'a> Emitter<'a, '_> {
         )
     }
 
-    // Check that the names that `dataclass` reads for the class at `index`,
-    // including its own, are bound.
-    pub(super) fn check_dataclass_names(&mut self, index: usize) -> Result<()> {
-        let Some(dataclass) = &self.classes.entries[index].dataclass else {
-            return Ok(());
-        };
-        for name in &dataclass.names {
+    // Check that the names from the standard library that the class statement at
+    // `index` reads are bound.
+    pub(super) fn check_library_names(&mut self, index: usize) -> Result<()> {
+        let class = &self.classes.entries[index];
+        let dataclass = class.dataclass.iter().flat_map(|found| &found.names);
+        let enumeration = class.enumeration.iter().flat_map(|found| &found.names);
+        for name in dataclass.chain(enumeration) {
             match self.check_bound(name) {
                 Ok(checks) => self.push(checks),
                 Err(error) => self.rejected.push(error.downcast()?),
@@ -331,6 +343,9 @@ impl<'a> Emitter<'a, '_> {
             unreachable!("a class has objects");
         };
         let (parameters, body) = match name {
+            _ if self.classes.entries[index].enumeration.is_some() => {
+                self.enum_method_body(class, name)
+            }
             Dunder::Repr => (TokenStream::new(), self.repr_body(class)?),
             Dunder::Hash => (TokenStream::new(), self.hash_body(class)?),
             Dunder::Eq => (quote!(other: &Value), self.eq_body(class)?),

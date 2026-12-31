@@ -12,7 +12,7 @@ use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
-use super::{Emitter, Unsupported, iteration};
+use super::{Emitter, Unsupported, enums, iteration};
 use crate::analysis::{dunder::Dunder, iterables::Form};
 use crate::rust_type::RustType;
 
@@ -199,9 +199,12 @@ impl Emitter<'_, '_> {
                 let code = quote!(rt::lazy::reversed_view(&#dict, #view));
                 return Ok((code, RustType::Generator));
             }
-            Form::Generator(_) | Form::Value => {}
+            Form::Members(_) | Form::Generator(_) | Form::Value => {}
         }
-        let (code, ty) = self.expr(iterable)?;
+        let (code, ty) = match self.form(iterable) {
+            Form::Members(class) => (self.enum_members(class)?, RustType::Tuple),
+            _ => self.expr(iterable)?,
+        };
         // `reversed` returns what the object's `__reversed__` returns, so an
         // object whose class has one keeps that type.
         if let Some(receivers) = ty.receivers()
@@ -292,6 +295,11 @@ impl Emitter<'_, '_> {
     // boxed `Callable` over an item of each of `iterables`. A builtin function
     // receives an item in the representation of its type, as in a call.
     fn callable(&mut self, function: &Expr, iterables: &[Expr]) -> Result<TokenStream> {
+        // A starred argument can give several iterables.
+        let single = matches!(iterables, [iterable] if !iterable.is_starred_expr());
+        if !single && self.may_hold_enum(function) {
+            return Err(Unsupported::planned(function, enums::HELD_CALL));
+        }
         let method = self.builtin_method_read(function);
         if method.is_some() || self.builtin_function(function) && !self.calls_as_class(function) {
             let guard = self.library_guard(function)?;

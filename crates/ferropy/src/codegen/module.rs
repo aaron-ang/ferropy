@@ -45,6 +45,7 @@ pub(super) fn emit_module<'db>(
                 items.extend(emitter.inherited(owner, def, &key)?);
             }
             items.extend(emitter.generated(owner)?);
+            items.extend(emitter.scope(|scope| Ok(scope.members_function(owner)))?);
             if emitter.shared.constructed.contains(&owner) {
                 items.extend(emitter.scope(|scope| scope.constructor(owner))?);
             }

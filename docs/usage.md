@@ -164,6 +164,17 @@ docstring, `dataclass` calls the `__repr__` of each default. Strict mode therefo
 rejects a default whose `__repr__` runs code of the program unless the class has a
 docstring.
 
+Native code supports classes whose only base is `enum.Enum`, with members given by
+literals, tuples of literals and `auto()`, and `unique`. Such a class can have
+methods, and code can call it with a value, subscript it with a name, iterate over
+it and match its members. Strict mode rejects the other classes of `enum`, such as
+`IntEnum`, `StrEnum` and `Flag`, and `__members__`. It also rejects `auto()` after a
+member with another value, aliases that ty does not recognize, such as `1` and
+`True` or a repeated `None`, float or tuple, and `value in Color` unless ty types
+the value as a member. In a program that calls such a class through a variable, a
+call through any variable that could hold it, such as a `Callable`, can pass only one
+positional argument.
+
 Open an issue with a small example if you need a construct compiled.
 
 [Why Ferropy embeds CPython](fallback.md) explains the execution model.

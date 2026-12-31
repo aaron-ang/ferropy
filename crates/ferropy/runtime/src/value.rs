@@ -147,7 +147,7 @@ impl Value {
             Self::FrozenSet(_) => "frozenset",
             Self::Object(object) => object.class().name,
             Self::Function(function) => function.class_of().name(),
-            Self::Class(_) => "type",
+            Self::Class(class) => class.class_of().name(),
             Self::Coroutine(_) => "coroutine",
             Self::AsyncGenerator(_) => "async_generator",
             Self::Future(future) => future.class_of().name(),
@@ -155,8 +155,8 @@ impl Value {
         }
     }
 
-    /// The class of the value, as `type(value)` gives it. A class's class is
-    /// `type`.
+    /// The class of the value, as `type(value)` gives it. The class of a
+    /// class is `type`, or `EnumType` for an enumeration.
     #[must_use]
     pub fn class_of(&self) -> Class {
         match self {
@@ -174,7 +174,7 @@ impl Value {
             Self::FrozenSet(_) => Class::FrozenSet,
             Self::Object(object) => class_of(object),
             Self::Function(function) => function.class_of(),
-            Self::Class(_) => Class::Type,
+            Self::Class(class) => class.class_of(),
             Self::Coroutine(_) => Class::Coroutine,
             Self::AsyncGenerator(_) => Class::AsyncGenerator,
             Self::Future(future) => future.class_of(),
@@ -592,6 +592,7 @@ impl Value {
             Self::FrozenSet(set) => set.into(),
             Self::Object(object) => Iterable::object(Self::Object(object)),
             Self::Generator(generator) => generator.into(),
+            Self::Class(class) if let Some(members) = class.members() => members.into(),
             other => return Err(other.mismatch("an iterable")),
         })
     }
@@ -613,6 +614,7 @@ impl Value {
                 Some(length) => Ok(length),
                 None => no_length(object.class().name),
             },
+            Self::Class(class) if let Some(members) = class.members() => Ok(members.length()),
             other => no_length(other.type_name()),
         }
     }
@@ -702,6 +704,9 @@ impl Value {
     pub fn unpack<const N: usize>(self) -> Result<[Value; N]> {
         match self {
             Self::Tuple(tuple) => tuple.unpack(),
+            Self::Class(class) if let Some(members) = class.members() => {
+                unpack(members.values(), false)
+            }
             Self::List(list) => unpack(&list.snapshot(), true),
             Self::Dict(dict) => unpack(&dict.keys(), true),
             Self::Set(set) => unpack(&set.keys(), false),
@@ -734,6 +739,7 @@ impl Value {
             Self::FrozenSet(set) => set.keys(),
             Self::Str(s) => characters(&s),
             Self::Bytes(bytes) => bytes.elements(),
+            Self::Class(class) => class.members()?.values().to_vec(),
             _ => return None,
         })
     }
@@ -750,6 +756,7 @@ impl Value {
     ) -> Result<([Value; B], PyList, [Value; A])> {
         match self {
             Self::Tuple(tuple) => tuple.unpack_starred(),
+            Self::Class(class) if let Some(members) = class.members() => members.unpack_starred(),
             Self::List(list) => unpack_starred(list.snapshot()),
             Self::Dict(dict) => unpack_starred(dict.keys()),
             Self::Set(set) => unpack_starred(set.keys()),

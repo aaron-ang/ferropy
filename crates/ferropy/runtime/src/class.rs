@@ -6,7 +6,7 @@ use std::{
     mem, ptr,
 };
 
-use crate::{Description, ExceptionKind, Result, Value, raise};
+use crate::{Description, ExceptionKind, PyTuple, Result, Value, raise};
 
 mod call;
 
@@ -20,6 +20,8 @@ pub enum Class {
     Object,
     /// `type`, the class of classes.
     Type,
+    /// `enum.EnumType`, the class of enumerations.
+    EnumType,
     /// `function`, the class of functions written in Python.
     Function,
     /// `builtin_function_or_method`, the class of builtins such as `abs`.
@@ -100,6 +102,7 @@ impl Class {
             Self::NoneType => "NoneType",
             Self::Object => "object",
             Self::Type => "type",
+            Self::EnumType => "EnumType",
             Self::Function => "function",
             Self::BuiltinFunction => "builtin_function_or_method",
             Self::Method => "method",
@@ -128,28 +131,55 @@ impl Class {
     pub fn module(self) -> &'static str {
         match self {
             Self::Program(class) => class.module,
+            Self::EnumType => "enum",
             _ => "builtins",
         }
     }
 
+    /// The class of the class, as `type` gives it.
+    #[must_use]
+    pub(crate) fn class_of(self) -> Self {
+        match self {
+            Self::Program(class) if class.members.is_some() => Self::EnumType,
+            _ => Self::Type,
+        }
+    }
+
     /// The class as `repr` gives it, such as `<class 'int'>` or
-    /// `<class '__main__.A'>`. Built-in classes have no module prefix.
+    /// `<class '__main__.A'>`. Built-in classes have no module prefix. The
+    /// class of an enumeration is `<enum 'A'>`.
     #[must_use]
     pub fn repr(self) -> String {
+        if let Self::Program(Description {
+            name,
+            members: Some(_),
+            ..
+        }) = self
+        {
+            return format!("<enum '{name}'>");
+        }
         match self.module() {
             "builtins" => format!("<class '{}'>", self.name()),
             module => format!("<class '{module}.{}'>", self.name()),
         }
     }
 
+    /// The members of the class of an enumeration, which contains them.
+    pub(crate) fn members(self) -> Option<PyTuple> {
+        match self {
+            Self::Program(class) => class.members.map(|members| members()),
+            _ => None,
+        }
+    }
+
     /// Report whether the class is a subclass of any of `classes`, as
-    /// `issubclass` does. Every class is a subclass of `object`, and `bool`
-    /// is a subclass of `int`.
+    /// `issubclass` does. Every class is a subclass of `object`, `bool` is one
+    /// of `int`, and `EnumType` is one of `type`.
     #[must_use]
     pub fn is_subclass(self, classes: &[Self]) -> bool {
         classes.iter().any(|&class| match (self, class) {
             (Self::Program(a), Self::Program(b)) => a.inherits(b),
-            (_, Self::Object) | (Self::Bool, Self::Int) => true,
+            (_, Self::Object) | (Self::Bool, Self::Int) | (Self::EnumType, Self::Type) => true,
             _ => self == class,
         })
     }
