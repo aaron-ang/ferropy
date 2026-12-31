@@ -116,6 +116,12 @@ impl Shared {
         let module = format_ident!("m{module}");
         quote!(crate::#module::#id)
     }
+
+    // The visibility of the items of `module` that other code can name: the
+    // other modules', and the root's, which declares a library's entry module.
+    pub(super) fn visibility(&self, module: usize) -> Option<TokenStream> {
+        (module != 0 || self.kind.is_library()).then(|| quote!(pub(crate)))
+    }
 }
 
 #[derive(Clone)]

@@ -288,10 +288,7 @@ impl Emitter<'_, '_> {
                 quote!(let #declaration = #value;)
             })
             .collect::<Vec<_>>();
-        // Other modules call a module's functions, and a library's root calls
-        // its entry module's.
-        let visibility =
-            (self.module != 0 || self.shared.kind.is_library()).then(|| quote!(pub(crate)));
+        let visibility = self.shared.visibility(self.module);
         let places = names
             .iter()
             .map(|name| self.locals[name.as_str()].id())

@@ -367,6 +367,36 @@ fn build_library_command() {
     );
 }
 
+// The root of the crate describes the classes of the entry module.
+#[test]
+fn library_functions_use_objects() {
+    let dir = support::test_dir();
+    support::lock(&dir, "objects.lib");
+    fs::write(
+        dir.join("objects.py"),
+        indoc! {"
+            class Pair:
+                def __init__(self, first: str) -> None:
+                    self.first = first
+
+                def keys(self) -> list[str]:
+                    return [self.first]
+
+                def __getitem__(self, key: str) -> int:
+                    return len(key)
+
+
+            def size(first: str) -> int:
+                make = Pair
+                values: dict[str, int] = {}
+                values.update(make(first))
+                return values[first]
+        "},
+    )
+    .unwrap();
+    support::stdout(differential::ferropy(&dir, "build").args(["--lib", "objects.py"]));
+}
+
 #[test]
 fn dunder_all_exports() {
     let dir = support::test_dir();
