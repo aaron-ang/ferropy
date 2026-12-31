@@ -296,15 +296,31 @@ impl Emitter<'_, '_> {
     }
 
     // Evaluate the iterable of `async for target in iter` and start its pass.
-    // Each step awaits an item, and a `StopAsyncIteration` ends the pass.
+    // Each step awaits an item, and a `StopAsyncIteration` ends the pass. The
+    // runtime steps a generator, and an iterator that can be one.
     pub(super) fn async_head<'a>(&mut self, iter: &'a Expr, target: &'a Expr) -> Result<Head<'a>> {
         let range = iter.range();
-        let object = self.expr(iter)?;
-        if object.1.receivers().is_none() {
-            let construct = "`async for` over a value that is no object";
-            return Err(Unsupported::operation(iter, construct));
+        let iterable = self.expr(iter)?;
+        let (iterator, ty) = if iterable.1.receivers().is_some() {
+            self.object_iterator(range, Dunder::AIter, iterable)?
+        } else {
+            let iterable = expr::boxed(iterable);
+            (quote!(rt::aiter(#iterable)?), RustType::Value)
+        };
+        if ty.receivers().is_none() {
+            return Ok(Head {
+                pass: Pass {
+                    items: expr::boxed((iterator, ty)),
+                    item: RustType::Value,
+                    fallible: false,
+                },
+                target,
+                awaited: Some(quote!(match yields.next_item(&items).await? {
+                    Some(item) => item,
+                    None => break,
+                })),
+            });
         }
-        let (iterator, ty) = self.object_iterator(range, Dunder::AIter, object)?;
         let (item, item_ty) = self.awaited_item(range, (quote!(items), ty))?;
         let number = self.tries;
         self.tries += 1;

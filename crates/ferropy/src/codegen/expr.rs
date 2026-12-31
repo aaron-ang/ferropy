@@ -74,7 +74,11 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
             quote!(#value.to_str()?)
         }
         // A function that stands for an object has the object's text.
-        RustType::Object(_) | RustType::Exception | RustType::Function | RustType::Coroutine => {
+        RustType::Object(_)
+        | RustType::Exception
+        | RustType::Function
+        | RustType::Coroutine
+        | RustType::AsyncGenerator => {
             quote!(Value::from(#value.clone()).to_str()?)
         }
         RustType::None | RustType::Optional(_) => {
@@ -124,6 +128,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::Callable(_) => bail!("no value holds a function as a `Callable`"),
             RustType::Generator => bail!("no value holds a generator"),
             RustType::Coroutine => ("coroutine", ty),
+            RustType::AsyncGenerator => ("async_generator", ty),
             RustType::Iterable => ("iterable", ty),
             RustType::Exception => ("exception", ty),
             RustType::Object(_) => return Ok((quote!(object::<#ty>), ty)),
@@ -245,6 +250,7 @@ impl Emitter<'_, '_> {
                 }
                 RustType::Class => quote!(rt::Class::Type),
                 RustType::Coroutine => quote!(rt::Class::Coroutine),
+                RustType::AsyncGenerator => quote!(rt::Class::AsyncGenerator),
                 RustType::Object(class) => {
                     let description = classes::description(class.index);
                     quote!(rt::Class::Program(&#description))

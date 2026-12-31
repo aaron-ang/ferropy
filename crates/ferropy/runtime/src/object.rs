@@ -196,6 +196,27 @@ pub trait Instance: Sized + 'static {
         Ok(None)
     }
 
+    /// Call the class's `__aiter__`, or return `None` for a class without one.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__aiter__` raises.
+    fn aiter(object: &Object<Self>) -> Result<Option<Value>> {
+        let _ = object;
+        Ok(None)
+    }
+
+    /// Call the class's `__anext__`, which gives what an `async for` loop
+    /// awaits, or return `None` for a class without one.
+    ///
+    /// # Errors
+    ///
+    /// Raises what `__anext__` raises.
+    fn anext(object: &Object<Self>) -> Result<Option<Value>> {
+        let _ = object;
+        Ok(None)
+    }
+
     /// Call the class's `__next__`, which `None` answers for a class without
     /// one. A `StopIteration` that it raises is the end of the items, and the
     /// caller decides that.
@@ -553,6 +574,8 @@ trait Erased: Any {
     fn trunc(self: Rc<Self>) -> Result<Option<Value>>;
     fn iterate(self: Rc<Self>) -> Result<Option<Generator>>;
     fn waits(self: Rc<Self>) -> Result<Option<Generator>>;
+    fn aiter(self: Rc<Self>) -> Result<Option<Value>>;
+    fn anext(self: Rc<Self>) -> Result<Option<Value>>;
     fn next_item(self: Rc<Self>) -> Result<Option<Value>>;
     fn subscriptable(&self) -> bool;
     fn reversed(self: Rc<Self>) -> Result<Option<Generator>>;
@@ -655,6 +678,14 @@ impl<T: Instance> Erased for Body<T> {
 
     fn waits(self: Rc<Self>) -> Result<Option<Generator>> {
         T::waits(&Object(self))
+    }
+
+    fn aiter(self: Rc<Self>) -> Result<Option<Value>> {
+        T::aiter(&Object(self))
+    }
+
+    fn anext(self: Rc<Self>) -> Result<Option<Value>> {
+        T::anext(&Object(self))
     }
 
     fn merge(self: Rc<Self>, dict: &PyDict) -> Result<bool> {
@@ -771,6 +802,16 @@ impl AnyObject {
     // Call the class's `__await__`, or return `None` for a class without one.
     pub(crate) fn waits(&self) -> Result<Option<Generator>> {
         Rc::clone(&self.0).waits()
+    }
+
+    // Call the class's `__aiter__`, or return `None` for a class without one.
+    pub(crate) fn aiter(&self) -> Result<Option<Value>> {
+        Rc::clone(&self.0).aiter()
+    }
+
+    // Call the class's `__anext__`, or return `None` for a class without one.
+    pub(crate) fn anext(&self) -> Result<Option<Value>> {
+        Rc::clone(&self.0).anext()
     }
 
     // Report whether the class has a `__getitem__`.

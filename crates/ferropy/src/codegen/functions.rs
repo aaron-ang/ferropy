@@ -10,7 +10,9 @@ use ruff_text_size::Ranged;
 
 use ty_python_semantic::types::Type;
 
-use super::{Emitter, Signature, class_values::program_class, expr, scope::Storage, state::Kind};
+use super::{
+    Emitter, Signature, class_values::program_class, classes, expr, scope::Storage, state::Kind,
+};
 use crate::analysis::{
     self, aliases::InferredType, classes::Role, closure, decorators, dunder::Dunder, flow,
     rebinding,
@@ -81,6 +83,7 @@ impl Emitter<'_, '_> {
             .as_deref()
             .and_then(|annotation| self.return_type(annotation).ok());
         self.returns = Some(body_returns(def, returns.map_or(RustType::Value, boundary)));
+        self.produces = def.is_async;
         self.declared = rebinding::declared_globals(def);
         let body = self.block(&def.body);
         self.declared.clear();
@@ -240,6 +243,7 @@ impl Emitter<'_, '_> {
         let yields = analysis::yields(def);
         let result = body_returns(def, returns);
         self.returns = Some(result);
+        self.produces = def.is_async;
         self.declared = rebinding::declared_globals(def);
         let widened = self.widen_objects(&names);
         let cells = self.share_parameters(&names);
@@ -309,7 +313,11 @@ impl Emitter<'_, '_> {
                 .filter(|(_, ty)| !ty.is_copy() && !matches!(ty, RustType::Callable(_)))
                 .map(|(place, _)| place);
             body = quote!(#(_ = &#kept;)* #body);
-            body = suspended(&body, returns, result);
+            body = if def.is_async {
+                asynchronous(&body, returns, classes::original(&sig.name))
+            } else {
+                suspended(&body, returns, result)
+            };
         }
         let (is_async, channel) = match sig.coroutine {
             Some(_) => (quote!(async), quote!(yields: &rt::Yields,)),
@@ -525,6 +533,21 @@ fn body_returns(def: &StmtFunctionDef, returns: RustType) -> RustType {
         RustType::Value
     } else {
         RustType::None
+    }
+}
+
+// Make the body of an `async` function that yields, whose name is `name`, the
+// asynchronous generator that a call returns.
+fn asynchronous(body: &TokenStream, returns: RustType, name: &str) -> TokenStream {
+    let generator = quote!(rt::AsyncGenerator::new(#name, move |yields| async move {
+        let yields = &yields;
+        #body
+    }));
+    if returns == RustType::AsyncGenerator {
+        quote!(Ok(#generator))
+    } else {
+        // An `AsyncIterator` can be an object too.
+        quote!(Ok(Value::from(#generator)))
     }
 }
 

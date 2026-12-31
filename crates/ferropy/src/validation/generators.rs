@@ -30,6 +30,13 @@ impl<'a> Validator<'a, '_> {
     // which only a holder can take, and report whether it is a generator
     // expression, whose parts this visits.
     pub(super) fn generator(&mut self, expr: &'a Expr) -> bool {
+        if let Expr::Generator(generator) = expr
+            && analysis::awaits_in(&generator.generators, &[&generator.elt])
+        {
+            // An asynchronous generator is a value like any other.
+            self.visit_suspended(expr, generator);
+            return true;
+        }
         let literal = expr.is_generator_expr();
         let read = match expr {
             Expr::Name(name) => name.ctx.is_load(),
@@ -58,16 +65,20 @@ impl<'a> Validator<'a, '_> {
             return literal;
         }
         if let Expr::Generator(generator) = expr {
-            if !self.check_syntax(expr) {
-                self.check_shared(generator);
-            }
-            // The generator can run after the clause ends, which unbinds the
-            // exception.
-            let clauses = mem::take(&mut self.clauses);
-            self.visit_consumed(expr, generator);
-            self.clauses = clauses;
+            self.visit_suspended(expr, generator);
         }
         literal
+    }
+
+    fn visit_suspended(&mut self, expr: &'a Expr, generator: &'a ExprGenerator) {
+        if !self.check_syntax(expr) {
+            self.check_shared(generator);
+        }
+        // The generator can run after the clause ends, which unbinds the
+        // exception.
+        let clauses = mem::take(&mut self.clauses);
+        self.visit_consumed(expr, generator);
+        self.clauses = clauses;
     }
 
     // ty types the code of a generator expression with the values the

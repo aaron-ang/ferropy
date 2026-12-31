@@ -28,6 +28,9 @@ pub enum Class {
     Method,
     /// `coroutine`, the class of what a call of an `async` function gives.
     Coroutine,
+    /// `async_generator`, the class of what a call of an `async` function that
+    /// yields gives.
+    AsyncGenerator,
     /// `bool`.
     Bool,
     /// `int`, which `bool` subclasses.
@@ -86,6 +89,7 @@ impl Class {
             Self::BuiltinFunction => "builtin_function_or_method",
             Self::Method => "method",
             Self::Coroutine => "coroutine",
+            Self::AsyncGenerator => "async_generator",
             Self::Bool => "bool",
             Self::Int => "int",
             Self::Float => "float",

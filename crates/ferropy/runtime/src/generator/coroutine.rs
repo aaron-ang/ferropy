@@ -49,6 +49,8 @@ impl Coroutine {
     /// coroutine has not started, `RuntimeError` if it has finished and
     /// `ValueError` if it is running.
     pub fn send(&self, value: Value) -> Result<Value> {
+        // As in CPython, the call holds the value until the coroutine stops.
+        let _held = value.clone();
         super::item(self.step(Resume::Send(value))?)
     }
 

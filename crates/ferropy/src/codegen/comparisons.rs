@@ -62,6 +62,7 @@ impl Emitter<'_, '_> {
                     self.ty(expr),
                     Ok(RustType::Class
                         | RustType::Coroutine
+                        | RustType::AsyncGenerator
                         | RustType::None
                         | RustType::Bool
                         | RustType::Int
