@@ -4,7 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     fmt,
     hash::{Hash, Hasher},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use super::{
@@ -23,6 +23,37 @@ struct Inner {
     // Whether `aclose` has begun, after which only `__anext__` and `asend`
     // resume a body that ignored it.
     closed: Cell<bool>,
+    // Whether it started in an event loop, which then closes it.
+    looped: Cell<bool>,
+}
+
+/// What an event loop does with the asynchronous generators of its thread, as
+/// the hooks that `sys.set_asyncgen_hooks` sets.
+#[derive(Clone, Copy)]
+pub(crate) struct Hooks {
+    /// Runs when a generator starts.
+    pub(crate) started: fn(&AsyncGenerator),
+    /// Closes a generator that the program dropped before its end.
+    pub(crate) dropped: fn(AsyncGenerator),
+}
+
+thread_local! {
+    static HOOKS: Cell<Option<Hooks>> = const { Cell::new(None) };
+}
+
+impl Hooks {
+    pub(crate) fn install(hooks: Option<Self>) {
+        HOOKS.set(hooks);
+    }
+}
+
+/// A generator that the program may have dropped.
+pub(crate) struct WeakGenerator(Weak<Inner>);
+
+impl WeakGenerator {
+    pub(crate) fn upgrade(&self) -> Option<AsyncGenerator> {
+        self.0.upgrade().map(AsyncGenerator)
+    }
 }
 
 /// A call of an `async def` that yields. Every handle advances the same body.
@@ -51,6 +82,7 @@ impl AsyncGenerator {
             body: RefCell::new(Some(body)),
             running: Cell::new(false),
             closed: Cell::new(false),
+            looped: Cell::new(false),
         }))
     }
 
@@ -60,10 +92,20 @@ impl AsyncGenerator {
         format!("<async_generator object {}>", self.0.name)
     }
 
+    pub(crate) fn downgrade(&self) -> WeakGenerator {
+        WeakGenerator(Rc::downgrade(&self.0))
+    }
+
     // Begin an operation, which must be the only one.
     fn begin(&self) -> Result<()> {
         if self.0.running.replace(true) {
             return Err(raise!(RuntimeError, "async generator is already running"));
+        }
+        if let Some(hooks) = HOOKS.get()
+            && self.is_unstarted()
+        {
+            self.0.looped.set(true);
+            (hooks.started)(self);
         }
         Ok(())
     }
@@ -126,6 +168,32 @@ impl AsyncGenerator {
             Ok(_) => Ok(()),
             Err(error) if ends(&error) => Ok(()),
             Err(error) => Err(error),
+        }
+    }
+}
+
+// An event loop closes the generator in a task, since its `finally` clauses can
+// suspend. Dropping the body closes one that started outside a loop.
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // Once the thread has dropped the hooks, no loop runs.
+        let hooks = HOOKS.try_with(Cell::get).ok().flatten();
+        if let Some(hooks) = hooks
+            && self.looped.get()
+            && !self.closed.get()
+            && self
+                .body
+                .get_mut()
+                .as_ref()
+                .is_some_and(Suspended::is_started)
+        {
+            (hooks.dropped)(AsyncGenerator(Rc::new(Self {
+                name: self.name,
+                body: RefCell::new(self.body.take()),
+                running: Cell::new(false),
+                closed: Cell::new(false),
+                looped: Cell::new(true),
+            })));
         }
     }
 }

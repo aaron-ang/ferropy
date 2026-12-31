@@ -17,12 +17,15 @@ use std::{
     rc::Rc,
 };
 
-pub(crate) use self::suspended::Frame;
-use self::suspended::{Kind, Resume, Stop, Suspended};
+use self::suspended::{Kind, Suspended};
 pub use self::{
     asynchronous::{AsyncGenerator, aiter},
     coroutine::Coroutine,
     suspended::Yields,
+};
+pub(crate) use self::{
+    asynchronous::{Hooks, WeakGenerator},
+    suspended::{Frame, Resume, Stop},
 };
 use crate::{AnyObject, Exception, ExceptionKind, Result, Value, object::iterate, raise};
 

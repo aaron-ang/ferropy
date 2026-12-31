@@ -99,14 +99,14 @@ impl Channel {
 }
 
 /// How a consumer resumes a body that has yielded.
-pub(super) enum Resume {
+pub(crate) enum Resume {
     Next,
     Send(Value),
     Throw(Exception),
 }
 
 /// Where a body stops.
-pub(super) enum Stop {
+pub(crate) enum Stop {
     Yielded(Value),
     Returned(Value),
 }
@@ -230,6 +230,7 @@ impl Yields {
     pub async fn awaitable(&self, value: Value) -> Result<Value> {
         let items = match value {
             Value::Coroutine(coroutine) => return self.coroutine(coroutine).await,
+            Value::Future(future) => return self.future(future).await,
             Value::Object(object) => object.waits()?,
             _ => None,
         };
