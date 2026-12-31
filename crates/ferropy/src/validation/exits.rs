@@ -66,7 +66,7 @@ fn passes_on(expr: &Expr) -> bool {
     let Expr::Attribute(attr) = expr else {
         return false;
     };
-    attr.attr.as_str() == "__exit__"
+    matches!(attr.attr.as_str(), "__exit__" | "__aexit__")
         && matches!(attr.value.as_ref(), Expr::Call(call)
             if matches!(call.func.as_ref(), Expr::Name(name) if name.id == "super"))
 }

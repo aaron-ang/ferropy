@@ -10,16 +10,18 @@ use ty_python_semantic::{
 
 use super::{aliases::InferredType, dunder::Dunder};
 
-/// Report whether a `with` statement over `manager` can suppress an exception.
-/// It cannot if the `__exit__` of its class is annotated with a literal `None`,
-/// because the gate rejects a subclass whose `__exit__` returns `bool` then.
-pub(crate) fn suppresses(model: &SemanticModel, manager: &Expr) -> bool {
+/// Report whether a `with` statement over `manager`, or an `async with` one if
+/// `is_async`, can suppress an exception. It cannot if the `__exit__` or
+/// `__aexit__` of its class is annotated with a literal `None`, because the gate
+/// rejects a subclass whose method returns `bool` then.
+pub(crate) fn suppresses(model: &SemanticModel, manager: &Expr, is_async: bool) -> bool {
     let db = model.db();
     let environment = model.program_environment();
+    let (_, method) = Dunder::managers(is_async);
     let exit = manager.inferred_type(model).and_then(|ty| {
         list_members::all_members(db, &environment, ty)
             .into_iter()
-            .find(|member| member.name == <&str>::from(Dunder::Exit))
+            .find(|member| member.name == <&str>::from(method))
     });
     let Some(definition) = exit
         .and_then(|exit| exit.ty.definition(db, &environment))

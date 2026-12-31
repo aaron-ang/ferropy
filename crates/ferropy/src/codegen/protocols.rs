@@ -5,6 +5,8 @@
 //! Each method takes the object as its receiver, as
 //! [`operators`](super::operators) does.
 
+use std::mem;
+
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -13,7 +15,7 @@ use ruff_text_size::{Ranged, TextRange};
 
 use super::operands::Operand;
 use super::sequence::Sequence;
-use super::state::Kind;
+use super::state::{Awaiting, Kind};
 use super::{
     Emitter, Unsupported,
     expr::{self, Typed, discard},
@@ -675,10 +677,16 @@ impl Emitter<'_, '_> {
         )
     }
 
-    // Call the `__enter__` of the manager at `object`, which gives the value
-    // that a `with` statement binds. Its type is `Value`, since the managers of a
-    // family can enter with values of different types.
-    pub(super) fn object_enter(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+    // Call `method`, the `__enter__` or `__aenter__` of the manager at
+    // `object`, which gives the value that a `with` statement binds. Its type
+    // is `Value`, since the managers of a family can enter with values of
+    // different types.
+    pub(super) fn object_enter(
+        &mut self,
+        range: TextRange,
+        method: Dunder,
+        (code, ty): Typed,
+    ) -> Result<Typed> {
         let result = RustType::Value;
         let Some(receivers) = ty.receivers() else {
             unreachable!("only an object has an `__enter__` to call")
@@ -689,7 +697,7 @@ impl Emitter<'_, '_> {
             receivers,
             |scope, concrete, handle| {
                 let Some(called) =
-                    scope.method_call(range, Dunder::Enter, concrete, &handle, Vec::new())?
+                    scope.awaited_result(range, method, concrete, &handle, Vec::new())?
                 else {
                     return scope.undeclared_class(&range, result);
                 };
@@ -698,12 +706,14 @@ impl Emitter<'_, '_> {
         )
     }
 
-    // Call the `__exit__` of the manager at `object` with `arguments`, and
-    // give whether it suppresses an exception: its result is `True` only when
-    // it returns `True`, and `False` when it returns `None`.
+    // Call `method`, the `__exit__` or `__aexit__` of the manager at `object`,
+    // with `arguments`, and give whether it suppresses an exception: its result
+    // is `True` only when it returns `True`, and `False` when it returns
+    // `None`.
     pub(super) fn object_exit(
         &mut self,
         range: TextRange,
+        method: Dunder,
         (code, ty): Typed,
         arguments: &[Typed],
     ) -> Result<Typed> {
@@ -715,13 +725,8 @@ impl Emitter<'_, '_> {
             &code,
             receivers,
             |scope, concrete, handle| {
-                let Some(called) = scope.method_call(
-                    range,
-                    Dunder::Exit,
-                    concrete,
-                    &handle,
-                    arguments.to_vec(),
-                )?
+                let Some(called) =
+                    scope.awaited_result(range, method, concrete, &handle, arguments.to_vec())?
                 else {
                     return scope.undeclared_class(&range, RustType::Bool);
                 };
@@ -945,6 +950,26 @@ impl Emitter<'_, '_> {
             None => rounded,
         };
         Ok((rounded, result))
+    }
+
+    // Call `dunder` as [`Self::method_call`] does, and run the body of an
+    // `async` one in place, as Python awaits its result.
+    fn awaited_result(
+        &mut self,
+        range: TextRange,
+        dunder: Dunder,
+        concrete: usize,
+        receiver: &TokenStream,
+        arguments: Vec<Typed>,
+    ) -> Result<Option<Typed>> {
+        let awaiting = dunder.awaited().then_some(Awaiting {
+            result: RustType::Value,
+            in_place: false,
+        });
+        let outer = mem::replace(&mut self.awaiting, awaiting);
+        let called = self.method_call(range, dunder, concrete, receiver, arguments);
+        self.awaiting = outer;
+        called
     }
 
     // Call the method `dunder` that objects of the class `concrete` run on the

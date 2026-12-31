@@ -153,6 +153,10 @@ pub(crate) enum Dunder {
     Enter,
     #[strum(serialize = "__exit__")]
     Exit,
+    #[strum(serialize = "__aenter__")]
+    AEnter,
+    #[strum(serialize = "__aexit__")]
+    AExit,
     #[strum(serialize = "__await__")]
     Await,
 }
@@ -201,8 +205,9 @@ enum Kind {
     Iteration,
     /// `__call__`, which a call of an object calls with the arguments of the call.
     Call,
-    /// `__enter__` and `__exit__`, which a `with` statement calls, and
-    /// `__await__`, which an `await` calls. The runtime does not call them.
+    /// `__enter__` and `__exit__`, which a `with` statement calls, their
+    /// `async` counterparts, and `__await__`, which an `await` calls. The
+    /// runtime does not call them.
     Context,
 }
 
@@ -264,7 +269,7 @@ impl Dunder {
             Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
             Self::Iter | Self::Next | Self::Reversed => Kind::Iteration,
             Self::Call => Kind::Call,
-            Self::Enter | Self::Exit | Self::Await => Kind::Context,
+            Self::Enter | Self::Exit | Self::AEnter | Self::AExit | Self::Await => Kind::Context,
         }
     }
 
@@ -341,13 +346,33 @@ impl Dunder {
         }
     }
 
+    /// Report whether a `with` statement calls the method to leave its body.
+    pub(crate) fn exits(self) -> bool {
+        matches!(self, Self::Exit | Self::AExit)
+    }
+
+    /// Report whether Python awaits the result of the method.
+    pub(crate) fn awaited(self) -> bool {
+        matches!(self, Self::AEnter | Self::AExit)
+    }
+
+    /// The methods that a `with` or, if `is_async`, an `async with` statement
+    /// calls to enter and to leave its body.
+    pub(crate) fn managers(is_async: bool) -> (Self, Self) {
+        if is_async {
+            (Self::AEnter, Self::AExit)
+        } else {
+            (Self::Enter, Self::Exit)
+        }
+    }
+
     /// The number of positional parameters that Python passes to the method,
     /// or `None` when the call site decides.
     pub(crate) fn positional_parameters(self) -> Option<usize> {
         if self == Self::SetItem {
             return Some(3);
         }
-        if self == Self::Exit {
+        if self.exits() {
             return Some(4);
         }
         match self.kind() {

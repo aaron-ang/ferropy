@@ -494,7 +494,7 @@ impl<'db> Emitter<'_, 'db> {
         let exit = class.statement.body.iter().find_map(|statement| {
             statement
                 .as_function_def_stmt()
-                .filter(|def| def.name.as_str() == <&str>::from(Dunder::Exit))
+                .filter(|def| def.name.parse::<Dunder>().is_ok_and(Dunder::exits))
                 .filter(|def| def.range().contains_range(range))
         });
         let Some(exit) = exit else {

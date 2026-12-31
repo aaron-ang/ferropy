@@ -208,11 +208,12 @@ A `StopIteration` thrown into a generator whose `yield from` iterates over
 anything but a generator is raised there. From Python 3.12, CPython ends the
 `yield from` instead.
 
-In a program built without CPython, `except`, `finally` and the `__exit__` of a
-`with` statement do not run when the stack overflows, when the allocator runs
-out of memory, when Ctrl-C interrupts the program, or when `print` or `input`
-cannot write its output. The program ends instead. A sequence repetition whose
-result does not fit in memory raises `MemoryError`, which they do handle.
+In a program built without CPython, `except`, `finally` and the `__exit__` or
+`__aexit__` of a `with` statement do not run when the stack overflows, when the
+allocator runs out of memory, when Ctrl-C interrupts the program, or when
+`print` or `input` cannot write its output. The program ends instead. A
+sequence repetition whose result does not fit in memory raises `MemoryError`,
+which they do handle.
 Generators and objects with a `__next__` share the stack when one iterates over
 another, so a chain of 20,000 of them can overflow it where CPython has no such
 limit. So can the drop of a long chain of suspended generators or coroutines

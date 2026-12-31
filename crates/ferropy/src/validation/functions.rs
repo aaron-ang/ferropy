@@ -198,7 +198,7 @@ impl<'a> Validator<'a, '_> {
             let construct = "default value of an instance or class parameter";
             self.unsupported(default.range(), &Unsupported::new(construct, false));
         }
-        self.parameters = if def.name.as_str() == <&str>::from(Dunder::Exit) {
+        self.parameters = if def.name.parse::<Dunder>().is_ok_and(Dunder::exits) {
             ParameterKind::Exit
         } else {
             ParameterKind::Plain

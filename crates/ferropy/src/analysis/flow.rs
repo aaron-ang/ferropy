@@ -4,7 +4,7 @@
 use std::iter;
 
 use ruff_python_ast::{
-    ExceptHandler, Expr, Stmt, StmtFor, StmtMatch, StmtTry, StmtWhile, WithItem,
+    ExceptHandler, Expr, Stmt, StmtFor, StmtMatch, StmtTry, StmtWhile, StmtWith, WithItem,
     helpers::Truthiness,
 };
 use ruff_text_size::Ranged;
@@ -26,17 +26,22 @@ pub(crate) fn diverges<'s>(
     terminates(model, body, true)
 }
 
-/// Report whether no path through the later `items` of a `with` statement and
-/// its `body` reaches the end of the body.
-pub(crate) fn diverges_within(model: &SemanticModel, items: &[WithItem], body: &[Stmt]) -> bool {
-    diverges(model, body) && !suppresses(model, items)
+/// Report whether no path through `items`, the last ones of `statement`, and its
+/// body reaches the end of the body.
+pub(crate) fn diverges_within(
+    model: &SemanticModel,
+    statement: &StmtWith,
+    items: &[WithItem],
+) -> bool {
+    diverges(model, &statement.body) && !suppresses(model, statement, items)
 }
 
-/// Report whether a manager of `items` can suppress an exception.
-pub(crate) fn suppresses(model: &SemanticModel, items: &[WithItem]) -> bool {
+// Report whether a manager of `items`, which are in `statement`, can suppress an
+// exception.
+fn suppresses(model: &SemanticModel, statement: &StmtWith, items: &[WithItem]) -> bool {
     items
         .iter()
-        .any(|item| managers::suppresses(model, &item.context_expr))
+        .any(|item| managers::suppresses(model, &item.context_expr, statement.is_async))
 }
 
 fn terminates<'s>(
@@ -73,7 +78,7 @@ fn terminates<'s>(
             terminates(model, &clauses.finalbody, loop_exits) || leaves(model, clauses, loop_exits)
         }
         Stmt::With(with) => {
-            terminates(model, &with.body, loop_exits) && !suppresses(model, &with.items)
+            terminates(model, &with.body, loop_exits) && !suppresses(model, with, &with.items)
         }
         Stmt::Match(block) => {
             exhaustive(block)
