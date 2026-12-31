@@ -84,6 +84,15 @@ impl Hash for Class {
 }
 
 impl Class {
+    /// Run `call`, which calls the `__set_name__` of a value in a class body.
+    ///
+    /// # Errors
+    /// Raises `RuntimeError` with `message` from any exception of the call, as
+    /// Python did before 3.12.
+    pub fn name_attribute(message: &'static str, call: impl FnOnce() -> Result<()>) -> Result<()> {
+        call().map_err(|error| raise!(RuntimeError, "{message}").caused_by(Some(error)))
+    }
+
     /// The class's name, as its `__name__` gives it.
     #[must_use]
     pub fn name(self) -> &'static str {

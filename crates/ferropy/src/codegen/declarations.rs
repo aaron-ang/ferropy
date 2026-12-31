@@ -40,7 +40,7 @@ impl Emitter<'_, '_> {
                     .iter()
                     .any(|name| stored.contains(name) || self.rebound.contains(*name));
             stored.extend(names);
-            if drops || !call_free(self.program, self.module, stmt, false, reads) {
+            if drops || !call_free(self.program, self.classes, self.module, stmt, false, reads) {
                 last_effect = stmt.end();
             }
             if let Stmt::ClassDef(class) = stmt {

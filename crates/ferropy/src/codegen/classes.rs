@@ -24,8 +24,9 @@ use ty_python_semantic::types::Type;
 
 use super::sequence::Sequence;
 use super::{
-    Emitter, Mismatch, Shared, Signature, Unsupported, calls, class_values, comparisons,
-    containers, coroutines,
+    Emitter, Mismatch, Shared, Signature, Unsupported, calls,
+    class_hooks::Bound,
+    class_values, comparisons, containers, coroutines,
     dispatch::{self, Callee, Passed, Selector},
     exceptions,
     expr::{self, Typed},
@@ -1629,6 +1630,9 @@ impl Emitter<'_, '_> {
             Lookup::Instance if dunder == Some(Dunder::Init) => {
                 self.initialize_object(call, 0, inferred)
             }
+            Lookup::Instance | Lookup::Exception(_) if dunder == Some(Dunder::InitSubclass) => {
+                self.end_init_subclass(call, inferred)
+            }
             Lookup::Instance | Lookup::Exception(_)
                 if let Some(text) = dunder.filter(|dunder| dunder.converts_to_text()) =>
             {
@@ -1968,7 +1972,7 @@ impl Emitter<'_, '_> {
     }
 
     // Read the value that the body of the class `owner` gives `name`.
-    fn read_class_value(
+    pub(super) fn read_class_value(
         &mut self,
         owner: usize,
         name: &str,
@@ -2533,27 +2537,33 @@ impl Emitter<'_, '_> {
             }
         }
         let outer = self.class_body.replace(index);
-        let result = self.in_class(index, index, |scope| {
-            for stmt in &class.body {
-                if let Err(error) = scope.class_statement(index, stmt) {
-                    scope.rejected.push(error.downcast()?);
+        let inherits = self.inherits_init_subclass(index);
+        let body = self.capture(|scope| {
+            scope.in_class(index, index, |scope| {
+                let mut bound = Vec::new();
+                for stmt in &class.body {
+                    match scope.class_statement(index, stmt) {
+                        Ok(value) => bound.extend(value),
+                        Err(error) => scope.rejected.push(error.downcast()?),
+                    }
                 }
-            }
-            anyhow::Ok(())
+                scope.set_names(index, &bound, inherits)
+            })
         });
         self.class_body = outer;
-        result?;
+        self.init_subclass(class, body?)?;
         self.bind_import(&class.name);
         Ok(())
     }
 
-    fn class_statement(&mut self, class: usize, stmt: &Stmt) -> Result<()> {
+    // Run a statement of a class body, and return the value that it binds.
+    fn class_statement<'c>(&mut self, class: usize, stmt: &'c Stmt) -> Result<Option<Bound<'c>>> {
         if self.gated(stmt) || analysis::unreachable(&self.model, stmt.range()) {
-            return Ok(());
+            return Ok(None);
         }
         let (target, value) = match stmt {
             Stmt::FunctionDef(def) if decorators::overload(&self.model, def) => {
-                return self.function_definition(def);
+                return self.function_definition(def).map(|()| None);
             }
             Stmt::FunctionDef(def) => {
                 self.check_markers(&def.decorator_list)?;
@@ -2561,20 +2571,24 @@ impl Emitter<'_, '_> {
                 let owner = &self.classes.entries[class].statement.name;
                 let key = method_key(owner, &name, role);
                 if role == Role::Decorated {
-                    return self.decorated_method(class, def, &name, &key);
+                    return self
+                        .decorated_method(class, def, &name, &key)
+                        .map(|()| None);
                 }
                 self.store_defaults(def, &key)?;
-                return self.store_method_value(class, def, &name, role);
+                return self
+                    .store_method_value(class, def, &name, role)
+                    .map(|()| None);
             }
             Stmt::Assign(assign) if let [target] = assign.targets.as_slice() => {
                 (target, &assign.value)
             }
             Stmt::AnnAssign(assign) => match &assign.value {
                 Some(value) => (assign.target.as_ref(), value),
-                None => return Ok(()),
+                None => return Ok(None),
             },
-            Stmt::Pass(_) => return Ok(()),
-            Stmt::Expr(s) if s.value.is_string_literal_expr() => return Ok(()),
+            Stmt::Pass(_) => return Ok(None),
+            Stmt::Expr(s) if s.value.is_string_literal_expr() => return Ok(None),
             _ => bail!("{}: unsupported statement", self.location(stmt.start())),
         };
         let Expr::Name(name) = target else {
@@ -2585,13 +2599,15 @@ impl Emitter<'_, '_> {
         };
         let key = self.classes.mangled(Some(class), &name.id);
         if key == "__slots__" {
-            return Ok(());
+            return Ok(None);
         }
         let value = match stmt {
             Stmt::AnnAssign(assign) => self.annotated(value, &assign.annotation)?,
             _ => self.expr(value)?,
         };
-        self.write_class(name, class, &key, value)
+        let ty = value.1;
+        self.write_class(name, class, &key, value)?;
+        Ok(Some(Bound { name, key, ty }))
     }
 
     // Run the `def` of the decorated method `name` of `class`, which stores
@@ -2615,6 +2631,7 @@ impl Emitter<'_, '_> {
         let RustType::Object(object) = self.program.classes.object(class) else {
             unreachable!("a class has objects");
         };
+        self.check_unnamed(&def.name, RustType::Function)?;
         let value = self.decorate(def, key, |scope| {
             scope.stored_method(object, copies, def.name.start())
         })?;

@@ -10,6 +10,7 @@ mod call_free;
 mod callables;
 mod calls;
 mod captures;
+mod class_hooks;
 mod class_values;
 mod classes;
 mod collections;

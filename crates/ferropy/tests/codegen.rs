@@ -14,6 +14,8 @@ mod builtins;
 mod bytes;
 #[path = "codegen/c_abi.rs"]
 mod c_abi;
+#[path = "codegen/class_hooks.rs"]
+mod class_hooks;
 #[path = "codegen/class_patterns.rs"]
 mod class_patterns;
 #[path = "codegen/class_values.rs"]

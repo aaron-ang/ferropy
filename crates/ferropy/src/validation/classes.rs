@@ -85,10 +85,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         if let Some(unsupported) = syntax::type_parameters(class.type_params.as_deref()) {
             self.unsupported(name, &unsupported);
         }
-        for keyword in class.keywords() {
-            let construct = Unsupported::new("keyword argument of a class", true);
-            self.unsupported(keyword.range(), &construct);
-        }
+        self.check_keywords(index, class);
         self.check_bases(index, class);
         self.check_exception(index, class);
         self.check_members(index);
@@ -101,6 +98,27 @@ impl<'a, 'db> Validator<'a, 'db> {
             class: index,
         };
         private.visit_body(&class.body);
+    }
+
+    // The `__init_subclass__` that the class inherits takes the keyword arguments.
+    fn check_keywords(&mut self, index: usize, class: &'a StmtClassDef) {
+        let hook = self
+            .classes
+            .lookup_after(index, index, Dunder::InitSubclass.into());
+        for keyword in class.keywords() {
+            let construct = match keyword.arg.as_deref() {
+                None => "unpacking keyword arguments in a class statement",
+                Some("metaclass") => "metaclass",
+                Some(_) if !matches!(hook, Lookup::Function { .. }) => {
+                    "keyword argument of a class without an `__init_subclass__` to take it"
+                }
+                Some(_) => {
+                    self.visit_expr(&keyword.value);
+                    continue;
+                }
+            };
+            self.unsupported(keyword.range(), &Unsupported::new(construct, true));
+        }
     }
 
     fn check_bases(&mut self, index: usize, class: &'a StmtClassDef) {
@@ -991,12 +1009,17 @@ impl<'a, 'db> Validator<'a, 'db> {
                 self.unsupported(member.range, &Unsupported::new(construct, false));
             }
             let special = syntax::special_name(&member.name);
+            let expected = if member.dunder == Some(Dunder::InitSubclass) {
+                Role::Class
+            } else {
+                Role::Method
+            };
             match member.kind {
                 MemberKind::Function(def, role) => {
                     if special && member.dunder.is_none() {
                         let construct = format!("method `{}`", member.name);
                         self.unsupported(member.range, &Unsupported::new(construct, true));
-                    } else if special && role != Role::Method {
+                    } else if special && role != expected {
                         let construct = format!("decorator on `{}`", member.name);
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     } else if def.is_async
@@ -1751,8 +1774,10 @@ impl Validator<'_, '_> {
         let found = self.classes.lookup_after(class, class, &name);
         let dunder = name.parse::<Dunder>().ok();
         let default = dunder == Some(Dunder::Init) || dunder.is_some_and(Dunder::converts_to_text);
+        // `object` defines this one too.
+        let ends = dunder == Some(Dunder::InitSubclass);
         if let Lookup::Exception(_) = found {
-            let known = called && !on_class && default;
+            let known = called && (!on_class && default || ends);
             return (!known).then(|| builtin_attribute(&name));
         }
         if syntax::special_name(&name) && !(called && dunder.is_some()) {
@@ -1781,7 +1806,7 @@ impl Validator<'_, '_> {
                 None
             }
             Lookup::Function { .. } => unsupported(format!("method `{name}` as a value"), true),
-            Lookup::Instance if called && !on_class && default => None,
+            Lookup::Instance if called && (!on_class && default || ends) => None,
             _ if called => unsupported(format!("calling the value of attribute `{name}`"), true),
             Lookup::Property { .. } if on_class => {
                 unsupported(format!("property `{name}` as a value"), true)

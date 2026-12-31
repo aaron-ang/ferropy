@@ -81,7 +81,7 @@ fn class_statements() {
     insta::assert_snapshot!(errors, @"
     input.py:9:13: error[unsupported-syntax] base class from outside the program is not supported yet
     input.py:13:12: error[unsupported-syntax] base class from outside the program is not supported yet
-    input.py:17:16: error[unsupported-syntax] keyword argument of a class is not supported yet
+    input.py:17:16: error[unsupported-syntax] metaclass is not supported yet
     input.py:21:7: error[unsupported-syntax] `TypeVarTuple` type parameter is not supported
     input.py:29:1: error[unsupported-syntax] class decorator is not supported yet
     input.py:36:11: error[unsupported-syntax] class defined in a block is not supported yet

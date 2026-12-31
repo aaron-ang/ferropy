@@ -5,7 +5,12 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 
-use crate::analysis::{self, aliases, classes::Role, decorators};
+use crate::analysis::{
+    self, aliases,
+    classes::{Classes, Lookup, Role},
+    decorators,
+    dunder::Dunder,
+};
 use crate::program::Program;
 
 use crate::syntax;
@@ -19,6 +24,7 @@ use crate::syntax;
 // `def`.
 pub(super) fn call_free(
     program: &Program,
+    classes: &Classes,
     module: usize,
     stmt: &Stmt,
     checked: bool,
@@ -44,16 +50,24 @@ pub(super) fn call_free(
                     .chain(def.returns.as_deref())
                     .all(plain_annotation)
         }
-        // The gate accepts only bases without hooks.
         Stmt::ClassDef(class) => {
+            let index = classes.defined_by(model, class);
+            let hook = classes.lookup_after(index, index, Dunder::InitSubclass.into());
+            // A value that the body binds can have `__set_name__`.
+            let reads = if classes.names_values() {
+                Reads::None
+            } else {
+                reads
+            };
             class.bases().iter().all(plain_annotation)
                 && class.keywords().is_empty()
+                && !matches!(hook, Lookup::Function { .. })
                 && class.body.iter().all(|stmt| {
                     let decorated = matches!(stmt, Stmt::FunctionDef(def)
                             if !decorators::overload(model, def)
                                 && analysis::classes::role(program, module, def)
                                     == Role::Decorated);
-                    !decorated && call_free(program, module, stmt, true, reads)
+                    !decorated && call_free(program, classes, module, stmt, true, reads)
                 })
         }
         Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
