@@ -21,8 +21,8 @@ per_release!(free_threaded:
     bundles_local_typing_extensions,
     bundles_what_type_checking_hides,
     follows_a_local_type_checking_constant,
-    bundles_the_export_marker,
-    preserves_a_local_export_marker,
+    bundles_the_native_marker,
+    preserves_a_local_native_marker,
 );
 
 per_release!(default:
@@ -389,13 +389,13 @@ fn rejects_unknown_includes(python: &str) {
     insta::assert_snapshot!(rejection("test"), @"error[unsupported-syntax]: `--include test` in a program that runs in the embedded interpreter is not supported");
 }
 
-fn bundles_the_export_marker(python: &str) {
+fn bundles_the_native_marker(python: &str) {
     let dir = support::test_dir();
     // The marker comes with the binary, not from the environment, which may
     // be another release's.
     venv(&dir, other_release(python));
     let source = indoc! {"
-        from ferropy import export as mark
+        from ferropy import native as mark
 
         @mark
         def greet(name):
@@ -415,7 +415,7 @@ fn bundles_the_export_marker(python: &str) {
     assert_same(python, &run(&mut native(&binary)), &expected);
 }
 
-fn preserves_a_local_export_marker(python: &str) {
+fn preserves_a_local_native_marker(python: &str) {
     let dir = support::test_dir();
     let program: &[(&str, &str)] = &[
         (
@@ -423,7 +423,7 @@ fn preserves_a_local_export_marker(python: &str) {
             indoc! {"
                 import ferropy
 
-                @ferropy.export
+                @ferropy.native
                 def greet(name):
                     return 'Hello, ' + name
 
@@ -433,7 +433,7 @@ fn preserves_a_local_export_marker(python: &str) {
         (
             "ferropy.py",
             indoc! {"
-                def export(function):
+                def native(function):
                     print('local decorator')
                     return function
             "},

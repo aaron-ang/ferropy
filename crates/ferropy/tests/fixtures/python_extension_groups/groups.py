@@ -1,7 +1,3 @@
-from ferropy import export
-
-
-@export
 def split(exc: BaseException) -> list[str]:
     seen: list[str] = []
     try:

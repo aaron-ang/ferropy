@@ -12,6 +12,7 @@ use crate::support::{self, Program, per_release};
 per_release!(
     imports_without_source,
     keeps_captured_functions,
+    star_imports_the_marker,
     standard_operations,
     classes,
     descriptors,
@@ -42,7 +43,7 @@ per_release!(
     loads_packages_by_path,
     loads_packages_past_links,
     rejects_other_names_for_packages,
-    bundled_marked_names,
+    bundled_unlisted_imports,
     listed_names,
 );
 per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: overrides, generics, exception_groups);
@@ -202,6 +203,10 @@ fn split_definitions(python: &str) {
 
 fn keeps_captured_functions(python: &str) {
     imports_like_source(python, "python_extension_aliases", "aliases.py");
+}
+
+fn star_imports_the_marker(python: &str) {
+    imports_like_source(python, "python_extension_star_marker", "marked.py");
 }
 
 // `caller.py` prints the same with the extension built from `module` as with
@@ -388,30 +393,25 @@ fn rejects_free_threaded(python: &str) {
 fn reports_unsupported_extensions() {
     let error = support::rejection(
         indoc! {"
-        from ferropy import export
-        @export
         def values(*args: int) -> int:
             return 1
     "},
         &["--python", "--output-format", "concise"],
     );
-    insta::assert_snapshot!(error, @"input.py:3:5: error[unsupported-syntax] a function with `*args` or `**kwargs` is not supported");
+    insta::assert_snapshot!(error, @"input.py:1:5: error[unsupported-syntax] a function with `*args` or `**kwargs` is not supported");
     let error = support::rejection(
         indoc! {"
         from collections.abc import Callable
-        from ferropy import export
-        @export
         def scope(callback: Callable[[], object]) -> object:
             return callback()
-        @export
         def ordered(items: list[int], key: Callable[[int], int]) -> list[int]:
             return sorted(items, key=key)
     "},
         &["--python", "--output-format", "concise"],
     );
     insta::assert_snapshot!(error, @"
-    input.py:5:12: error[unsupported-syntax] a callable that may read the calling frame is not supported
-    input.py:8:30: error[unsupported-syntax] a callable that may read the calling frame is not supported
+    input.py:3:12: error[unsupported-syntax] a callable that may read the calling frame is not supported
+    input.py:5:30: error[unsupported-syntax] a callable that may read the calling frame is not supported
     ");
 }
 
@@ -426,14 +426,13 @@ fn reports_computed_dunder_all() {
     "},
         &["--python", "--output-format", "concise"],
     );
-    insta::assert_snapshot!(error, @"input.py:3:1: error[unsupported-syntax] an `__all__` other than one literal list or tuple of strings that the module uses nowhere else, in a module without export markers is not supported");
+    insta::assert_snapshot!(error, @"input.py:3:1: error[unsupported-syntax] an `__all__` other than one literal list or tuple of strings that the module uses nowhere else is not supported");
 }
 
 #[test]
 fn reports_unsupported_classes() {
     let error = support::rejection(
         indoc! {"
-        from ferropy import export
         if True:
             class Blocked:
                 pass
@@ -447,7 +446,6 @@ fn reports_unsupported_classes() {
             __new__ = None
             __class_getitem__: int = 3
             __init_subclass__ = None
-        @export
         def helper() -> int:
             return 1
         class helper:
@@ -456,13 +454,13 @@ fn reports_unsupported_classes() {
         &["--python", "--output-format", "concise"],
     );
     insta::assert_snapshot!(error, @"
-    input.py:3:5: error[unsupported-syntax] a class defined in a module block is not supported
-    input.py:7:9: error[unsupported-syntax] a function defined in a class block is not supported
-    input.py:10:9: error[unsupported-syntax] a function in a nested class is not supported
-    input.py:12:5: error[unsupported-syntax] assigning `__new__` in a class body is not supported
-    input.py:13:5: error[unsupported-syntax] assigning `__class_getitem__` in a class body is not supported
-    input.py:14:5: error[unsupported-syntax] assigning `__init_subclass__` in a class body is not supported
-    input.py:18:1: error[unsupported-syntax] rebinding a compiled function during module initialization is not supported
+    input.py:2:5: error[unsupported-syntax] a class defined in a module block is not supported
+    input.py:6:9: error[unsupported-syntax] a function defined in a class block is not supported
+    input.py:9:9: error[unsupported-syntax] a function in a nested class is not supported
+    input.py:11:5: error[unsupported-syntax] assigning `__new__` in a class body is not supported
+    input.py:12:5: error[unsupported-syntax] assigning `__class_getitem__` in a class body is not supported
+    input.py:13:5: error[unsupported-syntax] assigning `__init_subclass__` in a class body is not supported
+    input.py:16:1: error[unsupported-syntax] rebinding a compiled function during module initialization is not supported
     ");
 }
 
@@ -470,9 +468,9 @@ fn reports_unsupported_classes() {
 fn reports_nested_markers_and_captures() {
     let error = support::rejection(
         indoc! {"
-        from ferropy import export
+        from ferropy import native
         class Outer:
-            @export
+            @native
             class Nested:
                 pass
             try:
@@ -488,14 +486,14 @@ fn reports_nested_markers_and_captures() {
             match {}:
                 case {**__new__}:
                     pass
-        @export
+        @native
         def helper() -> int:
             return 1
     "},
         &["--python", "--output-format", "concise"],
     );
     insta::assert_snapshot!(error, @"
-    input.py:3:5: error[unsupported-syntax] export marker on a nested class is not supported
+    input.py:3:5: error[native-marker] native marker on a class is not supported
     input.py:8:26: error[unsupported-syntax] assigning `__new__` in a class body is not supported
     input.py:11:14: error[unsupported-syntax] assigning `__init_subclass__` in a class body is not supported
     input.py:14:16: error[unsupported-syntax] assigning `__class_getitem__` in a class body is not supported
@@ -503,13 +501,13 @@ fn reports_nested_markers_and_captures() {
     ");
     let error = support::rejection(
         [
-            ("app.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> int:\n    return helpers.f()\n"),
-            ("helpers.py", "from ferropy import export\nclass Outer:\n    @export\n    class Nested:\n        pass\ndef f() -> int:\n    return 1\n"),
+            ("app.py", "import helpers\nfrom ferropy import native\n@native\ndef run() -> int:\n    return helpers.f()\n"),
+            ("helpers.py", "from ferropy import native\nclass Outer:\n    @native\n    class Nested:\n        pass\ndef f() -> int:\n    return 1\n"),
         ]
         .as_slice(),
         &["--python", "--output-format", "concise"],
     );
-    insta::assert_snapshot!(error, @"helpers.py:3:5: error[unsupported-syntax] export marker on a nested class is not supported");
+    insta::assert_snapshot!(error, @"helpers.py:3:5: error[native-marker] native marker on a class is not supported");
 }
 
 #[test]
@@ -673,17 +671,16 @@ fn rejects_external_build_configuration() {
 fn reports_bundled_modules() {
     let args = ["--python", "--output-format", "concise"];
     let error = support::rejection(
-        [(
-            "app.py",
-            "import app\nfrom ferropy import export\n@export\ndef run() -> int:\n    return 1\n",
-        )]
-        .as_slice(),
+        [("app.py", "import app\ndef run() -> int:\n    return 1\n")].as_slice(),
         &args,
     );
     insta::assert_snapshot!(error, @"app.py:1:1: error[unsupported-syntax] importing the entry module is not supported");
     let error = support::rejection(
         [
-            ("app.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> int:\n    return helpers.f()\n"),
+            (
+                "app.py",
+                "import helpers\ndef run() -> int:\n    return helpers.f()\n",
+            ),
             ("helpers.py", "def f() -> int:\n    return 1\n"),
             ("helpers.pyi", "def f() -> int: ...\n"),
         ]
@@ -693,7 +690,10 @@ fn reports_bundled_modules() {
     insta::assert_snapshot!(error, @"app.py:1:1: error[unsupported-syntax] importing `helpers` from a stub file is not supported");
     let error = support::rejection(
         [
-            ("app.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> int:\n    return helpers.f(1)\n"),
+            (
+                "app.py",
+                "import helpers\ndef run() -> int:\n    return helpers.f(1)\n",
+            ),
             ("helpers.py", "def f(x):\n    return x\n"),
         ]
         .as_slice(),
@@ -702,7 +702,7 @@ fn reports_bundled_modules() {
     insta::assert_snapshot!(error, @"helpers.py:1:7: error[unsupported-type] a value without a proven type is not supported");
     let error = support::rejection(
         [
-            ("app.py", "import broken\nfrom ferropy import export\n@export\ndef run() -> int:\n    return 1\n"),
+            ("app.py", "import broken\ndef run() -> int:\n    return 1\n"),
             ("broken.py", "def (:\n"),
         ]
         .as_slice(),
@@ -716,16 +716,22 @@ fn reports_bundled_modules() {
 ");
     let error = support::rejection(
         [
-            ("pkg/__init__.py", "import pkg.b\nfrom ferropy import export\nX: int = 1\n@export\ndef run() -> int:\n    return pkg.X\n"),
+            (
+                "pkg/__init__.py",
+                "import pkg.b\nX: int = 1\ndef run() -> int:\n    return pkg.X\n",
+            ),
             ("pkg/b.py", "V: int = 1\n"),
         ]
         .as_slice(),
         &args,
     );
-    insta::assert_snapshot!(error, @"pkg/__init__.py:6:12: error[unsupported-syntax] using the entry module's attribute `X` is not supported");
+    insta::assert_snapshot!(error, @"pkg/__init__.py:4:12: error[unsupported-syntax] using the entry module's attribute `X` is not supported");
     let error = support::rejection(
         [
-            ("app.py", "from . import helpers\nfrom ferropy import export\n@export\ndef run() -> int:\n    return helpers.f()\n"),
+            (
+                "app.py",
+                "from . import helpers\ndef run() -> int:\n    return helpers.f()\n",
+            ),
             ("helpers.py", "def f() -> int:\n    return 1\n"),
         ]
         .as_slice(),
@@ -733,17 +739,20 @@ fn reports_bundled_modules() {
     );
     insta::assert_snapshot!(error, @"
     app.py:1:1: error[import-not-found] Cannot resolve imported module `.`
-    app.py:5:12: error[unsupported-type] a value without a proven type is not supported
-");
+    app.py:3:12: error[unsupported-type] a value without a proven type is not supported
+    ");
     let error = support::rejection(
         [
-            ("app.py", "from ferropy import export\n@export\ndef run() -> int:\n    import helpers\n    return helpers.f()\n"),
+            (
+                "app.py",
+                "def run() -> int:\n    import helpers\n    return helpers.f()\n",
+            ),
             ("helpers.py", "def f() -> int:\n    return 1\n"),
         ]
         .as_slice(),
         &args,
     );
-    insta::assert_snapshot!(error, @"app.py:4:5: error[unsupported-syntax] an import in a function is not supported");
+    insta::assert_snapshot!(error, @"app.py:2:5: error[unsupported-syntax] an import in a function is not supported");
 }
 
 // A bundled module is found only when nothing else serves its name first, so
@@ -789,7 +798,10 @@ fn bundled_same_name(python: &str) {
     let first = root.join("first");
     Program::from(
         [
-            ("appa.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> str:\n    return helpers.NAME\n"),
+            (
+                "appa.py",
+                "import helpers\ndef run() -> str:\n    return helpers.NAME\n",
+            ),
             ("helpers.py", "NAME: str = 'a'\n"),
         ]
         .as_slice(),
@@ -798,7 +810,10 @@ fn bundled_same_name(python: &str) {
     let second = root.join("second");
     Program::from(
         [
-            ("appb.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> str:\n    return helpers.NAME\n"),
+            (
+                "appb.py",
+                "import helpers\ndef run() -> str:\n    return helpers.NAME\n",
+            ),
             ("helpers.py", "NAME: str = 'b'\n"),
         ]
         .as_slice(),
@@ -898,8 +913,8 @@ fn bundled_foreign_parents(python: &str) {
     let dir = support::test_dir();
     Program::from(
         [
-            ("app.py", "from ferropy import export\nfrom lib.b import B\nfrom pkg.other import OTHER\n@export\ndef run() -> str:\n    return B + OTHER\n"),
-            ("pkg/__init__.py", "from .core import CORE\nfrom ferropy import export\n@export\ndef run() -> str:\n    return CORE\n"),
+            ("app.py", "from lib.b import B\nfrom pkg.other import OTHER\ndef run() -> str:\n    return B + OTHER\n"),
+            ("pkg/__init__.py", "from .core import CORE\ndef run() -> str:\n    return CORE\n"),
             ("pkg/core.py", "CORE: str = 'core'\n"),
             ("pkg/other.py", "OTHER: str = 'other'\n"),
             ("lib/b.py", "B: str = 'b'\n"),
@@ -1110,11 +1125,12 @@ fn rejects_other_names_for_packages(python: &str) {
     }
 }
 
-// A marked entry does not export a function that it imports from a bundled
-// module, so `pkg.size` is absent, where the source binds the function.
-fn bundled_marked_names(python: &str) {
+// An entry whose `__all__` leaves out a function that it imports from a
+// bundled module does not export it, so `pkg.size` is absent, where the
+// source binds the function.
+fn bundled_unlisted_imports(python: &str) {
     let dir = support::test_dir();
-    Program::fixture("python_extension_marked_names", "pkg/__init__.py").write(&dir);
+    Program::fixture("python_extension_unlisted_imports", "pkg/__init__.py").write(&dir);
     let out = dir.join("moved");
     fs::create_dir(&out).unwrap();
     build_into(&dir, python, &out, &[("pkg/__init__.py", "pkg")]);
@@ -1136,8 +1152,8 @@ fn bundled_marked_names(python: &str) {
     }
 }
 
-// Without markers, the names in a literal `__all__` are the public ones,
-// whatever their underscores.
+// The names in a literal `__all__` are the public ones, whatever their
+// underscores.
 fn listed_names(python: &str) {
     let dir = support::test_dir();
     Program::fixture("python_extension_listed", "listed.py").write(&dir);
@@ -1221,8 +1237,14 @@ fn bundled_import_order(python: &str) {
     let dir = support::test_dir();
     Program::from(
         [
-            ("app.py", "import helpers\nfrom ferropy import export\n@export\ndef run() -> int:\n    return helpers.f()\n"),
-            ("helpers.py", "MARK: str = 'bundled'\ndef f() -> int:\n    return 1\n"),
+            (
+                "app.py",
+                "import helpers\ndef run() -> int:\n    return helpers.f()\n",
+            ),
+            (
+                "helpers.py",
+                "MARK: str = 'bundled'\ndef f() -> int:\n    return 1\n",
+            ),
         ]
         .as_slice(),
     )

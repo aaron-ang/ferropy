@@ -13,7 +13,7 @@ use ty_python_semantic::{SemanticModel, types::Type};
 use super::Validator;
 use crate::{
     analysis::{self, aliases::InferredType},
-    exports, library,
+    library, marker,
     program::{self, Source},
     syntax::Unsupported,
 };
@@ -107,7 +107,7 @@ impl<'a> Validator<'a, '_> {
             return true;
         }
         if self.program.module_of(self.module, &attr.value).is_none()
-            && !exports::module(self.program, self.model, &attr.value)
+            && !marker::module(self.program, self.model, &attr.value)
         {
             return false;
         }
@@ -210,7 +210,7 @@ impl<'a> Validator<'a, '_> {
         }
         if let Type::ModuleLiteral(literal) = ty
             && program::stub(db, literal.module(db))
-            && literal.module(db).file(db) != Some(self.program.export_stub)
+            && literal.module(db).file(db) != Some(self.program.marker_stub)
         {
             let name = literal.module(db).name(db);
             let construct = format!("importing `{name}` from a stub file");

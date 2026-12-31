@@ -11,7 +11,7 @@ use ruff_text_size::{Ranged as _, TextRange};
 
 use crate::{
     diagnostics::Report,
-    exports,
+    exports, marker,
     program::{self, Program, Source},
     syntax::Unsupported,
 };
@@ -27,7 +27,7 @@ impl<'a> Visitor<'a> for Markers<'_, '_> {
         let model = &self.program.modules[self.module].model;
         if let Expr::Attribute(attr) = expr
             && !attr.ctx.is_load()
-            && exports::module(self.program, model, &attr.value)
+            && marker::module(self.program, model, &attr.value)
         {
             self.report.add(
                 model.file(),
@@ -58,8 +58,6 @@ const DECORATE: &str = include_str!("decorate.py");
 
 struct Scope<'a> {
     report: &'a mut Report,
-    program: &'a Program<'a>,
-    module: usize,
     file: File,
     enclosing: Vec<Enclosing>,
     functions: HashSet<&'a str>,
@@ -115,11 +113,6 @@ impl<'a> Visitor<'a> for Scope<'_> {
                         "rebinding a compiled function during module initialization",
                     );
                     return;
-                }
-                if self.parent() != Enclosing::Module
-                    && exports::marked_class(self.program, self.module, class)
-                {
-                    self.reject(stmt.range(), "export marker on a nested class");
                 }
                 if self.in_class() {
                     self.descriptor_binding(class.name.as_str(), class.name.range());
@@ -244,6 +237,7 @@ pub(super) fn validate(program: &Program, report: &mut Report) {
             Unsupported::new(exports::COMPUTED_DUNDER_ALL, false).message(),
         );
     }
+    marker::report_misplaced(program, report);
     for module in 0..program.modules.len() {
         validate_module(program, module, report);
     }
@@ -272,8 +266,6 @@ fn validate_module(program: &Program, index: usize, report: &mut Report) {
     }
     Scope {
         report,
-        program,
-        module: index,
         file: module.model.file(),
         enclosing: vec![Enclosing::Module],
         functions,
@@ -405,7 +397,7 @@ pub(super) fn embedded(
     functions: &[(usize, usize)],
 ) -> TokenStream {
     let bundled = &program.modules[module];
-    let marker = exports::SOURCE;
+    let marker = marker::SOURCE;
     let (text, key) = without_marker(program, module);
     let indices = functions
         .iter()
@@ -472,7 +464,7 @@ fn without_marker(program: &Program, index: usize) -> (String, String) {
         module
             .model
             .resolve_module(name, level)
-            .is_some_and(|resolved| resolved.file(module.model.db()) == Some(program.export_stub))
+            .is_some_and(|resolved| resolved.file(module.model.db()) == Some(program.marker_stub))
     };
     let mut replacements = Vec::new();
     for (stmt, _) in program::runtime_imports(module.parsed.suite(), &module.dead) {
@@ -507,9 +499,9 @@ fn without_marker(program: &Program, index: usize) -> (String, String) {
                             .asname
                             .as_ref()
                             .map_or(alias.name.as_str(), |name| name.as_str());
-                        let binding = if binding == "*" { "export" } else { binding };
+                        let binding = if binding == "*" { "native" } else { binding };
                         let name = if alias.name.as_str() == "*" {
-                            "export"
+                            "native"
                         } else {
                             alias.name.as_str()
                         };

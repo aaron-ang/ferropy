@@ -36,13 +36,17 @@ use std::{
 use anyhow::{Context as _, Result};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_db::{source, system::SystemPathBuf};
+use ruff_db::{
+    source,
+    system::{SystemPath, SystemPathBuf},
+};
 use ruff_python_ast::{PythonVersion, Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged as _, TextRange, TextSize};
 
 pub(crate) use self::sites::{Candidate, ConstantUse, Operand, Site, Span};
 use crate::Release;
 use crate::diagnostics::Report;
+use crate::marker;
 use crate::program::Program;
 use crate::units::{self, Mode, Placement};
 
@@ -383,6 +387,59 @@ pub(crate) fn report(
     );
     units::report(program, report, &placements);
     Ok(())
+}
+
+/// The errors of the native marker in a fallback build for `release` of
+/// `program`, given its errors in `report` and the modules that run from
+/// source because their files are in `uncompilable` or outside `root`: unless
+/// every function runs from source on `release`, each marked function that
+/// runs from source. Validation reports misplaced markers.
+///
+/// # Errors
+///
+/// Returns internal native-emitter failures.
+pub(crate) fn unmet(
+    program: &Program,
+    report: &Report,
+    root: &SystemPath,
+    uncompilable: &HashSet<SystemPathBuf>,
+    release: Release,
+) -> Result<Report> {
+    let mut errors = Report::default();
+    if source_only_target(release).is_some() || marker::count(program) == 0 {
+        return Ok(errors);
+    }
+    let (_, dynamic, blocked) = functions(program)?;
+    let placements = placements(
+        program,
+        report,
+        &dynamic,
+        &blocked,
+        uncompilable,
+        release,
+        |module| program.relative_module_path(module, root).is_none(),
+    );
+    for placement in &placements {
+        let (Some(def), Mode::Proven(_, reason) | Mode::Unproven(_, reason)) =
+            (placement.function, &placement.mode)
+        else {
+            continue;
+        };
+        if !marker::marked(program, placement.module, def) {
+            continue;
+        }
+        let label = match placement.class {
+            Some(class) => format!("{}.{}", class.name, def.name),
+            None => def.name.to_string(),
+        };
+        errors.add(
+            program.modules[placement.module].model.file(),
+            def.name.range(),
+            "native-marker",
+            format!("`{label}` is marked native but needs the interpreter: {reason}"),
+        );
+    }
+    Ok(errors)
 }
 
 // A Rust module for each module with native functions, which holds their

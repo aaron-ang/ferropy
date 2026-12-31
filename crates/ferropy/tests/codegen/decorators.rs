@@ -1,7 +1,7 @@
 use indoc::indoc;
 
 use crate::differential::{self, assert_translation};
-use crate::support::Program;
+use crate::support::{Program, SNAPSHOT_RELEASE};
 
 #[test]
 fn stacked_decorators_apply_bottom_up() {
@@ -1241,17 +1241,58 @@ fn rejects_decorated_overrides_of_another_type() {
     ");
 }
 
+// The marker returns its method unchanged. CPython needs the `ferropy`
+// package to run the source, so the output is compared with a literal.
 #[test]
-fn rejects_export_markers_on_methods() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from ferropy import export
+fn native_markers_on_methods_leave_them_unchanged() {
+    differential::native_prints(
+        indoc! {"
+        from collections.abc import Iterator
+
+        from ferropy import native
 
 
         class A:
-            @export
+            @native
+            def __init__(self, start: int) -> None:
+                self.start = start
+
+            @native
             def one(self) -> int:
-                return 1
-    "}), @"input.py:5:5: error[unsupported-syntax] export marker on a method is not supported");
+                return self.start
+
+            @native
+            def count(self, stop: int) -> Iterator[int]:
+                yield from range(self.start, stop)
+
+
+        print(A(1).one(), list(A(1).count(3)))
+    "},
+        SNAPSHOT_RELEASE,
+        "1 [1, 2]\n",
+    );
+}
+
+#[test]
+fn rejects_native_markers_elsewhere() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from ferropy import native
+
+
+        @native
+        class A:
+            pass
+
+
+        @native
+        @native
+        def two() -> int:
+            return 2
+    "}), @"
+    input.py:4:1: error[native-marker] native marker on a class is not supported
+    input.py:4:1: error[unsupported-syntax] class decorator is not supported yet
+    input.py:9:1: error[native-marker] native marker with another decorator is not supported
+    ");
 }
 
 #[test]

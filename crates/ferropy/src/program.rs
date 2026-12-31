@@ -57,7 +57,7 @@ pub(crate) struct Root {
 /// import runs in source order. Modules that only another root reaches follow.
 pub(crate) struct Program<'db> {
     pub(crate) modules: Vec<Module<'db>>,
-    pub(crate) export_stub: File,
+    pub(crate) marker_stub: File,
     pub(crate) exports: exports::Selection,
     pub(crate) classes: ClassTable,
     index: HashMap<File, usize>,
@@ -94,7 +94,7 @@ impl<'db> Program<'db> {
     ) -> Self {
         let mut program = Self {
             modules: Vec::new(),
-            export_stub: db.export_file(),
+            marker_stub: db.marker_file(),
             exports: exports::Selection::Public,
             classes: ClassTable::default(),
             index: HashMap::new(),

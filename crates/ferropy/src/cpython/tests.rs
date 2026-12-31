@@ -24,7 +24,7 @@ fn mixed(source: &str, version: PythonVersion) -> Option<Mixed> {
     let (db, file) = analysis::open(path, Some(version), Purpose::Emit).unwrap();
     let root = SystemPath::from_std_path(&root).unwrap();
     let program = Program::load(&db, file, path, "__main__", Some(root));
-    codegen::mixed(&db, &program, root, version.into(), &|_, modules| {
+    codegen::placement(&db, &program, root, version.into(), &|_, modules| {
         Ok(vec![true; modules.len()])
     })
     .unwrap()

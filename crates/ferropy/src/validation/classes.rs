@@ -28,7 +28,7 @@ use crate::{
         exceptions::{self, Attribute},
         managers,
     },
-    exports,
+    marker,
     rust_type::{self, RustType, Union},
     syntax::{self, Unsupported},
 };
@@ -1094,7 +1094,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // The value that the decorators of a method return replaces it in the
     // class, which calls it with the object as a function does.
     fn check_decorated(&mut self, index: usize, def: &'a StmtFunctionDef) {
-        let running = decorators::running(self.model, def);
+        let running = decorators::running(self.program, self.module, def);
         let descriptor = decorators::descriptor(self.model, def);
         let returns = def.inferred_type(self.model);
         // The method runs for objects of its own class only.
@@ -1106,14 +1106,9 @@ impl<'a, 'db> Validator<'a, 'db> {
                 let ty = annotation.inferred_type(self.model);
                 ty.is_some_and(|ty| self.rust_type(ty).is_ok_and(|ty| ty != object))
             });
-        let marker = running
-            .iter()
-            .find(|decorator| exports::marker(self.program, self.model, &decorator.expression));
         let rejected = if let Some(decorator) = descriptor {
             let construct = "`staticmethod`, `classmethod` or a property with another decorator";
             Some((decorator.range(), construct))
-        } else if let Some(marker) = marker {
-            Some((marker.range(), "export marker on a method"))
         } else if let Some(annotation) = wider {
             let construct = "decorated method that takes objects of another class than its own";
             Some((annotation.range(), construct))
@@ -1132,9 +1127,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         if let Some((range, construct)) = rejected {
             self.unsupported(range, &Unsupported::new(construct, false));
         }
-        for decorator in &running {
-            if descriptor.is_none() && marker.is_none() {
-                self.visit_expr(&decorator.expression);
+        if descriptor.is_none() {
+            for decorator in &running {
+                if !marker::marker(self.program, self.model, &decorator.expression) {
+                    self.visit_expr(&decorator.expression);
+                }
             }
         }
     }

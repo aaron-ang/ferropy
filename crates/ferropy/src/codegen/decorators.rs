@@ -36,7 +36,7 @@ impl Emitter<'_, '_> {
         make: impl FnOnce(&mut Self) -> Result<TokenStream>,
     ) -> Result<TokenStream> {
         let mut callees = Vec::new();
-        for decorator in decorators::running(&self.model, def) {
+        for decorator in decorators::running(self.program, self.module, def) {
             let (code, ty) = self.expr(&decorator.expression)?;
             if ty != RustType::Function {
                 return Err(Unsupported::operation(

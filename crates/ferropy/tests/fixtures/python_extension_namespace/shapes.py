@@ -5,9 +5,18 @@ import sys
 from dataclasses import KW_ONLY, InitVar, dataclass
 from typing import ClassVar
 
-from ferropy import export
+__all__ = [
+    "Account",
+    "account",
+    "during_init",
+    "flag",
+    "is_registered",
+    "module_doc",
+    "module_name",
+    "tagged",
+]
 
-@export
+
 @dataclass
 class Account:
     owner: str
@@ -41,36 +50,29 @@ def red() -> int:
     return RED  # ty: ignore
 
 
-@export
 def account() -> str:
     return f"{Account('a', 3)} {Account('a', 3).room()}"
 
 
-@export
 def tagged() -> str:
     return repr(Tagged("a", 3, balance=2))
 
 
-@export
 def flag() -> int:
     return red()
 
 
-@export
 def module_name() -> str:
     return sys.modules[__name__].__name__
 
 
-@export
 def module_doc() -> object:
     return __doc__
 
 
-@export
 def during_init() -> bool:
     return HAS_ACCOUNT
 
 
-@export
 def is_registered() -> bool:
     return sys.modules[Account.__module__] is sys.modules[__name__]

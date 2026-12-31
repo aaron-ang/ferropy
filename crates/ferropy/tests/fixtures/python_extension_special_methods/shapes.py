@@ -3,9 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Generic, TypeVar
 
-from ferropy import export
 
-@export
 class Vec:
     def __init__(self, x: int, y: int) -> None:
         self.x = x
@@ -43,19 +41,16 @@ class Vec:
         return f"Vec({self.x}, {self.y})"
 
 
-@export
 def combine(a: Vec, b: Vec) -> Vec:
     c = a + b
     c += a
     return -c
 
 
-@export
 def smallest(items: list[Vec]) -> Vec:
     return sorted(items)[0]
 
 
-@export
 class Bag:
     def __init__(self, items: list[int]) -> None:
         self.items = items
@@ -88,7 +83,6 @@ class Bag:
         return len(self.items)
 
 
-@export
 def use(bag: Bag) -> int:
     bag[0] = 9
     if 9 in bag and bag:
@@ -99,7 +93,6 @@ def use(bag: Bag) -> int:
 T = TypeVar("T")
 
 
-@export
 class Stack(Generic[T]):
     def __init__(self) -> None:
         self.items: list[T] = []
@@ -117,13 +110,11 @@ class Stack(Generic[T]):
         return self.items[index]
 
 
-@export
 class IntStack(Stack[int]):
     def total(self) -> int:
         return sum(self.items)
 
 
-@export
 def drain(stack: Stack[int]) -> int:
     n = 0
     while len(stack):
@@ -131,7 +122,6 @@ def drain(stack: Stack[int]) -> int:
     return n
 
 
-@export
 class Countdown:
     def __init__(self, n: int) -> None:
         self.n = n
@@ -146,7 +136,6 @@ class Countdown:
         return self.n
 
 
-@export
 class Shelf:
     def __init__(self, items: list[str]) -> None:
         self.items = items
@@ -155,7 +144,6 @@ class Shelf:
         return iter(self.items)
 
 
-@export
 def total(c: Countdown) -> int:
     n = 0
     for x in c:
@@ -163,17 +151,14 @@ def total(c: Countdown) -> int:
     return n
 
 
-@export
 def join(shelf: Shelf) -> str:
     return "-".join(shelf)
 
 
-@export
 def step(c: Countdown) -> int:
     return next(c)
 
 
-@export
 class Scale:
     def __init__(self, factor: int) -> None:
         self.factor = factor
@@ -182,12 +167,10 @@ class Scale:
         return n * self.factor + shift
 
 
-@export
 def scaled(scale: Scale, n: int) -> int:
     return scale(n) + scale(n, shift=1)
 
 
-@export
 class Guard:
     def __init__(self) -> None:
         self.log: list[str] = []
@@ -197,7 +180,10 @@ class Guard:
         return self.log
 
     def __exit__(
-        self, kind: type[BaseException] | None, error: BaseException | None, trace: object
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: object,
     ) -> bool:
         self.log.append("exit" if kind is None else str(error))
         return True

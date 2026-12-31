@@ -61,6 +61,36 @@ Pass `check` the same `--include` flags as the build to see why each part runs
 from source, as the warning suggests. Like the build, it may then download
 CPython. Without the flag, `check` follows only `import` statements.
 
+### Requiring native code
+
+Mark a function with `@ferropy.native` when it must run as native code. A
+fallback build fails when a marked function would run from source, and the
+error gives the reason. `ferropy check` reports the same errors.
+
+[fibonacci.py](../examples/native/fibonacci.py) marks its two functions.
+
+The marker is allowed on top-level functions and on methods of top-level
+classes, the parts of a program that can run natively. Every build rejects the
+marker in these places:
+
+- On a class.
+- On a nested function, or on a function defined in a block.
+- With another decorator on the same function.
+- As the value of an expression other than a name or an attribute, such as
+  `mark = native if fast else native` followed by `@mark`.
+
+Strict builds and library builds already require native code, so the marker
+changes nothing there. It does not select library exports; see
+[library exports](exports.md#export-selection).
+
+On Python 3.11 and on free-threaded targets, a fallback build runs every
+function from source. There the build succeeds and prints a warning that
+counts the marked functions.
+
+To run the original source with CPython,
+[install the `ferropy` package](installation.md#the-ferropy-python-package).
+The decorator returns the original function unchanged.
+
 Native boolean parameters and returns require a proven boolean value. A read
 from tagged container storage may lack that proof, even with a `bool` annotation.
 Ferropy rejects an implicit conversion in strict mode and uses CPython otherwise.

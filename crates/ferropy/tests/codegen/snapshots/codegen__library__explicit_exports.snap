@@ -3,7 +3,7 @@ source: crates/ferropy/tests/codegen/library.rs
 expression: snapshot.unwrap()
 ---
 pub use ferropy_runtime as rt;
-/// `@ferropy.export def greet(name: str) -> str`
+/// `def greet(name: str) -> str`
 ///
 /// Return a greeting for the supplied name.
 ///
@@ -39,7 +39,7 @@ pub fn _chosen() -> Result<rt::PyNumber, rt::Error> {
     m0::enter()?;
     Ok(m0::f2().map(rt::PyNumber::from)?)
 }
-/// `@api.export def _aliased() -> int`
+/// `@api.native def _aliased() -> int`
 ///
 /// Every argument must satisfy its Python annotation. Arguments with
 /// a default in Python are required here.
@@ -62,7 +62,7 @@ pub fn __import__() -> Result<(), rt::Error> {
 }
 /// `libt`
 mod m0 {
-    use ferropy_runtime::{self as rt, PyInt};
+    use ferropy_runtime::{self as rt, PyInt, PyList, Value};
     fn reset() {}
     pub(crate) fn f0() -> rt::Result<String> {
         return Ok(String::from("Hello, "));
@@ -91,7 +91,15 @@ mod m0 {
         result
     }
     fn body() -> rt::Result<()> {
+        let v0: PyList;
         crate::m1::run()?;
+        v0 = PyList::new(
+            vec![
+                Value::from(String::from("_aliased")),
+                Value::from(String::from("_chosen")),
+                Value::from(String::from("greet")),
+            ],
+        );
         rt::Module::finish(&MODULE);
         Ok(())
     }

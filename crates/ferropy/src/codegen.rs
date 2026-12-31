@@ -81,7 +81,7 @@ use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
 use crate::program::{self, Module, Program, Root};
 use crate::python_version::Environment;
-use crate::{Release, analysis, cpython, exports, syntax, third_party, units, validation};
+use crate::{Release, analysis, cpython, marker, syntax, third_party, units, validation};
 
 /// The kind of crate to generate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,9 +92,9 @@ pub enum Crate {
     /// A library that Rust code calls as Python code imports the module.
     ///
     /// The entry module is named after its file, so `__main__` blocks do not
-    /// run. The root exports marked top-level functions, or each function
-    /// not starting with `_` when none is marked, plus `__import__`. Each
-    /// export runs the module's code first, once.
+    /// run. The root exports the top-level functions that a literal
+    /// `__all__` lists, or without one each function not starting with `_`,
+    /// plus `__import__`. Each export runs the module's code first, once.
     /// Module state belongs to the first calling thread. Other threads get a
     /// `RuntimeError`, even after that thread exits. Import cycles are
     /// rejected, because a library resets a module whose code raised.
@@ -195,7 +195,11 @@ pub(crate) fn emit_program(
                                 version,
                                 free_threaded,
                             };
-                            cpython::report(program, &mut report, &HashSet::new(), target)?;
+                            let root = entry.parent().context("entry has no directory")?;
+                            let none = HashSet::new();
+                            let unmet = cpython::unmet(program, &report, root, &none, target)?;
+                            cpython::report(program, &mut report, &none, target)?;
+                            report.extend(unmet);
                         }
                     }
                     Crate::Library | Crate::CLibrary => {
@@ -313,6 +317,8 @@ pub struct Sources {
     pub(crate) native: Option<cpython::Mixed>,
     /// How many units the program has.
     pub(crate) units: usize,
+    /// How many functions the native marker marks.
+    pub(crate) marked: usize,
 }
 
 /// A program that the strict gate rejects, as a fallback build loads it.
@@ -351,10 +357,13 @@ pub(crate) struct Request<'a> {
 /// the request's functions or `native`.
 pub(crate) fn sources(request: &Request, native: Option<&Compiles>) -> Result<Sources> {
     load(request, |db, program, mut sources| {
-        if let Some(compiles) = native
-            && cpython::source_only_target(sources.python).is_none()
-        {
-            sources.native = mixed(db, program, &sources.root, sources.python, compiles)?;
+        sources.marked = marker::count(program);
+        // Every backend rejects a misplaced marker.
+        let mut misplaced = Report::default();
+        marker::report_misplaced(program, &mut misplaced);
+        fail(db, program, request, misplaced)?;
+        if let Some(compiles) = native {
+            sources.native = mixed(db, program, request, &sources, compiles)?;
         }
         Ok(sources)
     })
@@ -374,7 +383,9 @@ pub(crate) fn explain(request: &Request, compiles: &Compiles) -> Result<Rejectio
         };
         let release = sources.python;
         let (_, uncompilable) = native(program, &report, &sources.root, release, compiles)?;
+        let unmet = cpython::unmet(program, &report, &sources.root, &uncompilable, release)?;
         cpython::report(program, &mut report, &uncompilable, release)?;
+        report.extend(unmet);
         let file = program.modules[0].model.file();
         Ok(report.render(db, file, request.path, request.format))
     })
@@ -451,7 +462,7 @@ fn load<T>(
         version,
         free_threaded: free_threaded(python, &modules[0], version)?,
     };
-    let embedded = exports::embedded(&db, &programs);
+    let embedded = marker::embedded(&db, &programs);
     let installed = third_party::installed(
         &db,
         &root,
@@ -479,6 +490,7 @@ fn load<T>(
         embedded: embedded.files,
         native: None,
         units: units::count(&programs[0]),
+        marked: 0,
     };
     finish(&db, &programs[0], sources)
 }
@@ -519,9 +531,44 @@ fn report_missing(module: &Module, missing: &[&str], report: &mut Report) {
 /// Whether a release compiles the source of each module.
 pub(crate) type Compiles<'a> = dyn Fn(Release, &[cpython::Module]) -> Result<Vec<bool>> + 'a;
 
-/// The native code of the program loaded from `root`, given that the strict
-/// gate rejects it.
-pub(crate) fn mixed(
+// The native code of the program that `request` loads as `sources`, given
+// that the strict gate rejects it. Fails if a marked function needs the
+// interpreter.
+fn mixed(
+    db: &TranspilerDb,
+    program: &Program,
+    request: &Request,
+    sources: &Sources,
+    compiles: &Compiles,
+) -> Result<Option<cpython::Mixed>> {
+    let Checked::Rejected(report, Some(_)) = check(program, db, Crate::Binary)? else {
+        return Ok(None);
+    };
+    let (mixed, uncompilable) = native(program, &report, &sources.root, sources.python, compiles)?;
+    let unmet = cpython::unmet(
+        program,
+        &report,
+        &sources.root,
+        &uncompilable,
+        sources.python,
+    )?;
+    fail(db, program, request, unmet)?;
+    Ok(mixed)
+}
+
+// Fail with `errors` if it has any.
+fn fail(db: &TranspilerDb, program: &Program, request: &Request, errors: Report) -> Result<()> {
+    errors.check().map_err(|errors| {
+        let file = program.modules[0].model.file();
+        errors.render(db, file, request.path, request.format)
+    })?;
+    Ok(())
+}
+
+/// The placement of a program that only a fallback build accepts, without
+/// checking its native markers.
+#[cfg(test)]
+pub(crate) fn placement(
     db: &TranspilerDb,
     program: &Program,
     root: &SystemPath,
@@ -531,8 +578,7 @@ pub(crate) fn mixed(
     let Checked::Rejected(report, Some(_)) = check(program, db, Crate::Binary)? else {
         return Ok(None);
     };
-    let (mixed, _) = native(program, &report, root, release, compiles)?;
-    Ok(mixed)
+    Ok(native(program, &report, root, release, compiles)?.0)
 }
 
 // The native code of a program, given its errors, and the modules it leaves

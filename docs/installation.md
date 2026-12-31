@@ -34,10 +34,10 @@ cargo install --locked --path crates/ferropy
 See [usage](usage.md) for commands and [contributing](../CONTRIBUTING.md) for
 setting up the test suite.
 
-## Python export markers
+## The ferropy Python package
 
-To run Python source containing `@ferropy.export` directly in CPython, install
-the marker package in that program's Python environment:
+To run Python source containing `@ferropy.native` directly in CPython, install
+the `ferropy` package in that program's Python environment:
 
 ```sh
 python -m pip install "git+https://github.com/aaron-ang/ferropy.git#subdirectory=crates/ferropy/python"
@@ -52,9 +52,9 @@ python -m pip install ./crates/ferropy/python
 Use the same checkout or revision as the compiler. This package currently
 provides the identity decorator and typing information; it does not install
 the compiler. The decorator returns the original callable without compiling
-it. See [library exports](exports.md).
+it. See [requiring native code](usage.md#requiring-native-code).
 
 An isolated tool environment does not make its Python modules available to
-another project environment. Install the markers where the decorated source
-runs. A generated executable or Python extension does not need this marker
-package installed at run time.
+another project environment. Install the package where the decorated source
+runs. A generated executable or Python extension does not need the package
+installed at run time.

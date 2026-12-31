@@ -37,6 +37,22 @@ mkdir -p target/examples/native
 ./target/examples/native/fibonacci
 ```
 
+Without `--strict`, the `@native` marks on `fibonacci` and `total` still
+require those two functions to run natively; the build fails if either needs
+CPython. The rest of the program may run in embedded CPython. See
+[requiring native code](../docs/usage.md#requiring-native-code):
+
+```sh
+./ferropy run examples/native/fibonacci.py
+```
+
+To run the original source with CPython, put the checkout's `ferropy` package
+on `PYTHONPATH`:
+
+```sh
+PYTHONPATH=crates/ferropy/python python3 examples/native/fibonacci.py
+```
+
 ## Executable with fallback
 
 Without `--strict`, unsupported code runs in embedded CPython. The first such
@@ -48,9 +64,9 @@ build can download CPython. Arguments after `--` go to the program:
 
 ## Rust library
 
-The library workflows share [finance.py](library/finance.py), using
-`@ferropy.export` to select functions for all three interfaces. Without markers,
-Ferropy exports public top-level functions by default.
+The library workflows share [finance.py](library/finance.py). All three
+interfaces export its top-level functions whose names do not start with an
+underscore.
 
 `--lib` builds a Rust crate for other crates to depend on. It always uses strict
 mode and writes to `.ferropy/<name>.lib/` beside the input:
@@ -77,7 +93,7 @@ PYTHONPATH=target/examples/python-extension \
 
 These commands assume Ferropy discovers your `python3` environment. If project
 settings select another release, use its interpreter instead of `python3`.
-To run the original source, also put the checkout's export marker package on
+To run the original source, also put the checkout's `ferropy` package on
 `PYTHONPATH`. The compiled extension does not need it:
 
 ```sh

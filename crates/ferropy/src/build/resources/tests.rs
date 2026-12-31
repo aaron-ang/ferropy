@@ -22,6 +22,7 @@ fn sources(root: &Path) -> Sources {
         embedded: Vec::new(),
         native: None,
         units: 1,
+        marked: 0,
     }
 }
 

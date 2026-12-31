@@ -13,7 +13,6 @@ cargo_toml.workspace = true
 clap = { workspace = true, features = ["derive"] }
 ferropy = { path = "../ferropy" }
 process_control = "5"
-# Keep the ruff crates at the version the transpiler pins.
 ruff_db = { workspace = true }
 ruff_python_ast = { workspace = true }
 ruff_python_parser = { workspace = true }

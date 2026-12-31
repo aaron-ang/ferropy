@@ -1,7 +1,7 @@
-from ferropy import export
 from .size import size
 
+__all__ = ["run"]
 
-@export
+
 def run(n: int) -> int:
     return size(n)

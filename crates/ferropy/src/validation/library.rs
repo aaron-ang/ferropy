@@ -8,7 +8,7 @@ use ruff_text_size::Ranged;
 use crate::{
     analysis::{self, aliases::InferredType, decorators},
     diagnostics::Report,
-    exports,
+    exports, marker,
     program::{self, Program},
     rust_type,
     syntax::Unsupported,
@@ -76,7 +76,7 @@ pub(super) fn check_library(program: &Program, report: &mut Report) {
             .iter()
             .any(|stmt| matches!(stmt, Stmt::FunctionDef(top) if ptr::eq(top, def)));
         // The module check reports a marked def in a block.
-        if !top_level && exports::selected(program, def) && !exports::marked(program, 0, def) {
+        if !top_level && exports::selected(program, def) && !marker::marked(program, 0, def) {
             let construct = format!("a library function `{}` defined in a block", def.name);
             report.add(
                 entry.model.file(),

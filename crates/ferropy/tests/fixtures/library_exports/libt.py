@@ -1,12 +1,12 @@
-import ferropy
 from markers import api, mark
+
+__all__ = ["_aliased", "_chosen", "greet"]
 
 
 def prefix() -> str:
     return "Hello, "
 
 
-@ferropy.export
 def greet(name: str) -> str:
     """Return a greeting for the supplied name.
 
@@ -23,6 +23,6 @@ def _chosen() -> int:
     return 7
 
 
-@api.export
+@api.native
 def _aliased() -> int:
     return 8
