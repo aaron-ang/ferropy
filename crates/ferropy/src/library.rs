@@ -873,3 +873,6 @@ pub(crate) fn standard_callee(model: &SemanticModel, callee: &Expr) -> bool {
     ty_module_resolver::file_to_module(db, resolver)
         .is_some_and(|module| standard(model, module).is_some_and(|name| name != "builtins"))
 }
+
+#[cfg(test)]
+mod tests;
