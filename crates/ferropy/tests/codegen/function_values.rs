@@ -2292,3 +2292,43 @@ fn functions_that_are_objects_compare_with_their_methods() {
             print("yes")
     "#});
 }
+
+#[test]
+fn function_values_that_are_objects_compare_with_their_methods() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class Equal:
+            def __call__(self) -> int:
+                return 1
+
+            def __eq__(self, other: object) -> bool:
+                print("eq")
+                return True
+
+
+        class Unequal:
+            def __call__(self) -> int:
+                return 1
+
+            def __ne__(self, other: object) -> bool:
+                print("ne")
+                return False
+
+
+        def one() -> int:
+            return 1
+
+
+        def compare(left: Callable[[], int], right: Callable[[], int]) -> None:
+            print(left == right, left != right, left == left, left != left)
+            print(left in [right], [left] == [right])
+
+
+        values: list[Callable[[], int]] = [Equal(), Unequal(), one, lambda: 2]
+        for left in values:
+            for right in values:
+                compare(left, right)
+    "#});
+}
