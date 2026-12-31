@@ -64,6 +64,8 @@ pub enum RustType {
     Generator,
     /// A call of an `async` function that the program holds.
     Coroutine,
+    /// A call of an `async` function that yields.
+    AsyncGenerator,
     /// An iterable that a parameter receives. Each pass over a container
     /// restarts it, while passes over a generator share its items.
     Iterable,
@@ -443,7 +445,8 @@ impl RustType {
             RustType::Object(_)
             | RustType::Exception
             | RustType::Union(_)
-            | RustType::Coroutine => true,
+            | RustType::Coroutine
+            | RustType::AsyncGenerator => true,
             RustType::Optional(inner) => inner.is_object_or_none(),
             _ => false,
         }
@@ -497,6 +500,7 @@ impl RustType {
             RustType::Function => &RustType::Function,
             RustType::Class => &RustType::Class,
             RustType::Coroutine => &RustType::Coroutine,
+            RustType::AsyncGenerator => &RustType::AsyncGenerator,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
             RustType::Union(_) => return RustType::Value,
@@ -588,6 +592,7 @@ impl fmt::Display for RustType {
             RustType::Class => f.write_str("Class"),
             RustType::Generator => f.write_str("Generator"),
             RustType::Coroutine => f.write_str("Coroutine"),
+            RustType::AsyncGenerator => f.write_str("AsyncGenerator"),
             RustType::Iterable => f.write_str("Iterable"),
             RustType::Object(class) => f.write_str(&class.name),
             RustType::Exception => f.write_str("Exception"),
@@ -623,6 +628,7 @@ impl ToTokens for RustType {
             RustType::Class => quote!(rt::Class),
             RustType::Generator => quote!(rt::Generator),
             RustType::Coroutine => quote!(rt::Coroutine),
+            RustType::AsyncGenerator => quote!(rt::AsyncGenerator),
             RustType::Iterable => quote!(rt::Iterable),
             RustType::Object(class) => {
                 let extended = class.extended;
@@ -696,7 +702,11 @@ pub(crate) fn holds_only_objects<'db>(
         }
         matches!(
             to_rust_type(db, environment, classes, element),
-            Ok(RustType::Object(_) | RustType::Exception | RustType::Class | RustType::Coroutine)
+            Ok(RustType::Object(_)
+                | RustType::Exception
+                | RustType::Class
+                | RustType::Coroutine
+                | RustType::AsyncGenerator)
         )
     })
 }
@@ -785,6 +795,9 @@ pub fn to_rust_type<'db>(
     if let Some(awaitable) = awaitable(db, environment, ty) {
         return Ok(awaitable);
     }
+    if let Some((iterable, _)) = async_iterable(db, environment, ty) {
+        return Ok(iterable);
+    }
     if specializes(&[KnownClass::Iterable]) {
         return Ok(RustType::Iterable);
     }
@@ -851,14 +864,7 @@ pub(crate) fn awaitable<'db>(
     environment: &ProgramEnvironment<'db>,
     ty: Type<'db>,
 ) -> Option<RustType> {
-    // A test for another class leaves the type with an exclusion.
-    let ty = match aliases::expand(db, ty) {
-        Type::Intersection(intersection) => {
-            let mut parts = intersection.iter_positive(db);
-            parts.next().filter(|_| parts.next().is_none())?
-        }
-        ty => ty,
-    };
+    let ty = included(db, ty)?;
     let specializes = |class: KnownClass| ty.known_specialization(db, environment, class).is_some();
     if COROUTINES.into_iter().any(specializes) {
         Some(RustType::Coroutine)
@@ -866,6 +872,37 @@ pub(crate) fn awaitable<'db>(
         Some(RustType::Value)
     } else {
         None
+    }
+}
+
+/// The representation of a value whose type is an asynchronous generator, an
+/// `AsyncIterator` or an `AsyncIterable`, which can be an object too, and the
+/// type of its items, or `None` for any other type.
+pub(crate) fn async_iterable<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> Option<(RustType, Type<'db>)> {
+    let ty = included(db, ty)?;
+    let item = |class: KnownClass| {
+        let specialization = ty.known_specialization(db, environment, class)?;
+        specialization.types(db).first().copied()
+    };
+    if let Some(item) = ASYNC_GENERATORS.into_iter().find_map(item) {
+        return Some((RustType::AsyncGenerator, item));
+    }
+    item(KnownClass::AsyncIterator).map(|item| (RustType::Value, item))
+}
+
+// The one type that every value of `ty` has. A test for another class leaves
+// it with an exclusion.
+fn included<'db>(db: &'db dyn Db, ty: Type<'db>) -> Option<Type<'db>> {
+    match aliases::expand(db, ty) {
+        Type::Intersection(intersection) => {
+            let mut parts = intersection.iter_positive(db);
+            parts.next().filter(|_| parts.next().is_none())
+        }
+        ty => Some(ty),
     }
 }
 
@@ -1172,6 +1209,9 @@ const GENERATORS: [KnownClass; 3] = [
     KnownClass::Iterator,
 ];
 
+const ASYNC_GENERATORS: [KnownClass; 2] =
+    [KnownClass::AsyncGeneratorType, KnownClass::AsyncGenerator];
+
 const COROUTINES: [KnownClass; 2] = [KnownClass::CoroutineType, KnownClass::Coroutine];
 
 // The builtin iterators that ty has no `KnownClass` for. Each is a generator
@@ -1302,7 +1342,8 @@ fn items<'db>(
     ]
     .into_iter()
     .chain(GENERATORS)
-    .chain([KnownClass::Iterable])
+    .chain(ASYNC_GENERATORS)
+    .chain([KnownClass::Iterable, KnownClass::AsyncIterator])
     .filter_map(|class| specialization(db, environment, ty, class))
     .flat_map(|specialization| specialization.types(db))
     .flat_map(|&item| elements(db, item))
@@ -1336,8 +1377,8 @@ pub(crate) fn elements<'db>(db: &'db dyn Db, ty: Type<'db>) -> Vec<Type<'db>> {
 }
 
 /// Report whether every value of `ty` is one the runtime can hash: `None`,
-/// a number, a string, bytes, a function, a class, a coroutine, a frozenset, an
-/// exception, an object of the program's classes, or a tuple of such values.
+/// a number, a string, bytes, a function, a class, a coroutine, an asynchronous
+/// generator, a frozenset, an exception, an object of the program's classes, or a tuple of such values.
 pub(crate) fn hashable<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
@@ -1352,7 +1393,7 @@ pub(crate) fn hashable<'db>(
         || classes.instance(db, environment, ty).is_some()
         || matches!(
             to_rust_type(db, environment, classes, ty),
-            Ok(RustType::Class | RustType::Coroutine)
+            Ok(RustType::Class | RustType::Coroutine | RustType::AsyncGenerator)
         )
     {
         return true;

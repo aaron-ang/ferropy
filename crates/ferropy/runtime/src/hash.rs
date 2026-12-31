@@ -61,6 +61,11 @@ fn single(value: &Value) -> Result<i64, Refusal> {
             coroutine.hash(&mut state);
             signed(state.finish().cast_signed())
         }
+        Value::AsyncGenerator(generator) => {
+            let mut state = state();
+            generator.hash(&mut state);
+            signed(state.finish().cast_signed())
+        }
         Value::Tuple(tuple) => sequence(tuple)?,
         Value::List(_) | Value::Dict(_) | Value::Set(_) => {
             return Err(Refusal::Unhashable(value.type_name()));

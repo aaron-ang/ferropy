@@ -17,7 +17,7 @@ use syn::Lifetime;
 
 use super::loops::Head;
 use super::stmt::{self, Source};
-use super::{Emitter, expr::Typed, unwind};
+use super::{Emitter, classes, expr::Typed, unwind};
 use crate::analysis::{self, closure};
 use crate::rust_type::RustType;
 
@@ -222,11 +222,12 @@ impl Emitter<'_, '_> {
             }
         }
         let (first, rest) = split(generator);
+        let produces = analysis::awaits_in(&generator.generators, &[&generator.elt]);
         // A generator expression that this one iterates runs its steps later
         // too.
         let nested = usize::from(first.iter.is_generator_expr());
         self.generating += nested;
-        let head = self.head(&first.iter, &first.target);
+        let head = self.clause_head(first);
         self.generating -= nested;
         let head = head?;
         let items = head.evaluate();
@@ -236,7 +237,7 @@ impl Emitter<'_, '_> {
         let body = self.capture(|scope| {
             scope.generator(&head, None, first, rest, |scope| {
                 let element = scope.boxed(&generator.elt)?;
-                scope.yield_value(&element);
+                scope.yield_value(&element, produces);
                 Ok(())
             })
         });
@@ -245,11 +246,20 @@ impl Emitter<'_, '_> {
         let body = body?;
         let outer = self.caught.iter().map(|(id, _)| id.to_string()).collect();
         let clones = self.clones(&body, depth, &outer, generator.range())?;
-        Ok(quote!({
-            #items
-            #clones
-            rt::Generator::suspended(move |yields| async move { #body Ok(()) })
-        }))
+        let created = if produces {
+            let name = match &self.function {
+                Some(function) => format!("{}.<locals>.<genexpr>", classes::original(function)),
+                None => "<genexpr>".to_owned(),
+            };
+            quote!(rt::AsyncGenerator::new(#name, move |yields| async move {
+                let yields = &yields;
+                #body
+                Ok(())
+            }))
+        } else {
+            quote!(rt::Generator::suspended(move |yields| async move { #body Ok(()) }))
+        };
+        Ok(quote!({ #items #clones #created }))
     }
 
     // The closure that maps an item of `head` to the items it yields. It

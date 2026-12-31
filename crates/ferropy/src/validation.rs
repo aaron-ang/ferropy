@@ -764,6 +764,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             // The check of the whole reports the class.
             Expr::Subscript(_) if self.generic_class(expr).is_some() => {}
             Expr::Call(call) => {
+                self.check_operation(call);
                 self.visit_callee(&call.func);
                 self.check_receiver(call);
                 let print = analysis::builtin(self.model, &call.func, "print");

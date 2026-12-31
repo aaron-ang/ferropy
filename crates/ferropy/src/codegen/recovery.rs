@@ -251,6 +251,7 @@ impl<'db> Emitter<'_, 'db> {
             widened: self.widened.clone(),
             cells: self.cells.clone(),
             generating: self.generating,
+            produces: self.produces,
             retry: false,
             bound: self.bound.clone(),
             output: TokenStream::new(),

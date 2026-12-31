@@ -102,6 +102,102 @@ fn async_for_loops_and_comprehensions() {
 }
 
 #[test]
+fn async_generators_yield_receive_and_raise() {
+    differential::compare(include_str!("../fixtures/async_generators.py"));
+}
+
+#[test]
+fn async_iterators_are_values() {
+    differential::compare(include_str!("../fixtures/async_iterators.py"));
+}
+
+#[test]
+fn async_generators_are_values() {
+    differential::compare(include_str!("../fixtures/async_generator_values.py"));
+}
+
+#[test]
+fn async_generator_methods_and_decorated_functions() {
+    differential::compare(include_str!("../fixtures/async_generator_methods.py"));
+}
+
+#[test]
+fn async_generators_suspend_and_close() {
+    differential::compare(include_str!("../fixtures/async_generator_steps.py"));
+}
+
+// CPython before 3.13 leaves such a generator running for good.
+#[test]
+fn closing_a_coroutine_closes_the_async_generator_that_it_awaits() {
+    differential::native_prints(
+        indoc! {r#"
+            from collections.abc import AsyncGenerator, Generator
+
+
+            class Pause:
+                def __await__(self) -> Generator[int, None, None]:
+                    yield 1
+
+
+            async def items() -> AsyncGenerator[int, None]:
+                try:
+                    await Pause()
+                    yield 1
+                finally:
+                    print("finally")
+
+
+            async def first(generator: AsyncGenerator[int, None]) -> int:
+                return await anext(generator)
+
+
+            generator = items()
+            pending = first(generator)
+            pending.send(None)
+            pending.close()
+            try:
+                first(generator).send(None)
+            except StopAsyncIteration:
+                print("finished")
+        "#},
+        SNAPSHOT_RELEASE,
+        "finally\nfinished\n",
+    );
+}
+
+#[test]
+fn unsupported_async_generators_are_rejected() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from collections.abc import AsyncGenerator, AsyncIterable
+
+
+        async def count(n: int) -> AsyncGenerator[int, None]:
+            yield n
+
+
+        async def main(items: AsyncIterable[int]) -> None:
+            held = anext(count(1))
+            sent = count(1).asend(None)
+            closing = [g.aclose() for g in [count(1)]]
+            advance = anext
+            method = count(1).__anext__
+            await count(1).athrow(ValueError, ValueError("x"), None)
+            print(count(1).ag_running, isinstance(count(1), AsyncGenerator))
+    "#}), @"
+    input.py:8:23: error[unsupported-type] `AsyncIterable[int]` has type AsyncIterable[int]
+    input.py:9:12: error[unsupported-syntax] call of `anext` or of a method of an asynchronous generator outside an `await` is not supported yet
+    input.py:10:12: error[unsupported-syntax] call of `anext` or of a method of an asynchronous generator outside an `await` is not supported yet
+    input.py:11:16: error[unsupported-syntax] call of `anext` or of a method of an asynchronous generator outside an `await` is not supported yet
+    input.py:12:15: error[unsupported-operation] this builtin as a value that a variable or a container holds is not supported yet
+    input.py:13:14: error[unsupported-syntax] attribute access is not supported yet
+    input.py:14:11: error[unsupported-syntax] `throw` with several arguments is not supported
+    input.py:15:11: error[missing-attribute] Object of type `AsyncGenerator[int, None]` has no attribute `ag_running`
+    input.py:15:11: error[unsupported-syntax] attribute access is not supported yet
+    input.py:15:53: error[unsupported-syntax] `isinstance` with a value other than a class or a tuple is not supported yet
+    ");
+}
+
+#[test]
 fn unsupported_async_iteration_is_rejected() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         from collections.abc import Awaitable, AsyncIterator
@@ -165,21 +261,14 @@ fn unsupported_async_iteration_is_rejected() {
             g = ([x async for x in Rows()] for _ in range(1))
     "#}), @"
     input.py:8:9: error[unsupported-syntax] `__anext__` that is not `async` is not supported yet
-    input.py:13:28: error[unsupported-syntax] `__aiter__` that returns a type other than an iterator is not supported
-    input.py:13:28: error[unsupported-type] `AsyncIterator[int]` has type AsyncIterator[int]
     input.py:18:28: error[unsupported-syntax] `__aiter__` that returns a type other than an iterator is not supported
     input.py:23:15: error[unsupported-syntax] `async` method `__aiter__` is not supported yet
-    input.py:42:19: error[unsupported-type] `AsyncIterator[int]` has type AsyncIterator[int]
-    input.py:45:20: error[unsupported-operation] iterator of an object whose classes return different iterators from `__aiter__` is not supported
     input.py:47:20: error[not-iterable] Object of type `NoNext` is not async-iterable
     input.py:49:20: error[not-iterable] Object of type `Wrong` is not async-iterable
-    input.py:51:20: error[unsupported-syntax] `async for` over anything but an object with an `__aiter__` is not supported yet
     input.py:53:23: error[unsupported-syntax] unpacking an object is not supported
     input.py:55:20: error[unsupported-operation] iterator of an object whose classes return different iterators from `__aiter__` is not supported
     input.py:57:32: error[unsupported-syntax] unpacking an object is not supported
     input.py:58:16: error[invalid-argument-type] Argument to `list.__init__` is incorrect: Expected `Iterable[Unknown]`, found `AsyncGeneratorType[Row, None]`
-    input.py:58:16: error[unsupported-syntax] asynchronous generator expression is not supported yet
-    input.py:59:9: error[unsupported-syntax] `await` in a generator expression is not supported yet
     ");
 }
 
@@ -393,8 +482,6 @@ fn unsupported_async_functions_are_rejected() {
             async def run(self) -> int:
                 return 1
     "}), @"
-    input.py:14:11: error[unsupported-syntax] asynchronous generator is not supported yet
-    input.py:14:26: error[unsupported-type] `AsyncIterator[int]` has type AsyncIterator[int]
     input.py:18:25: error[unsupported-syntax] `async` function that returns a generator or an `Iterable` is not supported yet
     input.py:37:15: error[unsupported-syntax] `async` method `value` is not supported yet
     input.py:40:15: error[unsupported-syntax] `async` method `__len__` is not supported yet
@@ -451,7 +538,6 @@ fn unsupported_uses_of_coroutines_are_rejected() {
     input.py:25:17: error[unsupported-syntax] starred argument is not supported yet
     input.py:26:32: error[unsupported-syntax] `**` unpacking in a call is not supported
     input.py:27:12: error[unsupported-syntax] attribute access is not supported yet
-    input.py:28:14: error[unsupported-syntax] `await` in a generator expression is not supported yet
     input.py:29:9: error[invalid-argument-type] Argument to function `len` is incorrect: Expected `Sized`, found `CoroutineType[Any, Any, int]`
     input.py:30:5: error[not-callable] Object of type `CoroutineType[Any, Any, int]` is not callable
     input.py:33:14: error[unsupported-syntax] base class from outside the program is not supported yet

@@ -190,6 +190,7 @@ fn write(value: &Value, out: &mut String) -> Step {
         Value::Function(function) => out.push_str(&function.repr()),
         Value::Class(class) => out.push_str(&class.repr()),
         Value::Coroutine(coroutine) => out.push_str(&coroutine.repr()),
+        Value::AsyncGenerator(generator) => out.push_str(&generator.repr()),
         number => {
             let number = number.as_number().expect("remaining kinds are numeric");
             return Step::Scalar(number.to_str().map(|text| out.push_str(&text)));

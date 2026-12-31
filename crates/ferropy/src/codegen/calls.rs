@@ -123,6 +123,11 @@ impl Emitter<'_, '_> {
         if matches!(name.id.as_str(), "min" | "max") {
             return self.extreme(call, name.id.as_str(), inferred);
         }
+        if name.id.as_str() == "aiter"
+            && let [iterable] = args
+        {
+            return self.aiter(iterable, inferred);
+        }
         if name.id.as_str() == "sorted" {
             return self.sorted(call);
         }
@@ -312,6 +317,9 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         let receiver = self.ty(attr.value.as_ref())?;
+        if attr.attr.as_str() == "__aiter__" && args.is_empty() && receiver.receivers().is_none() {
+            return self.aiter(&attr.value, inferred);
+        }
         if receiver.is_set() {
             let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
             return self.set_method(attr, &args, inferred);

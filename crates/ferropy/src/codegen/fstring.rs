@@ -116,6 +116,7 @@ impl Emitter<'_, '_> {
             | RustType::Function
             | RustType::Class
             | RustType::Coroutine
+            | RustType::AsyncGenerator
             | RustType::Exception
                 if boxed =>
             {
@@ -206,6 +207,7 @@ impl Emitter<'_, '_> {
             | RustType::Function
             | RustType::Class
             | RustType::Coroutine
+            | RustType::AsyncGenerator
             | RustType::Exception
             | RustType::None
             | RustType::Optional(_) => {
@@ -228,7 +230,11 @@ fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Res
             let value = expr::boxed((value, ty));
             quote!(#value.repr()?)
         }
-        RustType::Object(_) | RustType::Exception | RustType::Function | RustType::Coroutine
+        RustType::Object(_)
+        | RustType::Exception
+        | RustType::Function
+        | RustType::Coroutine
+        | RustType::AsyncGenerator
             if quoted =>
         {
             quote!(Value::from(#value.clone()).repr()?)

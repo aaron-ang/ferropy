@@ -5,7 +5,7 @@ use std::{collections::HashSet, mem};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprAwait, ExprCall};
+use ruff_python_ast::{Expr, ExprAttribute, ExprAwait, ExprCall, PythonVersion};
 use ruff_text_size::Ranged;
 
 use super::{
@@ -14,7 +14,13 @@ use super::{
     projection::Consumption,
     state::{Awaiting, Coroutine, FunctionKey},
 };
-use crate::{analysis::aliases::InferredType, rust_type::RustType};
+use crate::{
+    analysis::{
+        aliases::InferredType,
+        asynchronous::{self, Kind},
+    },
+    rust_type::RustType,
+};
 
 // What an `await` gives.
 enum Awaited {
@@ -58,6 +64,9 @@ impl Emitter<'_, '_> {
         result: RustType,
         consumption: Consumption,
     ) -> Result<Awaited> {
+        if let Some(value) = self.async_operation(operand)? {
+            return Ok(Awaited::Value(value));
+        }
         let ty = self.ty(operand)?;
         let (value, ty) = match operand {
             Expr::Call(call) if ty == RustType::Coroutine => {
@@ -87,6 +96,70 @@ impl Emitter<'_, '_> {
             let value = expr::boxed((value, ty));
             quote!(({ let value = #value; yields.awaitable(value).await? }))
         }))
+    }
+
+    // Await the call `operand` in place if it advances or ends an asynchronous
+    // iterator, and give the tagged result.
+    fn async_operation(&mut self, operand: &Expr) -> Result<Option<TokenStream>> {
+        let environment = self.model.program_environment();
+        let Expr::Call(call) = operand else {
+            return Ok(None);
+        };
+        let Some(operation) = asynchronous::operation(&self.model, &environment, call) else {
+            return Ok(None);
+        };
+        self.check_no_keywords(call)?;
+        let iterator = self.boxed(operation.iterator)?;
+        let arguments = operation.arguments;
+        Ok(Some(match (operation.kind, arguments) {
+            (Kind::Next, []) => {
+                quote!(({ let iterator = #iterator; yields.anext(iterator).await? }))
+            }
+            (Kind::Next, [default]) => {
+                let default = self.boxed(default)?;
+                quote!(({
+                    let iterator = #iterator;
+                    let default = #default;
+                    yields.anext_or(iterator, default).await?
+                }))
+            }
+            (Kind::Send, [value]) => {
+                let value = self.boxed(value)?;
+                quote!(({
+                    let generator = #iterator.async_generator()?;
+                    let value = #value;
+                    yields.asend(generator, value).await?
+                }))
+            }
+            (Kind::Throw, [exception]) => {
+                let exception = self.thrown(exception)?;
+                let throw = if self.python() < PythonVersion::PY312 {
+                    quote!(athrow_replacing_stop)
+                } else {
+                    quote!(athrow)
+                };
+                quote!(({
+                    let generator = #iterator.async_generator()?;
+                    let exception = #exception;
+                    yields.#throw(generator, exception).await?
+                }))
+            }
+            (Kind::Close, []) => quote!(({
+                let generator = #iterator.async_generator()?;
+                yields.aclose(generator).await?;
+                Value::None
+            })),
+            _ => {
+                let construct = "this call of a method of an asynchronous generator";
+                return Err(Unsupported::operation(call, construct));
+            }
+        }))
+    }
+
+    /// Emit `aiter` of `iterable`, whose result has the type `inferred`.
+    pub(super) fn aiter(&mut self, iterable: &Expr, inferred: RustType) -> Result<Typed> {
+        let iterable = self.boxed(iterable)?;
+        expr::checked(quote!(rt::aiter(#iterable)?), inferred)
     }
 
     /// Emit code in which no `await` takes the result of a call.

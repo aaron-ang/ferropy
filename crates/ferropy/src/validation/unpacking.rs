@@ -46,6 +46,13 @@ impl<'db> Validator<'_, 'db> {
         if sequence_elements(target).is_none() || !self.program_unpacks_by_index() {
             return;
         }
+        let db = self.model.db();
+        let ty = iter.inferred_type(self.model);
+        for part in ty.map_or_else(Vec::new, |ty| rust_type::elements(db, ty)) {
+            if let Some((_, item)) = rust_type::async_iterable(db, &self.environment, part) {
+                self.unpack_values(target, &[item], iter.range());
+            }
+        }
         for class in Self::object_classes(self.operand_type(iter)) {
             match self.object_elements(class, true) {
                 Some(values) => self.unpack_values(target, &values, iter.range()),
@@ -233,6 +240,7 @@ impl<'db> Validator<'_, 'db> {
                         | RustType::Bytes
                         | RustType::Function
                         | RustType::Coroutine
+                        | RustType::AsyncGenerator
                         | RustType::Callable(_)
                         | RustType::Exception,
                     ) => {}
@@ -264,6 +272,10 @@ impl<'db> Validator<'_, 'db> {
                         .flatten()
                         .filter_map(|iterator| Some(returned(iterator, next)?.0)),
                 ),
+                Some((iterator, _)) if is_async => {
+                    let db = self.model.db();
+                    items.push(rust_type::async_iterable(db, &self.environment, iterator)?.1);
+                }
                 Some((iterator, _)) => items.extend(self.elements_of(iterator)?),
                 None => {}
             }

@@ -1,6 +1,7 @@
 //! Shared Python loading, name resolution, control flow and ownership.
 
 pub(crate) mod aliases;
+pub(crate) mod asynchronous;
 pub(crate) mod class_patterns;
 pub(crate) mod classes;
 pub(crate) mod closure;

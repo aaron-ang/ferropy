@@ -21,6 +21,7 @@ use crate::{
 pub(super) enum Kind {
     Generator,
     Coroutine,
+    AsyncGenerator,
 }
 
 impl Kind {
@@ -28,6 +29,7 @@ impl Kind {
         match self {
             Kind::Generator => "generator",
             Kind::Coroutine => "coroutine",
+            Kind::AsyncGenerator => "async generator",
         }
     }
 }
@@ -52,6 +54,9 @@ struct Channel {
     value: Cell<Option<Value>>,
     // A body that is only asked for the next item tests this alone.
     signal: Cell<Signal>,
+    // Whether the body of an asynchronous generator suspends to yield an item
+    // and not for an `await`.
+    produced: Cell<bool>,
 }
 
 impl Channel {
@@ -110,6 +115,11 @@ pub(super) enum Stop {
 pub struct Yields(Rc<Channel>);
 
 impl Yields {
+    /// Mark the item of the suspension that follows as one that the body yields.
+    pub(super) fn produces(&self) {
+        self.0.produced.set(true);
+    }
+
     /// Suspend the body until the consumer resumes it, and drop the value that
     /// the consumer sends.
     ///
@@ -284,7 +294,7 @@ impl Yields {
 
 // What a consumer that resumed the outer body with `sent` asks of the generator
 // or coroutine to which that body forwards. An exit closes it through `close`.
-fn forwarded(sent: Result<Value>, close: impl FnOnce() -> Result<()>) -> Result<Resume> {
+pub(super) fn forwarded(sent: Result<Value>, close: impl FnOnce() -> Result<()>) -> Result<Resume> {
     match sent {
         Ok(Value::None) => Ok(Resume::Next),
         Ok(value) => Ok(Resume::Send(value)),
@@ -296,7 +306,7 @@ fn forwarded(sent: Result<Value>, close: impl FnOnce() -> Result<()>) -> Result<
     }
 }
 
-fn ignored(kind: Kind) -> Exception {
+pub(super) fn ignored(kind: Kind) -> Exception {
     raise!(RuntimeError, "{} ignored GeneratorExit", kind.name())
 }
 
@@ -399,6 +409,11 @@ impl Suspended {
         self.channel.value.take().unwrap_or(Value::None)
     }
 
+    /// Report whether the last suspension yielded an item, and forget it.
+    pub(super) fn takes_produced(&self) -> bool {
+        self.channel.produced.take()
+    }
+
     /// Report whether the body has run.
     pub(super) fn is_started(&self) -> bool {
         self.started
@@ -426,8 +441,12 @@ impl Suspended {
 }
 
 fn unhandled(kind: Kind, error: &Exception) {
+    let article = match kind {
+        Kind::AsyncGenerator => "an",
+        Kind::Generator | Kind::Coroutine => "a",
+    };
     let kind = kind.name();
-    crate::eprintln!("Exception ignored while closing a {kind}:\n{error}");
+    crate::eprintln!("Exception ignored while closing {article} {kind}:\n{error}");
 }
 
 // CPython closes a generator or coroutine when its last reference goes away,

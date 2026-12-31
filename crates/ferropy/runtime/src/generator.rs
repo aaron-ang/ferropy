@@ -7,6 +7,7 @@
 //! [`Generator`], is a future that the generator polls once per item, so rustc
 //! builds the state machine that keeps its variables.
 
+mod asynchronous;
 mod coroutine;
 mod suspended;
 
@@ -18,7 +19,11 @@ use std::{
 
 pub(crate) use self::suspended::Frame;
 use self::suspended::{Kind, Resume, Stop, Suspended};
-pub use self::{coroutine::Coroutine, suspended::Yields};
+pub use self::{
+    asynchronous::{AsyncGenerator, aiter},
+    coroutine::Coroutine,
+    suspended::Yields,
+};
 use crate::{AnyObject, Exception, ExceptionKind, Result, Value, object::iterate, raise};
 
 /// The items that one step of a generator expression yields.
@@ -31,14 +36,17 @@ pub fn generate(step: impl FnOnce() -> Result<Items>) -> Items {
 
 // The error that a generator or coroutine raises when its body lets
 // `StopIteration` out: Python turns it into `RuntimeError`, which keeps the
-// original as its cause.
+// original as its cause. The same goes for the `StopAsyncIteration` of an
+// asynchronous generator.
 fn leaked(error: Exception, kind: Kind) -> Exception {
-    if error.is(ExceptionKind::StopIteration) {
-        let kind = kind.name();
-        raise!(RuntimeError, "{kind} raised StopIteration").caused_by(Some(error))
+    let stop = if error.is(ExceptionKind::StopIteration) {
+        "StopIteration"
+    } else if matches!(kind, Kind::AsyncGenerator) && error.is(ExceptionKind::StopAsyncIteration) {
+        "StopAsyncIteration"
     } else {
-        error
-    }
+        return error;
+    };
+    raise!(RuntimeError, "{} raised {stop}", kind.name()).caused_by(Some(error))
 }
 
 /// The single element of a step that reaches the generator's element.

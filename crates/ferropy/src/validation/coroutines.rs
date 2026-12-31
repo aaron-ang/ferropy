@@ -6,7 +6,11 @@ use ty_python_semantic::types::Type;
 
 use super::Validator;
 use crate::{
-    analysis::{self, aliases::InferredType, dunder::Dunder},
+    analysis::{
+        aliases::InferredType,
+        asynchronous::{self, Operation},
+        dunder::Dunder,
+    },
     rust_type::{self, RustType},
     syntax::{self, Unsupported},
 };
@@ -14,10 +18,6 @@ use crate::{
 impl<'a> Validator<'a, '_> {
     // Check what an `async` function is and what any function returns.
     pub(super) fn check_async(&mut self, def: &StmtFunctionDef) {
-        if def.is_async && analysis::yields(def) {
-            let construct = "asynchronous generator";
-            self.unsupported(def.name.range(), &Unsupported::new(construct, true));
-        }
         let Some(returns) = def.returns.as_deref() else {
             return;
         };
@@ -45,7 +45,46 @@ impl<'a> Validator<'a, '_> {
             let construct = "`await` whose result is a generator";
             self.unsupported(value.range(), &Unsupported::new(construct, true));
         }
-        self.visit_expr(value);
+        if let Expr::Call(call) = value.as_ref()
+            && let Some(operation) = asynchronous::operation(self.model, &self.environment, call)
+        {
+            self.visit_operation(call, &operation);
+        } else {
+            self.visit_expr(value);
+        }
+    }
+
+    // Check the parts of `call`, which advances or ends an asynchronous
+    // iterator.
+    fn visit_operation(&mut self, call: &'a ExprCall, operation: &Operation<'a>) {
+        self.visit_expr(operation.iterator);
+        let starred = operation
+            .arguments
+            .iter()
+            .filter(|arg| arg.is_starred_expr());
+        for argument in starred {
+            self.unsupported(argument.range(), &syntax::starred_argument());
+        }
+        if operation.kind == asynchronous::Kind::Throw {
+            self.visit_thrown(call);
+        } else {
+            for argument in operation.arguments {
+                self.visit_expr(argument);
+            }
+        }
+        for keyword in &call.arguments.keywords {
+            self.visit_keyword(keyword);
+        }
+    }
+
+    // Reject `call` if it advances or ends an asynchronous iterator where no
+    // `await` takes its result.
+    pub(super) fn check_operation(&mut self, call: &ExprCall) {
+        if asynchronous::operation(self.model, &self.environment, call).is_some() {
+            let construct =
+                "call of `anext` or of a method of an asynchronous generator outside an `await`";
+            self.unsupported(call.range(), &Unsupported::new(construct, true));
+        }
     }
 
     // Report whether a value of type `ty` is a coroutine, an `Awaitable` or an

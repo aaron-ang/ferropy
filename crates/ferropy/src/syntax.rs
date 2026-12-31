@@ -1,10 +1,9 @@
 //! Name the Python constructs the emitter never translates, whatever their
 //! types, and whether a milestone plans each one.
 
-use ruff_python_ast::helpers::any_over_expr;
 use ruff_python_ast::{
-    CmpOp, Comprehension, Expr, ExprGenerator, ExprList, ExprListComp, ExprSetComp, ExprTuple,
-    Keyword, Operator, Stmt, StmtFunctionDef, TypeParam, TypeParams, UnaryOp,
+    CmpOp, Expr, ExprGenerator, ExprList, ExprListComp, ExprSetComp, ExprTuple, Keyword, Operator,
+    Stmt, StmtFunctionDef, TypeParam, TypeParams, UnaryOp,
 };
 
 /// A construct the emitter does not translate.
@@ -127,21 +126,6 @@ fn misplaced(kind: &str) -> Unsupported {
 pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
     match expr {
-        Expr::Generator(ExprGenerator { generators, .. }) if asynchronous(generators) => {
-            unsupported("asynchronous generator expression", PLANNED)
-        }
-        // Only the first iterable runs outside the generator.
-        Expr::Generator(ExprGenerator {
-            elt, generators, ..
-        }) if any_over_expr(elt, &awaits)
-            || generators.iter().enumerate().any(|(index, clause)| {
-                let iterable = (index > 0).then_some(&clause.iter);
-                let mut parts = clause.ifs.iter().chain(iterable);
-                parts.any(|part| any_over_expr(part, &awaits))
-            }) =>
-        {
-            unsupported("`await` in a generator expression", PLANNED)
-        }
         Expr::DictComp(comprehension) if comprehension.key.is_none() => {
             unsupported("dict unpacking in a comprehension", UNPLANNED)
         }
@@ -199,21 +183,6 @@ fn star_counts(before: usize, after: usize) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-// Report whether `expr` itself awaits, not whether its operands do.
-fn awaits(expr: &Expr) -> bool {
-    match expr {
-        Expr::Await(_) => true,
-        Expr::ListComp(ExprListComp { generators, .. })
-        | Expr::SetComp(ExprSetComp { generators, .. }) => asynchronous(generators),
-        Expr::DictComp(comprehension) => asynchronous(&comprehension.generators),
-        _ => false,
-    }
-}
-
-fn asynchronous(generators: &[Comprehension]) -> bool {
-    generators.iter().any(|generator| generator.is_async)
 }
 
 /// Report whether the emitter translates an arithmetic operator.

@@ -1030,15 +1030,12 @@ fn fallback_spreads_to_readers_of_global_rebindings() {
     let notes = fallback_notes([(
         "input.py",
         indoc! {"
-            from collections.abc import AsyncIterator
-
             x = 1
 
 
-            async def setter() -> AsyncIterator[int]:
+            def setter() -> None:
                 global x
-                x = 2
-                yield x
+                x = len('2'.format())
 
 
             def reader() -> int:
@@ -1047,7 +1044,7 @@ fn fallback_spreads_to_readers_of_global_rebindings() {
     )]);
     insta::assert_snapshot!(notes, @"
     input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
-    input.py:6:11: `setter` needs the interpreter: an `async` function
+    input.py:4:5: `setter` needs the interpreter: a `global` statement
     ");
 }
 

@@ -70,7 +70,10 @@ impl Local {
     pub(super) fn closes(&self) -> bool {
         matches!(
             self.ty,
-            RustType::Generator | RustType::Iterable | RustType::Coroutine
+            RustType::Generator
+                | RustType::Iterable
+                | RustType::Coroutine
+                | RustType::AsyncGenerator
         )
     }
 

@@ -4,9 +4,9 @@ use std::{array, mem};
 
 use crate::object::{class_of, no_index, no_item, no_length, object_items};
 use crate::{
-    AnyObject, Class, Complex64, Coroutine, Exception, Function, Handle, Iterable, PyBytes, PyDict,
-    PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth, compare, error,
-    format, hash, raise, repr, strings,
+    AnyObject, AsyncGenerator, Class, Complex64, Coroutine, Exception, Function, Handle, Iterable,
+    PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth,
+    compare, error, format, hash, raise, repr, strings,
 };
 
 /// A Python value whose kind is checked when it leaves a container.
@@ -45,6 +45,8 @@ pub enum Value {
     Class(Class),
     /// A coroutine that the program holds.
     Coroutine(Coroutine),
+    /// An asynchronous generator.
+    AsyncGenerator(AsyncGenerator),
 }
 
 macro_rules! conversion {
@@ -67,6 +69,7 @@ conversion!(PyDict, Dict);
 conversion!(PyTuple, Tuple);
 conversion!(Class, Class);
 conversion!(Coroutine, Coroutine);
+conversion!(AsyncGenerator, AsyncGenerator);
 
 // A function that calls a class is that class, and one that calls an object
 // is that object.
@@ -141,6 +144,7 @@ impl Value {
             Self::Function(function) => function.class_of().name(),
             Self::Class(_) => "type",
             Self::Coroutine(_) => "coroutine",
+            Self::AsyncGenerator(_) => "async_generator",
         }
     }
 
@@ -165,6 +169,7 @@ impl Value {
             Self::Function(function) => function.class_of(),
             Self::Class(_) => Class::Type,
             Self::Coroutine(_) => Class::Coroutine,
+            Self::AsyncGenerator(_) => Class::AsyncGenerator,
         }
     }
 
@@ -191,7 +196,8 @@ impl Value {
             | Self::Object(_)
             | Self::Function(_)
             | Self::Class(_)
-            | Self::Coroutine(_) => None,
+            | Self::Coroutine(_)
+            | Self::AsyncGenerator(_) => None,
         }
     }
 
@@ -217,7 +223,8 @@ impl Value {
             | Self::Object(_)
             | Self::Function(_)
             | Self::Class(_)
-            | Self::Coroutine(_)) => Err(other.mismatch("a number")),
+            | Self::Coroutine(_)
+            | Self::AsyncGenerator(_)) => Err(other.mismatch("a number")),
         }
     }
 
@@ -360,6 +367,13 @@ impl Value {
         "coroutine",
         Coroutine
     );
+    unbox!(
+        /// Unbox an asynchronous generator.
+        async_generator,
+        AsyncGenerator,
+        "async generator",
+        AsyncGenerator
+    );
     /// Unbox a function. A class becomes the function that calls it, and an
     /// object becomes the function that calls its `__call__`.
     ///
@@ -458,6 +472,7 @@ impl Value {
             (Self::Object(a), Self::Object(b)) => a.id() == b.id(),
             (Self::Class(a), Self::Class(b)) => a == b,
             (Self::Coroutine(a), Self::Coroutine(b)) => a == b,
+            (Self::AsyncGenerator(a), Self::AsyncGenerator(b)) => a == b,
             _ => false,
         }
     }
@@ -795,7 +810,8 @@ impl Value {
             | Self::FrozenSet(_)
             | Self::Function(_)
             | Self::Class(_)
-            | Self::Coroutine(_) => {
+            | Self::Coroutine(_)
+            | Self::AsyncGenerator(_) => {
                 format::object(self.type_name(), spec)?;
                 self.to_str()
             }

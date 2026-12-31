@@ -168,14 +168,14 @@ reported one was raised from. The exit status is the same. It reports an
 exception that leaves a generator or coroutine in the same way when the program
 drops it before it finishes, which runs its `finally` clauses.
 
-Native code closes a generator or a suspended coroutine when the last variable
-or container that holds it goes away: at a `del`, or when the function returns.
-A `del` of a parameter has no such effect, so that generator stays open at
-least until the call or the generator that has the parameter ends. Native code
-may close several generators in another order, and a function that raises
-closes its generators before the caller handles the exception. Generators that
-module variables hold when the program ends may not run their `finally`
-clauses.
+Native code closes a generator, a suspended coroutine or an asynchronous
+generator when the last variable or container that holds it goes away: at a
+`del`, or when the function returns. A `del` of a parameter has no such effect,
+so that generator stays open at least until the call or the generator that has
+the parameter ends. Native code may close several generators in another order,
+and a function that raises closes its generators before the caller handles the
+exception. Generators that module variables hold when the program ends may not
+run their `finally` clauses.
 When a generator finishes and so closes one that it holds, a `finally`
 clause there that iterates over the finishing generator raises `ValueError`,
 which skips the rest of the clause. In CPython the finishing generator has
@@ -184,8 +184,14 @@ no more items.
 When the program drops a coroutine that never ran, native code prints CPython's
 warning, such as `RuntimeWarning: coroutine 'work' was never awaited`, to
 standard error without the line of the call. The `warnings` module does not
-control it. Native code prints a coroutine without its address, as
-`<coroutine object work>`.
+control it. Native code prints a coroutine and an asynchronous generator
+without their address, as `<coroutine object work>` and
+`<async_generator object items>`.
+
+When the program closes a coroutine that awaits the next item of an asynchronous
+generator, native code closes the generator too, as CPython does from 3.13.
+Earlier releases leave that generator running, so each later use of it raises
+`RuntimeError`.
 
 ## Values that a generator receives and returns
 
@@ -199,9 +205,10 @@ in an assignment to a variable with an annotation, such as
 not admit the value, with the limits of
 [a call through `Callable[..., R]`](#functions-as-values-in-native-code). In
 both, a `float` annotation also admits an `int`, and a `complex` one admits both.
-The value of `yield from` over a generator that has already finished, or of an
-`await` that such a generator answers, is `None`, which raises `TypeError` where
-its annotation leaves out `None`. An `enumerate`, `zip`, `map` or `filter` over
+The value of `yield from` over a generator that has already finished, of an
+`await` that such a generator answers, or of `athrow` on a finished asynchronous
+generator, is `None`, which raises `TypeError` where its annotation leaves out
+`None`. An `enumerate`, `zip`, `map` or `filter` over
 a generator ends without the value that the generator returns.
 
 A `StopIteration` thrown into a generator whose `yield from` iterates over

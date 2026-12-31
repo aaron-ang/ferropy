@@ -20,7 +20,7 @@ use crate::{
 impl Emitter<'_, '_> {
     pub(super) fn yield_item(&mut self, expr: &ExprYield) -> Result<()> {
         let item = self.yielded(expr)?;
-        self.yield_value(&item);
+        self.yield_value(&item, self.produces);
         Ok(())
     }
 
@@ -33,10 +33,15 @@ impl Emitter<'_, '_> {
     }
 
     // Suspend the generator's body, once the temporary values of `item` are
-    // dropped.
-    pub(super) fn yield_value(&mut self, item: &TokenStream) {
+    // dropped. `produces` tells whether the generator is asynchronous.
+    pub(super) fn yield_value(&mut self, item: &TokenStream, produces: bool) {
         let item = ungroup(item.clone());
-        self.push(quote!(let item = #item; yields.item(item).await?;));
+        let hand = if produces {
+            quote!(produced)
+        } else {
+            quote!(item)
+        };
+        self.push(quote!(let item = #item; yields.#hand(item).await?;));
     }
 
     pub(super) fn yield_from(&mut self, expr: &ExprYieldFrom) -> Result<()> {
@@ -56,7 +61,12 @@ impl Emitter<'_, '_> {
     // the conversion rejects.
     pub(super) fn sent(&mut self, expr: &ExprYield, inferred: RustType) -> Result<Typed> {
         let item = self.yielded(expr)?;
-        let value = quote!(({ let item = #item; yields.sent(item).await? }));
+        let hand = if self.produces {
+            quote!(produced)
+        } else {
+            quote!(sent)
+        };
+        let value = quote!(({ let item = #item; yields.#hand(item).await? }));
         self.resumed(value, expr.inferred_type(&self.model), inferred)
     }
 

@@ -4,6 +4,7 @@ use ruff_python_ast::{
     Expr, ExprCall, ExprContext, ExprGenerator, ExprIf, StmtFor, StmtIf, UnaryOp, visitor::Visitor,
 };
 use ruff_text_size::Ranged;
+use ty_python_semantic::types::Type;
 
 use super::{Validator, names};
 use crate::codegen::containers;
@@ -85,18 +86,31 @@ impl<'a> Validator<'a, '_> {
     // Check the iterable and the target of an `async for` clause. ty checks that
     // the static type of an object has an `__aiter__`.
     pub(super) fn visit_async_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
-        let classes = Self::object_classes(self.operand_type(iter));
-        let mut family = classes
-            .iter()
-            .flat_map(|&class| self.program.classes.family(class));
-        if classes.is_empty() || family.any(|class| !self.defines_async_iterator(class)) {
-            let construct = "`async for` over anything but an object with an `__aiter__`";
+        let db = self.model.db();
+        let ty = iter.inferred_type(self.model);
+        let parts = ty.map(|ty| rust_type::elements(db, ty));
+        if !parts.is_some_and(|parts| parts.into_iter().all(|part| self.async_iterable(part))) {
+            let construct =
+                "`async for` over anything but an `AsyncIterator` or an object with an `__aiter__`";
             self.unsupported(iter.range(), &Unsupported::new(construct, true));
         }
         self.check_awaited_unpacking(target, iter);
         self.holders.insert(iter.range());
         self.visit_expr(iter);
         self.visit_iterated_target(target, iter);
+    }
+
+    // Report whether a value of type `ty` is an asynchronous iterator, or an
+    // object whose every class has an `__aiter__`.
+    fn async_iterable(&self, ty: Type) -> bool {
+        if rust_type::async_iterable(self.model.db(), &self.environment, ty).is_some() {
+            return true;
+        }
+        let classes = Self::object_classes(self.rust_type(ty).ok());
+        let mut family = classes
+            .iter()
+            .flat_map(|&class| self.program.classes.family(class));
+        !classes.is_empty() && family.all(|class| self.defines_async_iterator(class))
     }
 
     fn defines_async_iterator(&self, class: usize) -> bool {

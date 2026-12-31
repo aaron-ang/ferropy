@@ -25,7 +25,7 @@ use ty_python_semantic::types::Type;
 use super::sequence::Sequence;
 use super::{
     Emitter, Mismatch, Shared, Signature, Unsupported, calls, class_values, comparisons,
-    containers,
+    containers, coroutines,
     dispatch::{self, Callee, Passed, Selector},
     exceptions,
     expr::{self, Typed},
@@ -524,7 +524,41 @@ fn iteration(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
             }
         }
     });
-    quote!(#iter #next #waits)
+    let asynchronous = async_iteration(classes, shared, index);
+    quote!(#iter #next #waits #asynchronous)
+}
+
+// Emit the asynchronous iterator that the runtime takes from an object of the
+// class at `index`, and the coroutine that gives its next item.
+fn async_iteration(classes: &Classes, shared: &Shared, index: usize) -> TokenStream {
+    let aiter = hook(classes, shared, index, Dunder::AIter).map(|sig| {
+        let call = run(sig, shared, None);
+        let iterator = expr::boxed((quote!(#call?), sig.returns));
+        quote! {
+            fn aiter(object: &rt::Object<Self>) -> rt::Result<Option<Value>> {
+                Ok(Some(#iterator))
+            }
+        }
+    });
+    let anext = hook(classes, shared, index, Dunder::ANext).and_then(|sig| {
+        // The gate rejects one that is not `async`.
+        let coroutine = sig.coroutine.as_ref()?;
+        let id = shared.path(sig.module, &sig.id());
+        let name = &coroutine.name;
+        let object = coroutines::pass(&quote!(object), sig.borrowed[0]);
+        let result = expr::boxed((quote!(result), sig.returns));
+        Some(quote! {
+            fn anext(object: &rt::Object<Self>) -> rt::Result<Option<Value>> {
+                let object = object.clone();
+                let coroutine = rt::Coroutine::new(#name, move |yields| async move {
+                    let result = #id(&yields, #object).await?;
+                    Ok(#result)
+                });
+                Ok(Some(coroutine.into()))
+            }
+        })
+    });
+    quote!(#aiter #anext)
 }
 
 // Emit the generator of an iterator method's call `call`, where a method that

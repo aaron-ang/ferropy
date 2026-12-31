@@ -854,7 +854,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             return;
         };
         let iterator = match self.rust_type(ty) {
-            Ok(RustType::Generator) => true,
+            Ok(RustType::Generator) if dunder != Dunder::AIter => true,
+            Ok(_)
+                if dunder == Dunder::AIter
+                    && rust_type::async_iterable(self.model.db(), &self.environment, ty)
+                        .is_some() =>
+            {
+                true
+            }
             Ok(ty) => {
                 let classes = Self::object_classes(Some(ty));
                 let mut methods = classes
@@ -993,9 +1000,11 @@ impl<'a, 'db> Validator<'a, 'db> {
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     } else if def.is_async
                         && (special
-                            && !member
-                                .dunder
-                                .is_some_and(|dunder| dunder == Dunder::Call || dunder.awaited())
+                            && !member.dunder.is_some_and(|dunder| {
+                                dunder == Dunder::Call
+                                    || dunder.awaited()
+                                    || dunder == Dunder::AIter && analysis::yields(def)
+                            })
                             || matches!(role, Role::Getter | Role::Setter | Role::Deleter))
                     {
                         let construct = format!("`async` method `{}`", member.name);
@@ -1123,7 +1132,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         } else if let Some(annotation) = wider {
             let construct = "decorated method that takes objects of another class than its own";
             Some((annotation.range(), construct))
-        } else if analysis::yields(def) {
+        } else if analysis::yields(def) && !def.is_async {
             Some((running[0].range(), "decorator on a generator function"))
         } else if returns
             .is_some_and(|ty| self.rust_type(ty).is_ok_and(|ty| ty != RustType::Function))

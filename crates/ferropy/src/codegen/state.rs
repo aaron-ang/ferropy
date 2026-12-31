@@ -168,7 +168,8 @@ pub(super) struct Awaiting {
 impl Coroutine {
     // The coroutine of `def`, which is declared under `key`.
     pub(super) fn of(def: &StmtFunctionDef, key: &str) -> Option<Self> {
-        def.is_async.then(|| Self {
+        // A call of one that yields makes no coroutine.
+        (def.is_async && !analysis::yields(def)).then(|| Self {
             name: classes::original(key).to_owned(),
             resists_exit: analysis::resists_exit(def),
         })
@@ -346,6 +347,9 @@ pub(super) struct Emitter<'a, 'db> {
     // The number of stored generators whose steps are being emitted, which
     // run after their scope goes on.
     pub(super) generating: usize,
+    // Whether a `yield` belongs to an asynchronous generator, whose `await`
+    // expressions suspend its body too.
+    pub(super) produces: bool,
     pub(super) retry: bool,
     pub(super) bound: HashSet<String>,
     pub(super) output: TokenStream,
@@ -414,6 +418,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             widened: HashMap::new(),
             cells: HashSet::new(),
             generating: 0,
+            produces: false,
             retry: false,
             bound: HashSet::new(),
             output: TokenStream::new(),
