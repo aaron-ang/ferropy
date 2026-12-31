@@ -86,7 +86,7 @@ fn full_format_shows_code_frames() {
 // The filter drops notes by their severity and code, not by their text.
 #[test]
 fn errors_keep_messages_that_quote_fallback_notes() {
-    insta::assert_snapshot!(report("values: list[int] = [' info[fallback] ']\n"), @"input.py:1:21: error[invalid-assignment] Object of type `list[str]` is not assignable to `list[int]`");
+    insta::assert_snapshot!(report("print(range(len(' info[fallback] ')))\n"), @"input.py:1:7: error[unsupported-type] `range(len(' info[fallback] '))` has type range");
 }
 
 const MIXED: &str = include_str!("fixtures/mixed.py");
