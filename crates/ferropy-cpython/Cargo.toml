@@ -18,7 +18,7 @@ doctest = false
 extension = ["pyo3/macros"]
 
 [dependencies]
-ferropy-runtime = { path = "../ferropy-runtime", default-features = false }
+ferropy-runtime = { workspace = true, default-features = false }
 pyo3 = { workspace = true, default-features = false, features = ["num-bigint"] }
 
 [target.'cfg(windows)'.dependencies]

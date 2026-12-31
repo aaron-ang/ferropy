@@ -15,17 +15,17 @@ pyo3 = { workspace = true, default-features = false }
 # The build script emits the benchmarked programs with ferropy, which the
 # runtime crates themselves must not depend on.
 [build-dependencies]
-ferropy = { path = "../ferropy" }
+ferropy = { workspace = true }
 pyo3-build-config = { workspace = true }
 ruff_db = { workspace = true }
 
 [dev-dependencies]
 divan = { package = "codspeed-divan-compat", version = "6.1.0" }
 escargot = "1"
-ferropy = { path = "../ferropy" }
-ferropy-cpython = { path = "../ferropy-cpython" }
-ferropy-host = { path = "../ferropy-host" }
-ferropy-runtime = { path = "../ferropy-runtime" }
+ferropy = { workspace = true }
+ferropy-cpython = { workspace = true }
+ferropy-host = { workspace = true }
+ferropy-runtime = { workspace = true, features = ["default"] }
 ruff_db = { workspace = true }
 ruff_python_ast = { workspace = true }
 tempfile = { workspace = true }
