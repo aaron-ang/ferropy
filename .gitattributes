@@ -1,2 +1,3 @@
 crates/ferropy/cpython/src/bundle.py text eol=lf
 crates/ferropy/cpython/src/finder.py text eol=lf
+crates/ferropy/src/build/fallback/references.py text eol=lf
