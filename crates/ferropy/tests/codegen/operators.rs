@@ -1,6 +1,6 @@
 use indoc::{formatdoc, indoc};
 
-use crate::differential;
+use crate::{differential, support::Program};
 
 #[test]
 fn powers_shifts_and_bitwise_operators() {
@@ -248,6 +248,11 @@ fn rejects_built_in_values_that_update_themselves() {
     input.py:107:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
     input.py:113:5: error[unsupported-union] `value` has union type str | list[int] where it needs one type
     ");
+}
+
+#[test]
+fn operators_on_every_pair_of_method_outcomes() {
+    differential::compare(Program::fixture("exhaustive", "operators.py"));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! The methods that a binary operator tries on two operands, in the order that
-//! `CPython` tries them.
+//! `CPython` tries them, and the operation on built-in types that goes with them.
 
 use std::ptr;
 
@@ -12,6 +12,7 @@ use crate::{
     },
     program::Program,
     rust_type::RustType,
+    syntax,
 };
 
 /// Report whether `op` with a left operand of type `left` formats text, which
@@ -122,24 +123,84 @@ impl Operation {
         })
     }
 
-    /// The side of the object whose `__index__` counts the repetitions of the
-    /// sequence on the other side, or `None` when the operation repeats no
-    /// sequence. `CPython` repeats it after every attempt gave up.
-    pub(crate) fn repeats(
+    /// The operation that `CPython` itself performs on operands of the types
+    /// `left` and `right`, or `None` when it has none for them. It follows every
+    /// attempt unless [`Builtin::precedes`] says otherwise.
+    ///
+    /// An operand that is an object can only count repetitions, extend a list
+    /// or update a dict.
+    pub(crate) fn builtin(
         self,
         classes: &Classes<'_, '_>,
         left: RustType,
         right: RustType,
-    ) -> Option<Side> {
-        let (Self::Binary(Operator::Mult) | Self::Augmented(Operator::Mult)) = self else {
-            return None;
+    ) -> Option<Builtin> {
+        use Operator::{Add, BitAnd, BitOr, BitXor, LShift, Mult, RShift, Sub};
+
+        let (op, in_place) = match self {
+            Self::Binary(op) => (op, false),
+            Self::Augmented(op) => (op, true),
+            Self::Ordering(_) => return None,
         };
-        let (side, class) = match (left, right) {
-            (RustType::Object(class), other) if other.is_sequence() => (Side::Left, class),
-            (other, RustType::Object(class)) if other.is_sequence() => (Side::Right, class),
+        let number = |ty| matches!(ty, RustType::Bool | RustType::Int | RustType::Number);
+        let counts = |ty| {
+            number(ty)
+                || matches!(ty, RustType::Object(class)
+                    if classes.defined(class.index, Dunder::Index).is_some())
+        };
+        Some(match (op, left, right) {
+            (Add, RustType::List, _) if in_place => Builtin::ExtendList,
+            (Mult, RustType::List, count) if in_place && counts(count) => Builtin::RepeatList,
+            (BitOr, RustType::Dict, _) if in_place => Builtin::UpdateDict,
+            (BitOr, RustType::Dict, RustType::Dict) => Builtin::MergeDicts,
+            (BitOr | BitAnd | BitXor | Sub, set, other) if set.is_set() && other.is_set() => {
+                if in_place && set == RustType::Set {
+                    Builtin::UpdateSet(op)
+                } else {
+                    Builtin::CombineSets(op)
+                }
+            }
+            (Add, _, _) if left == right && left.is_sequence() => Builtin::Concatenate,
+            (Mult, sequence, count) if sequence.is_sequence() && counts(count) => {
+                Builtin::Repeat(Side::Right)
+            }
+            (Mult, count, sequence) if counts(count) && sequence.is_sequence() => {
+                Builtin::Repeat(Side::Left)
+            }
+            (BitOr | BitAnd | BitXor | LShift | RShift, _, _) if number(left) && number(right) => {
+                Builtin::Bitwise(op)
+            }
+            _ if syntax::arithmetic(op) && left.is_numeric() && right.is_numeric() => {
+                Builtin::Arithmetic(op)
+            }
             _ => return None,
-        };
-        classes.defined(class.index, Dunder::Index).map(|_| side)
+        })
+    }
+}
+
+/// An operation that `CPython` performs on values of built-in types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Builtin {
+    Arithmetic(Operator),
+    Bitwise(Operator),
+    Concatenate,
+    /// Repeat a sequence into a new one, where the operand on this side counts.
+    Repeat(Side),
+    CombineSets(Operator),
+    MergeDicts,
+    /// Update the left operand in place, as only an augmented assignment does.
+    UpdateSet(Operator),
+    UpdateDict,
+    ExtendList,
+    RepeatList,
+}
+
+impl Builtin {
+    /// Report whether the operation comes before the reflected method of the
+    /// right operand: `dict` defines `__ior__`, while `list` extends and repeats
+    /// itself as a sequence, which `CPython` tries after every number method.
+    pub(crate) fn precedes(self) -> bool {
+        self == Self::UpdateDict
     }
 }
 

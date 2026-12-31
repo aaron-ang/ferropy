@@ -2317,9 +2317,7 @@ impl Emitter<'_, '_> {
                     (Target::Union(place, union), left)
                 }
             };
-            let right = scope.augmented_right(&assign.value, assign.op, left.1)?;
-            let (value, ty) =
-                scope.augmented([&assign.target, &assign.value], left, assign.op, right)?;
+            let (value, ty) = scope.augmented(assign, left)?;
             let value = stmt::ungroup(value);
             scope.push(quote!(let value = #value;));
             scope.write(attr, &target, (quote!(value), ty))

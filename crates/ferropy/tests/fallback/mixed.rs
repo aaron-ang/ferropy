@@ -700,7 +700,6 @@ fn exhaustive_cases_like_cpython(python: &str) {
         functions,
         [
             ("bytes_methods", "sequences"),
-            ("endings", "Methods"),
             ("sequences", "delete"),
             ("sequences", "delete_range"),
             ("sequences", "delete_slice"),

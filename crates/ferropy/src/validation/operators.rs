@@ -18,7 +18,7 @@ use crate::{
         decorators,
         dunder::Dunder,
         exceptions,
-        operators::{self, Attempt, Operation, Side},
+        operators::{self, Attempt, Builtin, Operation, Side},
     },
     rust_type::{self, RustType},
     syntax::Unsupported,
@@ -752,12 +752,11 @@ impl<'a, 'db> Validator<'a, 'db> {
             class.map_or(ty, |class| self.program.classes.exact(class))
         };
         let (left, right) = (exact(left), exact(right));
-        operation
-            .repeats(self.classes, left, right)
-            .map(|side| match side {
-                Side::Left => right,
-                Side::Right => left,
-            })
+        match operation.builtin(self.classes, left, right)? {
+            Builtin::Repeat(Side::Left) => Some(right),
+            Builtin::Repeat(Side::Right) | Builtin::RepeatList => Some(left),
+            _ => None,
+        }
     }
 
     // The type of an operand, or `None` when ty gives it no Rust type.

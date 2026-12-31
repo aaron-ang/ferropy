@@ -234,28 +234,29 @@ impl Emitter<'_, '_> {
             );
             return Err(Unsupported::operation(&call.range(), construct));
         }
-        let item = |code: TokenStream| -> Result<operators::Operand> {
+        let item = |code: TokenStream| -> Result<operators::Operand<'_>> {
             let (code, ty) = expr::unbox(code, object)?;
             Ok(operators::Operand {
                 code,
                 ty,
                 name: name.clone(),
+                expr: None,
             })
         };
         let start_operand = operators::Operand {
             code: quote!(start),
             ty: start_ty,
             name: start_name,
+            expr: start,
         };
-        let (first, _) =
-            self.object_binary(operation, start_operand, item(quote!(first))?, object)?;
+        let (first, _) = self.operate(operation, start_operand, item(quote!(first))?, object)?;
         let total_operand = operators::Operand {
             code: quote!(total),
             ty: object,
             name: name.clone(),
+            expr: None,
         };
-        let (step, _) =
-            self.object_binary(operation, total_operand, item(quote!(item))?, object)?;
+        let (step, _) = self.operate(operation, total_operand, item(quote!(item))?, object)?;
         let (empty, total, result) = if start_ty == object {
             (quote!(start), quote!(total), object)
         } else {

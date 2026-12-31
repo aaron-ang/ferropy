@@ -1,6 +1,7 @@
 # The programs of this directory in one, except those for `math`. Its use of
 # `sys.monitoring` needs the interpreter, so the programs' functions run as
 # native code that works on the interpreter's objects.
+import inspect
 import sys
 from pathlib import Path
 from types import CodeType
@@ -9,8 +10,10 @@ sources: set[str] = set()
 
 
 # Called when a function's source starts, but not when its native code does.
+# The body of a class, which always runs from source, does not count.
 def started(code: CodeType, offset: int) -> object:
-    sources.add(f"{Path(code.co_filename).stem}.{code.co_qualname}")
+    if code.co_name == "<module>" or code.co_flags & inspect.CO_NEWLOCALS:
+        sources.add(f"{Path(code.co_filename).stem}.{code.co_qualname}")
     return sys.monitoring.DISABLE
 
 
@@ -26,6 +29,7 @@ import exceptions
 import floats
 import integers
 import number_lists
+import operators
 import sequences
 import str_methods
 

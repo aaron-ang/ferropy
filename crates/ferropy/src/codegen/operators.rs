@@ -1,30 +1,50 @@
-//! Binary operators with an object of a class of the program as an operand.
-//! Python calls the methods of the operands in the order that
-//! [`operators::attempts`] gives, and tries the next one only when a method
-//! returns `NotImplemented`.
+//! Binary operators. Python calls the methods of the operands in the order that
+//! [`operators::Operation::attempts`] gives, and tries the next one only when a
+//! method returns `NotImplemented`. Values of built-in types have no method that
+//! the program defines, so [`operators::Operation::builtin`] names the operation
+//! for them, which generated code calls directly.
+
+mod builtin;
 
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{CmpOp, Expr, Operator};
-use ruff_text_size::TextRange;
+use ruff_python_ast::{CmpOp, Expr, ExprBinOp, Operator, StmtAugAssign};
+use ruff_text_size::{Ranged, TextRange};
 
 use super::{
-    Emitter,
+    Emitter, Unsupported,
     expr::{self, Typed},
     functions,
 };
 use crate::{
-    analysis::{classes::Role, dunder::Dunder, operators},
+    analysis::{
+        classes::Role,
+        dunder::Dunder,
+        operators::{self, Builtin},
+    },
     rust_type::{Receivers, RustType},
 };
 
 // An operand of a binary operator and the name of its type in messages.
 #[derive(Clone)]
-pub(super) struct Operand {
+pub(super) struct Operand<'e> {
     pub(super) code: TokenStream,
     pub(super) ty: RustType,
     pub(super) name: String,
+    // The source of the operand, when it has one.
+    pub(super) expr: Option<&'e Expr>,
+}
+
+impl Operand<'_> {
+    // Another handle of an operand that a variable holds.
+    fn shared(&self) -> Self {
+        let code = &self.code;
+        Self {
+            code: quote!(#code.clone()),
+            ..self.clone()
+        }
+    }
 }
 
 // The operation of an expression or of an augmented assignment.
@@ -46,15 +66,133 @@ impl Operation {
 }
 
 impl Emitter<'_, '_> {
-    // The operand `expr` evaluates to `value`.
-    pub(super) fn operator_operand(&self, expr: &Expr, (code, ty): Typed) -> Operand {
-        let name = class_name(ty).map_or_else(|| self.python_type(expr), str::to_owned);
-        Operand { code, ty, name }
+    // Emit a binary operation whose value has the type `inferred`.
+    pub(super) fn binary(&mut self, binary: &ExprBinOp, inferred: RustType) -> Result<Typed> {
+        let left = self.expr(&binary.left)?;
+        let right = self.expr(&binary.right)?;
+        let operation = Operation {
+            range: binary.range(),
+            kind: operators::Operation::Binary(binary.op),
+        };
+        let left = self.operator_operand(&binary.left, left);
+        let right = self.operator_operand(&binary.right, right);
+        self.operate(operation, left, right, inferred)
     }
 
-    // Emit `left OP right`, whose value has the type `result`. Both operands
-    // are evaluated, left first, and bound before any method runs.
-    pub(super) fn object_binary(
+    // Emit the update of an augmented assignment whose target holds `left`: the
+    // right side, then the operation, whose value the caller stores.
+    pub(super) fn augmented(&mut self, assign: &StmtAugAssign, left: Typed) -> Result<Typed> {
+        let right = self.augmented_right(&assign.value, assign.op, left.1)?;
+        let operation = Operation {
+            range: assign.target.range().cover(assign.value.range()),
+            kind: operators::Operation::Augmented(assign.op),
+        };
+        // A method can return an instance of a subclass of the target's class.
+        let result = match left.1 {
+            RustType::Object(class) => self.program.classes.object(class.index),
+            ty => ty,
+        };
+        let left = self.operator_operand(&assign.target, left);
+        let right = self.operator_operand(&assign.value, right);
+        self.operate(operation, left, right, result)
+    }
+
+    // The right operand of an augmented assignment. A list or dict takes the
+    // items of any iterable, which a `range` has no value for.
+    fn augmented_right(&mut self, value: &Expr, op: Operator, left: RustType) -> Result<Typed> {
+        if (op == Operator::Add && left == RustType::List)
+            || (op == Operator::BitOr && left == RustType::Dict)
+        {
+            self.iterable(value)
+        } else {
+            self.expr(value)
+        }
+    }
+
+    // The operand `expr` evaluates to `value`.
+    pub(super) fn operator_operand<'e>(&self, expr: &'e Expr, (code, ty): Typed) -> Operand<'e> {
+        let name = class_name(ty).map_or_else(|| self.python_type(expr), str::to_owned);
+        Operand {
+            code,
+            ty,
+            name,
+            expr: Some(expr),
+        }
+    }
+
+    // Emit `left OP right` on two evaluated operands. Values of built-in types
+    // use the operation of the runtime, whose operands decide the type of the
+    // value. The methods of an object give a value of the type `result`.
+    pub(super) fn operate(
+        &mut self,
+        operation: Operation,
+        left: Operand,
+        right: Operand,
+        result: RustType,
+    ) -> Result<Typed> {
+        let builtin = operation
+            .kind
+            .builtin(self.classes, left.ty, right.ty)
+            .filter(|&builtin| self.decides(operation, builtin, &left, &right));
+        if let Some(builtin) = builtin {
+            return self.builtin_operation(operation, builtin, left, right);
+        }
+        let object = left.ty.receivers().is_some() || right.ty.receivers().is_some();
+        if let operators::Operation::Binary(op) | operators::Operation::Augmented(op) =
+            operation.kind
+            && (!object || operators::formats_text(op, left.ty))
+        {
+            return Err(Unsupported::operation(
+                &operation.range,
+                format!(
+                    "`{}` between `{}` and `{}`",
+                    op.as_str(),
+                    self.described(&left),
+                    self.described(&right)
+                ),
+            ));
+        }
+        self.operator_methods(operation, left, right, result)
+    }
+
+    // Report whether no method of the operands runs before `builtin`.
+    fn decides(
+        &self,
+        operation: Operation,
+        builtin: Builtin,
+        left: &Operand,
+        right: &Operand,
+    ) -> bool {
+        let Some(receivers) = right.ty.receivers() else {
+            return left.ty.receivers().is_none();
+        };
+        // Only a list or a dict takes the items of an object directly. An object
+        // that counts is evaluated before its `__index__` runs.
+        builtin.precedes()
+            || builtin == Builtin::ExtendList
+                && self
+                    .program
+                    .classes
+                    .concrete(receivers)
+                    .into_iter()
+                    .all(|class| {
+                        let mut methods =
+                            operation.kind.candidates(self.classes, None, Some(class));
+                        methods.next().is_none()
+                    })
+    }
+
+    // The type of an operand in a message about the source.
+    fn described(&self, operand: &Operand) -> String {
+        operand
+            .expr
+            .map_or_else(|| operand.name.clone(), |expr| self.python_type(expr))
+    }
+
+    // Emit the methods that `left OP right` tries, whose value has the type
+    // `result`. Both operands are evaluated, left first, and bound before any
+    // method runs.
+    fn operator_methods(
         &mut self,
         operation: Operation,
         left: Operand,
@@ -89,7 +227,7 @@ impl Emitter<'_, '_> {
             range,
             kind: operators::Operation::Ordering(op),
         };
-        self.object_binary(operation, left, right, RustType::Bool)
+        self.operator_methods(operation, left, right, RustType::Bool)
     }
 
     // Emit a unary operator or `abs` on an object: the method of its class,
@@ -165,6 +303,7 @@ impl Emitter<'_, '_> {
                     code,
                     ty: scope.program.classes.exact(concrete),
                     name: scope.classes.entries[concrete].statement.name.to_string(),
+                    expr: None,
                 };
                 let body = scope.right_operand(operation, &left, right, result)?;
                 Ok((quote!({ #bind #body }), result))
@@ -193,6 +332,7 @@ impl Emitter<'_, '_> {
                     code: handle,
                     ty: scope.program.classes.exact(concrete),
                     name: scope.classes.entries[concrete].statement.name.to_string(),
+                    expr: None,
                 };
                 let body = scope.attempts_on(operation, left, &right, result)?;
                 Ok((body, result))
@@ -243,17 +383,25 @@ impl Emitter<'_, '_> {
             )?;
             calls.push((called, attempt.defers));
         }
-        // A last method that cannot defer leaves nothing to repeat.
-        let repeated = if attempts.last().is_none_or(|attempt| attempt.defers) {
-            match self.extension(operation, left, right)? {
-                Some(extended) => Some(extended),
-                None => self.repetition(operation, left, right, result)?,
+        // The built-in operation follows a last method that can defer.
+        let builtin = operation
+            .kind
+            .builtin(self.classes, left.ty, right.ty)
+            .filter(|_| attempts.last().is_none_or(|attempt| attempt.defers));
+        let mut rest = match builtin {
+            Some(builtin) => {
+                // A repetition only borrows the operands, but an update gives the
+                // list as its value, and an iterator holds its object.
+                let (left, right) = match builtin {
+                    Builtin::ExtendList => (left.shared(), right.shared()),
+                    Builtin::RepeatList => (left.shared(), right.clone()),
+                    _ => (left.clone(), right.clone()),
+                };
+                let value = self.builtin_operation(operation, builtin, left, right)?;
+                self.converted(value, result, range.start())?
             }
-        } else {
-            None
+            None => Self::operator_error(operation, left, right, result),
         };
-        let mut rest =
-            repeated.unwrap_or_else(|| Self::operator_error(operation, left, right, result));
         for ((code, ty), defers) in calls.into_iter().rev() {
             rest = match ty {
                 RustType::Optional(inner) if defers => {
@@ -318,69 +466,6 @@ impl Emitter<'_, '_> {
                 classes.into_iter().map(Some).collect()
             },
         )
-    }
-
-    // Report whether an object of type `ty` can have an `__radd__`, which Python
-    // tries before a list extends itself with the object.
-    pub(super) fn reflects_add(&self, ty: RustType) -> bool {
-        ty.receivers().is_some_and(|receivers| {
-            let mut classes = self.program.classes.concrete(receivers).into_iter();
-            classes.any(|class| self.classes.defined(class, Dunder::RAdd).is_some())
-        })
-    }
-
-    // Extend a list in place with the items of an object, or return `None` for
-    // any other operation.
-    fn extension(
-        &mut self,
-        operation: Operation,
-        left: &Operand,
-        right: &Operand,
-    ) -> Result<Option<TokenStream>> {
-        if left.ty != RustType::List
-            || !matches!(
-                operation.kind,
-                operators::Operation::Augmented(Operator::Add)
-            )
-        {
-            return Ok(None);
-        }
-        let (list, object) = (&left.code, &right.code);
-        let object = (quote!(#object.clone()), right.ty);
-        let source = self.source_of(object, operation.range, Some(right.name.clone()))?;
-        Ok(Some(quote!({ #list.extend(#source)?; #list.clone() })))
-    }
-
-    // Repeat a sequence by an object, whose `__index__` gives the count, or
-    // return `None` for any other pair. `*=` repeats a list in place.
-    fn repetition(
-        &mut self,
-        operation: Operation,
-        left: &Operand,
-        right: &Operand,
-        result: RustType,
-    ) -> Result<Option<TokenStream>> {
-        let Some(side) = operation.kind.repeats(self.classes, left.ty, right.ty) else {
-            return Ok(None);
-        };
-        let (sequence, count) = match side {
-            operators::Side::Left => (right, left),
-            operators::Side::Right => (left, right),
-        };
-        let index = self.object_index(operation.range, (count.code.clone(), count.ty))?;
-        let code = &sequence.code;
-        let in_place = matches!(operation.kind, operators::Operation::Augmented(_))
-            && side == operators::Side::Right
-            && sequence.ty == RustType::List;
-        let repeated = if in_place {
-            quote!({ #code.repeat_in_place(&#index)?; #code.clone() })
-        } else {
-            let sequence = (code.clone(), sequence.ty);
-            expr::repeat(sequence, (index, RustType::Int), false)
-        };
-        let value = (repeated, sequence.ty);
-        self.converted(value, result, operation.range.start())
-            .map(Some)
     }
 
     // The `TypeError` for when no method gives a value.
