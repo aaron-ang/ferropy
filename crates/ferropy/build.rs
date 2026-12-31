@@ -1,4 +1,4 @@
-//! Embed generated crates' Rust sources and license notices.
+//! Embed generated crates' Rust and Python sources and license notices.
 
 #[path = "build/config.rs"]
 mod config;
@@ -70,7 +70,10 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
         let path = entry.unwrap().path();
         if path.is_dir() {
             collect(&path, files);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "rs" || extension == "py")
+        {
             files.push(path);
         }
     }
