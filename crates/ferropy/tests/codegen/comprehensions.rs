@@ -288,8 +288,8 @@ fn rejects_unsupported_comprehensions() {
         async def f(xs: list[int]) -> list[int]:
             return [x async for x in xs]
     "}), @"
-    input.py:2:12: error[unsupported-syntax] asynchronous comprehension is not supported
     input.py:2:30: error[not-iterable] Object of type `list[int]` is not async-iterable
+    input.py:2:30: error[unsupported-syntax] `async for` over anything but an object with an `__aiter__` is not supported yet
     ");
 }
 

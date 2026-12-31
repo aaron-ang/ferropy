@@ -14,13 +14,15 @@ use super::{
     stmt::Source,
     unwind,
 };
-use crate::analysis::{self, deletions, flow, ownership::Operations};
+use crate::analysis::{self, deletions, dunder::Dunder, flow, ownership::Operations};
 use crate::rust_type::RustType::{self, Int, List};
 
 // The head of a loop whose iterable is evaluated, ready to bind its target.
 pub(super) struct Head<'a> {
     pass: Pass,
     target: &'a Expr,
+    // The code that awaits the next item of `items`, in an `async` pass.
+    awaited: Option<TokenStream>,
 }
 
 // Where the exits of a loop go, and the names bound there.
@@ -97,7 +99,11 @@ impl Head<'_> {
     // its temporary values before the loop starts.
     pub(super) fn evaluate(&self) -> TokenStream {
         let iterable = &self.pass.items;
-        let items = Operations::owned(quote!(#iterable.into_iter()));
+        let items = if self.awaited.is_some() {
+            Operations::owned(quote!(#iterable))
+        } else {
+            Operations::owned(quote!(#iterable.into_iter()))
+        };
         quote!(let items = #items;)
     }
 
@@ -106,13 +112,17 @@ impl Head<'_> {
         let iterable = &self.pass.items;
         quote!(#iterable.into_iter().flat_map(#closure))
     }
-}
 
-// Loop over the `items` that `Head::evaluate` binds.
-pub(super) fn repeat(label: Option<&Lifetime>, body: &TokenStream) -> TokenStream {
-    let items = Operations::iterator(quote!(items));
-    let label = label.map(|label| quote!(#label:));
-    quote!(#label for item in #items { #body })
+    // Loop over the `items` that `evaluate` binds.
+    pub(super) fn repeat(&self, label: Option<&Lifetime>, body: &TokenStream) -> TokenStream {
+        let label = label.map(|label| quote!(#label:));
+        if let Some(awaited) = &self.awaited {
+            // Python releases the iterator before the `else` clause runs.
+            return quote!(#label loop { let item = #awaited; #body } drop(items););
+        }
+        let items = Operations::iterator(quote!(items));
+        quote!(#label for item in #items { #body })
+    }
 }
 
 impl Emitter<'_, '_> {
@@ -206,10 +216,8 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn for_loop(&mut self, stmt: &StmtFor) -> Result<()> {
-        if stmt.is_async {
-            bail!("{}: async for is unsupported", self.location(stmt.start()));
-        }
         let head = match stmt.iter.as_ref() {
+            iter if stmt.is_async => self.async_head(iter, &stmt.target)?,
             Expr::Generator(generator) if !self.shared.stop_iteration => {
                 return self.for_generator(stmt, generator);
             }
@@ -223,6 +231,7 @@ impl Emitter<'_, '_> {
                     fallible: true,
                 },
                 target: &stmt.target,
+                awaited: None,
             },
             iter => self.head(iter, &stmt.target)?,
         };
@@ -230,7 +239,7 @@ impl Emitter<'_, '_> {
         self.forget_deleted(&stmt.body);
         let body = self.loop_body(&stmt.body, &mut exits, |scope| scope.bind_head(&head))?;
         let mut loops = head.evaluate();
-        loops.extend(repeat(exits.next.as_ref(), &body));
+        loops.extend(head.repeat(exits.next.as_ref(), &body));
         self.finish_loop(&loops, exits, Some(&stmt.orelse))
     }
 
@@ -270,12 +279,54 @@ impl Emitter<'_, '_> {
                 item: RustType::Number,
                 fallible: true,
             };
-            return Ok(Head { pass, target });
+            return Ok(Head {
+                pass,
+                target,
+                awaited: None,
+            });
         }
         let Some(pass) = self.pass(kind, value)? else {
             bail!("{}: unsupported iterable", self.location(iter.start()));
         };
-        Ok(Head { pass, target })
+        Ok(Head {
+            pass,
+            target,
+            awaited: None,
+        })
+    }
+
+    // Evaluate the iterable of `async for target in iter` and start its pass.
+    // Each step awaits an item, and a `StopAsyncIteration` ends the pass.
+    pub(super) fn async_head<'a>(&mut self, iter: &'a Expr, target: &'a Expr) -> Result<Head<'a>> {
+        let range = iter.range();
+        let object = self.expr(iter)?;
+        if object.1.receivers().is_none() {
+            let construct = "`async for` over a value that is no object";
+            return Err(Unsupported::operation(iter, construct));
+        }
+        let (iterator, ty) = self.object_iterator(range, Dunder::AIter, object)?;
+        let (item, item_ty) = self.awaited_item(range, (quote!(items), ty))?;
+        let number = self.tries;
+        self.tries += 1;
+        let attempt = unwind::try_label(number);
+        let next = unwind::label("next", number);
+        let awaited = quote!(#next: {
+            let raised: rt::Exception = #attempt: { break #next #item; };
+            if !raised.is(rt::ExceptionKind::StopAsyncIteration) {
+                return Err(raised);
+            }
+            break;
+        });
+        let pass = Pass {
+            items: iterator,
+            item: item_ty,
+            fallible: false,
+        };
+        Ok(Head {
+            pass,
+            target,
+            awaited: Some(awaited),
+        })
     }
 
     pub(super) fn bind_head(&mut self, head: &Head) -> Result<()> {

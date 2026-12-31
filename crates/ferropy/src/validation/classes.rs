@@ -845,8 +845,9 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     // `__iter__` and `__reversed__` return the iterator that the loops,
     // conversions and `reversed` take items from: a generator, or an object of
-    // a class with a `__next__`.
-    fn check_iterator_method(&mut self, def: &StmtFunctionDef, name: &str) {
+    // a class with a `__next__`. `__aiter__` returns one with an `__anext__`.
+    fn check_iterator_method(&mut self, def: &StmtFunctionDef, dunder: Dunder) {
+        let (_, next) = Dunder::iterators(dunder == Dunder::AIter);
         let Some(returns) = def.returns.as_deref() else {
             return;
         };
@@ -857,15 +858,15 @@ impl<'a, 'db> Validator<'a, 'db> {
             Ok(RustType::Generator) => true,
             Ok(ty) => {
                 let classes = Self::object_classes(Some(ty));
-                let mut next = classes
+                let mut methods = classes
                     .iter()
-                    .map(|&class| self.classes.defined(class, Dunder::Next));
-                !classes.is_empty() && next.all(|next| next.is_some())
+                    .map(|&class| self.classes.defined(class, next));
+                !classes.is_empty() && methods.all(|method| method.is_some())
             }
             Err(_) => false,
         };
         if !iterator {
-            let construct = format!("`{name}` that returns a type other than an iterator");
+            let construct = format!("`{dunder}` that returns a type other than an iterator");
             self.unsupported(returns.range(), &Unsupported::new(construct, false));
         }
     }
@@ -1071,10 +1072,11 @@ impl<'a, 'db> Validator<'a, 'db> {
             && role == Role::Method
         {
             self.check_result_method(def, dunder);
-        } else if matches!(member.dunder, Some(Dunder::Iter | Dunder::Reversed))
+        } else if let Some(dunder @ (Dunder::Iter | Dunder::Reversed | Dunder::AIter)) =
+            member.dunder
             && role == Role::Method
         {
-            self.check_iterator_method(def, &member.name);
+            self.check_iterator_method(def, dunder);
         } else if member.dunder.is_some_and(Dunder::exits) && role == Role::Method {
             self.check_exit_method(def);
         } else if member.dunder == Some(Dunder::Await) && role == Role::Method {

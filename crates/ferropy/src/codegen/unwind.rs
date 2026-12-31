@@ -231,9 +231,6 @@ impl VisitMut for Router {
     }
 
     fn visit_macro_mut(&mut self, mac: &mut Macro) {
-        if self.frames.is_empty() {
-            return;
-        }
         let arguments = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(mac.tokens.clone());
         match arguments {
             Ok(mut arguments) => {
@@ -242,7 +239,7 @@ impl VisitMut for Router {
                 }
                 mac.tokens = arguments.into_token_stream();
             }
-            Err(error) if fallible(mac.tokens.clone()) => {
+            Err(error) if !self.frames.is_empty() && fallible(mac.tokens.clone()) => {
                 self.error.get_or_insert_with(|| {
                     anyhow!("internal error: exception routing met an unknown macro: {error}")
                 });

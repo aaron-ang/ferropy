@@ -566,11 +566,11 @@ impl Emitter<'_, '_> {
         let Some(receivers) = ty.receivers() else {
             unreachable!("only an object has an `__iter__` to call")
         };
-        if !self.iterators_agree(receivers) {
+        if !self.iterators_agree(receivers, Dunder::Iter) {
             let value = expr::boxed((code, ty));
             return Ok(quote!(rt::object::iterate(#value)?));
         }
-        let (iterator, iterator_ty) = self.object_iterator(range, (code, ty))?;
+        let (iterator, iterator_ty) = self.object_iterator(range, Dunder::Iter, (code, ty))?;
         if iterator_ty == RustType::Generator {
             return Ok(quote!({ #iterator }));
         }
@@ -598,18 +598,24 @@ impl Emitter<'_, '_> {
         }))
     }
 
-    // Call the `__iter__` of an object, which gives its iterator: a generator,
-    // or an object with a `__next__`. Every class of the object's family must
-    // return the same type, which one emitted call needs.
-    pub(super) fn object_iterator(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+    // Call `method`, the `__iter__` or `__aiter__` of an object, which gives its
+    // iterator: a generator, or an object with a `__next__` or `__anext__`.
+    // Every class of the object's family must return the same type, which one
+    // emitted call needs.
+    pub(super) fn object_iterator(
+        &mut self,
+        range: TextRange,
+        method: Dunder,
+        (code, ty): Typed,
+    ) -> Result<Typed> {
         let Some(receivers) = ty.receivers() else {
-            unreachable!("only an object has an `__iter__` to call")
+            unreachable!("only an object has an iterator to give")
         };
-        if !self.iterators_agree(receivers) {
-            return Err(Unsupported::operation(
-                &range,
-                "`iter` of an object whose classes return different iterators from `__iter__`",
-            ));
+        if !self.iterators_agree(receivers, method) {
+            let construct = format!(
+                "iterator of an object whose classes return different iterators from `{method}`"
+            );
+            return Err(Unsupported::operation(&range, construct));
         }
         self.dispatch(
             range.start(),
@@ -617,11 +623,38 @@ impl Emitter<'_, '_> {
             receivers,
             |scope, concrete, handle| {
                 let Some(called) =
-                    scope.method_call(range, Dunder::Iter, concrete, &handle, Vec::new())?
+                    scope.method_call(range, method, concrete, &handle, Vec::new())?
                 else {
                     return scope.undeclared_class(&range, RustType::Generator);
                 };
                 Ok(called)
+            },
+        )
+    }
+
+    // Await the `__anext__` of an `async` iterator, which lets its exceptions
+    // through. The item is tagged when the classes give items of different types.
+    pub(super) fn awaited_item(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+        let Some(receivers) = ty.receivers() else {
+            // Validation rejects an `__aiter__` that returns anything else.
+            return self.undeclared_class(&range, RustType::Value);
+        };
+        let types = self.returned(receivers, Dunder::ANext).unwrap_or_default();
+        let result = types
+            .into_iter()
+            .reduce(|a, b| if a == b { a } else { RustType::Value })
+            .unwrap_or(RustType::Value);
+        self.dispatch(
+            range.start(),
+            &code,
+            receivers,
+            |scope, concrete, handle| {
+                let called =
+                    scope.awaited_result(range, Dunder::ANext, concrete, &handle, Vec::new())?;
+                let Some(called) = called else {
+                    return scope.undeclared_class(&range, result);
+                };
+                Ok((scope.converted(called, result, range.start())?, result))
             },
         )
     }
@@ -741,9 +774,9 @@ impl Emitter<'_, '_> {
     }
 
     // Report whether every class of `receivers` returns the same iterator type
-    // from `__iter__`, so that one emitted call serves all of them.
-    fn iterators_agree(&mut self, receivers: Receivers) -> bool {
-        self.returned(receivers, Dunder::Iter)
+    // from `method`, so that one emitted call serves all of them.
+    fn iterators_agree(&mut self, receivers: Receivers, method: Dunder) -> bool {
+        self.returned(receivers, method)
             .is_some_and(|types| types.windows(2).all(|pair| pair[0] == pair[1]))
     }
 

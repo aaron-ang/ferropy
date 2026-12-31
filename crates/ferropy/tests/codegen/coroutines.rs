@@ -97,6 +97,111 @@ fn unsupported_async_managers_are_rejected() {
 }
 
 #[test]
+fn async_for_loops_and_comprehensions() {
+    differential::compare(include_str!("../fixtures/coroutine_loops.py"));
+}
+
+#[test]
+fn unsupported_async_iteration_is_rejected() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        from collections.abc import Awaitable, AsyncIterator
+
+
+        class Late:
+            def __aiter__(self) -> "Late":
+                return self
+
+            def __anext__(self) -> Awaitable[int]:
+                raise StopAsyncIteration
+
+
+        class Stream:
+            def __aiter__(self) -> AsyncIterator[int]:
+                raise ValueError
+
+
+        class NoNext:
+            def __aiter__(self) -> int:
+                return 1
+
+
+        class Wrong:
+            async def __aiter__(self) -> "Late":
+                return Late()
+
+
+        class Row:
+            def __getitem__(self, i: int) -> int:
+                if i > 1:
+                    raise IndexError
+                return i
+
+
+        class Rows:
+            def __aiter__(self) -> "Rows":
+                return self
+
+            async def __anext__(self) -> Row:
+                return Row()
+
+
+        async def main(s: AsyncIterator[int], m: "Rows | Late") -> None:
+            async for i in Late():
+                pass
+            async for i in Stream():
+                pass
+            async for i in NoNext():
+                pass
+            async for i in Wrong():
+                pass
+            async for i in s:
+                pass
+            async for a, b in Rows():
+                pass
+            async for i in m:
+                pass
+            print([a async for a, b in Rows()])
+            print(list(x async for x in Rows()))
+            g = ([x async for x in Rows()] for _ in range(1))
+    "#}), @"
+    input.py:8:9: error[unsupported-syntax] `__anext__` that is not `async` is not supported yet
+    input.py:13:28: error[unsupported-syntax] `__aiter__` that returns a type other than an iterator is not supported
+    input.py:13:28: error[unsupported-type] `AsyncIterator[int]` has type AsyncIterator[int]
+    input.py:18:28: error[unsupported-syntax] `__aiter__` that returns a type other than an iterator is not supported
+    input.py:23:15: error[unsupported-syntax] `async` method `__aiter__` is not supported yet
+    input.py:42:19: error[unsupported-type] `AsyncIterator[int]` has type AsyncIterator[int]
+    input.py:45:20: error[unsupported-operation] iterator of an object whose classes return different iterators from `__aiter__` is not supported
+    input.py:47:20: error[not-iterable] Object of type `NoNext` is not async-iterable
+    input.py:49:20: error[not-iterable] Object of type `Wrong` is not async-iterable
+    input.py:51:20: error[unsupported-syntax] `async for` over anything but an object with an `__aiter__` is not supported yet
+    input.py:53:23: error[unsupported-syntax] unpacking an object is not supported
+    input.py:55:20: error[unsupported-operation] iterator of an object whose classes return different iterators from `__aiter__` is not supported
+    input.py:57:32: error[unsupported-syntax] unpacking an object is not supported
+    input.py:58:16: error[invalid-argument-type] Argument to `list.__init__` is incorrect: Expected `Iterable[Unknown]`, found `AsyncGeneratorType[Row, None]`
+    input.py:58:16: error[unsupported-syntax] asynchronous generator expression is not supported yet
+    input.py:59:9: error[unsupported-syntax] `await` in a generator expression is not supported yet
+    ");
+}
+
+#[test]
+fn awaiting_outside_an_async_function_is_rejected() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        async def value() -> int:
+            return 1
+
+
+        def plain() -> int:
+            return await value()
+
+
+        print(await value())
+    "}), @"
+    input.py:6:12: error[invalid-syntax] `await` outside of an asynchronous function
+    input.py:9:7: error[invalid-syntax] `await` outside of an asynchronous function
+    ");
+}
+
+#[test]
 fn async_functions_of_other_modules() {
     differential::compare([
         (

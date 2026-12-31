@@ -41,6 +41,19 @@ impl<'db> Validator<'_, 'db> {
         }
     }
 
+    // Check the targets that an `async for` clause unpacks from its iterable.
+    pub(super) fn check_awaited_unpacking(&mut self, target: &Expr, iter: &Expr) {
+        if sequence_elements(target).is_none() || !self.program_unpacks_by_index() {
+            return;
+        }
+        for class in Self::object_classes(self.operand_type(iter)) {
+            match self.object_elements(class, true) {
+                Some(values) => self.unpack_values(target, &values, iter.range()),
+                None => self.report_unknown_elements(iter.range()),
+            }
+        }
+    }
+
     // Check a target that unpacks a view of a dict. The view's own type has no
     // elements that `elements_of` sees, so they come from the dict. The object
     // that the view is taken from may be a dict in only some cases.
@@ -205,7 +218,7 @@ impl<'db> Validator<'_, 'db> {
             } else {
                 match self.rust_type(member) {
                     Ok(RustType::Object(class)) => {
-                        items.extend(self.object_elements(class.index)?);
+                        items.extend(self.object_elements(class.index, false)?);
                     }
                     // An unmapped type has its own error.
                     Err(_)
@@ -232,9 +245,11 @@ impl<'db> Validator<'_, 'db> {
 
     // The types of the items that objects of the class at `class` and of its
     // subclasses give: those of the generator that `__iter__` returns, or the
-    // result of `__next__` of the object that it returns. A method without a
-    // return annotation has its own error.
-    fn object_elements(&self, class: usize) -> Option<Vec<Type<'db>>> {
+    // result of `__next__` of the object that it returns. `is_async` selects the
+    // methods of an `async for` clause. A method without a return annotation has
+    // its own error.
+    fn object_elements(&self, class: usize, is_async: bool) -> Option<Vec<Type<'db>>> {
+        let (iter, next) = Dunder::iterators(is_async);
         let returned = |concrete, dunder| {
             let method = self.special_method(concrete, dunder)?;
             let ty = self.annotated(method, method.def.returns.as_deref()?)?;
@@ -242,12 +257,12 @@ impl<'db> Validator<'_, 'db> {
         };
         let mut items = Vec::new();
         for concrete in self.program.classes.family(class) {
-            match returned(concrete, Dunder::Iter) {
+            match returned(concrete, iter) {
                 Some((_, Some(ty @ (RustType::Object(_) | RustType::Union(_))))) => items.extend(
                     self.concrete(ty)
                         .into_iter()
                         .flatten()
-                        .filter_map(|iterator| Some(returned(iterator, Dunder::Next)?.0)),
+                        .filter_map(|iterator| Some(returned(iterator, next)?.0)),
                 ),
                 Some((iterator, _)) => items.extend(self.elements_of(iterator)?),
                 None => {}

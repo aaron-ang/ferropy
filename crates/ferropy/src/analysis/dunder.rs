@@ -157,6 +157,10 @@ pub(crate) enum Dunder {
     AEnter,
     #[strum(serialize = "__aexit__")]
     AExit,
+    #[strum(serialize = "__aiter__")]
+    AIter,
+    #[strum(serialize = "__anext__")]
+    ANext,
     #[strum(serialize = "__await__")]
     Await,
 }
@@ -206,8 +210,9 @@ enum Kind {
     /// `__call__`, which a call of an object calls with the arguments of the call.
     Call,
     /// `__enter__` and `__exit__`, which a `with` statement calls, their
-    /// `async` counterparts, and `__await__`, which an `await` calls. The
-    /// runtime does not call them.
+    /// `async` counterparts, `__aiter__` and `__anext__`, which an `async for`
+    /// loop calls, and `__await__`, which an `await` calls. The runtime does
+    /// not call them.
     Context,
 }
 
@@ -269,7 +274,13 @@ impl Dunder {
             Self::GetItem | Self::SetItem | Self::DelItem => Kind::Item,
             Self::Iter | Self::Next | Self::Reversed => Kind::Iteration,
             Self::Call => Kind::Call,
-            Self::Enter | Self::Exit | Self::AEnter | Self::AExit | Self::Await => Kind::Context,
+            Self::Enter
+            | Self::Exit
+            | Self::AEnter
+            | Self::AExit
+            | Self::AIter
+            | Self::ANext
+            | Self::Await => Kind::Context,
         }
     }
 
@@ -353,7 +364,7 @@ impl Dunder {
 
     /// Report whether Python awaits the result of the method.
     pub(crate) fn awaited(self) -> bool {
-        matches!(self, Self::AEnter | Self::AExit)
+        matches!(self, Self::AEnter | Self::AExit | Self::ANext)
     }
 
     /// The methods that a `with` or, if `is_async`, an `async with` statement
@@ -363,6 +374,16 @@ impl Dunder {
             (Self::AEnter, Self::AExit)
         } else {
             (Self::Enter, Self::Exit)
+        }
+    }
+
+    /// The methods that a `for` or, if `is_async`, an `async for` loop calls to
+    /// start a pass and to take each item.
+    pub(crate) fn iterators(is_async: bool) -> (Self, Self) {
+        if is_async {
+            (Self::AIter, Self::ANext)
+        } else {
+            (Self::Iter, Self::Next)
         }
     }
 
