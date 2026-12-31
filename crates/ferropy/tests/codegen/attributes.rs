@@ -81,6 +81,90 @@ fn setattr_checks_the_value_and_the_name() {
     differential::native_prints(program, "3.14", expected);
 }
 
+// The annotations admit only generators, but nothing checks them.
+#[test]
+fn an_iterator_in_place_of_a_generator_lacks_its_methods() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable, Generator
+        from typing import Any
+
+
+        def count() -> Generator[int, int, None]:
+            print("sent", (yield 1))
+            yield 2
+
+
+        class Box:
+            def __init__(self) -> None:
+                self.items: Generator[int, int, None] = count()
+                self.all: list[Generator[int, int, None]] = []
+
+            @property
+            def closing(self) -> int:
+                return 1
+
+            @closing.setter
+            def closing(self, value: Generator[int, int, None]) -> None:
+                value.close()
+                print("closed")
+
+
+        def argument() -> int:
+            print("argument")
+            return 5
+
+
+        def use(items: Generator[int, int, None]) -> None:
+            print(next(items))
+            try:
+                print(items.send(argument()))
+            except AttributeError:
+                print("no send")
+            try:
+                items.throw(ValueError(argument()))
+            except AttributeError:
+                print("no throw")
+            except ValueError:
+                print("thrown")
+            try:
+                items.close()
+                print("closed")
+            except AttributeError:
+                print("no close")
+
+
+        def bind(value: Any) -> None:
+            held: list[Generator[int, int, None]] = value
+            use(held[0])
+
+
+        def values() -> list[object]:
+            return [count(), iter([1]), filter(None, [1]), reversed([1])]
+
+
+        call: Callable[..., None] = use
+        calls: list[Callable[..., None]] = [call]
+        for value in values():
+            calls[0](value)
+        for value in values():
+            bind([value])
+        for value in values():
+            box = Box()
+            for name in ["items", "all"]:
+                setattr(box, name, [value] if name == "all" else value)
+            use(box.items)
+            try:
+                box.all[0].close()
+            except AttributeError:
+                print("no close")
+            for name in ["closing"]:
+                try:
+                    setattr(box, name, value)
+                except AttributeError:
+                    print("no close")
+    "#});
+}
+
 #[test]
 fn rejects_tests_and_receivers_that_ty_or_the_runtime_cannot_describe() {
     let program = indoc! {r#"

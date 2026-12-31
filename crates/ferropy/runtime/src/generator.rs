@@ -241,6 +241,31 @@ impl Generator {
         self.clone().next().unwrap_or(Ok(default))
     }
 
+    /// Check that the iterator has `method`, one of `send`, `throw` and `close`.
+    /// Where the program expects a generator, a dynamic value or an item of a
+    /// container can be another iterator.
+    ///
+    /// # Errors
+    ///
+    /// Raises `AttributeError` if this is a built-in iterator, and
+    /// `NotImplementedError` if it steps an object, whose class may define the
+    /// method.
+    pub fn has_method(&self, method: &str) -> Result<()> {
+        match self.0.class {
+            Class::Generator => Ok(()),
+            Class::Program(class) => Err(raise!(
+                NotImplementedError,
+                "`{method}` of a '{}' object as a generator is not supported",
+                class.name
+            )),
+            class => Err(raise!(
+                AttributeError,
+                "'{}' object has no attribute '{method}'",
+                class.name()
+            )),
+        }
+    }
+
     /// Resume the generator, whose `yield` gives `value`, and take the next
     /// item.
     ///

@@ -284,6 +284,10 @@ raises it if `value` is `2.5`. As for functions held as values, the conversion
 does not check the whole annotation: an item of the wrong type in a `list[int]`
 raises `TypeError` when code reads it.
 
+An object of the program's own class can take the place of a generator in the
+same way, for example through `setattr`. Calling `send`, `throw` or `close` on it
+there raises `NotImplementedError`.
+
 ## Attributes that code names as it runs in native code
 
 `setattr` converts the value to the type of an attribute that the class declares
