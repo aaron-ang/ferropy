@@ -3188,3 +3188,25 @@ fn rejects_super_in_a_method_that_changes_its_first_parameter() {
     input.py:22:9: error[unsupported-syntax] `super()` in a method that rebinds or deletes its first parameter is not supported
     ");
 }
+
+#[test]
+fn rejects_super_in_a_method_that_binds_its_class_cell() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Base:
+            def __init_subclass__(cls) -> None:
+                __class__ = 1
+                print(__class__)
+                super().__init_subclass__()
+
+            def __init__(self) -> None:
+                __class__: int
+                super().__init__()
+
+
+        class Child(Base):
+            pass
+    "}), @"
+    input.py:5:9: error[unsupported-syntax] `super()` in a method with a variable `__class__` is not supported
+    input.py:9:9: error[unsupported-syntax] `super()` in a method with a variable `__class__` is not supported
+    ");
+}

@@ -216,6 +216,14 @@ impl<'a> Validator<'a, '_> {
                     self.unsupported(call, &Unsupported::new(construct, false));
                 }
             }
+            if supers.deleted.contains("__class__")
+                || analysis::declares(self.model, def, "__class__")
+            {
+                let construct = "`super()` in a method with a variable `__class__`";
+                for &call in &supers.found {
+                    self.unsupported(call, &Unsupported::new(construct, false));
+                }
+            }
             self.supers.extend(supers.found);
         }
         let in_method = mem::replace(&mut self.in_method, true);
