@@ -523,6 +523,7 @@ fn hidden_operator_methods_like_cpython(python: &str) {
         include_str!("../fixtures/operand_of_the_same_hidden_class.py"),
         include_str!("../fixtures/exceptions_that_hide_methods.py"),
         include_str!("../fixtures/iterators_that_hide_methods.py"),
+        include_str!("../fixtures/managers_that_hide_methods.py"),
     ] {
         let dir = support::test_dir();
         let program = Program::from(source);

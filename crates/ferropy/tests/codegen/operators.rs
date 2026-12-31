@@ -208,6 +208,16 @@ fn rejects_iterators_whose_type_hides_a_method() {
 }
 
 #[test]
+fn rejects_managers_from_operands_that_hide_a_method() {
+    insta::assert_snapshot!(differential::rejected(include_str!(
+        "../fixtures/managers_that_hide_methods.py"
+    )), @"
+    input.py:29:10: error[unsupported-union] `left` has union type AsyncIterator[int] where it needs one type
+    input.py:34:10: error[unsupported-union] `left` has union type Left | int where it needs one type
+    ");
+}
+
+#[test]
 fn rejects_exceptions_whose_type_hides_a_method() {
     insta::assert_snapshot!(differential::rejected(include_str!(
         "../fixtures/exceptions_that_hide_methods.py"
