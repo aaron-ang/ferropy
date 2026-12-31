@@ -225,6 +225,15 @@ impl Emitter<'_, '_> {
             range: call.range(),
             kind: analysis::operators::Operation::Binary(fold.operator),
         };
+        if !self.keeps_type(operation, start_ty, object, object)
+            || !self.keeps_type(operation, object, object, object)
+        {
+            let construct = format!(
+                "`{}` of `{name}` objects whose operator can return another type",
+                fold.name
+            );
+            return Err(Unsupported::operation(&call.range(), construct));
+        }
         let item = |code: TokenStream| -> Result<operators::Operand> {
             let (code, ty) = expr::unbox(code, object)?;
             Ok(operators::Operand {

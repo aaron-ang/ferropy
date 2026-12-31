@@ -526,6 +526,39 @@ fn sum_and_prod_reject_items_that_mix_integers_and_objects() {
 }
 
 #[test]
+fn sum_and_prod_reject_objects_whose_operators_return_another_type() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r"
+        import math
+
+
+        class Base:
+            def __add__(self, other: 'Base') -> 'Base':
+                return Base()
+
+            def __radd__(self, other: int) -> 'Base':
+                return self
+
+
+        class Derived(Base):
+            pass
+
+
+        class Counted:
+            def __mul__(self, other: 'Counted') -> 'Counted':
+                return self
+
+            def __rmul__(self, other: int) -> int:
+                return 7
+
+
+        print(sum([Base()]) == 0, sum([Derived()]) == 0, math.prod([Counted()]) == 7)
+    "}), @"
+        input.py:24:27: error[unsupported-operation] `sum` of `Derived` objects whose operator can return another type is not supported
+        input.py:24:50: error[unsupported-operation] `math.prod` of `Counted` objects whose operator can return another type is not supported
+    ");
+}
+
+#[test]
 fn rounding_an_object_has_the_type_of_its_method() {
     differential::compare(indoc! {r#"
         import math

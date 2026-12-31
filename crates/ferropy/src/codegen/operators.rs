@@ -270,6 +270,56 @@ impl Emitter<'_, '_> {
         Ok(rest)
     }
 
+    // Report whether every method that `operation` can call on operands of the
+    // types `left` and `right` returns an object of `ty`.
+    pub(super) fn keeps_type(
+        &mut self,
+        operation: Operation,
+        left: RustType,
+        right: RustType,
+        ty: RustType,
+    ) -> bool {
+        let kept = self.concrete_classes(ty);
+        let (lefts, rights) = (self.concrete_classes(left), self.concrete_classes(right));
+        let mut attempts = Vec::new();
+        for &left in &lefts {
+            for &right in &rights {
+                attempts.extend(
+                    operation
+                        .kind
+                        .attempts(self.program, self.classes, left, right),
+                );
+            }
+        }
+        attempts.into_iter().all(|attempt| {
+            let name: &str = attempt.dunder.into();
+            let Some(sig) =
+                self.method_signature(attempt.owner, attempt.concrete, name, Role::Method)
+            else {
+                return true;
+            };
+            let returned = match sig.returns {
+                RustType::Optional(inner) if attempt.defers => *inner,
+                returned => returned,
+            };
+            self.concrete_classes(returned)
+                .iter()
+                .all(|class| class.is_some() && kept.contains(class))
+        })
+    }
+
+    // The classes that a value of type `ty` can have, or `None` alone for a
+    // value that is not an object.
+    fn concrete_classes(&self, ty: RustType) -> Vec<Option<usize>> {
+        ty.receivers().map_or_else(
+            || vec![None],
+            |receivers| {
+                let classes = self.program.classes.concrete(receivers);
+                classes.into_iter().map(Some).collect()
+            },
+        )
+    }
+
     // Report whether an object of type `ty` can have an `__radd__`, which Python
     // tries before a list extends itself with the object.
     pub(super) fn reflects_add(&self, ty: RustType) -> bool {
