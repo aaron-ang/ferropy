@@ -2546,6 +2546,12 @@ impl Emitter<'_, '_> {
                         Ok(value) => bound.extend(value),
                         Err(error) => scope.rejected.push(error.downcast()?),
                     }
+                    if let Stmt::AnnAssign(assign) = stmt
+                        && !scope.gated(stmt)
+                        && let Err(error) = scope.check_annotation(&assign.annotation)
+                    {
+                        scope.rejected.push(error.downcast()?);
+                    }
                 }
                 scope.set_names(index, &bound, inherits)
             })

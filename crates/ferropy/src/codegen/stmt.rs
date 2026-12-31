@@ -241,7 +241,7 @@ impl Emitter<'_, '_> {
                     self.push(checks);
                 }
             }
-            return Ok(());
+            return self.check_signature(def);
         }
         let key = if self.returns.is_none() {
             def.name.to_string()
@@ -263,12 +263,29 @@ impl Emitter<'_, '_> {
         let outer = mem::replace(&mut self.rebinding, rebinding.collect());
         let result = self.statement(stmt);
         self.rebinding = outer;
-        result
+        result?;
+        // Python evaluates the annotation of a module's variable after it
+        // assigns the value, and never evaluates that of a local variable.
+        match stmt {
+            Stmt::AnnAssign(assign) if self.returns.is_none() => {
+                self.check_annotation(&assign.annotation)
+            }
+            _ => Ok(()),
+        }
     }
 
-    fn type_name(&mut self, name: &ExprName, value: Option<&Expr>) -> Result<()> {
+    fn type_name(&mut self, stmt: &Stmt, name: &ExprName, value: Option<&Expr>) -> Result<()> {
         if let Some(value) = value {
             let checks = self.check_bound(value)?;
+            self.push(checks);
+        } else if let Stmt::Assign(assign) = stmt
+            && let Expr::Call(call) = assign.value.as_ref()
+        {
+            // The call that makes a type variable evaluates its arguments.
+            let mut checks = self.check_bound(&call.func)?;
+            for argument in call.arguments.iter_source_order() {
+                checks.extend(self.check_bound(argument.value())?);
+            }
             self.push(checks);
         }
         self.bind_type(name.id.as_str());
@@ -279,7 +296,7 @@ impl Emitter<'_, '_> {
         // A type variable or alias has no runtime value, so its name only records that
         // the declaration ran.
         if let Some(TypeName { name, value }) = aliases::type_name(&self.model, stmt) {
-            return self.type_name(name, value);
+            return self.type_name(stmt, name, value);
         }
         match stmt {
             Stmt::Assign(assign) => self.assignment(assign)?,

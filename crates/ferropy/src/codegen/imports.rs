@@ -16,7 +16,7 @@ use ty_python_semantic::types::Type;
 
 use super::{Emitter, Signature, Unsupported, expr::Typed, finals, scope::Access};
 use crate::analysis::{
-    self,
+    self, Annotations,
     aliases::{self, InferredType},
     decorators, exceptions,
 };
@@ -252,13 +252,62 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    // Check that the names in `annotation` are bound, if Python evaluates it
+    // when it runs the code around it.
+    pub(super) fn check_annotation(&mut self, annotation: &Expr) -> Result<()> {
+        let suite = self.program.modules[self.module].parsed.suite();
+        if analysis::annotations(suite, self.python()) == Annotations::Evaluated {
+            let checks = self.check_bound(annotation)?;
+            self.push(checks);
+        }
+        Ok(())
+    }
+
+    // Check the annotations of `def` in the order that Python evaluates them.
+    pub(super) fn check_signature(&mut self, def: &StmtFunctionDef) -> Result<()> {
+        let parameters = &def.parameters;
+        let annotations = [&parameters.args, &parameters.posonlyargs]
+            .into_iter()
+            .flatten()
+            .map(|parameter| &parameter.parameter)
+            .chain(parameters.vararg.as_deref())
+            .chain(
+                parameters
+                    .kwonlyargs
+                    .iter()
+                    .map(|parameter| &parameter.parameter),
+            )
+            .chain(parameters.kwarg.as_deref())
+            .filter_map(|parameter| parameter.annotation())
+            .chain(def.returns.as_deref());
+        for annotation in annotations {
+            self.check_annotation(annotation)?;
+        }
+        Ok(())
+    }
+
+    // Report whether `name`, in a class body, reads what the body binds.
+    fn reads_member(&self, name: &ExprName) -> bool {
+        let db: &dyn ty_python_core::Db = self.model.db();
+        let scope = self.model.scope(name.into());
+        self.model
+            .reaching_definitions(name)
+            .is_some_and(|reaching| {
+                let mut definitions = reaching.definitions().iter();
+                definitions.any(|definition| Some(definition.file_scope(db)) == scope)
+            })
+    }
+
     // Return the checks that the names in `value`, a type or a default that
     // nothing uses, are bound, which Python makes when it evaluates it.
     pub(super) fn check_bound(&mut self, value: &Expr) -> Result<TokenStream> {
         let mut checks = TokenStream::new();
         match value {
             Expr::Name(name) => {
-                if let Some((value, _)) = self.class_name(name)? {
+                if self.class_body.is_some()
+                    && self.reads_member(name)
+                    && let Some((value, _)) = self.class_name(name)?
+                {
                     return Ok(quote!(let _ = #value;));
                 }
                 // A type parameter is bound wherever code can name it.
@@ -269,7 +318,12 @@ impl Emitter<'_, '_> {
                     .is_none_or(|reaching| {
                         let mut definitions = reaching.definitions().iter();
                         definitions.all(|definition| {
-                            matches!(definition.kind(db), DefinitionKind::TypeVar(_))
+                            matches!(
+                                definition.kind(db),
+                                DefinitionKind::TypeVar(_)
+                                    | DefinitionKind::ParamSpec(_)
+                                    | DefinitionKind::TypeVarTuple(_)
+                            )
                         })
                     });
                 if !bound && !self.poisoned.contains(name.id.as_str()) {
@@ -287,8 +341,15 @@ impl Emitter<'_, '_> {
                 }
             }
             Expr::Attribute(attr) => {
-                checks.extend(self.attribute_checks(attr)?);
+                checks.extend(
+                    if self.program.module_of(self.module, &attr.value).is_some() {
+                        self.attribute_checks(attr)?
+                    } else {
+                        self.check_bound(&attr.value)?
+                    },
+                );
             }
+            Expr::Starred(starred) => checks.extend(self.check_bound(&starred.value)?),
             Expr::Subscript(subscript) => {
                 checks.extend(self.check_bound(&subscript.value)?);
                 checks.extend(self.check_bound(&subscript.slice)?);

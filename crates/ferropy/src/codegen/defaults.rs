@@ -57,6 +57,7 @@ impl Emitter<'_, '_> {
 
     // Store the defaults that a def evaluates, in order, for calls to read:
     // a top-level function's in module state, a nested function's in locals.
+    // Then check the names in its annotations.
     pub(super) fn store_defaults(&mut self, def: &StmtFunctionDef, key: &str) -> Result<()> {
         // A def the gate rejected has no signature.
         let Some(sig) = self.functions.get(key).cloned() else {
@@ -82,7 +83,7 @@ impl Emitter<'_, '_> {
             };
             self.bind(value, default.range(), ty.0, ty.1)?;
         }
-        Ok(())
+        self.check_signature(def)
     }
 
     // The functions that C ABI wrappers call for an argument they are not

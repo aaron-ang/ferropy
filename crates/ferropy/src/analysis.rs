@@ -106,15 +106,31 @@ pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> boo
     name.id == expected && unbound(model, name)
 }
 
-/// Report whether Python `version` evaluates the annotations in the module
-/// `suite` when it runs the code around them.
-pub(crate) fn evaluates_annotations(suite: &[Stmt], version: PythonVersion) -> bool {
+/// When Python evaluates the annotations of a module's code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Annotations {
+    /// When it runs the code around them.
+    Evaluated,
+    /// When something reads them.
+    Deferred,
+    /// Never: they are strings.
+    Postponed,
+}
+
+/// When Python `version` evaluates the annotations in the module `suite`.
+pub(crate) fn annotations(suite: &[Stmt], version: PythonVersion) -> Annotations {
     let postponed = suite.iter().any(|stmt| {
         matches!(stmt, Stmt::ImportFrom(import)
             if import.module.as_deref() == Some("__future__")
                 && import.names.iter().any(|alias| alias.name.as_str() == "annotations"))
     });
-    version < PythonVersion::PY314 && !postponed
+    if postponed {
+        Annotations::Postponed
+    } else if version < PythonVersion::PY314 {
+        Annotations::Evaluated
+    } else {
+        Annotations::Deferred
+    }
 }
 
 /// Report whether `expr` names one of the functions that the standard `typing`

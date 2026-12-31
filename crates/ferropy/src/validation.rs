@@ -159,13 +159,7 @@ fn validate_module(
     named::check(model, parsed.suite(), &mut validator.report);
     recursion::check(model, parsed.suite(), &mut validator.report);
     type_checking::check(model, parsed, &mut validator.report);
-    aliases::check(
-        program,
-        classes,
-        module,
-        parsed.suite(),
-        &mut validator.report,
-    );
+    aliases::check(program, module, parsed.suite(), &mut validator.report);
     computed_modules::check(model, parsed, &mut validator.report);
     module_getattr::check(model, parsed, &mut validator.report);
     (validator.report, validator.tainted)
