@@ -214,7 +214,10 @@ impl<'a> Validator<'a, '_> {
             .iter()
             .any(|name| analysis::builtin(self.model, &call.func, name));
         match call.arguments.args.as_ref() {
-            [iterable] if ordering => self.visit_iterated(iterable),
+            [iterable] if ordering => {
+                self.check_later_assignments(call, 0);
+                self.visit_iterated(iterable);
+            }
             [value] if self.visit_measurement(call, value) => {}
             _ if matches => {}
             _ if self.throws(call) => self.visit_thrown(call),
@@ -241,6 +244,7 @@ impl<'a> Validator<'a, '_> {
                     }
                     match arg {
                         Expr::Generator(generator) if consumes => {
+                            self.check_later_assignments(call, index);
                             self.visit_consumed(arg, generator);
                         }
                         _ if passed || raisable && self.function_value(arg) => {
