@@ -3017,3 +3017,30 @@ fn super_can_reach_a_class_method_that_names_its_class_as_the_keyword() {
         Both.make()
     "#});
 }
+
+#[test]
+fn rejects_private_parameters_that_a_keyword_can_name() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Base:
+            def __init_subclass__(cls, *, __tag: int = 0, **kw: int) -> None:
+                print(__tag, kw)
+
+            def run(self, __size: int = 0) -> None:
+                print(__size)
+
+
+        class Child(Base, _Base__tag=7):
+            pass
+    "}), @"
+    input.py:2:35: error[unsupported-syntax] private parameter `__tag` that is not positional-only is not supported
+    input.py:5:19: error[unsupported-syntax] private parameter `__size` that is not positional-only is not supported
+    ");
+    differential::compare(indoc! {"
+        class Base:
+            def run(self, __size: int, /, *__rest: int, **__named: int) -> None:
+                print(__size, __rest, __named)
+
+
+        Base().run(1, 2, _Base__size=3, __size=4)
+    "});
+}

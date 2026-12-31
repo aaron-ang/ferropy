@@ -3,8 +3,8 @@
 use std::{collections::HashSet, mem, slice};
 
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprContext, ExprName, Stmt, StmtClassDef, StmtFunctionDef,
-    TypeParam,
+    Expr, ExprAttribute, ExprCall, ExprContext, ExprName, Parameters, Stmt, StmtClassDef,
+    StmtFunctionDef, TypeParam,
     visitor::{self, Visitor},
 };
 use ruff_python_stdlib::identifiers;
@@ -1958,6 +1958,20 @@ impl<'a> Visitor<'a> for PrivateNames<'_, 'a, '_> {
                 .unsupported(name.range(), &Unsupported::new(construct, false));
         }
         visitor::walk_expr(self, expr);
+    }
+
+    // Python adds the class's name to such a parameter, so a keyword argument
+    // has to name it that way, while ty compares the names as written.
+    fn visit_parameters(&mut self, parameters: &'a Parameters) {
+        for parameter in parameters.args.iter().chain(&parameters.kwonlyargs) {
+            let name = parameter.name();
+            if self.validator.classes.mangled(Some(self.class), name) != name.as_str() {
+                let construct = format!("private parameter `{name}` that is not positional-only");
+                self.validator
+                    .unsupported(name.range(), &Unsupported::new(construct, false));
+            }
+        }
+        visitor::walk_parameters(self, parameters);
     }
 }
 
