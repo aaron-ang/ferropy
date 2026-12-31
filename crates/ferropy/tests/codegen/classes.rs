@@ -3075,3 +3075,64 @@ fn rejects_two_spellings_of_a_private_variable() {
     input.py:9:13: error[unsupported-syntax] nested function is not supported yet
     ");
 }
+
+#[test]
+fn stored_methods_and_classes_reject_a_keyword_that_names_their_receiver() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class A:
+            def __init__(self, n: int = 0, /, *rest: int, **kw: int) -> None:
+                print("init", n, rest, kw)
+
+            @classmethod
+            def make(cls, n: int, *rest: int, m: int = 2, **kw: int) -> None:
+                print("made", n, rest, m, kw)
+
+            @classmethod
+            def free(cls, /, n: int = 1, **kw: int) -> None:
+                print("free", n, kw)
+
+
+        class B:
+            def __init__(self, /, **kw: int) -> None:
+                print("init", kw)
+
+
+        def go(f: Callable[..., object], kw: dict[str, int]) -> None:
+            f(1, 2, 3, m=4, x=5)
+            f(7)
+            f(7, **kw)
+
+
+        def named(f: Callable[..., object], kw: dict[str, int]) -> None:
+            f(**kw)
+            f(self=1)
+            f(cls=1)
+
+
+        go(A, {"y": 1})
+        go(A.make, {"y": 1})
+        named(A.free, {"cls": 3, "n": 4})
+        named(B, {"self": 3})
+
+
+        def collides(f: Callable[..., object], name: str) -> None:
+            try:
+                f(**{"n": 1, name: 2})
+            except TypeError:
+                print("error")
+
+
+        collides(A, "self")
+        collides(A.make, "cls")
+        collides(A.free, "cls")
+        stored = A.make
+        unpacked = {"n": 1, "cls": 2}
+        try:
+            stored(**unpacked)
+        except TypeError:
+            print("error")
+    "#});
+}

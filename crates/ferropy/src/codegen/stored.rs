@@ -291,7 +291,8 @@ impl Emitter<'_, '_> {
         }
         let first = sig.captures.len();
         let parameters = self.parameters(&sig, &mut setup, at.start())?;
-        let (bindings, values) = self.received(&sig.name, &parameters, at.start())?;
+        let class = sig.class_parameter.as_ref();
+        let (bindings, values) = self.received(&sig.name, class, &parameters, at.start())?;
         for (argument, value) in arguments[first..].iter_mut().zip(values) {
             *argument = Some((at.start(), value));
         }
@@ -364,7 +365,7 @@ impl Emitter<'_, '_> {
         let mut setup = TokenStream::new();
         let mut parameters = self.parameters(own, &mut setup, at)?;
         parameters[0].ty = RustType::Object(class);
-        let (bindings, mut values) = self.received(&name, &parameters, at)?;
+        let (bindings, mut values) = self.received(&name, None, &parameters, at)?;
         let (object, _) = values.remove(0);
         let result = self.dispatch(
             at,
@@ -400,8 +401,9 @@ impl Emitter<'_, '_> {
         self.hold_functions(&mut sig);
         let mut setup = TokenStream::new();
         let mut parameters = self.parameters(&sig, &mut setup, at)?;
-        parameters.remove(0);
-        let (bindings, values) = self.received(label, &parameters, at)?;
+        let object = parameters.remove(0);
+        let receiver = Some((object.name, object.kind));
+        let (bindings, values) = self.received(label, receiver.as_ref(), &parameters, at)?;
         let (call, _) = self.call_method(sig, quote!(object), class, values, at)?;
         Ok((quote!(#setup #bindings), call))
     }
@@ -443,10 +445,13 @@ impl Emitter<'_, '_> {
         let name = classes::original(&sig.name).to_owned();
         let mut setup = TokenStream::new();
         let mut parameters = self.parameters(&sig, &mut setup, at)?;
-        if object.is_some() {
-            parameters.remove(0);
-        }
-        let (bindings, values) = self.received(&name, &parameters, at)?;
+        let receiver = if object.is_some() {
+            let object = parameters.remove(0);
+            Some((object.name, object.kind))
+        } else {
+            sig.class_parameter.clone()
+        };
+        let (bindings, values) = self.received(&name, receiver.as_ref(), &parameters, at)?;
         let (result, ty) = if let Some((object, class)) = object {
             self.call_method(sig, object, class, values, at)?
         } else {
@@ -491,9 +496,12 @@ impl Emitter<'_, '_> {
 
     // Bind the tagged arguments of a stored function to its parameters: the
     // statements that check their number, and the value of each parameter.
+    // `receiver` is the parameter before them that already has a value, which an
+    // argument cannot name.
     fn received(
         &self,
         function: &str,
+        receiver: Option<&(String, Kind)>,
         parameters: &[Parameter],
         at: TextSize,
     ) -> Result<(TokenStream, Vec<Typed>)> {
@@ -516,8 +524,9 @@ impl Emitter<'_, '_> {
             };
             return Ok((bindings, values));
         }
+        let leading = usize::from(receiver.is_some());
         let mut values = Vec::new();
-        for (index, parameter) in parameters.iter().enumerate() {
+        for (index, parameter) in (leading..).zip(parameters) {
             let slot = Literal::usize_unsuffixed(index);
             let Some(default) = &parameter.default else {
                 values.push(argument(quote!(bound.required(#slot)), parameter)?);
@@ -534,13 +543,18 @@ impl Emitter<'_, '_> {
                 quote!(match bound.take(#slot) { Some(value) => #passed, None => #default });
             values.push((value, ty));
         }
-        let declared = parameters.iter().map(|parameter| {
-            unpacking::bound_parameter(&parameter.name, parameter.kind, parameter.default.is_some())
-        });
-        let passed = parameters.iter().map(|_| false);
+        let declared = receiver
+            .map(|(name, kind)| unpacking::bound_parameter(name, *kind, false))
+            .into_iter()
+            .chain(parameters.iter().map(|parameter| {
+                let default = parameter.default.is_some();
+                unpacking::bound_parameter(&parameter.name, parameter.kind, default)
+            }));
+        let passed = (0..leading + parameters.len()).map(|index| index < leading);
+        let leading = Literal::usize_unsuffixed(leading);
         let bindings = quote! {
             let mut bound = rt::function::collect(#function, arguments)?
-                .bind(#function, &[#(#declared),*], &[#(#passed),*], 0)?;
+                .bind(#function, &[#(#declared),*], &[#(#passed),*], #leading)?;
         };
         Ok((bindings, values))
     }
@@ -618,7 +632,7 @@ impl Emitter<'_, '_> {
                 default,
             });
         }
-        let (bindings, values) = self.received("<lambda>", &parameters, lambda.start())?;
+        let (bindings, values) = self.received("<lambda>", None, &parameters, lambda.start())?;
         let params = parameters
             .iter()
             .zip(&values)
