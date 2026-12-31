@@ -126,6 +126,11 @@ fn async_generators_suspend_and_close() {
     differential::compare(include_str!("../fixtures/async_generator_steps.py"));
 }
 
+#[test]
+fn exceptions_thrown_into_generators_live_as_in_cpython() {
+    differential::compare(include_str!("../fixtures/thrown_exceptions.py"));
+}
+
 // CPython before 3.13 leaves such a generator running for good.
 #[test]
 fn closing_a_coroutine_closes_the_async_generator_that_it_awaits() {

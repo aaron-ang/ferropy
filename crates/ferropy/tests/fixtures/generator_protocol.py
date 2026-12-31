@@ -179,3 +179,19 @@ try:
 except OSError as error:
     print(error)
 print(next(gen2, -5))
+
+
+class Sent:
+    def __del__(self) -> None:
+        print("dropped")
+
+
+def resumes() -> Generator[int, Sent | None, None]:
+    yield 1
+    print("resumed")
+    yield 2
+
+
+kept = resumes()
+print(next(kept))
+print(kept.send(Sent()))

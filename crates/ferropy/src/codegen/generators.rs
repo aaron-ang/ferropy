@@ -127,35 +127,52 @@ impl Emitter<'_, '_> {
                 quote!(#resumed.send(#value)?)
             }
             ("throw", [exception]) => {
-                let exception = self.thrown(exception)?;
+                let (setup, exception) = self.thrown(exception)?;
                 let throw = if self.python() < PythonVersion::PY312 {
                     quote!(throw_replacing_stop)
                 } else {
                     quote!(throw)
                 };
-                quote!(#resumed.#throw(#exception)?)
+                quote!(({
+                    let resumed = &#resumed;
+                    #setup
+                    resumed.#throw(#exception)?
+                }))
             }
             ("close", []) => quote!(#resumed.close()?),
             _ => return Err(coroutines::unknown_method(attr, kind)),
         })
     }
 
-    // The exception that a call of `throw` passes.
-    pub(super) fn thrown(&mut self, exception: &Expr) -> Result<TokenStream> {
+    // The statements that evaluate the argument of a call of `throw`, and the
+    // exception, which the second part creates if the argument is a class. As in
+    // CPython, the call holds an exception that it gets until it ends, but not
+    // one that it creates.
+    pub(super) fn thrown(&mut self, exception: &Expr) -> Result<(TokenStream, TokenStream)> {
         if self.reads_class(exception) {
             let value = self.boxed(exception)?;
             // The generator receives what creating the exception raises, but not
             // what reading its class raises.
-            return Ok(quote!(#value.raised().unwrap_or_else(|error| error)));
+            return Ok((
+                quote!(let exception = #value;),
+                quote!(exception.raised().unwrap_or_else(|error| error)),
+            ));
         }
         let made = self.exception(exception)?;
         let creates =
             self.names_group(exception) || matches!(self.class_of(exception)?, Some((_, true)));
         // The generator receives what creating the exception raises.
         Ok(if creates {
-            quote!((|| -> rt::Result<_> { Ok(#made) })().unwrap_or_else(|error| error))
+            let create = quote!((|| -> rt::Result<_> { Ok(#made) })());
+            (
+                TokenStream::new(),
+                quote!(#create.unwrap_or_else(|error| error)),
+            )
         } else {
-            made
+            (
+                quote!(let exception = #made.shared();),
+                quote!(exception.clone()),
+            )
         })
     }
 

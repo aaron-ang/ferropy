@@ -237,15 +237,19 @@ impl Yields {
         item.ok_or_else(exhausted)
     }
 
-    /// Raise `exception` where an asynchronous generator stopped, and await the
-    /// next item, or `None` if the generator has finished already. A
+    /// Raise what `create` gives where an asynchronous generator stopped, and
+    /// await the next item, or `None` if the generator has finished already. A
     /// `StopIteration` that ends a generator before it starts gives its value.
     ///
     /// # Errors
     ///
-    /// Raises what [`Yields::anext`] raises, and `exception` if the generator
+    /// Raises what [`Yields::anext`] raises, and the exception if the generator
     /// does not handle it or has not started.
-    pub async fn athrow(&self, generator: AsyncGenerator, exception: Exception) -> Result<Value> {
+    pub async fn athrow(
+        &self,
+        generator: AsyncGenerator,
+        create: impl FnOnce() -> Exception,
+    ) -> Result<Value> {
         if generator.is_finished() {
             return Ok(Value::None);
         }
@@ -254,6 +258,7 @@ impl Yields {
             generator.0.running.set(false);
             return Err(exhausted());
         }
+        let exception = create();
         if generator.is_unstarted() {
             generator.finish();
             // A `StopIteration` that no body turns into another error ends the
@@ -278,14 +283,18 @@ impl Yields {
     pub async fn athrow_replacing_stop(
         &self,
         generator: AsyncGenerator,
-        exception: Exception,
+        create: impl FnOnce() -> Exception,
     ) -> Result<Value> {
-        let exception = if generator.is_unstarted() {
-            leaked(exception, Kind::AsyncGenerator)
-        } else {
-            exception
+        let unstarted = generator.is_unstarted();
+        let create = || {
+            let exception = create();
+            if unstarted {
+                leaked(exception, Kind::AsyncGenerator)
+            } else {
+                exception
+            }
         };
-        self.athrow(generator, exception).await
+        self.athrow(generator, create).await
     }
 
     /// Finish an asynchronous generator, running the `finally` clauses around

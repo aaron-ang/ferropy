@@ -132,7 +132,7 @@ impl Emitter<'_, '_> {
                 }))
             }
             (Kind::Throw, [exception]) => {
-                let exception = self.thrown(exception)?;
+                let (setup, exception) = self.thrown(exception)?;
                 let throw = if self.python() < PythonVersion::PY312 {
                     quote!(athrow_replacing_stop)
                 } else {
@@ -140,8 +140,8 @@ impl Emitter<'_, '_> {
                 };
                 quote!(({
                     let generator = #iterator.async_generator()?;
-                    let exception = #exception;
-                    yields.#throw(generator, exception).await?
+                    #setup
+                    yields.#throw(generator, || #exception).await?
                 }))
             }
             (Kind::Close, []) => quote!(({

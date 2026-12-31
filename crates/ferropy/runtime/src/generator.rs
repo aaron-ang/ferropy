@@ -189,6 +189,8 @@ impl Generator {
     /// Raises what [`Generator::next_item`] raises, and `TypeError` if `value`
     /// is not `None` and the generator has not started.
     pub fn send(&self, value: Value) -> Result<Value> {
+        // As in CPython, the call holds the value until the generator stops.
+        let _held = value.clone();
         item(self.step(Resume::Send(value))?)
     }
 
