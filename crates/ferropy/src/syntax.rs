@@ -66,7 +66,6 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::AnnAssign(assign) if !assign.target.is_name_expr() => {
             unsupported("annotated assignment to an item", UNPLANNED)
         }
-        Stmt::For(stmt) if stmt.is_async => unsupported("`async for` loop", UNPLANNED),
         Stmt::FunctionDef(def) => function(def),
         Stmt::TypeAlias(alias) => type_parameters(alias.type_params.as_deref()),
         _ => None,
@@ -128,27 +127,20 @@ fn misplaced(kind: &str) -> Unsupported {
 pub(crate) fn expression(expr: &Expr) -> Option<Unsupported> {
     let unsupported = |construct: &str, planned| Some(Unsupported::new(construct, planned));
     match expr {
-        Expr::ListComp(ExprListComp { generators, .. })
-        | Expr::SetComp(ExprSetComp { generators, .. })
-        | Expr::Generator(ExprGenerator { generators, .. })
-            if asynchronous(generators) =>
-        {
-            unsupported("asynchronous comprehension", UNPLANNED)
+        Expr::Generator(ExprGenerator { generators, .. }) if asynchronous(generators) => {
+            unsupported("asynchronous generator expression", PLANNED)
         }
         // Only the first iterable runs outside the generator.
         Expr::Generator(ExprGenerator {
             elt, generators, ..
-        }) if any_over_expr(elt, &Expr::is_await_expr)
+        }) if any_over_expr(elt, &awaits)
             || generators.iter().enumerate().any(|(index, clause)| {
                 let iterable = (index > 0).then_some(&clause.iter);
                 let mut parts = clause.ifs.iter().chain(iterable);
-                parts.any(|part| any_over_expr(part, &Expr::is_await_expr))
+                parts.any(|part| any_over_expr(part, &awaits))
             }) =>
         {
             unsupported("`await` in a generator expression", PLANNED)
-        }
-        Expr::DictComp(comprehension) if asynchronous(&comprehension.generators) => {
-            unsupported("asynchronous comprehension", UNPLANNED)
         }
         Expr::DictComp(comprehension) if comprehension.key.is_none() => {
             unsupported("dict unpacking in a comprehension", UNPLANNED)
@@ -206,6 +198,17 @@ fn star_counts(before: usize, after: usize) -> Option<&'static str> {
         Some("more than 8388606 targets after a starred target")
     } else {
         None
+    }
+}
+
+// Report whether `expr` itself awaits, not whether its operands do.
+fn awaits(expr: &Expr) -> bool {
+    match expr {
+        Expr::Await(_) => true,
+        Expr::ListComp(ExprListComp { generators, .. })
+        | Expr::SetComp(ExprSetComp { generators, .. }) => asynchronous(generators),
+        Expr::DictComp(comprehension) => asynchronous(&comprehension.generators),
+        _ => false,
     }
 }
 

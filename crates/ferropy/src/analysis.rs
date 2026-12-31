@@ -26,8 +26,8 @@ use ruff_db::parsed::ParsedModuleRef;
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::name::UnqualifiedName;
 use ruff_python_ast::{
-    Alias, Expr, ExprAttribute, ExprName, ExprRef, Identifier, Parameters, Pattern, PythonVersion,
-    Stmt, StmtAssert, StmtFunctionDef, helpers,
+    Alias, Comprehension, Expr, ExprAttribute, ExprName, ExprRef, Identifier, Parameters, Pattern,
+    PythonVersion, Stmt, StmtAssert, StmtFunctionDef, helpers,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -623,7 +623,8 @@ impl<'a> Visitor<'a> for Suspensions {
                 }
             }
             _ => {
-                self.awaits |= matches!(stmt, Stmt::With(with) if with.is_async);
+                self.awaits |= matches!(stmt, Stmt::With(with) if with.is_async)
+                    || matches!(stmt, Stmt::For(repeat) if repeat.is_async);
                 visitor::walk_stmt(self, stmt);
             }
         }
@@ -644,6 +645,10 @@ impl<'a> Visitor<'a> for Suspensions {
             _ => visitor::walk_expr(self, expr),
         }
     }
+    fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
+        self.awaits |= comprehension.is_async;
+        visitor::walk_comprehension(self, comprehension);
+    }
 }
 
 impl Suspensions {
@@ -653,6 +658,23 @@ impl Suspensions {
             self.visit_expr(default);
         }
     }
+}
+
+/// Report whether a comprehension that builds `elements` awaits, outside its
+/// first iterable, which the enclosing scope evaluates.
+pub(crate) fn awaits_in(generators: &[Comprehension], elements: &[&Expr]) -> bool {
+    let mut found = Suspensions::default();
+    for (index, clause) in generators.iter().enumerate() {
+        found.awaits |= clause.is_async;
+        let iterable = (index > 0).then_some(&clause.iter);
+        for part in clause.ifs.iter().chain(iterable) {
+            found.visit_expr(part);
+        }
+    }
+    for element in elements {
+        found.visit_expr(element);
+    }
+    found.awaits
 }
 
 /// Report whether `expr` yields, outside the lambdas in it.

@@ -492,7 +492,11 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Stmt::Expr(s) if syntax::inert(&s.value) => {}
             Stmt::For(s) => {
                 self.check_rebound_reads(s);
-                self.visit_iteration(&s.iter, &s.target);
+                if s.is_async {
+                    self.visit_async_iteration(&s.iter, &s.target);
+                } else {
+                    self.visit_iteration(&s.iter, &s.target);
+                }
                 self.visit_body(&s.body);
                 self.visit_body(&s.orelse);
             }
@@ -599,7 +603,11 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
     }
 
     fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
-        self.visit_iteration(&comprehension.iter, &comprehension.target);
+        if comprehension.is_async {
+            self.visit_async_iteration(&comprehension.iter, &comprehension.target);
+        } else {
+            self.visit_iteration(&comprehension.iter, &comprehension.target);
+        }
         for condition in &comprehension.ifs {
             self.visit_tested(condition);
         }

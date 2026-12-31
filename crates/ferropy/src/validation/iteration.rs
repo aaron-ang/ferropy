@@ -82,6 +82,27 @@ impl<'a> Validator<'a, '_> {
         self.visit_iterated_target(target, value);
     }
 
+    // Check the iterable and the target of an `async for` clause. ty checks that
+    // the static type of an object has an `__aiter__`.
+    pub(super) fn visit_async_iteration(&mut self, iter: &'a Expr, target: &'a Expr) {
+        let classes = Self::object_classes(self.operand_type(iter));
+        let mut family = classes
+            .iter()
+            .flat_map(|&class| self.program.classes.family(class));
+        if classes.is_empty() || family.any(|class| !self.defines_async_iterator(class)) {
+            let construct = "`async for` over anything but an object with an `__aiter__`";
+            self.unsupported(iter.range(), &Unsupported::new(construct, true));
+        }
+        self.check_awaited_unpacking(target, iter);
+        self.holders.insert(iter.range());
+        self.visit_expr(iter);
+        self.visit_iterated_target(target, iter);
+    }
+
+    fn defines_async_iterator(&self, class: usize) -> bool {
+        self.classes.defined(class, Dunder::AIter).is_some()
+    }
+
     // Visit an iterable that its consumer iterates where it is written, such as
     // the one that `sorted` orders. A `range`, a dict view or a generator
     // expression has no value of its type there.

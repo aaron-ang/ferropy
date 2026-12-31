@@ -522,7 +522,7 @@ impl Emitter<'_, '_> {
             ("format", [] | [_]) => self.object_format(arg, rest.first())?,
             ("iter", []) => {
                 let value = self.value_operand(arg)?;
-                self.object_iterator(range, value)?
+                self.object_iterator(range, Dunder::Iter, value)?
             }
             ("next", []) => {
                 let value = self.value_operand(arg)?;
