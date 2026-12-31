@@ -19,6 +19,7 @@ use crate::db::TranspilerDb;
 use crate::diagnostics::Report;
 use crate::program::{self, Program};
 use crate::syntax::Unsupported;
+use crate::units;
 
 pub(crate) const SOURCE: &str = include_str!("../python/ferropy/__init__.py");
 
@@ -80,23 +81,8 @@ pub(crate) fn count(program: &Program) -> usize {
         .iter()
         .enumerate()
         .map(|(index, module)| {
-            module
-                .parsed
-                .suite()
-                .iter()
-                .flat_map(|stmt| match stmt {
-                    Stmt::FunctionDef(def) => vec![def],
-                    Stmt::ClassDef(class) => class
-                        .body
-                        .iter()
-                        .filter_map(|stmt| match stmt {
-                            Stmt::FunctionDef(def) => Some(def),
-                            _ => None,
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                })
-                .filter(|def| marked(program, index, def))
+            units::functions(module.parsed.suite())
+                .filter(|(def, _)| marked(program, index, def))
                 .count()
         })
         .sum()
@@ -110,21 +96,9 @@ pub(crate) fn count(program: &Program) -> usize {
 pub(crate) fn misplaced(program: &Program) -> Vec<(usize, TextRange, &'static str)> {
     let mut found = Vec::new();
     for (index, module) in program.modules.iter().enumerate() {
-        let mut units = HashSet::new();
-        for stmt in module.parsed.suite() {
-            match stmt {
-                Stmt::FunctionDef(def) => {
-                    units.insert(ptr::from_ref(def));
-                }
-                Stmt::ClassDef(class) => {
-                    units.extend(class.body.iter().filter_map(|stmt| match stmt {
-                        Stmt::FunctionDef(def) => Some(ptr::from_ref(def)),
-                        _ => None,
-                    }));
-                }
-                _ => {}
-            }
-        }
+        let units = units::functions(module.parsed.suite())
+            .map(|(def, _)| ptr::from_ref(def))
+            .collect();
         let mut finder = Misplaced {
             program,
             module: index,

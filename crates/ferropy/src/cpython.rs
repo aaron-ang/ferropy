@@ -40,7 +40,7 @@ use ruff_db::{
     source,
     system::{SystemPath, SystemPathBuf},
 };
-use ruff_python_ast::{PythonVersion, Stmt, StmtFunctionDef};
+use ruff_python_ast::{PythonVersion, StmtFunctionDef};
 use ruff_text_size::{Ranged as _, TextRange, TextSize};
 
 pub(crate) use self::sites::{Candidate, ConstantUse, Operand, Site, Span};
@@ -306,14 +306,7 @@ fn functions(program: &Program) -> Result<Functions> {
     let mut blocked = Vec::new();
     for (index, module) in program.modules.iter().enumerate() {
         let mut names: HashMap<String, usize> = HashMap::new();
-        let defs = module.parsed.suite().iter().flat_map(|stmt| match stmt {
-            Stmt::FunctionDef(def) => vec![(def, None)],
-            Stmt::ClassDef(class) => units::methods(class)
-                .map(|def| (def, Some(class)))
-                .collect(),
-            _ => Vec::new(),
-        });
-        for (def, class) in defs {
+        for (def, class) in units::functions(module.parsed.suite()) {
             let earlier = names.entry(function::item_name(def, class)).or_default();
             let result = function::emit(program, index, def, class, *earlier);
             *earlier += 1;

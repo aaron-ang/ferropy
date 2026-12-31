@@ -7,10 +7,12 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::{definition::DefinitionKind, static_dunder_all};
 
 use crate::analysis::{self, decorators};
+use crate::diagnostics::Report;
 use crate::program::Program;
+use crate::syntax::Unsupported;
 
-/// The construct that every library build rejects for `Selection::Computed`.
-pub(crate) const COMPUTED_DUNDER_ALL: &str = "an `__all__` other than one literal list or tuple of strings that the module uses nowhere else";
+// The construct that every library build rejects for `Selection::Computed`.
+const COMPUTED_DUNDER_ALL: &str = "an `__all__` other than one literal list or tuple of strings that the module uses nowhere else";
 
 /// Which top-level functions and classes of the entry module a library
 /// exports.
@@ -24,6 +26,19 @@ pub(crate) enum Selection {
     Computed(TextRange),
     /// Those whose names do not start with an underscore.
     Public,
+}
+
+/// Add an error to `report` when the entry module of `program` computes its
+/// `__all__`.
+pub(crate) fn report_computed(program: &Program, report: &mut Report) {
+    if let Selection::Computed(range) = program.exports {
+        report.add(
+            program.modules[0].model.file(),
+            range,
+            "unsupported-syntax",
+            Unsupported::new(COMPUTED_DUNDER_ALL, false).message(),
+        );
+    }
 }
 
 /// Select the exports of `program`'s entry module: the names in its
