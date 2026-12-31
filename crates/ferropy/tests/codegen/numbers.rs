@@ -338,3 +338,13 @@ fn complex_division_by_zero_raises() {
 fn integer_operations_on_edge_values() {
     differential::compare(Program::fixture("exhaustive", "integers.py"));
 }
+
+#[test]
+fn float_operations_on_edge_values_and_short_texts() {
+    differential::compare(Program::fixture("exhaustive", "floats.py"));
+}
+
+#[test]
+fn lists_of_edge_numbers() {
+    differential::compare(Program::fixture("exhaustive", "number_lists.py"));
+}
