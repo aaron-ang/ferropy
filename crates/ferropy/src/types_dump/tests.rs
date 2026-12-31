@@ -37,12 +37,12 @@ fn annotated_float_preserves_numeric_kind() {
 }
 
 #[test]
-fn untyped_and_any_values_are_rejected() {
+fn untyped_values_are_rejected_and_any_is_a_value() {
     let found =
         types_dump::dump_types(&testing::fixture("mixed.py"), Some(PythonVersion::PY312)).unwrap();
 
     assert_eq!(find(&found, "x + 1").rust_type, "Err(Dynamic)");
-    assert_eq!(find(&found, "json.loads(\"{}\")").rust_type, "Err(Dynamic)");
+    assert_eq!(find(&found, "json.loads(\"{}\")").rust_type, "Value");
 }
 
 #[test]
@@ -55,13 +55,13 @@ fn relative_path_matches_absolute_path() {
 }
 
 #[test]
-fn dynamic_union_is_rejected() {
+fn dynamic_union_is_a_value() {
     let found = types_dump::dump_types(
         &testing::fixture("dynamic_union.py"),
         Some(PythonVersion::PY312),
     )
     .unwrap();
-    assert_eq!(find(&found, "value").rust_type, "Err(Dynamic)");
+    assert_eq!(find(&found, "value").rust_type, "Value");
 }
 
 #[test]

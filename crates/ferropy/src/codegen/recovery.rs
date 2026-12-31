@@ -238,6 +238,7 @@ impl<'db> Emitter<'_, 'db> {
             class_body: self.class_body,
             class_parameter: self.class_parameter.clone(),
             uncalled: self.uncalled.clone(),
+            dynamic: self.dynamic.clone(),
             functions: self.functions.clone(),
             nested: self.nested.clone(),
             defined: self.defined.clone(),

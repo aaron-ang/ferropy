@@ -121,6 +121,33 @@ wrong type, as in `self.done = False; self.run(); if self.done: ...`, Ferropy
 rejects the test in strict mode. To avoid that, read the value through a function
 or method. Without strict mode, rejected code behaves as in CPython.
 
+A type checker takes an object to have every attribute that its class assigns
+anywhere. It finds that code after `if not hasattr(self, "cache"):` never runs if
+another method assigns `self.cache`, so Ferropy rejects such a test in strict
+mode. Set the attribute in `__init__` instead, for example to `None`. `hasattr`
+works in a test for an attribute that the class does not declare, and for one
+that every object has.
+
+Strict mode also rejects `setattr` and `delattr` as values, as in
+`map(delattr, points, names)`. Call them directly, for example in a loop.
+
+A value of type `Any`, such as the result of `getattr(point, name)`, has a type
+only when the program runs. Strict mode lets code assign it to a variable, print
+it, compare it with `None`, test it with `isinstance` or `callable`, and pass it
+where the parameter is annotated. Give it a type before any other use, with a
+test or an annotation:
+
+```python
+value = getattr(point, name)
+if isinstance(value, int):
+    print(value + 1)
+size: int = value
+```
+
+The annotation makes native code [check the
+value](differences.md#values-of-type-any-in-native-code). Strict mode rejects
+`getattr` with a literal name: write `point.x` instead.
+
 Open an issue with a small example if you need a construct compiled.
 
 [Why Ferropy embeds CPython](fallback.md) explains the execution model.

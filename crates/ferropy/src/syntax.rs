@@ -13,6 +13,11 @@ pub(crate) struct Unsupported {
     planned: bool,
 }
 
+/// Report whether Python gives the attribute `name` a meaning of its own.
+pub(crate) fn special_name(name: &str) -> bool {
+    name.len() > 4 && name.starts_with("__") && name.ends_with("__")
+}
+
 impl Unsupported {
     pub(crate) fn new(construct: impl Into<String>, planned: bool) -> Self {
         Self {

@@ -120,11 +120,13 @@ impl Emitter<'_, '_> {
         args: &[Expr],
         kind: &str,
     ) -> Result<TokenStream> {
-        let (resumed, _) = self.borrowed(&attr.value)?;
-        Ok(match (attr.attr.as_str(), args) {
+        let (resumed, ty) = self.borrowed(&attr.value)?;
+        let method = attr.attr.as_str();
+        let check = (ty == RustType::Generator).then(|| quote!(resumed.has_method(#method)?;));
+        let resume = match (method, args) {
             ("send", [value]) => {
                 let value = self.boxed(value)?;
-                quote!(#resumed.send(#value)?)
+                quote!(resumed.send(#value)?)
             }
             ("throw", [exception]) => {
                 let (setup, exception) = self.thrown(exception)?;
@@ -133,15 +135,16 @@ impl Emitter<'_, '_> {
                 } else {
                     quote!(throw)
                 };
-                quote!(({
-                    let resumed = &#resumed;
-                    #setup
-                    resumed.#throw(#exception)?
-                }))
+                quote!(#setup resumed.#throw(#exception)?)
             }
-            ("close", []) => quote!(#resumed.close()?),
+            ("close", []) => quote!(resumed.close()?),
             _ => return Err(coroutines::unknown_method(attr, kind)),
-        })
+        };
+        Ok(quote!(({
+            let resumed = &#resumed;
+            #check
+            #resume
+        })))
     }
 
     // The statements that evaluate the argument of a call of `throw`, and the

@@ -2,6 +2,7 @@
 
 pub(crate) mod arguments;
 mod asyncio;
+mod attributes;
 mod builtin_methods;
 pub(crate) mod bytes;
 pub(crate) mod c_abi;

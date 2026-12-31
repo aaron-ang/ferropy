@@ -144,8 +144,12 @@ impl<'db> Tests<'_, '_, 'db> {
         if holds(attribute) {
             return false;
         }
-        self.classes.sharing(class, &name).any(|class| {
-            let class = &self.classes.entries[class];
+        // `setattr` can assign any value of the attribute's own type.
+        if self.classes.reflects(class, &name, false) {
+            return true;
+        }
+        self.classes.sharing(class, &name).any(|index| {
+            let class = &self.classes.entries[index];
             class
                 .assignments
                 .iter()

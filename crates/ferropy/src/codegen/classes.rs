@@ -109,24 +109,11 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
             let (id, name) = (format_ident!("a{slot}"), format!(" {name}"));
             quote!(#[doc = #name] pub(crate) #id: rt::Attribute<#ty>)
         });
-        // Values release in the order they are popped, last first.
-        let released: Vec<_> = attributes
-            .iter()
-            .rev()
-            .filter(|(.., ty)| nests(*ty))
-            .map(|(slot, ..)| format_ident!("a{slot}"))
-            .collect();
+        let extra = classes.holds_undeclared(index);
         let raises = !classes.exceptions(index).is_empty();
+        let release = release(&attributes, extra, raises);
+        let extra = extra.then(|| quote!(pub(crate) extra: rt::Extra,));
         let raisable = raises.then(|| quote!(pub(crate) raisable: rt::Raisable,));
-        let raises = raises.then(|| quote!(self.raisable.release(values);));
-        let release = (raises.is_some() || !released.is_empty()).then(|| {
-            quote! {
-                fn release(&self, values: &mut Vec<Value>) {
-                    #raises
-                    #(self.#released.release(values);)*
-                }
-            }
-        });
         let finalizer = hook(classes, shared, index, Dunder::Del);
         let texts = texts(classes, shared, index)?;
         let equality = equality(classes, shared, index);
@@ -170,7 +157,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
             };
             #[doc = #doc]
             #[derive(Default)]
-            pub(crate) struct #id { #(#fields,)* #raisable #finalizer }
+            pub(crate) struct #id { #(#fields,)* #extra #raisable #finalizer }
             impl rt::Instance for #id {
                 const CLASS: &'static rt::Description = &#description;
                 #state
@@ -194,6 +181,33 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
     }
     let imports = runtime_imports(&identifiers(&items));
     Ok(quote!(mod classes { #imports #items }))
+}
+
+// The hook that moves the values of an object's attributes elsewhere before
+// the object drops, unless none of them can hold objects.
+fn release(
+    attributes: &[(usize, &String, RustType)],
+    extra: bool,
+    raises: bool,
+) -> Option<TokenStream> {
+    // Values release in the order they are popped, last first.
+    let released: Vec<_> = attributes
+        .iter()
+        .rev()
+        .filter(|(.., ty)| nests(*ty))
+        .map(|(slot, ..)| format_ident!("a{slot}"))
+        .collect();
+    let raises = raises.then(|| quote!(self.raisable.release(values);));
+    let extra = extra.then(|| quote!(self.extra.release(values);));
+    (raises.is_some() || extra.is_some() || !released.is_empty()).then(|| {
+        quote! {
+            fn release(&self, values: &mut Vec<Value>) {
+                #raises
+                #extra
+                #(self.#released.release(values);)*
+            }
+        }
+    })
 }
 
 // The descriptions of the classes after `class` in its resolution order.
@@ -1759,7 +1773,12 @@ impl Emitter<'_, '_> {
 
     // The storage of an attribute of the instances of `class`, widened to
     // also hold `ty`, with the field that holds it.
-    fn attribute_storage(&mut self, class: usize, name: &str, ty: RustType) -> (Ident, RustType) {
+    pub(super) fn attribute_storage(
+        &mut self,
+        class: usize,
+        name: &str,
+        ty: RustType,
+    ) -> (Ident, RustType) {
         let home = self.classes.home(class, name);
         let shared = &mut *self.shared;
         let count = shared.attributes.len();
@@ -1777,7 +1796,7 @@ impl Emitter<'_, '_> {
 
     // The path and storage of the value that the body of `class` gives
     // `name`, widened to also hold `ty`.
-    fn class_value(&mut self, class: usize, name: &str, ty: RustType) -> Typed {
+    pub(super) fn class_value(&mut self, class: usize, name: &str, ty: RustType) -> Typed {
         let class = &self.classes.entries[class];
         let key = format!("{}.{name}", class.statement.name);
         let (path, _) = self.global(class.module, &key, ty);
@@ -1791,7 +1810,8 @@ impl Emitter<'_, '_> {
         let home = self.classes.home(class.index, name);
         !class.extended
             || self.program.classes.family(class.index).all(|class| {
-                matches!(self.classes.lookup(class, name), Lookup::Instance)
+                self.classes.declares(class, name)
+                    && matches!(self.classes.lookup(class, name), Lookup::Instance)
                     && self.classes.home(class, name) == home
             })
     }
@@ -1838,7 +1858,7 @@ impl Emitter<'_, '_> {
     }
 
     // Read the attribute `name` of an instance of `class` at `receiver`.
-    fn read_member(
+    pub(super) fn read_member(
         &mut self,
         node: &impl Ranged,
         (receiver, class): (&TokenStream, &'static Class),
@@ -1861,6 +1881,9 @@ impl Emitter<'_, '_> {
             return narrow(read, narrowed, consumption);
         }
         let stored = match self.classes.lookup(class.index, name) {
+            Lookup::Instance if !self.classes.declares(class.index, name) => {
+                self.read_undeclared((receiver, class), name)
+            }
             Lookup::Instance => {
                 let (id, storage) = self.attribute_storage(class.index, name, narrowed);
                 let code = if class.extended {
@@ -2812,7 +2835,7 @@ enum Target {
 }
 
 // Report whether code can read a method of `role` as a value.
-fn reads_as_value(role: Role) -> bool {
+pub(super) fn reads_as_value(role: Role) -> bool {
     matches!(
         role,
         Role::Method | Role::Static | Role::Class | Role::Decorated

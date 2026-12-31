@@ -17,8 +17,14 @@ use super::loops::Exits;
 use super::scope::Local;
 use super::{Crate, Unsupported, classes, finals, functions};
 use crate::analysis::{
-    self, aliases::InferredType, classes::Classes, dunder::Dunder, exceptions, managers,
-    ownership::Operations, rebinding::Rebound,
+    self,
+    aliases::InferredType,
+    classes::Classes,
+    dunder::Dunder,
+    dynamic::{self, Uses},
+    exceptions, managers,
+    ownership::Operations,
+    rebinding::Rebound,
 };
 use crate::diagnostics;
 use crate::program::{Module, Program};
@@ -319,6 +325,8 @@ pub(super) struct Emitter<'a, 'db> {
     // The expressions whose class value the code around them only compares,
     // tests or names, so that no call reaches the class through it.
     pub(super) uncalled: HashSet<TextRange>,
+    // The types that the values of type `Any` must have where code uses them.
+    pub(super) dynamic: Uses<'db>,
     pub(super) functions: HashMap<String, Signature>,
     // The keys of the functions defined in the function being emitted and
     // in the functions around it, by name, including those that did not
@@ -412,6 +420,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             class_body: None,
             class_parameter: None,
             uncalled: HashSet::new(),
+            dynamic: dynamic::uses(program, classes, module),
             functions,
             nested: HashMap::new(),
             defined: HashSet::new(),

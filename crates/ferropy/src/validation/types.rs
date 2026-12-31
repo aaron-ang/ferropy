@@ -24,6 +24,9 @@ impl<'db> Validator<'_, 'db> {
                 "is an alias object of a class, which is not a value yet".to_owned(),
             ));
         }
+        if self.dynamic.contains_key(&expr.range()) {
+            return None;
+        }
         self.type_error_of(expr.inferred_type(self.model))
     }
 

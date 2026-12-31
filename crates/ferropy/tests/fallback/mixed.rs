@@ -40,6 +40,7 @@ per_release!(boolean_boundaries_like_cpython);
 per_release!(mutable_projections_like_cpython);
 per_release!(self_unions_like_cpython);
 per_release!(stale_attributes_like_cpython);
+per_release!(dynamic_attributes_like_cpython);
 per_release!(reflected_list_updates_like_cpython);
 per_release!(math_functions_like_cpython);
 per_release!(type_variable_tests_like_cpython);
@@ -886,6 +887,38 @@ fn stale_attributes_like_cpython(python: &str) {
         let (binary, _) = build(&dir, &program, python);
         same_output(&dir, &binary, &program, python);
     }
+}
+
+// Functions that compile use attributes and values of type `Any` of the
+// interpreter's objects, which the rejected function makes the program use.
+fn dynamic_attributes_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let main = indoc! {"
+        import any_values
+        import get_attributes
+        import set_attributes
+
+
+        def untyped(value):
+            return value
+
+
+        print(untyped(1))
+    "};
+    let program = Program::from([
+        ("input.py", main),
+        ("any_values.py", include_str!("../fixtures/any_values.py")),
+        (
+            "get_attributes.py",
+            include_str!("../fixtures/get_attributes.py"),
+        ),
+        (
+            "set_attributes.py",
+            include_str!("../fixtures/set_attributes.py"),
+        ),
+    ]);
+    let (binary, _) = build(&dir, &program, python);
+    same_output(&dir, &binary, &program, python);
 }
 
 // Lists that an object updates through its reflected method, which the strict

@@ -27,6 +27,10 @@ use crate::{
     key::Refusal, raise, repr, value,
 };
 
+mod extra;
+
+pub use extra::Extra;
+
 /// What the runtime knows about a class of the program.
 pub struct Description {
     /// The class's name.
@@ -1232,6 +1236,12 @@ impl<T> Attribute<T> {
     pub(crate) fn replace(&self, value: Option<T>) {
         // The old value drops after the borrow ends.
         let _old = self.0.replace(value);
+    }
+
+    /// Report whether the attribute is set.
+    #[must_use]
+    pub fn is_set(&self) -> bool {
+        self.0.borrow().is_some()
     }
 
     /// Unset the attribute `name` of an instance of `class`, as `del` does.

@@ -20,6 +20,7 @@ impl<'a> Validator<'a, '_> {
     pub(super) fn function_value(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Lambda(_) => true,
+            _ if self.attribute_change(expr).is_some() => false,
             // ty types the generic containers as aliases, not classes.
             Expr::Name(name) if analysis::builtin(self.model, expr, &name.id) => {
                 matches!(name.id.as_str(), "list" | "tuple" | "set" | "frozenset")
@@ -44,6 +45,14 @@ impl<'a> Validator<'a, '_> {
                     && self.own_function(expr)
             }
         }
+    }
+
+    // The name of the builtin that `expr` reads, if calls of it change
+    // attributes. The analysis of attributes sees only its direct calls.
+    fn attribute_change(&self, expr: &Expr) -> Option<&'static str> {
+        ["setattr", "delattr"]
+            .into_iter()
+            .find(|name| analysis::builtin(self.model, expr, name))
     }
 
     // Check a function that a call passes as a value.
@@ -89,8 +98,11 @@ impl<'a> Validator<'a, '_> {
             return false;
         }
         if !self.function_value(expr) {
-            let construct = "a function the program does not define as a value";
-            self.unsupported(expr.range(), &Unsupported::new(construct, true));
+            let unsupported = match self.attribute_change(expr) {
+                Some(name) => Unsupported::new(format!("`{name}` as a value"), false),
+                None => Unsupported::new("a function the program does not define as a value", true),
+            };
+            self.unsupported(expr.range(), &unsupported);
         }
         true
     }

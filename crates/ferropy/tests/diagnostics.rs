@@ -86,7 +86,7 @@ fn full_format_shows_code_frames() {
 // The filter drops notes by their severity and code, not by their text.
 #[test]
 fn errors_keep_messages_that_quote_fallback_notes() {
-    insta::assert_snapshot!(report("print(eval(' info[fallback] '))\n"), @"input.py:1:7: error[dynamic-type] `eval(' info[fallback] ')` has type Any");
+    insta::assert_snapshot!(report("print(range(len(' info[fallback] ')))\n"), @"input.py:1:7: error[unsupported-type] `range(len(' info[fallback] '))` has type range");
 }
 
 const MIXED: &str = include_str!("fixtures/mixed.py");
@@ -102,7 +102,6 @@ fn mixed_reports_each_error_once() {
     input.py:4:25: error[unsupported-type] `range` has type range
     input.py:11:5: error[missing-annotation] unannotated return for `untyped`
     input.py:11:13: error[missing-annotation] unannotated parameter `x`
-    input.py:15:10: error[dynamic-type] `json.loads("{}")` has type Any
     "#);
 }
 
@@ -287,12 +286,15 @@ fn unused_function_reports_annotations_not_reads() {
 }
 
 #[test]
-fn dynamic_union() {
-    let errors = report(include_str!("fixtures/dynamic_union.py"));
-    insta::assert_snapshot!(errors, @"
-    input.py:4:21: error[dynamic-type] `int | Any` has type int | Any
-    input.py:4:35: error[dynamic-type] `int | Any` has type int | Any
-    ");
+fn use_of_a_dynamic_union() {
+    let errors = report(indoc! {"
+        from typing import Any
+
+
+        def double(value: int | Any) -> int:
+            return value * 2
+    "});
+    insta::assert_snapshot!(errors, @"input.py:5:12: error[dynamic-type] `value` has type int | Any");
 }
 
 #[test]
@@ -354,7 +356,7 @@ fn inspection_still_accepts_mixed_types() {
     assert!(output.status.success());
     assert_eq!(output.stderr, b"");
     let dump = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(dump.matches("Err(Dynamic)").count(), 4);
+    assert_eq!(dump.matches("Err(Dynamic)").count(), 2);
 }
 
 #[test]
@@ -424,7 +426,7 @@ fn dynamic_annotations_report_once() {
             return 2
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:2:10: error[dynamic-type] `Any | int` has type Any | int
+    input.py:3:8: error[dynamic-type] `x` has type Any | int
     input.py:6:7: error[missing-annotation] unannotated parameter `y`
     ");
 }
@@ -492,10 +494,12 @@ fn union_operands_need_narrowing() {
 fn cascades_report_their_cause_once() {
     // An unsupported annotation covers reads of its target.
     insta::assert_snapshot!(report(indoc! {"
-        from typing import Any
-        x: Any = 1
+        x: range = range(3)
         print(x)
-    "}), @"input.py:2:4: error[dynamic-type] `Any` has type Any");
+    "}), @"
+    input.py:1:4: error[unsupported-type] `range` has type range
+    input.py:1:12: error[unsupported-type] `range(3)` has type range
+    ");
     // One report covers an attribute chain.
     insta::assert_snapshot!(report(indoc! {"
         import os.path

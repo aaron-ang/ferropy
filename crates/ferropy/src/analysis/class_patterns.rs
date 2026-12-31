@@ -275,6 +275,28 @@ pub(crate) fn plain(program: &Program, classes: &Classes, class: usize, name: &s
     objects.have(class, name) && !program.classes.family(class).any(property)
 }
 
+/// Report whether every object of `class` and its subclasses has the attribute
+/// `name` wherever code can test for it, as ty takes a class that declares the
+/// attribute to say.
+pub(crate) fn always(program: &Program, classes: &Classes, class: usize, name: &str) -> bool {
+    let objects = Objects { program, classes };
+    program.classes.family(class).all(|class| {
+        matches!(classes.lookup(class, name), Lookup::Function { .. })
+            || objects.has(class, name, &mut Vec::new())
+    })
+}
+
+/// The type of the attribute `name` of the objects of `class` itself, which
+/// ty widens from the value that a class body gives it.
+pub(crate) fn held_type<'db>(
+    program: &Program<'db>,
+    classes: &Classes<'_, 'db>,
+    class: usize,
+    name: &str,
+) -> Option<Type<'db>> {
+    Objects { program, classes }.member_type(class, name)
+}
+
 #[derive(Clone, Copy)]
 struct Objects<'p, 'a, 'db> {
     program: &'p Program<'db>,
@@ -320,10 +342,11 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
         match self.classes.lookup(class, name) {
             Lookup::Value { .. } | Lookup::Exception(_) => true,
             Lookup::Instance => {
-                let deleted = self.classes.sharing(class, name).any(|owner| {
-                    let mut assignments = self.classes.entries[owner].assignments.iter();
-                    assignments.any(|set| set.name == name && set.action == Action::Delete)
-                });
+                let deleted = self.classes.reflects(class, name, true)
+                    || self.classes.sharing(class, name).any(|owner| {
+                        let mut assignments = self.classes.entries[owner].assignments.iter();
+                        assignments.any(|set| set.name == name && set.action == Action::Delete)
+                    });
                 // `__del__` also runs for an object whose `__init__` raised.
                 !deleted
                     && self.classes.finalizer(class).is_none()
