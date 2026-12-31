@@ -14,7 +14,7 @@ use crate::{
 #[must_use]
 pub fn enumerate(pass: Generator, start: PyInt) -> Generator {
     let index = RefCell::new(start);
-    Generator::lazy(move || {
+    Generator::lazy("enumerate", move || {
         let item = match pass.clone().next() {
             Some(Ok(item)) => item,
             other => return other,
@@ -34,7 +34,9 @@ pub fn enumerate(pass: Generator, start: PyInt) -> Generator {
 /// passes before it. With `strict`, the other passes must end then too.
 #[must_use]
 pub fn zip(passes: Vec<Generator>, strict: bool) -> Generator {
-    Generator::lazy(move || zip_row(&passes, strict).map(|row| Ok(PyTuple::new(row?).into())))
+    Generator::lazy("zip", move || {
+        zip_row(&passes, strict).map(|row| Ok(PyTuple::new(row?).into()))
+    })
 }
 
 /// `map(function, *iterables, strict=strict)`, which yields `function` called
@@ -48,7 +50,7 @@ pub fn map(function: Callable, passes: Vec<Generator>, strict: bool) -> Result<G
     if passes.is_empty() {
         return Err(raise!(TypeError, "map() must have at least two arguments."));
     }
-    Ok(Generator::lazy(move || {
+    Ok(Generator::lazy("map", move || {
         zip_row(&passes, strict).map(|row| function(&mut row?))
     }))
 }
@@ -57,7 +59,7 @@ pub fn map(function: Callable, passes: Vec<Generator>, strict: bool) -> Result<G
 /// true, or the items that are true when `function` is `None`.
 #[must_use]
 pub fn filter(function: Option<Callable>, pass: Generator) -> Generator {
-    Generator::lazy(move || filter_step(function.as_ref(), &pass))
+    Generator::lazy("filter", move || filter_step(function.as_ref(), &pass))
 }
 
 /// `reversed(dict.keys())`, `reversed(dict.values())` or `reversed(dict.items())`,
@@ -65,14 +67,17 @@ pub fn filter(function: Option<Callable>, pass: Generator) -> Generator {
 /// a runtime error.
 #[must_use]
 pub fn reversed_view(dict: &PyDict, view: View) -> Generator {
-    Generator::container(dict.reversed(view))
+    Generator::container(view.reverse_iterator(), dict.reversed(view))
 }
 
 /// `reversed(range(start, end, step))`, which yields the integers of the range
 /// from the last one back.
 #[must_use]
 pub fn reversed_range(start: PyInt, end: PyInt, step: i64) -> Generator {
-    Generator::new(range::reversed(start, end, step).map(|item| Ok(Value::from(item))))
+    Generator::new(
+        "range_iterator",
+        range::reversed(start, end, step).map(|item| Ok(Value::from(item))),
+    )
 }
 
 /// `reversed(value)` for a value that is a list, tuple, string, bytes, dict or
@@ -86,12 +91,14 @@ pub fn reversed_range(start: PyInt, end: PyInt, step: i64) -> Generator {
 pub fn reversed(value: Value) -> Result<Generator> {
     Ok(match value {
         Value::List(list) => reversed_list(list),
-        Value::Dict(dict) => Generator::container(dict.reversed(View::Keys)),
+        Value::Dict(dict) => {
+            Generator::container(View::Keys.reverse_iterator(), dict.reversed(View::Keys))
+        }
         Value::Object(object) => reversed_object(object)?,
         immutable @ (Value::Tuple(_) | Value::Str(_) | Value::Bytes(_)) => {
             let mut items = immutable.iterable()?.iter().collect::<Result<Vec<_>>>()?;
             items.reverse();
-            Generator::new(items.into_iter().map(Ok))
+            Generator::new("reversed", items.into_iter().map(Ok))
         }
         other => return Err(not_reversible(other.type_name())),
     })
@@ -101,7 +108,7 @@ pub fn reversed(value: Value) -> Result<Generator> {
 // step, and once an index is past its end the iteration has ended for good.
 fn reversed_list(list: PyList) -> Generator {
     let cursor = Cell::new(list.len().checked_sub(1));
-    Generator::lazy(move || {
+    Generator::lazy("list_reverseiterator", move || {
         let index = cursor.get()?;
         if index < list.len() {
             cursor.set(index.checked_sub(1));
@@ -127,7 +134,7 @@ fn reversed_object(object: AnyObject) -> Result<Generator> {
     };
     let before = |index: PyInt| (index > PyInt::from(0)).then(|| index - PyInt::from(1));
     let cursor = RefCell::new(before(length));
-    Ok(Generator::lazy(move || {
+    Ok(Generator::lazy("reversed", move || {
         let index = cursor.borrow().clone()?;
         match object.item(index.clone()) {
             Ok(Some(item)) => {

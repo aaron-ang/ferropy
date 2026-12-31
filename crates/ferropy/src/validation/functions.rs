@@ -91,8 +91,6 @@ impl<'a> Validator<'a, '_> {
             Some("decorator on a function defined in a block")
         } else if !top_level {
             Some("decorator on a nested function")
-        } else if analysis::yields(def) && !def.is_async {
-            Some("decorator on a generator function")
         } else {
             None
         };

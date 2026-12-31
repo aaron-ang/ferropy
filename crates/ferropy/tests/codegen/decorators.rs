@@ -253,7 +253,7 @@ fn decorated_function_imported_from_another_module() {
 }
 
 #[test]
-fn rejects_decorators_on_functions_with_generators() {
+fn rejects_decorators_on_functions_that_return_iterables() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import Callable, Iterable, Iterator
 
@@ -280,14 +280,11 @@ fn rejects_decorators_on_functions_with_generators() {
 
 
         print(values, total)
-    "}), @"
-    input.py:13:5: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:18:5: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    ");
+    "}), @"input.py:13:5: error[unsupported-operation] a function that reads or returns an `Iterable` as a value that a variable or a container holds is not supported yet");
 }
 
 #[test]
-fn rejects_decorators_on_methods_with_generators() {
+fn rejects_decorators_on_methods_that_return_iterables() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from typing import Callable, Iterable, Iterator
 
@@ -315,10 +312,7 @@ fn rejects_decorators_on_methods_with_generators() {
 
 
         print(A().values(), A().total())
-    "}), @"
-    input.py:18:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:22:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    ");
+    "}), @"input.py:18:9: error[unsupported-operation] a function that reads or returns an `Iterable` as a value that a variable or a container holds is not supported yet");
 }
 
 #[test]
@@ -394,30 +388,6 @@ fn rejects_decorators_in_a_block() {
 
             print(step(n))
     "}), @"input.py:9:5: error[unsupported-syntax] decorator on a function defined in a block is not supported");
-}
-
-#[test]
-fn rejects_decorated_generators() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from typing import Callable, Iterator, TypeVar
-
-        F = TypeVar('F', bound=Callable[..., object])
-
-
-        def keep(f: F) -> F:
-            return f
-
-
-        @keep
-        def count(n: int) -> Iterator[int]:
-            yield n
-
-
-        print(list(count(2)))
-    "}), @"
-    input.py:10:1: error[unsupported-syntax] decorator on a generator function is not supported
-    input.py:15:12: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    ");
 }
 
 #[test]
@@ -1127,7 +1097,6 @@ fn rejects_decorated_methods_that_do_not_bind_as_functions() {
     input.py:30:5: error[unsupported-syntax] `staticmethod`, `classmethod` or a property with another decorator is not supported
     input.py:35:5: error[unsupported-syntax] `staticmethod`, `classmethod` or a property with another decorator is not supported
     input.py:41:5: error[unsupported-syntax] `staticmethod`, `classmethod` or a property with another decorator is not supported
-    input.py:45:5: error[unsupported-syntax] decorator on a generator function is not supported
     input.py:50:20: error[unsupported-syntax] decorated method that takes objects of another class than its own is not supported
     input.py:54:9: error[unsupported-syntax] decorator on `__init__` is not supported
     ");

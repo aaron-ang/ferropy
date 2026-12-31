@@ -247,3 +247,8 @@ fn unsupported_uses_of_asyncio_are_rejected() {
     input.py:34:1: error[unsupported-syntax] assigning to another module's attribute is not supported
     ");
 }
+
+#[test]
+fn asyncio_passes_generators() {
+    differential::compare(include_str!("../fixtures/asyncio_generators.py"));
+}

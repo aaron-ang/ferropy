@@ -31,6 +31,10 @@ pub enum Class {
     /// `async_generator`, the class of what a call of an `async` function that
     /// yields gives.
     AsyncGenerator,
+    /// `generator`, the class of what a call of a function that yields gives.
+    Generator,
+    /// The class of a built-in iterator, such as `zip` or `list_iterator`.
+    Iterator(&'static str),
     /// `bool`.
     Bool,
     /// `int`, which `bool` subclasses.
@@ -61,6 +65,7 @@ impl PartialEq for Class {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Program(a), Self::Program(b)) => ptr::eq(*a, *b),
+            (Self::Iterator(a), Self::Iterator(b)) => a == b,
             _ => mem::discriminant(self) == mem::discriminant(other),
         }
     }
@@ -90,6 +95,8 @@ impl Class {
             Self::Method => "method",
             Self::Coroutine => "coroutine",
             Self::AsyncGenerator => "async_generator",
+            Self::Generator => "generator",
+            Self::Iterator(name) => name,
             Self::Bool => "bool",
             Self::Int => "int",
             Self::Float => "float",

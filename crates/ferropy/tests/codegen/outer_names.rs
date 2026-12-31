@@ -597,29 +597,6 @@ fn deleted_globals_that_hold_iterators() {
 }
 
 #[test]
-fn rejects_rebinding_an_iterator_to_another_value() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        def reset() -> None:
-            global numbers
-            numbers = None
-
-        def outer() -> None:
-            items = None
-            def inner() -> None:
-                nonlocal items
-                items = (x for x in [1, 2])
-            inner()
-
-        numbers = (x for x in [1, 2])
-        reset()
-        outer()
-    "}), @"
-    input.py:9:9: error[unsupported-syntax] variable `items` that holds a generator and another value is not supported
-    input.py:12:1: error[unsupported-syntax] variable `numbers` that holds a generator and another value is not supported
-    ");
-}
-
-#[test]
 fn a_nested_function_rebinds_a_variable_to_several_types() {
     differential::compare(indoc! {r#"
         def numbers() -> None:

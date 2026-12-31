@@ -11,7 +11,6 @@ use super::classes;
 use super::dispatch;
 use super::expr::{self, Typed};
 use super::functions::boundary;
-use super::invocation;
 use super::operands::Operand;
 use super::state::Kind;
 use super::unpacking::unpacks;
@@ -218,13 +217,10 @@ impl Emitter<'_, '_> {
         returns: RustType,
     ) -> Result<Typed> {
         let at = function.start();
-        if args
-            .iter()
-            .any(|(_, ty)| matches!(ty, RustType::Generator | RustType::Iterable))
-        {
+        if args.iter().any(|&(_, ty)| ty == RustType::Iterable) {
             return Err(Unsupported::operation(
                 function,
-                "builtin function value that takes a generator or an `Iterable`",
+                "builtin function value that takes an `Iterable`",
             ));
         }
         let mut args = args.into_iter();
@@ -306,7 +302,7 @@ impl Emitter<'_, '_> {
         if let Some((code, callable)) = self.function_local(function)? {
             let mut values = Vec::new();
             for (arg, &ty) in args.into_iter().zip(&callable.params) {
-                values.push(self.converted(received(arg, ty, function)?, ty, function.start())?);
+                values.push(self.converted(received(arg, ty)?, ty, function.start())?);
             }
             return Ok(Body {
                 setup: TokenStream::new(),
@@ -492,7 +488,7 @@ impl Emitter<'_, '_> {
         let mut args = args.into_iter();
         for (index, (code, ty)) in (first..sig.positions()).zip(args.by_ref()) {
             let target = sig.params[index];
-            let value = received((code, ty), target, function)?;
+            let value = received((code, ty), target)?;
             arguments[index] = Some((at, value));
         }
         let rest = args.map(expr::boxed).collect::<Vec<_>>();
@@ -522,7 +518,7 @@ impl Emitter<'_, '_> {
     // annotation's exact representation, such as a `bool` for `int`, takes
     // the wider one that keeps its kind.
     fn fit(&self, value: Typed, target: RustType, at: &impl Ranged) -> Result<Typed> {
-        let (code, ty) = received(value, target, at)?;
+        let (code, ty) = received(value, target)?;
         let fitted = if target.join(ty) == target {
             target
         } else {
@@ -535,11 +531,10 @@ impl Emitter<'_, '_> {
 // Give an argument that a generic function passes as a tagged value the
 // representation of the parameter that receives it. A method that a subclass
 // inherits passes an object of type `Self` as one of its own class.
-fn received((code, ty): Typed, target: RustType, at: &impl Ranged) -> Result<Typed> {
+fn received((code, ty): Typed, target: RustType) -> Result<Typed> {
     match target {
         _ if !ty.is_tagged() => expr::cast((code, ty), target),
         RustType::Callable(_) => expr::unbox(code, RustType::Function),
-        RustType::Generator => Err(invocation::unrepresented(at)),
         _ => expr::unbox(code, target),
     }
 }

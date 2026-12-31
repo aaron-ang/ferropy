@@ -122,7 +122,7 @@ impl Emitter<'_, '_> {
         }
         if unpacking::unpacks(call) {
             let (stored, _) = self.stored_library(&call.func, function)?;
-            let passing = self.passing(call, inferred)?;
+            let passing = self.passing(call)?;
             let called = expr::unbox(passing.evaluated(&stored), function.returns)?;
             return returned(called, inferred);
         }

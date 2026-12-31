@@ -628,8 +628,8 @@ impl Emitter<'_, '_> {
         self.generating += 1;
         let body = self.lambda_scope(&params, |emitter, ids| {
             let result = emitter.expr(&lambda.body)?;
-            if matches!(result.1, RustType::Generator | RustType::Iterable) {
-                return Err(suspends(lambda.body.as_ref()));
+            if result.1 == RustType::Iterable {
+                return Err(unstorable(lambda.body.as_ref()));
             }
             let result = expr::boxed(result);
             Ok(quote!(#(let #ids = #values;)* Ok(#result)))
@@ -670,8 +670,8 @@ impl Emitter<'_, '_> {
             let Some(local) = self.locals.values().find(|local| local.id() == name) else {
                 continue;
             };
-            if matches!(local.ty, RustType::Generator | RustType::Iterable) {
-                return Err(suspends(lambda));
+            if local.ty == RustType::Iterable {
+                return Err(unstorable(lambda));
             }
             let value = self.ownership.read(id.clone(), lambda.range());
             holds.extend(quote!(let #id = #value;));
@@ -705,17 +705,14 @@ impl Emitter<'_, '_> {
             }
             (code, _) => code,
         };
-        let passing = self.passing(call, inferred)?;
+        let passing = self.passing(call)?;
         let code = passing.evaluated(&callee);
         expr::checked(code, inferred).map(Some)
     }
 
     // The arguments of a call of a function that a variable, a container or a
-    // class holds, which returns a value of type `inferred`.
-    pub(super) fn passing(&mut self, call: &ExprCall, inferred: RustType) -> Result<Passing> {
-        if matches!(inferred, RustType::Generator) {
-            return Err(suspends(call));
-        }
+    // class holds.
+    pub(super) fn passing(&mut self, call: &ExprCall) -> Result<Passing> {
         if unpacks(call) {
             return self.merged(call).map(Passing::Merged);
         }
@@ -739,11 +736,11 @@ impl Emitter<'_, '_> {
     // class holds, boxed as a tagged value.
     fn tagged_value(&mut self, arg: &Expr) -> Result<TokenStream> {
         let represented = analysis::unreachable(&self.model, arg.range())
-            || matches!(self.ty(arg), Ok(ty) if !matches!(ty, RustType::Generator | RustType::Iterable));
+            || matches!(self.ty(arg), Ok(ty) if ty != RustType::Iterable);
         if !represented {
             return Err(Unsupported::planned(
                 arg,
-                "passing an iterator, an `Iterable`, a `range` or a dict view to a function that a variable or a container holds",
+                "passing an `Iterable`, a `range` or a dict view to a function that a variable or a container holds",
             ));
         }
         self.boxed(arg)
@@ -827,18 +824,19 @@ fn held(setup: &mut TokenStream, index: usize, code: &TokenStream) -> TokenStrea
 
 pub(super) fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
     let first = sig.captures.len();
-    let suspended = matches!(sig.returns, RustType::Generator | RustType::Iterable)
-        || sig.params[first..].contains(&RustType::Generator)
-        || sig.params[..first]
-            .iter()
-            .any(|ty| matches!(ty, RustType::Generator | RustType::Iterable));
-    if suspended { Err(suspends(at)) } else { Ok(()) }
+    let iterable =
+        sig.returns == RustType::Iterable || sig.params[..first].contains(&RustType::Iterable);
+    if iterable {
+        Err(unstorable(at))
+    } else {
+        Ok(())
+    }
 }
 
-fn suspends(at: &impl Ranged) -> anyhow::Error {
+fn unstorable(at: &impl Ranged) -> anyhow::Error {
     Unsupported::planned(
         at,
-        "a function that takes, reads or returns a generator as a value that a variable or a container holds",
+        "a function that reads or returns an `Iterable` as a value that a variable or a container holds",
     )
 }
 

@@ -336,12 +336,11 @@ fn rejects_misplaced_iterables() {
         print(apply(repr, [1]))
     "}), @"
     input.py:5:11: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:6:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:7:5: error[unsupported-syntax] variable `held` that holds an `Iterable` value and another value is not supported
     input.py:11:22: error[unsupported-type] `Iterable[int] | None` has type Iterable[int] | None
     input.py:15:20: error[unsupported-type] `list[Iterable[int]]` has type list[Iterable[int]]
     input.py:24:25: error[unsupported-type] `range(3)` has type range
-    input.py:25:13: error[unsupported-operation] builtin function value that takes a generator or an `Iterable` is not supported
+    input.py:25:13: error[unsupported-operation] builtin function value that takes an `Iterable` is not supported
     ");
 }
 

@@ -184,9 +184,11 @@ no more items.
 When the program drops a coroutine that never ran, native code prints CPython's
 warning, such as `RuntimeWarning: coroutine 'work' was never awaited`, to
 standard error without the line of the call. The `warnings` module does not
-control it. Native code prints a coroutine and an asynchronous generator
-without their address, as `<coroutine object work>` and
-`<async_generator object items>`.
+control it.
+
+Native code prints a coroutine, a generator, an asynchronous generator and a
+built-in iterator without an address, as `<coroutine object work>`,
+`<generator object>`, `<async_generator object items>` and `<zip object>`.
 
 Native code prints the futures of `asyncio` with their class and state alone,
 such as `<Task pending>`. For an exception that no code retrieves from a task, or

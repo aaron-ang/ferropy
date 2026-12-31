@@ -4,7 +4,7 @@ use std::{collections::HashSet, mem};
 
 use ruff_python_ast::{
     Expr, ExprAttribute, ExprCall, ExprGenerator, ExprName, StmtAnnAssign, StmtFunctionDef,
-    visitor::{self, Visitor},
+    visitor::Visitor,
 };
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
@@ -26,18 +26,14 @@ use crate::{
 };
 
 impl<'a> Validator<'a, '_> {
-    // Check an expression whose value is a generator or an `Iterable`,
-    // which only a holder can take, and report whether it is a generator
-    // expression, whose parts this visits.
+    // Check an expression whose value is an `Iterable`, which only a holder can
+    // take, and report whether it is a generator expression, whose parts this
+    // visits.
     pub(super) fn generator(&mut self, expr: &'a Expr) -> bool {
-        if let Expr::Generator(generator) = expr
-            && analysis::awaits_in(&generator.generators, &[&generator.elt])
-        {
-            // An asynchronous generator is a value like any other.
+        if let Expr::Generator(generator) = expr {
             self.visit_suspended(expr, generator);
             return true;
         }
-        let literal = expr.is_generator_expr();
         let read = match expr {
             Expr::Name(name) => name.ctx.is_load(),
             Expr::Attribute(attribute) => attribute.ctx.is_load(),
@@ -45,29 +41,10 @@ impl<'a> Validator<'a, '_> {
             Expr::Starred(starred) => starred.ctx.is_load(),
             _ => true,
         };
-        let handle = if literal {
-            Some(RustType::Generator)
-        } else {
-            read.then(|| self.handle(expr)).flatten()
-        };
-        let Some(handle) = handle else {
-            return false;
-        };
-        if !self.holders.contains(&expr.range()) {
-            if handle == RustType::Iterable {
-                self.unsupported(expr.range(), &syntax::misplaced_iterable());
-            } else if !literal || !self.check_syntax(expr) {
-                self.unsupported(expr.range(), &syntax::misplaced_generator());
-            }
-            if literal {
-                visitor::walk_expr(self, expr);
-            }
-            return literal;
+        if read && !self.holders.contains(&expr.range()) && self.iterable(expr) {
+            self.unsupported(expr.range(), &syntax::misplaced_iterable());
         }
-        if let Expr::Generator(generator) = expr {
-            self.visit_suspended(expr, generator);
-        }
-        literal
+        false
     }
 
     fn visit_suspended(&mut self, expr: &'a Expr, generator: &'a ExprGenerator) {
@@ -118,12 +95,12 @@ impl<'a> Validator<'a, '_> {
         self.unsupported(read.range(), &Unsupported::new(construct, true));
     }
 
-    // Visit an assigned value. A generator may be assigned to a variable,
-    // but not unpacked or assigned to several targets.
+    // Visit an assigned value. An `Iterable` may be assigned to a variable,
+    // but not to several targets.
     pub(super) fn visit_assigned(&mut self, targets: &[Expr], value: &'a Expr) {
         if let [Expr::Name(target)] = targets {
             self.holders.insert(value.range());
-            self.check_generator_binding(target, value);
+            self.check_iterable_binding(target, value);
         }
         for target in targets {
             self.check_unpacking(target, value);
@@ -135,13 +112,13 @@ impl<'a> Validator<'a, '_> {
         }
     }
 
-    // A variable's storage holds a generator or an `Iterable` only if every
-    // value bound to the variable is one of them, since no tagged value holds
-    // either. Functions can also bind it through `global` and `nonlocal`.
-    fn check_generator_binding(&mut self, target: &ExprName, value: &Expr) {
-        let Some(handle) = self.handle(value) else {
+    // A variable's storage holds an `Iterable` only if every value bound to the
+    // variable is one or a generator, since no tagged value holds an `Iterable`.
+    // Functions can also bind it through `global` and `nonlocal`.
+    fn check_iterable_binding(&mut self, target: &ExprName, value: &Expr) {
+        if !self.iterable(value) {
             return;
-        };
+        }
         let own = [target.range()];
         let targets = self.rebound[self.module]
             .find(self.model, target)
@@ -149,28 +126,22 @@ impl<'a> Validator<'a, '_> {
         let mixed = targets
             .iter()
             .flat_map(|&target| closure::binding_values(self.model, self.parsed, target))
-            .any(|value| value.and_then(|value| self.handle(value)).is_none());
+            .any(|value| {
+                let ty = value.and_then(|value| self.operand_type(value));
+                !matches!(ty, Some(RustType::Generator | RustType::Iterable))
+            });
         if mixed {
-            let kind = if handle == RustType::Iterable {
-                "an `Iterable` value"
-            } else {
-                "a generator"
-            };
             let construct = format!(
-                "variable `{}` that holds {kind} and another value",
+                "variable `{}` that holds an `Iterable` value and another value",
                 target.id
             );
             self.unsupported(target.range(), &Unsupported::new(construct, false));
         }
     }
 
-    // The representation of a generator or an `Iterable`, which only
-    // holders take.
-    pub(super) fn handle(&self, expr: &Expr) -> Option<RustType> {
-        let ty = expr.inferred_type(self.model)?;
-        self.rust_type(ty)
-            .ok()
-            .filter(|ty| matches!(ty, RustType::Generator | RustType::Iterable))
+    // Report whether `expr` gives an `Iterable`, which only holders take.
+    pub(super) fn iterable(&self, expr: &Expr) -> bool {
+        self.operand_type(expr) == Some(RustType::Iterable)
     }
 
     // The method of a generator or a coroutine that `callee` names, if the emitter calls it.
@@ -398,11 +369,8 @@ impl<'a> Validator<'a, '_> {
         if !self.reads_stop_value(attr) || analysis::is_final(self.model, target) {
             return false;
         }
-        if matches!(
-            self.handle(&assign.annotation),
-            Some(RustType::Generator | RustType::Iterable)
-        ) {
-            let construct = "`value` of a `StopIteration` as a generator or an `Iterable`";
+        if self.iterable(&assign.annotation) {
+            let construct = "`value` of a `StopIteration` as an `Iterable`";
             self.unsupported(attr.range(), &Unsupported::new(construct, false));
         }
         self.visit_expr(&attr.value);
@@ -424,8 +392,7 @@ impl<'a> Validator<'a, '_> {
             .enclosing
             .last()
             .and_then(|(def, _)| def.returns.as_deref());
-        let iterable =
-            returns.is_some_and(|returns| self.handle(returns) == Some(RustType::Iterable));
+        let iterable = returns.is_some_and(|returns| self.iterable(returns));
         if self.defers() {
             if analysis::builtin(self.model, value, "NotImplemented") {
                 return;

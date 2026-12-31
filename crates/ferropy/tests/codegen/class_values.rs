@@ -802,22 +802,6 @@ fn rejects_arguments_that_held_exceptions_keep_apart() {
 }
 
 #[test]
-fn rejects_a_class_that_takes_a_generator_as_a_value() {
-    insta::assert_snapshot!(differential::rejected(indoc! {r"
-        from collections.abc import Generator
-
-
-        class Reader:
-            def __init__(self, items: Generator[int]) -> None:
-                self.total = sum(items)
-
-
-        kinds = [Reader]
-        print(kinds)
-    "}), @"input.py:9:10: error[unsupported-operation] the class `Reader`, whose `__init__` takes a generator, as a value is not supported yet");
-}
-
-#[test]
 fn rejects_aliases_of_exceptions_that_the_runtime_lacks() {
     insta::assert_snapshot!(differential::rejected(indoc! {r"
         K = KeyboardInterrupt

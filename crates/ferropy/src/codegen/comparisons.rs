@@ -144,8 +144,8 @@ impl Emitter<'_, '_> {
             return self.set_comparison(*op, left, right);
         }
         let ordering = !matches!(op, CmpOp::Eq | CmpOp::NotEq);
-        // Objects of different classes have different Rust types, and a function
-        // may be an object.
+        // Objects of different classes have different Rust types, and an iterator
+        // or a function may be an object.
         let union = |ty| {
             matches!(
                 ty,
@@ -153,6 +153,7 @@ impl Emitter<'_, '_> {
                     | RustType::Object(_)
                     | RustType::Exception
                     | RustType::Function
+                    | RustType::Generator
             ) || ty.is_tagged()
         };
         let (l, r) = (self.operand_type(left)?, self.operand_type(right)?);

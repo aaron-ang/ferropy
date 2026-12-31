@@ -1068,10 +1068,13 @@ pub fn refused<T>(class: &str, method: &str) -> Result<T> {
 /// object. `StopIteration` from `next` ends them, and other errors pass
 /// through.
 pub fn items(mut next: impl FnMut() -> Result<Value> + 'static) -> Generator {
-    Generator::new(iter::from_fn(move || match next() {
-        Err(error) if error.is(ExceptionKind::StopIteration) => None,
-        item => Some(item),
-    }))
+    Generator::new(
+        "iterator",
+        iter::from_fn(move || match next() {
+            Err(error) if error.is(ExceptionKind::StopIteration) => None,
+            item => Some(item),
+        }),
+    )
 }
 
 /// Start a pass over `value`: an object calls its `__iter__`, and any other
@@ -1111,8 +1114,9 @@ pub(crate) fn object_items(object: &AnyObject) -> Result<Generator> {
 // `StopIteration`.
 fn sequence_items(object: AnyObject) -> Generator {
     let mut index = 0;
-    Generator::new(iter::from_fn(move || {
-        match object.item(PyInt::from(index)) {
+    Generator::new(
+        "iterator",
+        iter::from_fn(move || match object.item(PyInt::from(index)) {
             Err(error)
                 if error.is(ExceptionKind::IndexError)
                     || error.is(ExceptionKind::StopIteration) =>
@@ -1123,8 +1127,8 @@ fn sequence_items(object: AnyObject) -> Generator {
                 index += 1;
                 item.transpose()
             }
-        }
-    }))
+        }),
+    )
 }
 
 /// Search the items of `haystack` for `needle`, as `in` does for an object
@@ -1161,10 +1165,11 @@ pub fn search(items: impl IntoIterator<Item = Result<Value>>, needle: &Value) ->
 /// holds only objects, since no other value has a `__next__`.
 #[must_use]
 pub fn stepping(iterator: Value) -> Generator {
-    let Value::Object(iterator) = iterator else {
-        unreachable!("an iterator of an object is an object")
-    };
-    Generator::stepping(iterator)
+    match iterator {
+        Value::Object(iterator) => Generator::stepping(iterator),
+        Value::Generator(generator) => generator,
+        _ => unreachable!("an iterator is an object or a generator"),
+    }
 }
 
 /// Check the value that `__len__` returned, as `CPython` checks it: it must be

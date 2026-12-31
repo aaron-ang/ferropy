@@ -8,7 +8,7 @@ use crate::{
     PyInt, PyList, PyNumber, PySet, PyTuple, Result, Source, Truth, TryTruth, Value,
     arguments::{Arguments, Kind, Parameter},
     function::{self, Passed},
-    identity, object, parse, raise,
+    identity, lazy, object, parse, raise,
 };
 
 const OPTIONAL: Kind = Kind::PositionalOnly;
@@ -71,11 +71,18 @@ impl Class {
                     function::exact(name, ["object"], function::unnamed(name, arguments)?)?;
                 value.class_of().into()
             }
+            Self::Iterator("zip") => {
+                let iterables = function::unnamed(name, arguments)?;
+                let passes = iterables.positional().into_iter().map(object::iterate);
+                lazy::zip(passes.collect::<Result<_>>()?, false).into()
+            }
             Self::Function
             | Self::BuiltinFunction
             | Self::Method
             | Self::Coroutine
-            | Self::AsyncGenerator => {
+            | Self::AsyncGenerator
+            | Self::Generator
+            | Self::Iterator(_) => {
                 return Err(raise!(TypeError, "cannot create '{name}' instances"));
             }
             Self::Bool => optional(arguments)?
