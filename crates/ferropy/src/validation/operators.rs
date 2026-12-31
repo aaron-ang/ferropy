@@ -15,6 +15,7 @@ use super::{Validator, classes::unread_value, items::Access};
 use crate::{
     analysis::{
         aliases::{self, InferredType},
+        decorators,
         dunder::Dunder,
         exceptions,
         operators::{self, Attempt, Operation, Side},
@@ -443,16 +444,40 @@ impl<'a, 'db> Validator<'a, 'db> {
     // calls first, and the emitter only finds the built-in operation when the
     // target has one type.
     fn updates_itself(&self, assign: &StmtAugAssign, target: Type<'db>) -> bool {
+        let members = self.union_members(target);
+        // ty gives the result the type that the reflected method returns when it
+        // checks the method for another member.
+        let returns = members.iter().any(|&member| {
+            !self.takes_object(assign, member)
+                && self
+                    .rust_type(member)
+                    .is_ok_and(|ty| ty.receivers().is_none())
+        });
+        members.into_iter().any(|member| {
+            self.takes_object(assign, member) && !self.always_reflects(assign, member, returns)
+        })
+    }
+
+    fn union_members(&self, ty: Type<'db>) -> Vec<Type<'db>> {
         let db = self.model.db();
-        if let Type::Union(union) = aliases::expand(db, target) {
-            let mut members = union.elements(db).iter();
-            return members.any(|&member| self.updates_itself(assign, member));
+        match aliases::expand(db, ty) {
+            Type::Union(union) => union
+                .elements(db)
+                .iter()
+                .flat_map(|&member| self.union_members(member))
+                .collect(),
+            ty => vec![ty],
         }
+    }
+
+    // Report whether a value of type `member` can take the object that updates
+    // it, or can have a type that does.
+    fn takes_object(&self, assign: &StmtAugAssign, member: Type<'db>) -> bool {
         let defines = |dunder| {
             let mut classes = self.possible(&assign.value).into_iter().flatten();
             classes.any(|class| self.classes.defined(class, dunder).is_some())
         };
-        match (self.rust_type(target), assign.op) {
+        match (self.rust_type(member), assign.op) {
             (
                 Err(_)
                 | Ok(
@@ -471,6 +496,49 @@ impl<'a, 'db> Validator<'a, 'db> {
             (Ok(ty), Operator::BitOr) => ty == RustType::Dict,
             _ => false,
         }
+    }
+
+    // Report whether Python updates a list or repeats a sequence of type
+    // `member` with the reflected method of the object, whichever class it has:
+    // the method takes the value and cannot return `NotImplemented`. Its result
+    // must have a type that ty gives the target, which it does if `returns`.
+    fn always_reflects(&self, assign: &StmtAugAssign, member: Type<'db>, returns: bool) -> bool {
+        // A `%` formats text and a `|=` updates a dict before Python tries the
+        // method.
+        if !self
+            .rust_type(member)
+            .is_ok_and(|ty| matches!(assign.op, Operator::Add | Operator::Mult) && ty.is_sequence())
+        {
+            return false;
+        }
+        let (db, environment) = (self.model.db(), self.model.program_environment());
+        let operation = Operation::Augmented(assign.op);
+        self.possible(&assign.value).into_iter().all(|class| {
+            let attempts = operation.attempts(self.program, self.classes, None, class);
+            let [attempt] = attempts.as_slice() else {
+                return false;
+            };
+            let owner = &self.classes.entries[attempt.owner];
+            let model = &self.program.modules[owner.module].model;
+            let method = Method::from(attempt);
+            let mut parameters = method.def.parameters.iter_non_variadic_params();
+            let parameter = parameters.nth(1).and_then(|other| other.annotation());
+            // The implementation of an overloaded method does not tell what ty
+            // gives each type of argument.
+            !attempt.defers
+                && !decorators::overloaded_method(model, owner.statement, attempt.dunder.into())
+                && parameter
+                    .and_then(|other| self.annotated(method, other))
+                    .is_some_and(|other| member.is_assignable_to(db, &environment, other))
+                && method
+                    .def
+                    .returns
+                    .as_deref()
+                    .and_then(|returned| self.annotated(method, returned))
+                    .is_some_and(|returned| {
+                        returns || returned.is_assignable_to(db, &environment, member)
+                    })
+        })
     }
 
     // The construct that keeps the emitter from finding the method of an object

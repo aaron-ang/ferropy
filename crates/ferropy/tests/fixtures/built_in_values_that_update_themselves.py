@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from typing import overload
 
 
 class Items:
@@ -32,6 +33,26 @@ class Measured:
 
     def __iter__(self) -> Iterator[int]:
         return iter([1, 2])
+
+    def __index__(self) -> int:
+        return 2
+
+
+class Overloaded:
+    @overload
+    def __radd__(self, other: int) -> int: ...
+    @overload
+    def __radd__(self, other: list[int]) -> str: ...
+    def __radd__(self, other: int | list[int]) -> int | str:
+        return 7 if isinstance(other, int) else "text"
+
+    def __iter__(self) -> Iterator[int]:
+        return iter([1, 2])
+
+
+class Number:
+    def __rmul__(self, other: object) -> int:
+        return 6
 
     def __index__(self) -> int:
         return 2
@@ -82,9 +103,22 @@ def measured_text(value: int | str) -> None:
     print(value)
 
 
+def overloaded(value: int | list[int]) -> None:
+    value += Overloaded()
+    print(value)
+
+
+# ty gives the result the type `str | list[int]`.
+def number(value: str | list[int]) -> None:
+    value *= Number()
+    print(value)
+
+
 extended([0])
 repeated([4])
 formatted("%s")
 added(Base())
 measured_list([1, 2])
 measured_text("abc")
+overloaded([1])
+number([1])

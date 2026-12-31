@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TypeAlias
 
 
@@ -153,7 +153,45 @@ def mixed(value: Count | int) -> None:
     print(value)
 
 
+class Sequence:
+    def __radd__(self, other: object) -> int:
+        return 7
+
+    def __rmul__(self, other: object) -> int:
+        return 6
+
+    def __iter__(self) -> Iterator[int]:
+        return iter([1, 2])
+
+    def __index__(self) -> int:
+        return 2
+
+
+class Longer(Sequence):
+    def __radd__(self, other: object) -> int:
+        return 8
+
+
+# Python calls the reflected method before a list extends or a value repeats.
+def reflects(value: int | list[int], right: Sequence) -> None:
+    value += right
+    print(value)
+
+
+def repeats(value: int | str | list[int] | tuple[int, ...] | bytes) -> None:
+    value *= Sequence()
+    print(value)
+
+
 added(Added(), Hidden())
+reflects(1, Sequence())
+reflects([1], Sequence())
+reflects([1], Longer())
+repeats(1)
+repeats("a")
+repeats([1])
+repeats((1,))
+repeats(b"a")
 built_in(1, None, "a")
 built_in("a", 2, 3)
 partly(1)

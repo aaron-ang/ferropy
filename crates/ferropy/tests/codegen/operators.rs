@@ -217,12 +217,14 @@ fn rejects_built_in_values_that_update_themselves() {
     insta::assert_snapshot!(differential::rejected(include_str!(
         "../fixtures/built_in_values_that_update_themselves.py"
     )), @"
-    input.py:56:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
-    input.py:61:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
-    input.py:66:5: error[unsupported-union] `value` has union type int | str where it needs one type
-    input.py:71:5: error[unsupported-union] `value` has union type Base | int where it needs one type
-    input.py:76:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
-    input.py:81:5: error[unsupported-union] `value` has union type int | str where it needs one type
+    input.py:77:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
+    input.py:82:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
+    input.py:87:5: error[unsupported-union] `value` has union type int | str where it needs one type
+    input.py:92:5: error[unsupported-union] `value` has union type Base | int where it needs one type
+    input.py:97:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
+    input.py:102:5: error[unsupported-union] `value` has union type int | str where it needs one type
+    input.py:107:5: error[unsupported-union] `value` has union type int | list[int] where it needs one type
+    input.py:113:5: error[unsupported-union] `value` has union type str | list[int] where it needs one type
     ");
 }
 
