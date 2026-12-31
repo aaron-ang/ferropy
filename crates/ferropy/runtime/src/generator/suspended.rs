@@ -10,7 +10,11 @@ use std::{
 };
 
 use super::{Coroutine, leaked};
-use crate::{Exception, ExceptionKind, Iterable, Result, Value, raise};
+use crate::{
+    Exception, ExceptionKind, Iterable, Result, Value,
+    deferred::{self, Waiting},
+    raise,
+};
 
 /// What a body belongs to, for the messages of its errors.
 #[derive(Clone, Copy)]
@@ -314,12 +318,15 @@ impl<F: Future<Output = Result<T>>, T: Output> Body for F {
     }
 }
 
+/// The code of a generator or a coroutine with the values that it holds.
+pub(crate) struct Frame(Pin<Box<dyn Body>>);
+
 /// A body and the state it keeps between items.
 pub(super) struct Suspended {
     kind: Kind,
     channel: Rc<Channel>,
     // `None` once the body ends.
-    body: Option<Pin<Box<dyn Body>>>,
+    body: Option<Frame>,
     started: bool,
 }
 
@@ -332,7 +339,7 @@ impl Suspended {
         let channel = Rc::<Channel>::default();
         Self {
             kind,
-            body: Some(Box::pin(body(Yields(channel.clone())))),
+            body: Some(Frame(Box::pin(body(Yields(channel.clone()))))),
             channel,
             started: false,
         }
@@ -343,7 +350,7 @@ impl Suspended {
     pub(super) fn next(&mut self) -> Option<Result<Value>> {
         self.started = true;
         let body = self.body.as_mut()?;
-        match body.as_mut().resume(&self.channel) {
+        match body.0.as_mut().resume(&self.channel) {
             Poll::Pending => self.channel.value.take().map(Ok),
             Poll::Ready(result) => {
                 self.body = None;
@@ -410,8 +417,15 @@ fn unhandled(kind: Kind, error: &Exception) {
 // where no code can handle an exception.
 impl Drop for Suspended {
     fn drop(&mut self) {
-        if let Err(error) = self.close() {
+        if self.started
+            && self.is_open()
+            && let Err(error) = deferred::undeferred(|| self.close())
+        {
             unhandled(self.kind, &error);
+        }
+        // The body can hold a generator or a coroutine, and so on to any depth.
+        if let Some(body) = self.body.take() {
+            deferred::release(Waiting::Frame(body));
         }
     }
 }
