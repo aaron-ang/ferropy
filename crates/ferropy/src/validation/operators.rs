@@ -408,26 +408,69 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
-    // Report whether an augmented assignment to an object calls the same
-    // methods whichever class the right operand has.
+    // Report whether an augmented assignment with an object calls the same
+    // methods whichever class the other operand has.
     pub(super) fn updates_with_any(&self, assign: &StmtAugAssign) -> bool {
-        let object = self
-            .operand_type(&assign.target)
-            .is_some_and(|target| target.receivers().is_some());
+        let named = |operand| {
+            self.operand_type(operand)
+                .is_some_and(|ty| ty.receivers().is_some())
+        };
         let operation = Operation::Augmented(assign.op);
-        // An object whose methods all give up can count the repetitions of a
-        // sequence.
-        let repeats = assign.op == Operator::Mult
-            && self.possible(&assign.target).into_iter().any(|class| {
-                let attempts = operation.attempts(self.program, self.classes, class, None);
-                class.is_some_and(|class| self.classes.defined(class, Dunder::Index).is_some())
-                    && attempts.last().is_none_or(|last| last.defers)
-            });
-        object
-            && !repeats
+        let builtin = if named(&assign.target) {
+            // An object whose methods all give up can count the repetitions of
+            // a sequence.
+            assign.op == Operator::Mult
+                && self.possible(&assign.target).into_iter().any(|class| {
+                    let attempts = operation.attempts(self.program, self.classes, class, None);
+                    class.is_some_and(|class| self.classes.defined(class, Dunder::Index).is_some())
+                        && attempts.last().is_none_or(|last| last.defers)
+                })
+        } else {
+            !named(&assign.value)
+                || assign
+                    .target
+                    .inferred_type(self.model)
+                    .is_none_or(|target| self.updates_itself(assign, target))
+        };
+        !builtin
             && self
                 .hidden_pair(operation, &assign.target, &assign.value)
                 .is_none()
+    }
+
+    // Report whether a value of a built-in type in `target` can take the object
+    // that updates it. ty then does not check the reflected method that Python
+    // calls first, and the emitter only finds the built-in operation when the
+    // target has one type.
+    fn updates_itself(&self, assign: &StmtAugAssign, target: Type<'db>) -> bool {
+        let db = self.model.db();
+        if let Type::Union(union) = aliases::expand(db, target) {
+            let mut members = union.elements(db).iter();
+            return members.any(|&member| self.updates_itself(assign, member));
+        }
+        let defines = |dunder| {
+            let mut classes = self.possible(&assign.value).into_iter().flatten();
+            classes.any(|class| self.classes.defined(class, dunder).is_some())
+        };
+        match (self.rust_type(target), assign.op) {
+            (
+                Err(_)
+                | Ok(
+                    RustType::Value
+                    | RustType::Optional(_)
+                    | RustType::Iterable
+                    | RustType::Generator,
+                ),
+                _,
+            ) => true,
+            (Ok(ty), Operator::Mod) => operators::formats_text(assign.op, ty),
+            (Ok(ty), Operator::Mult) => ty.is_sequence() && defines(Dunder::Index),
+            (Ok(RustType::List), Operator::Add) => {
+                defines(Dunder::Iter) || defines(Dunder::GetItem)
+            }
+            (Ok(ty), Operator::BitOr) => ty == RustType::Dict,
+            _ => false,
+        }
     }
 
     // The construct that keeps the emitter from finding the method of an object

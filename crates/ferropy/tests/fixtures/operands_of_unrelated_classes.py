@@ -124,7 +124,42 @@ def multiplied(left: Count, right: object) -> None:
     left *= right
 
 
+class Integers:
+    def __radd__(self, other: object) -> int:
+        if isinstance(other, int):
+            return 8
+        return NotImplemented
+
+
+# The right operand names the only class with a method.
+def built_in(value: int | str, optional: int | None, alias: Number) -> None:
+    value += Right()
+    optional += Right()
+    alias += Right()
+    print(value, optional, alias)
+
+
+def partly(value: int | str) -> None:
+    try:
+        value += Integers()
+        print(value)
+    except TypeError:
+        print("TypeError")
+
+
+# A `Count` has no method for `+`, so either value runs the same one.
+def mixed(value: Count | int) -> None:
+    value += Right()
+    print(value)
+
+
 added(Added(), Hidden())
+built_in(1, None, "a")
+built_in("a", 2, 3)
+partly(1)
+partly("a")
+mixed(Count())
+mixed(1)
 failed(ValueError())
 multiplied(Count(), [1])
 numbers(Added(), 1, "b")
