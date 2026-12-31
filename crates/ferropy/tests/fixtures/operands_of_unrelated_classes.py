@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from typing import TypeAlias
 
 
@@ -183,7 +183,37 @@ def repeats(value: int | str | list[int] | tuple[int, ...] | bytes) -> None:
     print(value)
 
 
+class Steps:
+    def __iter__(self) -> "Steps":
+        return self
+
+    def __next__(self) -> int:
+        raise StopIteration
+
+    def __add__(self, other: object) -> int:
+        return 1
+
+
+def numbers_from(count: int) -> Generator[int, None, None]:
+    yield count
+
+
+# No object of the program has the methods of a generator, and `Added` handles any iterator.
+def generators(
+    generator: Generator[int, None, None],
+    value: Generator[int, None, None] | int,
+    items: Iterator[int],
+) -> None:
+    print(generator + Right())
+    value += Right()
+    print(value)
+    left = Added()
+    left += items
+
+
 added(Added(), Hidden())
+generators(numbers_from(1), numbers_from(2), Steps())
+generators(numbers_from(1), 2, iter([1]))
 reflects(1, Sequence())
 reflects([1], Sequence())
 reflects([1], Longer())

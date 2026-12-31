@@ -278,7 +278,7 @@ impl<'a> Validator<'a, '_> {
     }
 
     // Report whether `ty` is a generator rather than another iterator.
-    fn is_generator(&self, ty: Type) -> bool {
+    pub(super) fn is_generator(&self, ty: Type) -> bool {
         let db = self.model.db();
         let environment = self.model.program_environment();
         [KnownClass::Generator, KnownClass::GeneratorType]

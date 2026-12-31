@@ -196,6 +196,18 @@ fn rejects_operands_that_can_have_the_same_hidden_class() {
 }
 
 #[test]
+fn rejects_iterators_whose_type_hides_a_method() {
+    insta::assert_snapshot!(differential::rejected(include_str!(
+        "../fixtures/iterators_that_hide_methods.py"
+    )), @"
+    input.py:47:11: error[unsupported-syntax] an operator on a value that can be a `Steps` object with a method for it is not supported
+    input.py:48:11: error[unsupported-syntax] an operator on a value that can be a `Steps` object with a method for it is not supported
+    input.py:52:5: error[unsupported-union] `items` has union type Iterator[int] | int where it needs one type
+    input.py:57:11: error[unsupported-syntax] an operator on a value that can be a `Sending` object with a method for it is not supported
+    ");
+}
+
+#[test]
 fn rejects_exceptions_whose_type_hides_a_method() {
     insta::assert_snapshot!(differential::rejected(include_str!(
         "../fixtures/exceptions_that_hide_methods.py"

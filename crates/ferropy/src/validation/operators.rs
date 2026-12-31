@@ -478,16 +478,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             classes.any(|class| self.classes.defined(class, dunder).is_some())
         };
         match (self.rust_type(member), assign.op) {
-            (
-                Err(_)
-                | Ok(
-                    RustType::Value
-                    | RustType::Optional(_)
-                    | RustType::Iterable
-                    | RustType::Generator,
-                ),
-                _,
-            ) => true,
+            (Err(_) | Ok(RustType::Value | RustType::Optional(_) | RustType::Iterable), _) => true,
             (Ok(ty), Operator::Mod) => operators::formats_text(assign.op, ty),
             (Ok(ty), Operator::Mult) => ty.is_sequence() && defines(Dunder::Index),
             (Ok(RustType::List), Operator::Add) => {
@@ -542,12 +533,17 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     // The construct that keeps the emitter from finding the method of an object
-    // whose type only says that it can be called or is an exception.
+    // whose type only says that it can be called or iterated, or is an exception.
     fn hidden_error(&self, operation: Operation, left: &Expr, right: &Expr) -> Option<String> {
         let hides = |operand| {
             matches!(
                 self.operand_type(operand),
-                Some(RustType::Function | RustType::Callable(_) | RustType::Exception)
+                Some(
+                    RustType::Function
+                        | RustType::Callable(_)
+                        | RustType::Generator
+                        | RustType::Exception
+                )
             )
         };
         if !hides(left) && !hides(right) {
@@ -617,6 +613,15 @@ impl<'a, 'db> Validator<'a, 'db> {
         match self.rust_type(ty) {
             Ok(RustType::Function | RustType::Callable(_)) => {
                 self.classes_where(|class| self.classes.defined(class, Dunder::Call).is_some())
+            }
+            // Only a protocol, such as `Iterator`, also accepts an object. A
+            // `Generator` is one with a `send`.
+            Ok(RustType::Generator) if !matches!(ty, Type::NominalInstance(_)) => {
+                let sends = self.is_generator(ty);
+                self.classes_where(|class| {
+                    self.classes.defined(class, Dunder::Next).is_some()
+                        && (!sends || self.classes.sharing(class, "send").next().is_some())
+                })
             }
             Ok(RustType::Exception) => {
                 let named = exceptions::hierarchy(self.model, ty, &mut HashMap::new());
