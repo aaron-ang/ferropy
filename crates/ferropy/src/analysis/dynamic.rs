@@ -226,6 +226,10 @@ impl<'a, 'db> Finder<'a, 'db> {
             };
             Some((self.classes.entries[owner].module, def, bound))
         };
+        let class = self.classes.exact(model, ty, self.class);
+        if let Some((class, false)) = class {
+            return method(class, "__call__");
+        }
         if let Expr::Attribute(attr) = callee
             && let Some((class, on_class)) = attr
                 .value
@@ -242,7 +246,7 @@ impl<'a, 'db> Finder<'a, 'db> {
             };
             return Some((module, def, bound));
         }
-        if let Some((class, true)) = self.classes.exact(model, ty, self.class) {
+        if let Some((class, true)) = class {
             return method(class, "__init__");
         }
         if !matches!(ty, Type::FunctionLiteral(_)) {

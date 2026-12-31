@@ -480,3 +480,39 @@ fn rejects_setattr_and_delattr_as_values() {
     input.py:10:12: error[unsupported-syntax] `setattr` as a value is not supported
     ");
 }
+
+#[test]
+fn a_value_of_type_any_as_an_argument_of_an_object_with_call() {
+    differential::compare(indoc! {r#"
+        from typing import Any
+
+
+        class Scale:
+            def __call__(self, value: int, *, factor: int = 2) -> int:
+                return value * factor
+
+
+        class Double(Scale):
+            pass
+
+
+        class Holder:
+            def __init__(self) -> None:
+                self.scale = Double()
+
+            def run(self, value: Any) -> int:
+                return self.scale(value, factor=value)
+
+
+        def run(scale: Scale, value: Any) -> None:
+            try:
+                print(scale(value))
+            except TypeError:
+                print("TypeError")
+
+
+        run(Scale(), 3)
+        run(Double(), None)
+        print(Holder().run(4))
+    "#});
+}
