@@ -644,3 +644,6 @@ struct Pair<'a> {
     // the operands against.
     general: Vec<Attempt<'a>>,
 }
+
+#[cfg(test)]
+mod tests;

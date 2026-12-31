@@ -838,3 +838,6 @@ impl<'db> Returns<'_, '_, 'db> {
         callable.returns.inferred_type(model).map(|ty| vec![ty])
     }
 }
+
+#[cfg(test)]
+mod tests;

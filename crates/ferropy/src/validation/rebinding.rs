@@ -296,3 +296,6 @@ fn scalar(ty: RustType) -> bool {
         _ => ty.is_numeric(),
     }
 }
+
+#[cfg(test)]
+mod tests;
