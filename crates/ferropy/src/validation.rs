@@ -11,6 +11,7 @@ mod exits;
 mod function_values;
 mod functions;
 mod generators;
+mod growing;
 mod hashing;
 mod imports;
 mod items;
@@ -69,6 +70,21 @@ use crate::{
     rust_type::{self, ClassScope, RustType, UnsupportedType},
     syntax::{self, Unsupported},
 };
+
+/// Report the type aliases of a program that no later step can read, because
+/// following one never ends, with misplaced native markers and the errors that ty
+/// reports.
+pub(crate) fn precheck(program: &Program) -> Result<(), Report> {
+    let mut report = Report::default();
+    if !growing::check(program, &mut report) {
+        return Ok(());
+    }
+    for module in &program.modules {
+        report.extend(Report::from_ty(&module.model));
+    }
+    marker::report_misplaced(program, &mut report);
+    Err(report)
+}
 
 /// Check every module of a program and its import cycles, and collect the
 /// findings in one report.

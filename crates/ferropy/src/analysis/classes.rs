@@ -24,7 +24,7 @@ use ty_python_semantic::{
 use crate::{
     analysis::{
         self,
-        aliases::{self, InferredType, is_type_variable},
+        aliases::{self, InferredType},
         dataclasses::{Dataclass, Field},
         dunder::Dunder,
         exceptions::{self, Builtin},
@@ -989,15 +989,19 @@ impl<'a, 'db> Classes<'a, 'db> {
 }
 
 // Report whether `annotation` names a type variable, also inside quotes.
-fn names_type_variable(model: &SemanticModel, annotation: &Expr) -> bool {
+pub(crate) fn names_type_variable(model: &SemanticModel, annotation: &Expr) -> bool {
     helpers::any_over_expr(annotation, |part| {
         if let Expr::StringLiteral(string) = part {
             return model
                 .enter_string_annotation(string)
                 .is_some_and(|(quoted, model)| names_type_variable(&model, quoted.expr()));
         }
-        InferredType::inferred_type(part, model)
-            .is_some_and(|ty| matches!(ty, Type::TypeVar(_)) || is_type_variable(model, ty))
+        InferredType::inferred_type(part, model).is_some_and(|ty| {
+            matches!(
+                ty,
+                Type::TypeVar(_) | Type::KnownInstance(KnownInstanceType::TypeVar(_))
+            )
+        })
     })
 }
 

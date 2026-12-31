@@ -212,6 +212,22 @@ pub(crate) fn emit_program(
             }
             Err(report.render(db, file, path, format).into())
         }
+        Checked::Endless(mut report) => {
+            let entry = file.path(db).as_system_path();
+            if let (Crate::Binary, Some(entry)) = (kind, entry) {
+                let version = db.program().python_version(db);
+                if let Ok(free_threaded) = free_threaded(python, entry, version) {
+                    report.extend(endless(
+                        program,
+                        Release {
+                            version,
+                            free_threaded,
+                        },
+                    ));
+                }
+            }
+            Err(report.render(db, file, path, format).into())
+        }
     }
 }
 
@@ -247,6 +263,9 @@ enum Checked {
     /// without one. The ranges are `None` when a module does not parse,
     /// because parser recovery nodes have no meaning to emit.
     Rejected(Report, Option<Vec<(usize, TextRange)>>),
+    /// The errors of a program whose types nothing can read, because following
+    /// one of its type aliases never ends.
+    Endless(Report),
 }
 
 fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
@@ -260,6 +279,9 @@ fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
             );
         }
     };
+    if let Err(report) = validation::precheck(program) {
+        return Ok(Checked::Endless(report));
+    }
     let classes = Classes::collect(program);
     let Err(mut report) = validation::validate(program, db, &classes, kind) else {
         // Emitter rejections report like the gate's. Any other emitter error
@@ -381,12 +403,26 @@ pub(crate) fn sources(request: &Request, native: Option<&Compiles>) -> Result<So
 /// program.
 pub(crate) fn explain(request: &Request, compiles: &Compiles) -> Result<Rejection> {
     load(request, |db, program, sources| {
-        let Checked::Rejected(mut report, _) = check(program, db, Crate::Binary)? else {
-            bail!("internal error: the strict gate accepts the program with its included modules");
+        let report = match check(program, db, Crate::Binary)? {
+            Checked::Accepted(_) => {
+                bail!(
+                    "internal error: the strict gate accepts the program with its included modules"
+                )
+            }
+            Checked::Rejected(mut report, silenced) => {
+                if silenced.is_some() {
+                    let (plan, _) =
+                        plan(program, &report, &sources.root, sources.python, compiles)?;
+                    plan.report(&mut report);
+                    report.extend(plan.unmet());
+                }
+                report
+            }
+            Checked::Endless(mut report) => {
+                report.extend(endless(program, sources.python));
+                report
+            }
         };
-        let (plan, _) = plan(program, &report, &sources.root, sources.python, compiles)?;
-        plan.report(&mut report);
-        report.extend(plan.unmet());
         let file = program.modules[0].model.file();
         Ok(report.render(db, file, request.path, request.format))
     })
@@ -532,6 +568,15 @@ fn report_missing(module: &Module, missing: &[&str], report: &mut Report) {
 /// Whether a release compiles the source of each module.
 pub(crate) type Compiles<'a> = dyn Fn(Release, &[cpython::Module]) -> Result<Vec<bool>> + 'a;
 
+// The errors of marked functions in a program where following a type alias never
+// ends, so that every function runs from source.
+fn endless(program: &Program, release: Release) -> Report {
+    if cpython::source_only_target(release).is_some() {
+        return Report::default();
+    }
+    cpython::unmet(program, "a recursive type alias whose type arguments grow")
+}
+
 // The native code of the program that `request` loads as `sources`, given
 // that the strict gate rejects it. Fails if a marked function needs the
 // interpreter.
@@ -545,8 +590,13 @@ fn mixed(
     if cpython::source_only_target(sources.python).is_some() {
         return Ok(None);
     }
-    let Checked::Rejected(report, Some(_)) = check(program, db, Crate::Binary)? else {
-        return Ok(None);
+    let report = match check(program, db, Crate::Binary)? {
+        Checked::Endless(_) => {
+            fail(db, program, request, endless(program, sources.python))?;
+            return Ok(None);
+        }
+        Checked::Accepted(_) | Checked::Rejected(_, None) => return Ok(None),
+        Checked::Rejected(report, Some(_)) => report,
     };
     let (plan, mixed) = plan(program, &report, &sources.root, sources.python, compiles)?;
     fail(db, program, request, plan.unmet())?;

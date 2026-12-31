@@ -28,6 +28,11 @@ pub(crate) fn emit(
             }
             (None, report)
         }
+        // The signatures can name the alias.
+        Checked::Endless(report) => {
+            let file = program.modules[0].model.file();
+            return Err(report.render(db, file, path, format).into());
+        }
     };
     let functions = signatures::check(program, &mut report);
     if let Err(report) = report.check() {

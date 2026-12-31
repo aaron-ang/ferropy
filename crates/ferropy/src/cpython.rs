@@ -30,17 +30,18 @@ mod values;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     error::Error,
-    fmt::{self, Write as _},
+    fmt::{self, Display, Write as _},
 };
 
 use anyhow::{Context as _, Result};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_db::{
+    files::File,
     source,
     system::{SystemPath, SystemPathBuf},
 };
-use ruff_python_ast::{PythonVersion, StmtFunctionDef};
+use ruff_python_ast::{PythonVersion, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged as _, TextRange, TextSize};
 
 pub(crate) use self::sites::{Candidate, ConstantUse, Operand, Site, Span};
@@ -60,7 +61,7 @@ pub(crate) enum Blocked {
     Dynamic(TextRange),
 }
 
-impl fmt::Display for Blocked {
+impl Display for Blocked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Proven(_, construct) => write!(f, "{construct} runs from source"),
@@ -317,19 +318,44 @@ impl<'a, 'db> Plan<'a, 'db> {
             if !marker::marked(self.program, placement.module, def) {
                 continue;
             }
-            let label = match placement.class {
-                Some(class) => format!("{}.{}", class.name, def.name),
-                None => def.name.to_string(),
-            };
-            errors.add(
-                self.program.modules[placement.module].model.file(),
-                def.name.range(),
-                "native-marker",
-                format!("`{label}` is marked native but needs the interpreter: {reason}"),
-            );
+            let file = self.program.modules[placement.module].model.file();
+            add_unmet(&mut errors, file, def, placement.class, reason);
         }
         errors
     }
+}
+
+/// An error for each marked function of a program whose functions all run from
+/// source for `reason`.
+pub(crate) fn unmet(program: &Program, reason: &str) -> Report {
+    let mut errors = Report::default();
+    for (index, module) in program.modules.iter().enumerate() {
+        for (def, class) in units::functions(module.parsed.suite()) {
+            if marker::marked(program, index, def) {
+                add_unmet(&mut errors, module.model.file(), def, class, reason);
+            }
+        }
+    }
+    errors
+}
+
+fn add_unmet(
+    errors: &mut Report,
+    file: File,
+    def: &StmtFunctionDef,
+    class: Option<&StmtClassDef>,
+    reason: impl Display,
+) {
+    let label = match class {
+        Some(class) => format!("{}.{}", class.name, def.name),
+        None => def.name.to_string(),
+    };
+    errors.add(
+        file,
+        def.name.range(),
+        "native-marker",
+        format!("`{label}` is marked native but needs the interpreter: {reason}"),
+    );
 }
 
 // Where the line that `CPython` gives the code of `def` first starts: its
