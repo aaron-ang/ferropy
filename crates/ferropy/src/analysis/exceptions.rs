@@ -8,7 +8,7 @@ use std::{
 
 use ruff_db::parsed;
 use ruff_python_ast::{
-    Expr, Keyword, Stmt,
+    Expr, Keyword, Stmt, StmtClassDef,
     visitor::{self, Visitor},
 };
 use ruff_python_stdlib::builtins;
@@ -251,6 +251,38 @@ pub(crate) fn line(model: &SemanticModel, ty: Type) -> Option<Vec<&'static str>>
     let mut known = HashMap::new();
     let found = hierarchy(model, ty, &mut known)?;
     Some(iter::successors(Some(found), |name| known[name].base).collect())
+}
+
+/// Report whether the built-in exception class called `name` is or derives from
+/// the one called `base`. A group class counts as an `Exception`.
+pub(crate) fn derives(model: &SemanticModel, name: &str, base: &str) -> bool {
+    struct Find<'n, 's>(&'n str, Option<&'s StmtClassDef>);
+    impl<'s> Visitor<'s> for Find<'_, 's> {
+        fn visit_stmt(&mut self, stmt: &'s Stmt) {
+            match stmt {
+                Stmt::ClassDef(class) if class.name == *self.0 => self.1 = Some(class),
+                // The stub defines some classes only for the releases that have them.
+                Stmt::If(_) => visitor::walk_stmt(self, stmt),
+                _ => {}
+            }
+        }
+    }
+    let (db, environment) = (model.db(), model.program_environment());
+    let root = KnownClass::BaseException.to_instance(db, &environment);
+    let Some(root) = root
+        .definition(db, &environment)
+        .and_then(|root| root.definition())
+    else {
+        return false;
+    };
+    let module = parsed::parsed_module(db, root.python_file(db)).load(db);
+    let mut find = Find(name, None);
+    find.visit_body(module.suite());
+    let source = SemanticModel::new(db, root.program_file(db));
+    find.1
+        .and_then(|class| class.inferred_type(&source))
+        .and_then(|ty| line(&source, ty))
+        .is_some_and(|line| line.contains(&base) || base == "Exception" && is_group(line[0]))
 }
 
 /// Report whether `suite` names the built-in `StopIteration`, or `next`, `send`

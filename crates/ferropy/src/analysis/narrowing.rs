@@ -6,45 +6,127 @@ use ruff_python_ast::{
 };
 use ruff_text_size::Ranged;
 use ty_python_core::{definition::Definition, place::PlaceExpr};
-use ty_python_semantic::{SemanticModel, types::Type};
+use ty_python_semantic::{
+    SemanticModel,
+    types::{KnownClass, Type},
+};
 
 use crate::{
-    analysis::{self, aliases::InferredType},
-    rust_type,
+    analysis::{
+        self,
+        aliases::InferredType,
+        classes::{Base, Classes},
+        exceptions,
+    },
+    rust_type::{self, ClassTable},
     syntax::Unsupported,
 };
 
-/// Name the test that `value` is an instance of a class in `classes` that ty
-/// can wrongly prove false.
+/// Name the test that `value` is an instance of a class in `tested` that ty
+/// can wrongly prove false. `enclosing` is the class whose body holds the test.
 ///
-/// Once code excludes `bool` or a literal from a type variable, ty also takes
+/// Once code excludes a class or a literal from a type variable, ty also takes
 /// the variable for no instance of a superclass: after `isinstance(x, bool)`
-/// fails, it finds what `isinstance(x, int)` guards unreachable.
-pub(crate) fn unproven(
-    model: &SemanticModel,
+/// fails, it finds what `isinstance(x, int)` guards unreachable. It does so only
+/// for some forms of the test, but this rejects them all, except for a nested
+/// tuple of classes or one that a variable holds, which ty always gets right.
+///
+/// TODO: Delete this function once ty narrows such a variable
+/// (<https://github.com/astral-sh/ty/issues/5413>).
+pub(crate) fn unproven<'db>(
+    model: &SemanticModel<'db>,
+    classes: &Classes<'_, 'db>,
+    program: &ClassTable,
+    enclosing: Option<usize>,
     value: &Expr,
-    classes: &[Expr],
+    tested: &[Expr],
 ) -> Option<Unsupported> {
     let db = model.db();
     let environment = model.program_environment();
-    let integers = classes
-        .iter()
-        .any(|class| analysis::builtin(model, class, "int"));
-    let excludes = |ty: Type| {
+    let excludes = |ty: Type<'db>| {
+        if !rust_type::is_type_variable(db, ty) && !rust_type::is_self(db, ty) {
+            return false;
+        }
         // ty exports only the positive elements of an intersection.
         let text = ty.display(db, &environment).to_string();
-        rust_type::is_type_variable(db, ty)
-            && text
-                .split(" & ")
-                .any(|element| integers && element == "~bool" || element.starts_with("~Literal["))
+        text.split(" & ")
+            .filter_map(|element| element.strip_prefix('~'))
+            .any(|excluded| {
+                excluded.starts_with("Literal[")
+                    || tested.iter().any(|class| {
+                        can_derive(model, classes, program, enclosing, name(excluded), class)
+                    })
+            })
     };
     let gap = match value.inferred_type(model)? {
         Type::Union(union) => union.elements(db).iter().copied().any(excludes),
         ty => excludes(ty),
     };
-    let construct =
-        "`isinstance` test of a type variable after a test that excludes `bool` or a literal";
+    let construct = "`isinstance` test of a type variable or `Self` after a test that excludes a \
+                     subclass or a literal";
     gap.then(|| Unsupported::new(construct, false))
+}
+
+// The name of the class whose instances have the type that ty shows as `ty`,
+// without its module and type arguments.
+fn name(ty: &str) -> &str {
+    let ty = ty.strip_prefix("Top[").unwrap_or(ty);
+    let class = ty.split('[').next().unwrap_or(ty);
+    class.rsplit('.').next().unwrap_or(class)
+}
+
+// Report whether a class called `name` can derive from the class that `base`
+// names. Classes of the same name are not told apart. ty narrows correctly by a
+// class that a variable holds.
+fn can_derive<'db>(
+    model: &SemanticModel<'db>,
+    classes: &Classes<'_, 'db>,
+    program: &ClassTable,
+    enclosing: Option<usize>,
+    name: &str,
+    base: &Expr,
+) -> bool {
+    let Some(ty @ (Type::ClassLiteral(_) | Type::GenericAlias(_))) = base.inferred_type(model)
+    else {
+        return false;
+    };
+    let called = |class: usize| classes.entries[class].statement.name == *name;
+    if let Some((base, _)) = classes.exact(model, ty, enclosing) {
+        return program
+            .family(base)
+            .any(|class| class != base && called(class));
+    }
+    // ty finds every value to be an `object`.
+    if analysis::builtin(model, base, "object") {
+        return false;
+    }
+    let exception = exceptions::line(model, ty).map(|line| line[0]);
+    let inherits = |class: usize| {
+        classes.resolution_order(class).is_none_or(|order| {
+            order.iter().any(|&base| match base {
+                Base::Class(_) => false,
+                Base::Exception(name) => {
+                    exception.is_some_and(|base| exceptions::derives(model, name, base))
+                }
+                Base::External(_) | Base::Unknown => true,
+            })
+        })
+    };
+    if (0..classes.entries.len()).any(|class| called(class) && inherits(class)) {
+        return true;
+    }
+    match exception {
+        Some(base) => exceptions::derives(model, name, base),
+        None => name == "bool" && is_int(model, ty),
+    }
+}
+
+// Report whether `ty` is the built-in class `int`, under any name.
+fn is_int<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> bool {
+    let (db, environment) = (model.db(), model.program_environment());
+    let definition = |ty: Type<'db>| ty.definition(db, &environment)?.definition();
+    let int = KnownClass::Int.to_instance(db, &environment);
+    definition(ty).is_some_and(|class| Some(class) == definition(int))
 }
 
 /// The types that ty gives the reads of the item that `item` names, in the

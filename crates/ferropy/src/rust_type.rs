@@ -1150,6 +1150,20 @@ pub(crate) fn is_type_variable<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
     }
 }
 
+/// Report whether `ty` is `Self`, which can be narrowed.
+pub(crate) fn is_self<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
+    match aliases::expand(db, ty) {
+        Type::TypeVar(variable) => matches!(
+            variable.typevar(db).kind(db),
+            TypeVarKind::TypingSelf { .. }
+        ),
+        Type::Intersection(intersection) => {
+            intersection.iter_positive(db).any(|item| is_self(db, item))
+        }
+        _ => false,
+    }
+}
+
 const GENERATORS: [KnownClass; 3] = [
     KnownClass::GeneratorType,
     KnownClass::Generator,

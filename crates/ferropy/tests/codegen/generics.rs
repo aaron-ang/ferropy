@@ -481,9 +481,57 @@ fn rejects_tests_that_type_checking_wrongly_proves_false() {
 
         print(number(3), optional(False))
     "}), @"
-    input.py:9:19: error[unsupported-syntax] `isinstance` test of a type variable after a test that excludes `bool` or a literal is not supported
-    input.py:17:28: error[unsupported-syntax] `isinstance` test of a type variable after a test that excludes `bool` or a literal is not supported
+    input.py:9:19: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:17:28: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
     ");
+}
+
+#[test]
+fn rejects_tests_for_a_class_after_its_subclass() {
+    insta::assert_snapshot!(differential::rejected(include_str!(
+        "../fixtures/type_variable_tests_rejected.py"
+    )), @"
+    input.py:34:19: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:41:23: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:48:59: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:52:48: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:60:38: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:66:30: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:72:30: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:78:30: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:84:40: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:90:39: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:97:38: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    ");
+}
+
+#[test]
+fn rejects_tests_for_an_exception_after_a_group_and_for_an_alias() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from typing import TypeVar
+
+        T = TypeVar('T')
+        Number = int
+
+
+        def group(x: T) -> bool:
+            return not isinstance(x, ExceptionGroup) and isinstance(x, Exception)
+
+
+        def number(x: T) -> bool:
+            return not isinstance(x, bool) and isinstance(x, Number)
+
+
+        print(group(ValueError()), number(3))
+    "}), @"
+    input.py:8:61: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    input.py:12:51: error[unsupported-syntax] `isinstance` test of a type variable or `Self` after a test that excludes a subclass or a literal is not supported
+    ");
+}
+
+#[test]
+fn tests_of_type_variables_for_unrelated_classes() {
+    differential::compare(include_str!("../fixtures/type_variable_tests.py"));
 }
 
 #[test]

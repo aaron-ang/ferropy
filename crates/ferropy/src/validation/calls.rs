@@ -31,7 +31,14 @@ impl<'a> Validator<'a, '_> {
         }
         let names = exceptions::named(classes);
         if test == "isinstance"
-            && let Some(unsupported) = narrowing::unproven(self.model, value, names)
+            && let Some(unsupported) = narrowing::unproven(
+                self.model,
+                self.classes,
+                &self.program.classes,
+                self.class,
+                value,
+                names,
+            )
         {
             self.unsupported(value.range(), &unsupported);
         }

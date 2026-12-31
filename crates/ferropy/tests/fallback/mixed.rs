@@ -40,6 +40,7 @@ per_release!(self_unions_like_cpython);
 per_release!(stale_attributes_like_cpython);
 per_release!(reflected_list_updates_like_cpython);
 per_release!(math_functions_like_cpython);
+per_release!(type_variable_tests_like_cpython);
 per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: generics_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
 per_release!(["3.15" python_3_15]: unpacking_in_comprehensions_like_cpython);
@@ -492,6 +493,21 @@ fn generics_like_cpython(python: &str) {
     let program = Program::from(include_str!("../fixtures/generic_mixed.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = "so 6 of its 33 units run from source in the embedded CPython interpreter";
+    assert!(warning.contains(expected), "{warning}");
+    same_output(&dir, &binary, &program, python);
+}
+
+// Native code of a mixed program also runs what ty wrongly finds unreachable.
+// 3.11 runs everything from source.
+fn type_variable_tests_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::from(include_str!("../fixtures/type_variable_tests_rejected.py"));
+    let (binary, warning) = build(&dir, &program, python);
+    let expected = if python == "3.11" {
+        "so all 13 of its 13 units run from source in the embedded CPython interpreter"
+    } else {
+        "so 2 of its 13 units run from source in the embedded CPython interpreter"
+    };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);
 }
