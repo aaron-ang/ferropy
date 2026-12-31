@@ -2,13 +2,15 @@
 //! factorials, greatest common divisors, least common multiples and integer
 //! square roots.
 
+use std::ffi::c_long;
+
 use num_bigint::BigInt;
 use num_integer::{Integer, Roots};
 use num_traits::{Signed, Zero};
 
 use crate::{Exception, PyInt, Result, format, raise};
 
-// The largest argument that `CPython` takes for a count or a factorial.
+// The largest count that `CPython` takes for `comb`, and for `perm` with `k`.
 const MAX_COUNT: i64 = i64::MAX;
 
 fn count_error(name: &str) -> Exception {
@@ -81,7 +83,7 @@ fn small_binomial(n: i64, k: u64) -> Option<i64> {
 /// # Errors
 ///
 /// Raises `ValueError` for a negative argument, and `OverflowError` when `k`
-/// is too large to count.
+/// is too large to count. Fails as [`factorial`] does without `k`.
 pub fn perm(n: &PyInt, k: Option<&PyInt>) -> Result<PyInt> {
     let Some(k) = k else {
         return factorial(n);
@@ -125,23 +127,32 @@ fn small_perm(n: i64, k: u64) -> Option<i64> {
 /// # Errors
 ///
 /// Raises `ValueError` for a negative `n`, and `OverflowError` when `n` exceeds
-/// the largest count. Raises `MemoryError` when the result cannot be held.
+/// the platform's C `long`. Raises `MemoryError` when the result cannot be held.
 pub fn factorial(n: &PyInt) -> Result<PyInt> {
+    let count = factorial_count(n)?;
+    reserve_bits(count, BigInt::from(count).bits())?;
+    Ok(factorial_big(count).into())
+}
+
+// The number of factors in the factorial of `n`. `CPython` reads it as a C
+// `long`, which has 32 bits on Windows.
+fn factorial_count(n: &PyInt) -> Result<u64> {
     if *n < PyInt::from(0) {
         return Err(raise!(
             ValueError,
             "factorial() not defined for negative values"
         ));
     }
-    let Some(count) = n.small() else {
-        return Err(raise!(
-            OverflowError,
-            "factorial() argument should not exceed {MAX_COUNT}"
-        ));
-    };
-    let count = count.unsigned_abs();
-    reserve_bits(count, BigInt::from(count).bits())?;
-    Ok(factorial_big(count).into())
+    n.small()
+        .filter(|count| c_long::try_from(*count).is_ok())
+        .map(i64::unsigned_abs)
+        .ok_or_else(|| {
+            raise!(
+                OverflowError,
+                "factorial() argument should not exceed {}",
+                c_long::MAX
+            )
+        })
 }
 
 // The factorial of `n` by halves, so that the products stay balanced.

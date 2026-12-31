@@ -1,13 +1,17 @@
+use std::ffi::c_long;
+
+use num_bigint::BigInt;
+
 use crate::{ExceptionKind, PyInt};
 
-use super::{comb, factorial, gcd, isqrt, lcm, perm};
+use super::{comb, factorial, factorial_count, gcd, isqrt, lcm, perm};
 
 fn int(n: i64) -> PyInt {
     PyInt::from(n)
 }
 
 fn big(text: &str) -> PyInt {
-    text.parse::<num_bigint::BigInt>().unwrap().into()
+    text.parse::<BigInt>().unwrap().into()
 }
 
 #[test]
@@ -99,6 +103,23 @@ fn factorial_rejects_negative_and_huge_arguments() {
         factorial(&big("9223372036854775808")).unwrap_err().kind(),
         ExceptionKind::OverflowError
     );
+}
+
+#[test]
+fn factorial_takes_a_count_up_to_the_largest_c_long() {
+    let limit = BigInt::from(c_long::MAX);
+    let count = factorial_count(&limit.clone().into()).unwrap();
+    assert_eq!(BigInt::from(count), limit);
+
+    let above = PyInt::from(limit + 1);
+    let message = format!("factorial() argument should not exceed {}", c_long::MAX);
+    for error in [
+        factorial(&above).unwrap_err(),
+        perm(&above, None).unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), ExceptionKind::OverflowError);
+        assert_eq!(error.message(), message);
+    }
 }
 
 #[test]
