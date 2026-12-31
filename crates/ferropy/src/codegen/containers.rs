@@ -266,7 +266,8 @@ impl Emitter<'_, '_> {
     // entries of a dict, a mapping or an iterable of pairs, and yields the dict.
     pub(super) fn dict_augmented_union(
         &mut self,
-        right: &Expr,
+        range: TextRange,
+        python: String,
         target: TokenStream,
         (b, r): Typed,
     ) -> Result<Typed> {
@@ -274,11 +275,10 @@ impl Emitter<'_, '_> {
         let code = if r == Dict {
             quote!({ let (dict, other) = (#target, &#b); dict.update(other)?; dict })
         } else if let Some(receivers) = self.mapping_receivers(r) {
-            let (keys, item) = self.mapping_entries(right.range(), receivers)?;
+            let (keys, item) = self.mapping_entries(range, receivers)?;
             quote!({ let (dict, target) = (#target, #b); dict.update_mapping(#keys, #item)?; dict })
         } else {
-            let python = Some(self.python_type(right));
-            let source = self.source_of((b, r), right.range(), python)?;
+            let source = self.source_of((b, r), range, Some(python))?;
             quote!({ let (dict, source) = (#target, #source); dict.update_pairs(source)?; dict })
         };
         Ok((code, Dict))

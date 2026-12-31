@@ -11,38 +11,32 @@ use super::{Emitter, Unsupported, operands::Operand, stmt};
 use crate::rust_type::RustType;
 
 // The set operation an operator performs.
-fn operation(op: Operator) -> Option<&'static str> {
-    Some(match op {
+fn operation(op: Operator) -> &'static str {
+    match op {
         Operator::BitOr => "union",
         Operator::BitAnd => "intersection",
         Operator::Sub => "difference",
         Operator::BitXor => "symmetric_difference",
-        _ => return None,
-    })
+        _ => unreachable!("no other operator takes two sets"),
+    }
 }
 
 /// Combine two sets or frozensets with `|`, `&`, `-` or `^`. The result has
 /// the left operand's type.
-pub(super) fn binary(left: &TokenStream, op: Operator, right: &TokenStream) -> Option<TokenStream> {
-    let method = operation(op)?;
-    Some(call(left, method, op == Operator::BitXor, right))
+pub(super) fn binary(left: &TokenStream, op: Operator, right: &TokenStream) -> TokenStream {
+    call(left, operation(op), op == Operator::BitXor, right)
 }
 
 /// Update a set in place with `|=`, `&=`, `-=` or `^=`, producing the set.
-pub(super) fn augmented(
-    left: &TokenStream,
-    op: Operator,
-    right: &TokenStream,
-) -> Option<TokenStream> {
-    let method = operation(op)?;
-    let method = format!("{method}_update");
+pub(super) fn augmented(left: &TokenStream, op: Operator, right: &TokenStream) -> TokenStream {
+    let method = format!("{}_update", operation(op));
     let method = if op == Operator::BitOr {
         "update"
     } else {
         &method
     };
     let update = call(&quote!(set), method, op == Operator::BitXor, right);
-    Some(quote!({ let set = #left; #update; set }))
+    quote!({ let set = #left; #update; set })
 }
 
 fn call(receiver: &TokenStream, method: &str, single: bool, other: &TokenStream) -> TokenStream {

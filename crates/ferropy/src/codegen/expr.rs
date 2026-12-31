@@ -752,7 +752,7 @@ impl Emitter<'_, '_> {
                 quote!((!#test))
             }
             Expr::UnaryOp(unary) => return self.unary(expr, unary, inferred),
-            Expr::BinOp(binary) => return self.binary_expr(expr, binary, inferred),
+            Expr::BinOp(binary) => return self.binary(binary, inferred),
             Expr::BoolOp(boolean) if inferred == Bool => {
                 self.boolean(expr, boolean, BooleanContext::Value)?
             }
@@ -920,7 +920,7 @@ impl Emitter<'_, '_> {
             (UnaryOp::USub, F64 | Complex) if matches!(*unary.operand, Expr::NumberLiteral(_)) => {
                 (quote!((-#value)), ty)
             }
-            (UnaryOp::USub, F64 | Complex) => (Self::fresh(&quote!(-#value)), ty),
+            (UnaryOp::USub, F64 | Complex) => (fresh(&quote!(-#value)), ty),
             (UnaryOp::UAdd | UnaryOp::USub, Bool | RustType::Number) => {
                 let number = number((value, ty));
                 let code = if unary.op == UnaryOp::UAdd {
@@ -987,12 +987,12 @@ impl Emitter<'_, '_> {
         let part = format_ident!("{}", attr.attr.as_str());
         Ok((quote!(#value.#part()), RustType::Number))
     }
+}
 
-    // Mark a native float or complex result as a new object, as `CPython`
-    // allocates one.
-    pub(super) fn fresh(code: &TokenStream) -> TokenStream {
-        quote!(rt::fresh(#code))
-    }
+// Mark a native float or complex result as a new object, as `CPython`
+// allocates one.
+pub(super) fn fresh(code: &TokenStream) -> TokenStream {
+    quote!(rt::fresh(#code))
 }
 
 // The AST stores the minus sign separately, so the magnitude of i64::MIN
