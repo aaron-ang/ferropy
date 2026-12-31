@@ -202,30 +202,53 @@ fn write(value: &Value, out: &mut String) -> Step {
 }
 
 thread_local! {
-    // The containers that the thread is formatting.
+    // The containers and objects that the thread is formatting.
     static ACTIVE: RefCell<HashSet<*const ()>> = RefCell::default();
 }
 
-// A container that is being formatted until this drops. Only a container has a
-// placeholder, so an exception is not registered.
-struct Active(Frame);
+// Marks a container or an object as being formatted until this drops.
+struct Mark(*const ());
+
+impl Mark {
+    // Return `None` when the thread is formatting it already.
+    fn new(id: *const ()) -> Option<Self> {
+        ACTIVE
+            .with_borrow_mut(|active| active.insert(id))
+            .then(|| Self(id))
+    }
+}
+
+impl Drop for Mark {
+    fn drop(&mut self) {
+        ACTIVE.with_borrow_mut(|active| active.remove(&self.0));
+    }
+}
+
+// A container that is being formatted. Only a container has a placeholder, so
+// an exception has no mark.
+struct Active {
+    frame: Frame,
+    _mark: Option<Mark>,
+}
 
 impl Active {
     // Start to format a container, unless the thread is formatting it.
     fn enter(frame: Frame) -> result::Result<Self, Frame> {
-        if frame.is_exception() || ACTIVE.with_borrow_mut(|active| active.insert(frame.id())) {
-            Ok(Self(frame))
-        } else {
-            Err(frame)
+        if frame.is_exception() {
+            return Ok(Self { frame, _mark: None });
+        }
+        match Mark::new(frame.id()) {
+            mark @ Some(_) => Ok(Self { frame, _mark: mark }),
+            None => Err(frame),
         }
     }
 }
 
-impl Drop for Active {
-    fn drop(&mut self) {
-        if !self.0.is_exception() {
-            ACTIVE.with_borrow_mut(|active| active.remove(&self.0.id()));
-        }
+/// Format an object with `format`, or as `...` inside its own text.
+pub(crate) fn once(object: &AnyObject, format: impl FnOnce() -> Result<String>) -> Result<String> {
+    match Mark::new(object.id()) {
+        Some(_mark) => format(),
+        None => Ok("...".to_owned()),
     }
 }
 
@@ -281,7 +304,7 @@ fn walk(mut step: Step, mut out: String) -> Result<String> {
             Step::Enter(frame) => {
                 // Only a container ends the cycle that an exception is in.
                 if frame.is_exception() && !exceptions.insert(frame.id()) {
-                    let inner = stack.iter().rev().map(|Active(other)| other);
+                    let inner = stack.iter().rev().map(|active| &active.frame);
                     let mut cycle = inner.take_while(|other| other.id() != frame.id());
                     if cycle.all(Frame::is_exception) {
                         return Err(raise!(RecursionError, "maximum recursion depth exceeded"));
@@ -289,7 +312,7 @@ fn walk(mut step: Step, mut out: String) -> Result<String> {
                 }
                 match Active::enter(frame) {
                     Ok(entered) => {
-                        out.push_str(entered.0.brackets().0);
+                        out.push_str(entered.frame.brackets().0);
                         stack.push(entered);
                     }
                     Err(frame) => out.push_str(&frame.placeholder()),
@@ -305,14 +328,14 @@ fn walk(mut step: Step, mut out: String) -> Result<String> {
             }
             Step::Scalar(written) => written?,
             Step::Done => {
-                if let Some(Active(frame)) = stack.pop().as_ref()
+                if let Some(Active { frame, .. }) = stack.pop().as_ref()
                     && frame.is_exception()
                 {
                     exceptions.remove(&frame.id());
                 }
             }
         }
-        let Some(Active(frame)) = stack.last_mut() else {
+        let Some(Active { frame, .. }) = stack.last_mut() else {
             return Ok(out);
         };
         step = frame.next(&mut out);

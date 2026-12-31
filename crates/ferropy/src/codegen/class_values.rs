@@ -354,7 +354,7 @@ impl Emitter<'_, '_> {
         };
         let object = expr::boxed((quote!(object), self.program.classes.exact(class)));
         let id = constructor_id(class);
-        let visibility = (self.module != 0).then(|| quote!(pub(crate)));
+        let visibility = self.shared.visibility(self.module);
         Ok(quote! {
             #visibility fn #id(arguments: rt::function::Passed<'_>) -> rt::Result<Value> {
                 #body

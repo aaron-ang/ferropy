@@ -785,7 +785,7 @@ pub fn to_rust_type<'db>(
     }
 
     // Containers box their items as tagged values, which hold no iterable.
-    if holds_iterable(db, environment, ty, &mut Vec::new()) {
+    if holds_iterable(db, environment, ty) {
         return Err(not_mapped());
     }
     let specializes = |ty: Type<'db>, classes: &[KnownClass]| {
@@ -1283,26 +1283,37 @@ fn builtin_iterator<'db>(
             .is_some_and(|name| BUILTIN_ITERATORS.contains(&name.as_str()))
 }
 
+/// Report whether `parts` finds every type of `pending` valid, and the types
+/// that it returns for a valid one too. This visits each type once, so that a
+/// recursive alias ends the walk.
+pub(crate) fn every<'db>(
+    mut pending: Vec<Type<'db>>,
+    mut parts: impl FnMut(Type<'db>) -> Option<Vec<Type<'db>>>,
+) -> bool {
+    let mut seen = HashSet::new();
+    while let Some(ty) = pending.pop() {
+        if seen.insert(ty) {
+            let Some(parts) = parts(ty) else {
+                return false;
+            };
+            pending.extend(parts);
+        }
+    }
+    true
+}
+
 // Report whether `ty` is a container, generator or iterable whose items may
-// be iterables. `enclosing` holds the types being walked, so that a recursive
-// alias ends the walk.
+// be iterables.
 fn holds_iterable<'db>(
     db: &'db dyn Db,
     environment: &ProgramEnvironment<'db>,
     ty: Type<'db>,
-    enclosing: &mut Vec<Type<'db>>,
 ) -> bool {
-    if enclosing.contains(&ty) {
-        return false;
-    }
-    enclosing.push(ty);
-    let holds = items(db, environment, ty).into_iter().any(|item| {
+    !every(items(db, environment, ty), |item| {
         item.known_specialization(db, environment, KnownClass::Iterable)
-            .is_some()
-            || holds_iterable(db, environment, item, enclosing)
-    });
-    enclosing.pop();
-    holds
+            .is_none()
+            .then(|| items(db, environment, item))
+    })
 }
 
 /// Report whether a value of `ty` can be or hold an exception or an object of
@@ -1313,61 +1324,14 @@ pub(crate) fn holds_object<'db>(
     classes: ClassScope,
     ty: Type<'db>,
 ) -> bool {
-    holds_matching(db, environment, classes, ty, |held| {
-        !matches!(held, Held::Dynamic | Held::Iterator)
-    })
-}
-
-/// What a value can be or hold.
-#[derive(Clone, Copy)]
-pub(crate) enum Held {
-    /// An object of the class, or of one that inherits from it.
-    Object(&'static Class),
-    /// An exception, or a value of any type.
-    Any,
-    /// An iterator, which can be an object of a class with a `__next__`.
-    Iterator,
-    /// A value whose type ty does not know, such as an item of a tuple that a
-    /// test narrows from `object`.
-    Dynamic,
-}
-
-/// Report whether `matches` accepts something that a value of `ty` can be or
-/// hold.
-pub(crate) fn holds_matching<'db>(
-    db: &'db dyn Db,
-    environment: &ProgramEnvironment<'db>,
-    classes: ClassScope,
-    ty: Type<'db>,
-    matches: impl Fn(Held) -> bool,
-) -> bool {
     let exception = KnownClass::BaseException.to_instance(db, environment);
-    // A recursive alias repeats a type.
-    let mut seen = HashSet::new();
-    let mut pending = elements(db, ty);
-    while let Some(ty) = pending.pop() {
-        let held = if let Some(class) = classes.instance(db, environment, ty) {
-            Some(Held::Object(class))
-        } else if anything(db, environment, ty)
+    !every(elements(db, ty), |ty| {
+        let object = classes.instance(db, environment, ty).is_some()
+            || anything(db, environment, ty)
             || !matches!(ty, Type::Never | Type::Dynamic(_))
-                && ty.is_assignable_to(db, environment, exception)
-        {
-            Some(Held::Any)
-        } else if specialization(db, environment, ty, KnownClass::Iterator).is_some() {
-            Some(Held::Iterator)
-        } else if contains_dynamic(db, ty) {
-            Some(Held::Dynamic)
-        } else {
-            None
-        };
-        if held.is_some_and(&matches) {
-            return true;
-        }
-        if seen.insert(ty) {
-            pending.extend(items(db, environment, ty));
-        }
-    }
-    false
+                && ty.is_assignable_to(db, environment, exception);
+        (!object).then(|| items(db, environment, ty))
+    })
 }
 
 // The types of the items of a container, generator or iterable.
@@ -1429,9 +1393,20 @@ pub(crate) fn hashable<'db>(
     classes: ClassScope,
     ty: Type<'db>,
 ) -> bool {
+    every(vec![ty], |ty| hashed(db, environment, classes, ty))
+}
+
+// The types whose values the hash of a value of `ty` includes, or `None` when
+// the runtime cannot hash the value.
+fn hashed<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    classes: ClassScope,
+    ty: Type<'db>,
+) -> Option<Vec<Type<'db>>> {
     let ty = aliases::expand(db, ty);
     if contains_dynamic(db, ty) || matches!(ty, Type::Never) {
-        return false;
+        return None;
     }
     if is_function(db, ty)
         || classes.instance(db, environment, ty).is_some()
@@ -1444,27 +1419,22 @@ pub(crate) fn hashable<'db>(
                 | RustType::Future)
         )
     {
-        return true;
+        return Some(Vec::new());
     }
     match ty {
-        Type::Union(union) => {
-            return union
-                .elements(db)
-                .iter()
-                .all(|&item| hashable(db, environment, classes, item));
-        }
+        Type::Union(union) => return Some(union.elements(db).to_vec()),
         Type::Intersection(intersection) => {
+            // One part whose values are hashable is enough.
             return intersection
                 .iter_positive(db)
-                .any(|item| hashable(db, environment, classes, item));
+                .any(|part| hashable(db, environment, classes, part))
+                .then(Vec::new);
         }
         _ => {}
     }
     if let Some(items) = ty.known_specialization(db, environment, KnownClass::Tuple) {
-        return items
-            .types(db)
-            .iter()
-            .all(|&item| matches!(item, Type::Never) || hashable(db, environment, classes, item));
+        let items = items.types(db).iter().copied();
+        return Some(items.filter(|item| !matches!(item, Type::Never)).collect());
     }
     let leaves = [
         KnownClass::NoneType,
@@ -1478,7 +1448,7 @@ pub(crate) fn hashable<'db>(
     ]
     .map(|class| class.to_instance(db, environment));
     let values = UnionType::from_elements(db, environment, leaves);
-    ty.is_assignable_to(db, environment, values)
+    ty.is_assignable_to(db, environment, values).then(Vec::new)
 }
 
 #[cfg(test)]

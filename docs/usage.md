@@ -128,6 +128,10 @@ mode. Set the attribute in `__init__` instead, for example to `None`. `hasattr`
 works in a test for an attribute that the class does not declare, and for one
 that every object has.
 
+Native code relies on the declared types, so strict mode rejects a type error that
+a comment such as `# type: ignore` or `# ty: ignore` hides. It allows the comment
+where the operation can only raise `TypeError`, such as `len` of an `int`.
+
 Strict mode also rejects `setattr` and `delattr` as values, as in
 `map(delattr, points, names)`. Call them directly, for example in a loop.
 
@@ -147,6 +151,15 @@ size: int = value
 The annotation makes native code [check the
 value](differences.md#values-of-type-any-in-native-code). Strict mode rejects
 `getattr` with a literal name: write `point.x` instead.
+
+Native code supports `@dataclass` with the options `init`, `repr` and `kw_only`,
+and with any other option that is set to its default. It supports `field()` with
+`default`, `default_factory` and `kw_only`, and with `init`, `repr` and `compare`
+set to `True`. Strict mode rejects any other argument of `field()`, dataclasses
+that have a base class or subclasses, and functions such as `asdict` and
+`replace`. To describe a class that has no docstring, `dataclass` calls the
+`__repr__` of each default. Strict mode therefore rejects a default whose
+`__repr__` runs code of the program unless the class has a docstring.
 
 Open an issue with a small example if you need a construct compiled.
 

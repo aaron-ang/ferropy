@@ -488,6 +488,9 @@ impl<T: Instance> Drop for Object<T> {
     }
 }
 
+/// The name of an attribute of an object, and the function that reads it.
+pub type Field<T> = (&'static str, fn(&Object<T>) -> Result<Value>);
+
 impl<T: Instance> Object<T> {
     /// Create an object with these attributes.
     #[must_use]
@@ -509,6 +512,29 @@ impl<T: Instance> Object<T> {
     /// Raises what formatting the arguments of an exception raises.
     pub fn default_repr(&self) -> Result<String> {
         repr::inherited(&self.clone().into())
+    }
+
+    /// Format the object as the `__repr__` that `dataclass` adds does, with the
+    /// name of its class and the `fields` that it reads one at a time. Inside
+    /// its own text, the object is `...`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what reading or formatting a field raises.
+    pub fn repr_fields(&self, fields: &[Field<T>]) -> Result<String> {
+        repr::once(&self.clone().into(), || {
+            let mut text = format!("{}(", T::CLASS.name);
+            for (index, (name, read)) in fields.iter().enumerate() {
+                if index > 0 {
+                    text.push_str(", ");
+                }
+                text.push_str(name);
+                text.push('=');
+                text.push_str(&read(self)?.repr()?);
+            }
+            text.push(')');
+            Ok(text)
+        })
     }
 
     /// Format the object as the `__str__` of the built-in class that its

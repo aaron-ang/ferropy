@@ -788,7 +788,12 @@ impl<'db> Returns<'_, '_, 'db> {
             return self.of_def(definition.definition()?);
         }
         if let Some((class, false)) = self.classes.exact(model, ty, None) {
-            let Lookup::Function { owner, def, .. } = self.classes.lookup(class, CALL) else {
+            let Lookup::Function {
+                owner,
+                def: Some(def),
+                ..
+            } = self.classes.lookup(class, CALL)
+            else {
                 return None;
             };
             let model = &self.program.modules[self.classes.entries[owner].module].model;

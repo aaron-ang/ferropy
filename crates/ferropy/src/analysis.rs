@@ -5,6 +5,7 @@ pub(crate) mod asynchronous;
 pub(crate) mod class_patterns;
 pub(crate) mod classes;
 pub(crate) mod closure;
+pub(crate) mod dataclasses;
 pub(crate) mod dead;
 pub(crate) mod decorators;
 pub(crate) mod deletions;
@@ -106,29 +107,64 @@ pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> boo
     name.id == expected && unbound(model, name)
 }
 
-/// Report whether Python `version` evaluates the annotations in the module
-/// `suite` when it runs the code around them.
-pub(crate) fn evaluates_annotations(suite: &[Stmt], version: PythonVersion) -> bool {
+/// When Python evaluates the annotations of a module's code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Annotations {
+    /// When it runs the code around them.
+    Evaluated,
+    /// When something reads them.
+    Deferred,
+    /// Never: they are strings.
+    Postponed,
+}
+
+/// When Python `version` evaluates the annotations in the module `suite`.
+pub(crate) fn annotations(suite: &[Stmt], version: PythonVersion) -> Annotations {
     let postponed = suite.iter().any(|stmt| {
         matches!(stmt, Stmt::ImportFrom(import)
             if import.module.as_deref() == Some("__future__")
                 && import.names.iter().any(|alias| alias.name.as_str() == "annotations"))
     });
-    version < PythonVersion::PY314 && !postponed
+    if postponed {
+        Annotations::Postponed
+    } else if version < PythonVersion::PY314 {
+        Annotations::Evaluated
+    } else {
+        Annotations::Deferred
+    }
 }
 
 /// Report whether `expr` names one of the functions that the standard `typing`
-/// or `typing_extensions` module defines under one of `names`. ty resolves the
-/// name, so an import under another name counts too. Any other expression can
-/// run code before it returns the function, so it does not count.
+/// or `typing_extensions` module defines under one of `names`.
 pub(crate) fn typing_function(model: &SemanticModel, expr: &Expr, names: &[&str]) -> bool {
-    if UnqualifiedName::from_expr(expr).is_none() {
-        return false;
-    }
+    standard_function(model, expr, &["typing", "typing_extensions"], names)
+}
+
+/// Report whether `expr` names one of the functions that one of the standard
+/// `modules` defines under one of `names`. ty resolves the name, so an import
+/// under another name counts too. Any other expression can run code before it
+/// returns the function, so it does not count.
+pub(crate) fn standard_function(
+    model: &SemanticModel,
+    expr: &Expr,
+    modules: &[&str],
+    names: &[&str],
+) -> bool {
+    UnqualifiedName::from_expr(expr).is_some()
+        && expr.inferred_type(model).is_some_and(|ty| {
+            matches!(ty, Type::FunctionLiteral(_)) && standard_definition(model, ty, modules, names)
+        })
+}
+
+/// Report whether `ty` is a function or a class that one of the standard
+/// `modules` defines under one of `names`, or an instance of such a class.
+pub(crate) fn standard_definition(
+    model: &SemanticModel,
+    ty: Type,
+    modules: &[&str],
+    names: &[&str],
+) -> bool {
     let db = model.db();
-    let Some(ty @ Type::FunctionLiteral(_)) = expr.inferred_type(model) else {
-        return false;
-    };
     let Some(definition) = ty
         .definition(db, &model.program_environment())
         .and_then(|found| found.definition())
@@ -138,9 +174,7 @@ pub(crate) fn typing_function(model: &SemanticModel, expr: &Expr, names: &[&str]
     let module =
         ty_module_resolver::file_to_module(db, definition.program_file(db).resolver_file(db));
     definition.file(db).is_stub(db)
-        && module.is_some_and(|module| {
-            matches!(module.name(db).as_str(), "typing" | "typing_extensions")
-        })
+        && module.is_some_and(|module| modules.contains(&module.name(db).as_str()))
         && definition
             .name(db)
             .is_some_and(|name| names.contains(&name.as_str()))

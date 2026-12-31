@@ -9,7 +9,7 @@ use ruff_text_size::{Ranged, TextSize};
 
 use super::{
     Emitter, Mismatch, Signature,
-    expr::Typed,
+    expr::{self, Typed},
     library,
     state::{Capture, Fallback},
 };
@@ -57,6 +57,7 @@ impl Emitter<'_, '_> {
 
     // Store the defaults that a def evaluates, in order, for calls to read:
     // a top-level function's in module state, a nested function's in locals.
+    // Then check the names in its annotations.
     pub(super) fn store_defaults(&mut self, def: &StmtFunctionDef, key: &str) -> Result<()> {
         // A def the gate rejected has no signature.
         let Some(sig) = self.functions.get(key).cloned() else {
@@ -82,7 +83,7 @@ impl Emitter<'_, '_> {
             };
             self.bind(value, default.range(), ty.0, ty.1)?;
         }
-        Ok(())
+        self.check_signature(def)
     }
 
     // The functions that C ABI wrappers call for an argument they are not
@@ -136,6 +137,11 @@ impl Emitter<'_, '_> {
             Some(Fallback::Captured(key)) => self
                 .captured_value(key, key)
                 .ok_or_else(|| anyhow!("{}: unbound default {key}", self.location(at)))?,
+            Some(Fallback::Called(key)) => {
+                let (path, _) = self.global(sig.module, key, RustType::Function);
+                let called = quote!(rt::Global::get(&#path).call(&mut [])?);
+                expr::checked(called, boundary(sig.params[index]))?
+            }
             None => {
                 return Err(Mismatch::error(format!(
                     "{}: missing argument",

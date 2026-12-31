@@ -129,8 +129,8 @@ fn classify<'a>(
     }
 
     for (index, module) in program.modules.iter().enumerate() {
-        for (range, code) in report.errors(module.model.file()) {
-            if seeds(code) {
+        for (range, error) in report.errors(module.model.file()) {
+            if seeds(error.id().as_str()) {
                 units[layout.unit(program, index, range)].errors.push(range);
             }
         }

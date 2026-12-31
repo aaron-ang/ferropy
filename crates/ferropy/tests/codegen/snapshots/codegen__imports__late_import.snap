@@ -5,6 +5,8 @@ expression: translation
 thread_local! {
     /// late
     static G0: rt::Global<()> = const { rt::Global::new() };
+}
+thread_local! {
     /// double
     static G1: rt::Global<()> = const { rt::Global::new() };
 }

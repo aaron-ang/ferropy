@@ -586,6 +586,9 @@ impl Emitter<'_, '_> {
                 // A module binds a name without a value only once a slot
                 // exists, so emit an earlier module again.
                 shared.retry |= module < self.module && ty == RustType::None;
+                // The entry kept the name in a local, so nothing stores it
+                // here. Emit the entry again to store it.
+                shared.retry |= module == 0 && shared.unshared.contains(name);
                 let slots = shared.slots.entry(module).or_default();
                 *slots += 1;
                 (*slots - 1, ty)
@@ -739,6 +742,9 @@ impl Emitter<'_, '_> {
         }
         let reassigned = self.locals.contains_key(key);
         let repeated = self.loop_depth > 0 || !self.comprehensions.is_empty();
+        if self.returns.is_none() {
+            self.shared.unshared.insert(key.to_owned());
+        }
         if !reassigned {
             self.add_local(key, ty);
         }

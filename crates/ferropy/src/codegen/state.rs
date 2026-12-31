@@ -36,6 +36,8 @@ pub(super) struct Shared {
     pub(super) constants: HashMap<(usize, String), finals::Constant>,
     pub(super) globals: HashMap<(usize, String), (usize, RustType)>,
     pub(super) slots: HashMap<usize, usize>,
+    // The names that the entry's own code keeps in locals, in this pass.
+    pub(super) unshared: HashSet<String>,
     // Whether a global's storage or a signature widened, which changes code
     // already emitted for other modules.
     pub(super) retry: bool,
@@ -85,6 +87,7 @@ impl Shared {
             constants: HashMap::new(),
             globals: HashMap::new(),
             slots: HashMap::new(),
+            unshared: HashSet::new(),
             retry: false,
             gated,
             undeclared: Vec::new(),
@@ -115,6 +118,12 @@ impl Shared {
         }
         let module = format_ident!("m{module}");
         quote!(crate::#module::#id)
+    }
+
+    // The visibility of the items of `module` that other code can name: the
+    // other modules', and the root's, which declares a library's entry module.
+    pub(super) fn visibility(&self, module: usize) -> Option<TokenStream> {
+        (module != 0 || self.kind.is_library()).then(|| quote!(pub(crate)))
     }
 }
 
@@ -228,7 +237,8 @@ pub(super) struct Capture {
 // The value a call passes for a parameter it gives no argument.
 #[derive(Clone)]
 pub(super) enum Fallback {
-    // A literal constant, which evaluates to an equal value every time.
+    // A literal constant or a new empty container, which evaluates to an equal
+    // value every time.
     Constant(Typed),
     // The value the def evaluated, which it stores in the module state that
     // this key names.
@@ -236,6 +246,9 @@ pub(super) enum Fallback {
     // The value a nested function's def evaluated, which it stores in the
     // local that this key names. The function captures it too.
     Captured(String),
+    // What the function in the module state that this key names returns, which
+    // each call that needs the default calls.
+    Called(String),
 }
 
 impl Signature {

@@ -1,0 +1,404 @@
+//! The fields and options of classes that `dataclasses.dataclass` decorates.
+
+use ruff_python_ast::{
+    Arguments, Decorator, Expr, ExprCall, ExprName, ExprRef, Stmt, StmtClassDef,
+};
+use ruff_python_stdlib::keyword;
+use ruff_text_size::{Ranged, TextRange};
+use ty_python_semantic::{
+    SemanticModel, TypeQualifiers,
+    types::{SpecialFormType, Type},
+};
+
+use crate::{
+    analysis::{
+        self,
+        aliases::InferredType,
+        classes::{Member, MemberKind, Role, mangle},
+        dunder::Dunder,
+    },
+    library,
+    syntax::Unsupported,
+};
+
+const MODULE: &[&str] = &["dataclasses"];
+
+/// What `@dataclass` does to a class.
+pub(crate) struct Dataclass<'a> {
+    /// The fields, in the order the body declares them.
+    pub(crate) fields: Vec<Field<'a>>,
+    /// The annotation `KW_ONLY`, after which each field is keyword-only.
+    pub(crate) marker: Option<TextRange>,
+    /// The names from `dataclasses` and `typing` that the class statement reads.
+    pub(crate) names: Vec<&'a Expr>,
+    /// The code that this does not describe, which the gate reports.
+    pub(crate) problems: Vec<(TextRange, Unsupported)>,
+    init: bool,
+    repr: bool,
+}
+
+/// A field of a dataclass.
+pub(crate) struct Field<'a> {
+    pub(crate) name: String,
+    pub(crate) target: &'a ExprName,
+    pub(crate) annotation: &'a Expr,
+    pub(crate) default: Default<'a>,
+    pub(crate) keyword_only: bool,
+    /// The function that the class statement calls to describe the field.
+    pub(crate) call: Option<&'a ExprCall>,
+}
+
+/// What a field holds when a call gives it no value.
+#[derive(Clone, Copy)]
+pub(crate) enum Default<'a> {
+    /// The call must give a value.
+    Required,
+    /// The value, which the class statement evaluates once.
+    Value(&'a Expr),
+    /// The result of calling this function, which the class statement
+    /// evaluates once.
+    Factory(&'a Expr),
+}
+
+impl<'a> Dataclass<'a> {
+    /// Read what `@dataclass` does to `class`, whose body binds `members`, and
+    /// correct the members that `field()` calls give a value. `None` when
+    /// nothing decorates the class with it.
+    pub(super) fn read(
+        model: &SemanticModel,
+        class: &'a StmtClassDef,
+        members: &mut [Member<'a>],
+    ) -> Option<Self> {
+        let decorator = class
+            .decorator_list
+            .iter()
+            .find(|decorator| is_dataclass(model, decorator))?;
+        let mut found = Self {
+            fields: Vec::new(),
+            marker: None,
+            names: vec![dataclass_function(decorator)],
+            problems: Vec::new(),
+            init: true,
+            repr: true,
+        };
+        let mut keyword_only = false;
+        if let Expr::Call(call) = &decorator.expression {
+            keyword_only = found.options(&call.arguments);
+        }
+        found.collect(model, class, keyword_only);
+        for field in &found.fields {
+            let mut bound = members
+                .iter_mut()
+                .filter(|member| member.name == field.name);
+            if let Some(member) = bound.next() {
+                member.kind = match field.default {
+                    Default::Value(value) => MemberKind::Value(value),
+                    Default::Required | Default::Factory(_) => MemberKind::Declaration,
+                };
+            }
+            if let Some(again) = bound.next() {
+                let construct = format!("binding the dataclass field `{}` twice", field.name);
+                found
+                    .problems
+                    .push((again.range, Unsupported::new(construct, false)));
+            }
+        }
+        found.check_post_init(members);
+        let mut explicit = members.iter().filter_map(|member| member.dunder);
+        found.init &= !explicit.clone().any(|name| name == Dunder::Init);
+        found.repr &= !explicit.any(|name| name == Dunder::Repr);
+        Some(found)
+    }
+
+    /// Report whether the decorator adds the method `name` to the class, whose
+    /// body binds `members`.
+    pub(super) fn generates(&self, members: &[Member], name: &str) -> bool {
+        self.problems.is_empty()
+            && match name {
+                "__init__" => self.init,
+                "__repr__" => self.repr,
+                "__eq__" => !members.iter().any(|member| member.name == name),
+                _ => false,
+            }
+    }
+
+    /// The names of the fields that positional patterns test, in order.
+    pub(crate) fn positional(&self) -> impl Iterator<Item = &Field<'a>> {
+        self.fields.iter().filter(|field| !field.keyword_only)
+    }
+
+    /// The fields that the parameters of `__init__` set, in the order of the
+    /// parameters.
+    pub(crate) fn parameters(&self) -> impl Iterator<Item = &Field<'a>> {
+        let keyword_only = self.fields.iter().filter(|field| field.keyword_only);
+        self.positional().chain(keyword_only)
+    }
+
+    fn reject(&mut self, node: impl Ranged, construct: impl Into<String>, planned: bool) {
+        self.problems
+            .push((node.range(), Unsupported::new(construct, planned)));
+    }
+
+    // The generated `__init__` calls `__post_init__` without arguments.
+    fn check_post_init(&mut self, members: &[Member]) {
+        for member in members {
+            if member.dunder == Some(Dunder::PostInit)
+                && let MemberKind::Function(def, Role::Method) = member.kind
+                && let mut parameters = def.parameters.iter_non_variadic_params().skip(1)
+                && parameters.any(|parameter| parameter.default.is_none())
+            {
+                let construct = "`__post_init__` with a parameter without a default";
+                self.reject(member.range, construct, false);
+            }
+        }
+    }
+
+    // Read the arguments of the decorator, and return the value of `kw_only`.
+    fn options(&mut self, arguments: &Arguments) -> bool {
+        let mut keyword_only = false;
+        for arg in &arguments.args {
+            self.reject(arg, "positional argument of `dataclass`", false);
+        }
+        for keyword in &arguments.keywords {
+            let Some((name, value)) = keyword.arg.as_deref().zip(literal(&keyword.value)) else {
+                self.reject(
+                    keyword,
+                    "`dataclass` with an option other than a literal `True` or `False`",
+                    false,
+                );
+                continue;
+            };
+            match (name, value) {
+                ("init", _) => self.init = value,
+                ("repr", _) => self.repr = value,
+                ("kw_only", _) => keyword_only = value,
+                ("eq" | "match_args", true)
+                | ("order" | "unsafe_hash" | "frozen" | "slots" | "weakref_slot", false) => {}
+                _ => {
+                    let value = if value { "True" } else { "False" };
+                    self.reject(keyword, format!("`dataclass` with `{name}={value}`"), true);
+                }
+            }
+        }
+        keyword_only
+    }
+
+    // Collect the fields that the body of `class` annotates.
+    fn collect(&mut self, model: &SemanticModel, class: &'a StmtClassDef, mut keyword_only: bool) {
+        for stmt in &class.body {
+            let Stmt::AnnAssign(assign) = stmt else {
+                continue;
+            };
+            let Expr::Name(target) = assign.target.as_ref() else {
+                continue;
+            };
+            if analysis::unreachable(model, stmt.range()) {
+                continue;
+            }
+            // Python does not record the annotation of a name in parentheses.
+            if !assign.simple {
+                let construct = "annotating a name in parentheses in a dataclass";
+                self.reject(target, construct, false);
+                continue;
+            }
+            let annotation = assign.annotation.as_ref();
+            let qualifiers = model.type_qualifiers(ExprRef::Name(target));
+            if qualifiers.contains(TypeQualifiers::INIT_VAR) {
+                self.reject(annotation, "`InitVar`", true);
+                continue;
+            }
+            if qualifiers.contains(TypeQualifiers::CLASS_VAR) {
+                if !names_class_var(model, annotation) {
+                    let construct = "`ClassVar` in a dataclass, other than around the \
+                                     whole annotation,";
+                    self.reject(annotation, construct, false);
+                }
+                if let Some(Expr::Call(call)) = assign.value.as_deref()
+                    && is_field(model, &call.func)
+                {
+                    self.reject(call, "`field` for a `ClassVar`", true);
+                }
+                self.names.push(match annotation {
+                    Expr::Subscript(subscript) => &subscript.value,
+                    annotation => annotation,
+                });
+                continue;
+            }
+            let marker = annotation
+                .inferred_type(model)
+                .is_some_and(|ty| analysis::standard_definition(model, ty, MODULE, &["KW_ONLY"]));
+            if marker {
+                if self.marker.is_some() {
+                    self.reject(annotation, "`KW_ONLY` twice in a dataclass", false);
+                } else if assign.value.is_some() || !names_from(model, annotation, "dataclasses") {
+                    let construct = "`KW_ONLY` other than as the annotation of a name \
+                                     without a value";
+                    self.reject(annotation, construct, false);
+                }
+                self.marker = Some(annotation.range());
+                self.names.push(annotation);
+                keyword_only = true;
+                continue;
+            }
+            let name = mangle(&class.name, &target.id);
+            self.check_name(target, &name);
+            let mut field = Field {
+                name,
+                target,
+                annotation,
+                default: Default::Required,
+                keyword_only,
+                call: None,
+            };
+            if unsubscripted_final(model, annotation) {
+                self.reject(
+                    annotation,
+                    "`Final` without a type on a dataclass field",
+                    false,
+                );
+            }
+            match assign.value.as_deref() {
+                Some(Expr::Call(call)) if is_field(model, &call.func) => {
+                    field.call = Some(call);
+                    self.names.push(&call.func);
+                    self.specify(&mut field, &call.arguments);
+                }
+                Some(value) => field.default = Default::Value(value),
+                None => {}
+            }
+            self.fields.push(field);
+        }
+        let mut defaults = false;
+        for index in 0..self.fields.len() {
+            let field = &self.fields[index];
+            if field.keyword_only {
+                continue;
+            }
+            let required = matches!(field.default, Default::Required);
+            if required && defaults && self.init {
+                let construct = "dataclass field without a default after one with a default";
+                self.reject(field.target, construct, false);
+            }
+            defaults |= !required;
+        }
+    }
+
+    // Check the name of the field that `target` declares, which is `name` after
+    // private name mangling.
+    fn check_name(&mut self, target: &'a ExprName, name: &str) {
+        if name != target.id.as_str() {
+            self.reject(target, "dataclass field with a private name", false);
+        } else if reserved(name) {
+            let construct = format!("dataclass field named `{name}`, which Python uses itself,");
+            self.reject(target, construct, false);
+        }
+    }
+
+    // Read the `arguments` of the call of `field` that describes `field`.
+    fn specify(&mut self, field: &mut Field<'a>, arguments: &'a Arguments) {
+        for arg in &arguments.args {
+            self.reject(arg, "positional argument of `field`", false);
+        }
+        for keyword in &arguments.keywords {
+            let name = keyword.arg.as_deref().unwrap_or("**");
+            match (name, literal(&keyword.value)) {
+                ("default" | "default_factory", _)
+                    if !matches!(field.default, Default::Required) =>
+                {
+                    let construct = "`field` with both `default` and `default_factory`";
+                    self.reject(keyword, construct, false);
+                }
+                ("default", _) => field.default = Default::Value(&keyword.value),
+                ("default_factory", _) => field.default = Default::Factory(&keyword.value),
+                ("kw_only", Some(value)) => field.keyword_only = value,
+                ("init" | "repr" | "compare", Some(true)) => {}
+                _ => self.reject(keyword, format!("`field` with `{name}`"), true),
+            }
+        }
+    }
+}
+
+// Report whether a field called `name` can hide a name that Python uses. A
+// class has `mro` and special attributes without defining them, and `dataclass`
+// takes them for the field's default. Python reads a name in other Unicode
+// characters as its plain form, which can be a keyword. The others are variables of the
+// `__init__` that Python 3.11 generates.
+fn reserved(name: &str) -> bool {
+    name.starts_with("__")
+        || name.starts_with("_dflt_")
+        || keyword::is_keyword(name)
+        || matches!(name, "mro" | "_is_protocol" | "_HAS_DEFAULT_FACTORY")
+}
+
+/// Report whether `decorator` is `dataclass` or a call of it with options.
+pub(crate) fn is_dataclass(model: &SemanticModel, decorator: &Decorator) -> bool {
+    let function = dataclass_function(decorator);
+    analysis::standard_function(model, function, MODULE, &["dataclass"])
+}
+
+fn dataclass_function(decorator: &Decorator) -> &Expr {
+    match &decorator.expression {
+        Expr::Call(call) => &call.func,
+        function => function,
+    }
+}
+
+/// Report whether `expr` names the function `dataclasses.field`.
+pub(crate) fn is_field(model: &SemanticModel, expr: &Expr) -> bool {
+    analysis::standard_function(model, expr, MODULE, &["field"])
+}
+
+/// The name of the built-in container class that `factory` names, whose call
+/// without arguments makes an empty one.
+pub(crate) fn container(model: &SemanticModel, factory: &Expr) -> Option<&'static str> {
+    let class = match factory {
+        Expr::Subscript(subscript) => &subscript.value,
+        factory => factory,
+    };
+    ["list", "dict", "set"]
+        .into_iter()
+        .find(|name| analysis::builtin(model, class, name))
+}
+
+fn literal(value: &Expr) -> Option<bool> {
+    Some(value.as_boolean_literal_expr()?.value)
+}
+
+// Report whether the decorator finds `ClassVar` in `annotation`, which ty says
+// declares a class variable. It looks at the outermost name only.
+fn names_class_var(model: &SemanticModel, annotation: &Expr) -> bool {
+    let name = match annotation {
+        Expr::Subscript(subscript) => &subscript.value,
+        annotation => annotation,
+    };
+    qualifier(model, name, "typing.ClassVar") && names_from(model, name, "typing")
+}
+
+fn unsubscripted_final(model: &SemanticModel, annotation: &Expr) -> bool {
+    qualifier(model, annotation, "typing.Final")
+}
+
+fn qualifier(model: &SemanticModel, expr: &Expr, name: &str) -> bool {
+    matches!(
+        expr.inferred_type(model),
+        Some(Type::SpecialForm(form @ SpecialFormType::TypeQualifier(_))) if form.to_string() == name
+    )
+}
+
+// Report whether `annotation` is a name, or an attribute of `module`. The
+// decorator looks for no other form when it reads the annotation as a string.
+fn names_from(model: &SemanticModel, annotation: &Expr, module: &str) -> bool {
+    match annotation {
+        Expr::Name(_) => true,
+        Expr::Attribute(attr) => {
+            attr.value.is_name_expr()
+                && matches!(
+                    attr.value.inferred_type(model),
+                    Some(Type::ModuleLiteral(literal))
+                        if library::standard_module(model.db(), literal.module(model.db()))
+                            .is_some_and(|name| name == module)
+                )
+        }
+        _ => false,
+    }
+}

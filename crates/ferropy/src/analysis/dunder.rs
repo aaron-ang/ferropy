@@ -7,6 +7,8 @@ use strum::{Display, EnumIter, EnumString, IntoStaticStr};
 pub(crate) enum Dunder {
     #[strum(serialize = "__init__")]
     Init,
+    #[strum(serialize = "__post_init__")]
+    PostInit,
     #[strum(serialize = "__del__")]
     Del,
     #[strum(serialize = "__repr__")]
@@ -172,6 +174,8 @@ pub(crate) enum Dunder {
 /// What a method does, which the predicates of [`Dunder`] answer for.
 #[derive(Clone, Copy)]
 enum Kind {
+    /// `__init__`, and `__post_init__`, which the `__init__` of a dataclass
+    /// calls.
     Init,
     Del,
     /// `__repr__` and `__str__`, which convert an object to text.
@@ -227,7 +231,7 @@ enum Kind {
 impl Dunder {
     fn kind(self) -> Kind {
         match self {
-            Self::Init => Kind::Init,
+            Self::Init | Self::PostInit => Kind::Init,
             Self::Del => Kind::Del,
             Self::Repr | Self::Str => Kind::Text,
             Self::Eq | Self::Ne => Kind::Eq,

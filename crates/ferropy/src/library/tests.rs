@@ -318,7 +318,7 @@ fn misrepresented(model: &SemanticModel, item: &Item, ty: Type) -> Option<String
         Item::Annotation if !matches!(ty, Type::ClassLiteral(_)) => {
             Some("is no class in typeshed.".to_owned())
         }
-        Item::Annotation | Item::Function(_) | Item::Module => None,
+        Item::Annotation | Item::ClassSyntax | Item::Function(_) | Item::Module => None,
     }
 }
 
@@ -374,7 +374,7 @@ fn table_matches_typeshed() {
                     found.insert((*module, *name));
                     let function = match item {
                         Item::Function(function) => function,
-                        Item::Constant { .. } | Item::Annotation => {
+                        Item::Constant { .. } | Item::Annotation | Item::ClassSyntax => {
                             let ty = attr.inferred_type(model).unwrap();
                             problems.extend(misrepresented(model, item, ty).map(|difference| {
                                 format!("{module}.{name} on Python {release} {difference}")

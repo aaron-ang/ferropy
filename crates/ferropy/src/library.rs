@@ -125,6 +125,9 @@ pub(crate) enum Item {
     Module,
     /// A class that only annotations can name.
     Annotation,
+    /// A name that only a class statement can use, which the analysis of the
+    /// class reads.
+    ClassSyntax,
 }
 
 const fn parameter(
@@ -171,6 +174,14 @@ static MODULES: &[(&str, &[(&str, Item)])] = &[
         ],
     ),
     ("builtins", &[("input", Item::Function(&INPUT))]),
+    (
+        "dataclasses",
+        &[
+            ("KW_ONLY", Item::ClassSyntax),
+            ("dataclass", Item::ClassSyntax),
+            ("field", Item::ClassSyntax),
+        ],
+    ),
     (
         "sys",
         &[
@@ -914,7 +925,7 @@ pub(crate) fn item(module: &str, name: &str) -> Option<&'static Item> {
 pub(crate) fn function(module: &str, name: &str) -> Option<&'static Function> {
     match item(module, name)? {
         Item::Function(function) => Some(function),
-        Item::Constant { .. } | Item::Module | Item::Annotation => None,
+        Item::Constant { .. } | Item::Module | Item::Annotation | Item::ClassSyntax => None,
     }
 }
 

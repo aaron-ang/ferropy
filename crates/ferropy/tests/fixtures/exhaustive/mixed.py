@@ -24,6 +24,8 @@ if sys.version_info >= (3, 12):
     sys.monitoring.set_events(sys.monitoring.PROFILER_ID, start)
 
 import bytes_methods
+import dataclass_constructors
+import dataclass_objects
 import endings
 import exceptions
 import floats

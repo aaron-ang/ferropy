@@ -5,6 +5,8 @@ expression: translation
 thread_local! {
     /// fib
     static G0: rt::Global<rt::Function> = const { rt::Global::new() };
+}
+thread_local! {
     /// the function `memo`
     static G1: rt::Global<rt::Function> = const { rt::Global::new() };
 }

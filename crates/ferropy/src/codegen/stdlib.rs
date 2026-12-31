@@ -401,7 +401,7 @@ impl Emitter<'_, '_> {
                     let (value, ty) = constant(*ty, path, *call);
                     self.bind(name.as_str(), name.range(), value, ty)?;
                 }
-                Some(Item::Function(_) | Item::Module | Item::Annotation) => {
+                Some(Item::Function(_) | Item::Module | Item::Annotation | Item::ClassSyntax) => {
                     self.bind_import(name.as_str());
                 }
                 None => {}

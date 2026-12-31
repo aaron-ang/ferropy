@@ -44,6 +44,7 @@ pub(super) fn emit_module<'db>(
                 })?);
                 items.extend(emitter.inherited(owner, def, &key)?);
             }
+            items.extend(emitter.generated(owner)?);
             if emitter.shared.constructed.contains(&owner) {
                 items.extend(emitter.scope(|scope| scope.constructor(owner))?);
             }
@@ -200,12 +201,14 @@ pub(super) fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
     let visibility = nested.then(|| quote!(pub(crate)));
     let statics = globals.iter().zip(&ids).map(|((_, name, ty), id)| {
         let name = format!(" {name}");
+        // The macro recurses for each declaration in it, up to a limit.
         quote! {
-            #[doc = #name]
-            #visibility static #id: rt::Global<#ty> = const { rt::Global::new() };
+            thread_local! {
+                #[doc = #name]
+                #visibility static #id: rt::Global<#ty> = const { rt::Global::new() };
+            }
         }
     });
-    let statics = (!globals.is_empty()).then(|| quote!(thread_local! { #(#statics)* }));
     let reset = nested.then(|| {
         quote! {
             fn reset() {
@@ -213,7 +216,7 @@ pub(super) fn declare_globals(shared: &Shared, index: usize) -> TokenStream {
             }
         }
     });
-    quote!(#statics #reset)
+    quote!(#(#statics)* #reset)
 }
 
 pub(super) fn runtime_imports(used: &HashSet<String>) -> TokenStream {

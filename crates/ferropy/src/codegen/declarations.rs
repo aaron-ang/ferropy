@@ -100,9 +100,10 @@ impl Emitter<'_, '_> {
                 Ok::<_, anyhow::Error>(())
             })?;
         }
+        self.declare_generated(index, last_effect)?;
         // The runtime calls these copies, which no code names.
         for name in Dunder::iter().filter(|name| name.called_by_runtime()) {
-            if let Some((owner, _)) = self.classes.defined(index, name)
+            if let Some(owner) = self.classes.method_owner(index, name)
                 && owner != index
             {
                 let owner_class = &self.classes.entries[owner];

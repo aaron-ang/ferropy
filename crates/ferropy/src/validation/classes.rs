@@ -72,22 +72,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             let construct = format!("class `{}` with the name of an import", class.name);
             self.unsupported(name, &Unsupported::new(construct, false));
         }
-        // `typing.final` only marks the class for ty, so it runs nothing.
-        let found = class.decorator_list.iter().find(|decorator| {
-            !analysis::typing_function(self.model, &decorator.expression, &["final"])
-        });
-        if let Some(decorator) = found {
-            self.unsupported(
-                decorator.range(),
-                &Unsupported::new("class decorator", true),
-            );
-        }
+        self.check_decorators(class);
         if let Some(unsupported) = syntax::type_parameters(class.type_params.as_deref()) {
             self.unsupported(name, &unsupported);
         }
         self.check_keywords(index, class);
         self.check_bases(index, class);
         self.check_exception(index, class);
+        self.check_dataclass(index, class);
         self.check_members(index);
         self.check_overrides(index);
         self.check_siblings(index, class);
@@ -1237,6 +1229,7 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     fn class_statement(&mut self, index: usize, stmt: &'a Stmt) {
         match stmt {
+            Stmt::AnnAssign(_) if self.field_statement(index, stmt) => {}
             Stmt::FunctionDef(def) if decorators::overload(self.model, def) => {
                 self.overload_signature(def);
             }
@@ -1672,6 +1665,9 @@ impl<'a, 'db> Validator<'a, 'db> {
             return Some(Unsupported::new(format!("attribute `{name}`"), true));
         }
         let (construct, planned) = match (&lookup, attr.ctx) {
+            _ if called && self.initializes_fields(class, name) => {
+                ("calling the `__init__` of a dataclass".to_owned(), true)
+            }
             (Lookup::Function { .. }, ExprContext::Load) if called => return None,
             (Lookup::Function { owner, role, .. }, ExprContext::Load)
                 if self.reads_method(*owner, *role, name) =>
@@ -1818,7 +1814,11 @@ impl Validator<'_, '_> {
             && !self.deferred.contains(&attr.range())
             && self.program.classes.family(class).any(|concrete| {
                 match self.classes.lookup_after(concrete, class, &name) {
-                    Lookup::Function { owner, def, .. } => {
+                    Lookup::Function {
+                        owner,
+                        def: Some(def),
+                        ..
+                    } => {
                         analysis::classes::defers(self.program, self.classes, concrete, owner, def)
                     }
                     _ => false,

@@ -27,6 +27,7 @@ pyo3 = { version = "=0.30.1", default-features = false }
 pyo3-build-config = "=0.30.1"
 # ty and ruff crates are internal APIs with no stability promise; keep every version pinned exactly.
 ruff_db = "=0.0.25"
+ruff_diagnostics = "=0.0.25"
 ruff_notebook = "=0.0.25"
 ruff_python_ast = "=0.0.25"
 ruff_python_parser = "=0.0.25"

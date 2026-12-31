@@ -254,7 +254,7 @@ impl Emitter<'_, '_> {
                 Err(rt::object::unsupported_keys(<#instance as rt::Instance>::CLASS))
             })
         };
-        let visibility = (self.module != 0).then(|| quote!(pub(crate)));
+        let visibility = self.shared.visibility(self.module);
         Ok(quote! {
             #visibility fn #id(object: &rt::Object<#instance>, receiver: &PyDict) -> rt::Result<()> {
                 #body

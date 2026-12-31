@@ -250,7 +250,7 @@ impl Emitter<'_, '_> {
         matches!(ty, RustType::Object(class)
             if [Dunder::Eq, Dunder::Ne]
                 .into_iter()
-                .any(|name| self.classes.defined(class.index, name).is_some()))
+                .any(|name| self.classes.method_owner(class.index, name).is_some()))
     }
 
     pub(super) fn is_none(

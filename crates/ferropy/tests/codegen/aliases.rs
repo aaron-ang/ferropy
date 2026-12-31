@@ -219,6 +219,23 @@ fn aliases_shadowed_by_parameters_and_loops() {
 }
 
 #[test]
+fn values_of_recursive_types_are_hashable() {
+    differential::compare_since(
+        "3.12",
+        indoc! {"
+            type Nested = int | tuple[Nested, ...]
+
+
+            def make() -> Nested:
+                return (1, (2, 3))
+
+
+            print({make(): 1}, len({make()}))
+        "},
+    );
+}
+
+#[test]
 fn aliases_name_recursive_and_generic_types() {
     differential::compare_since(
         "3.12",
@@ -361,7 +378,7 @@ fn rejects_alias_whose_value_runs_code_or_deleting_it() {
         X = list[int]
         del X
     "}), @"
-    input.py:8:5: error[unsupported-syntax] type alias `E` whose value runs code is not supported
+    input.py:8:5: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
     input.py:10:5: error[unsupported-syntax] deleting the function, import, type variable or type alias `X` is not supported
     ");
 }
@@ -672,182 +689,75 @@ fn rejects_a_base_class_through_an_alias_of_a_group() {
 }
 
 #[test]
-fn annotated_metadata_that_only_names_values() {
+fn annotated_metadata_of_literals() {
     differential::compare_since(
         "3.12",
         indoc! {r#"
         from typing import Annotated, Literal, TypeAlias
         import typing
-        meta = [1]
-        Z = int
-        A = Annotated[int, 1, "a", -2, meta, None, dict[str, list[Z]], int | None, Literal[1]]
+        A = Annotated[int, 1, "a", -2, None, b"b", 1.5, ..., True]
         B: TypeAlias = typing.Annotated[list[int], ("a", 1)]
         D = dict[str, Annotated[int, "deep"]]
-        type L = Annotated[int, meta[1]]
+        type L = Annotated[int, (1, (2, "b"))]
         M = Literal[1, "a"]
         U = int | None
         def f(a: A, b: B, d: D, l: L, m: M, u: U) -> None:
             print(a, b, d, l, m, u)
         f(1, [2], {"a": 1}, 3, "a", None)
-        class Hashed:
-            def __hash__(self) -> int:
-                return 1
-        class Plain:
-            pass
-        plain, table, pair = Plain(), {"a": 1}, (1, [2])
-        maybe: int | None = 1
-        E = Annotated[int, table, pair]
-        F = E | Annotated[int, table, pair, maybe]
-        G = Annotated[int, plain, Plain, Hashed, f, len, list[Plain]]
-        def g(e: E, f: F, g: G) -> None:
-            print(e, f, g)
-        g(1, 2, 3)
+        E = A | Annotated[int, 1, "a"]
+        def g(e: E) -> None:
+            print(e)
+        g(1)
     "#},
     );
 }
 
 #[test]
-fn rejects_annotated_metadata_that_runs_code_to_compare() {
+fn rejects_annotated_metadata_other_than_literals() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
         from typing import Annotated
 
 
-        class Base:
+        class Marker:
             pass
 
 
-        class Hashed(Base):
-            def __hash__(self) -> int:
-                raise ValueError("hash")
-
-
-        class Derived(Hashed):
+        class Box[T]:
             pass
 
 
-        class Equal:
-            def __eq__(self, other: object) -> bool:
-                raise ValueError("eq")
+        marker = Marker()
+        A = Annotated[int, marker]
+        B = list[Annotated[int, 1, Marker()]]
+        C = Annotated[int, (1, int)] | None
+        D = Annotated[int, 1 / 0]
+        E = Annotated[int, f"{marker}"]
+        F = (list[int],)[0]
 
 
-        def base() -> Base:
-            return Hashed()
+        class Child(Box[Annotated[int, marker]]):
+            pass
 
 
-        hashed = Hashed()
-        derived = Derived()
-        either = base()
-        pair = (1, hashed)
-        A = Annotated[int, hashed]
-        B = list[Annotated[int, 1, derived]]
-        C = Annotated[int, either]
-        D = Annotated[int, pair]
-        E = Annotated[int, (1, hashed)]
-        F = Annotated[int, 1, Hashed, list[Hashed]]
-        equal = Equal()
-        items = [equal]
-        G = Annotated[int, equal] | Annotated[int, items]
+        # A nested function keeps the variables that its annotations name, even
+        # where Python defers them.
+        def outer() -> None:
+            kept = Marker()
 
+            def inner(x: Annotated[int, kept]) -> None:
+                y: Annotated[int, kept] = x
+                print(y)
 
-        def anything() -> object:
-            return (1, hashed)
-
-
-        narrowed = anything()
-        assert isinstance(narrowed, tuple)
-        H = Annotated[int, narrowed]
+            inner(1)
     "#}), @"
-    input.py:30:5: error[unsupported-syntax] type alias `A` whose value runs code is not supported
-    input.py:31:5: error[unsupported-syntax] type alias `B` whose value runs code is not supported
-    input.py:32:5: error[unsupported-syntax] type alias `C` whose value runs code is not supported
-    input.py:33:5: error[unsupported-syntax] type alias `D` whose value runs code is not supported
-    input.py:34:5: error[unsupported-syntax] type alias `E` whose value runs code is not supported
-    input.py:38:5: error[unsupported-syntax] type alias `G` whose value runs code is not supported
-    input.py:47:5: error[unsupported-syntax] type alias `H` whose value runs code is not supported
-    ");
-}
-
-#[test]
-fn alias_reads_metadata_that_a_function_deleted() {
-    differential::compare_error(indoc! {"
-        from typing import Annotated
-
-        kept = 1
-        meta = 1
-
-
-        def change() -> None:
-            global kept, meta
-            kept = 2
-            del meta
-
-
-        A = Annotated[int, kept, meta]
-        change()
-        B = Annotated[int, kept]
-
-
-        def add(a: A, b: B) -> int:
-            return a + b + kept
-
-
-        print(add(1, 2))
-        C = Annotated[int, meta]
-        print('not reached')
-    "});
-}
-
-#[test]
-fn rejects_alias_that_reads_metadata_another_module_deletes() {
-    insta::assert_snapshot!(differential::rejected([
-        (
-            "input.py",
-            indoc! {"
-                from typing import Annotated
-
-                import lib
-
-                lib.clear()
-                A = Annotated[int, lib.meta]
-            "},
-        ),
-        (
-            "lib.py",
-            indoc! {"
-                meta = 1
-
-
-                def clear() -> None:
-                    global meta
-                    del meta
-            "},
-        ),
-    ]), @"input.py:6:20: error[unsupported-operation] reading `meta`, which `lib` binds in a block is not supported");
-}
-
-#[test]
-fn rejects_annotated_metadata_that_runs_code() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from typing import Annotated
-
-
-        class Limit:
-            top: int = 1
-
-
-        meta = [1]
-        limit = Limit()
-        A = Annotated[int, meta[1]]
-        B = Annotated[int, 1 / 0]
-        C = list[Annotated[int, (1, limit.top)]]
-        D = Annotated[int, (list[int],)[limit.top]]
-        E = (list[int],)[limit.top]
-    "}), @"
-    input.py:10:5: error[unsupported-syntax] type alias `A` whose value runs code is not supported
-    input.py:11:5: error[unsupported-syntax] type alias `B` whose value runs code is not supported
-    input.py:12:5: error[unsupported-syntax] type alias `C` whose value runs code is not supported
-    input.py:13:5: error[unsupported-syntax] type alias `D` whose value runs code is not supported
-    input.py:14:5: error[unsupported-syntax] type alias `E` whose value runs code is not supported
+    input.py:13:5: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:14:5: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:15:5: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:16:5: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:17:5: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:18:5: error[unsupported-syntax] type alias `F` whose value runs code is not supported
+    input.py:21:17: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:30:18: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
     ");
 }
 
@@ -1534,8 +1444,8 @@ fn rejects_type_variables_that_run_code() {
         def f(a: A, b: B, d: D, e: E) -> None:
             pass
     "#}), @"
-    input.py:8:24: error[unsupported-syntax] a type variable whose bound, constraint or default runs code is not supported
-    input.py:9:23: error[unsupported-syntax] a type variable whose bound, constraint or default runs code is not supported
+    input.py:8:24: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:9:23: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
     ");
 }
 
@@ -1587,56 +1497,26 @@ const ANNOTATED_PARAMETERS: &str = indoc! {r#"
 "#};
 
 #[test]
-fn rejects_annotations_whose_metadata_runs_code_to_compare() {
+fn rejects_annotations_whose_metadata_is_not_a_literal() {
     insta::assert_snapshot!(support::errors(&support::rejection(
         ANNOTATED_PARAMETERS,
         &["--output-format", "concise", "--python-version", "3.11"],
     )), @"
-    input.py:23:18: error[unsupported-syntax] an annotation whose metadata runs code to compare is not supported
-    input.py:27:13: error[unsupported-syntax] an annotation whose metadata runs code to compare is not supported
-    input.py:31:17: error[unsupported-syntax] an annotation whose metadata runs code to compare is not supported
-    input.py:36:8: error[unsupported-syntax] an annotation whose metadata runs code to compare is not supported
-    input.py:42:4: error[unsupported-syntax] an annotation whose metadata runs code to compare is not supported
+    input.py:18:17: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:18:51: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:23:18: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:27:13: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:31:17: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:36:8: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:42:4: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
     ");
 }
 
 #[test]
-fn annotations_that_python_does_not_evaluate_hash_nothing() {
+fn annotations_that_python_does_not_evaluate_take_any_metadata() {
     let postponed = format!("from __future__ import annotations\n{ANNOTATED_PARAMETERS}");
     differential::compare(postponed.as_str());
     differential::compare_since("3.14", ANNOTATED_PARAMETERS);
-}
-
-#[test]
-fn annotations_take_metadata_without_a_hash_method() {
-    differential::compare(indoc! {"
-        from typing import Annotated, Generic, TypeVar
-
-
-        class Marker:
-            def __init__(self, n: int) -> None:
-                self.n = n
-
-
-        class Hashed:
-            def __hash__(self) -> int:
-                return 1
-
-
-        T = TypeVar('T')
-        marker = Marker(1)
-
-
-        class Box(Generic[T]):
-            pass
-
-
-        def f(a: Annotated[int, Marker(2)], b: Annotated[str, marker, Hashed, 1, None]) -> str:
-            return f'{a}{b}'
-
-
-        print(f(1, 'b'))
-    "});
 }
 
 #[test]
@@ -1683,4 +1563,153 @@ fn blocks_functions_and_classes_bind_classes() {
             except Holder.Also as error:
                 print('app', error)
     "});
+}
+
+const ANNOTATIONS_THAT_CALL: &str = indoc! {r#"
+    from typing import Annotated
+
+
+    def mark(n: int) -> int:
+        print("ran", n)
+        return n
+
+
+    def f(x: Annotated[int, mark(1)]) -> list[Annotated[int, -mark(2)]]:
+        y: Annotated[int, mark(3)] = x
+        return [y]
+
+
+    class C:
+        x: Annotated[int, mark(4)] = 1
+
+
+    z: Annotated[int, mark(5)] = 1
+
+
+    class Marker:
+        def __init__(self, n: int) -> None:
+            self.n = mark(n)
+
+
+    a: Annotated[int, Marker(6)] = 1
+    print(f(1), C().x, z, a)
+"#};
+
+#[test]
+fn rejects_annotations_that_run_code() {
+    insta::assert_snapshot!(support::errors(&support::rejection(
+        ANNOTATIONS_THAT_CALL,
+        &["--output-format", "concise", "--python-version", "3.13"],
+    )), @"
+    input.py:9:10: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:9:38: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:15:8: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:18:4: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    input.py:26:4: error[unsupported-syntax] `Annotated` metadata other than literals is not supported
+    ");
+}
+
+#[test]
+fn annotations_that_python_does_not_evaluate_run_nothing() {
+    differential::compare_since("3.14", ANNOTATIONS_THAT_CALL);
+}
+
+#[test]
+fn annotations_read_names_when_python_evaluates_them() {
+    differential::compare(indoc! {r#"
+        def value() -> int:
+            print("default")
+            return 1
+
+
+        def make() -> None:
+            def f(x: "int" = value(), *, y: A | None = None) -> None:
+                print(x)
+
+            f()
+
+
+        def result() -> None:
+            def f() -> list[A]:
+                return []
+
+            print(f())
+
+
+        for function in [make, result]:
+            try:
+                function()
+            except NameError as error:
+                print("NameError")
+
+
+        class A:
+            list: int = 1
+
+
+        make()
+        result()
+        print(A().list)
+    "#});
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {"
+                from typing import TYPE_CHECKING, TypeVar
+
+                if TYPE_CHECKING:
+                    from lib import Number
+
+                T = TypeVar('T', bound=Number)
+                print('not reached')
+            "},
+        ),
+        ("lib.py", "class Number:\n    pass\n"),
+    ]), @"input.py:6:24: error[possibly-unbound] reading `Number` before every path assigns it is not supported");
+    insta::assert_snapshot!(support::errors(&support::rejection(
+        indoc! {r#"
+            from typing import Annotated
+
+            type Args = tuple[int, str]
+
+
+            def f(*args: *Args) -> None:
+                print(args)
+
+
+            def g(*args: *"tuple[int, str]") -> None:
+                print(args)
+
+
+            def h(x: tuple[*Annotated[tuple[int], 1]]) -> None:
+                print(x)
+        "#},
+        &["--output-format", "concise", "--python-version", "3.13"],
+    )), @"
+    input.py:6:14: error[unsupported-syntax] an annotation that runs code is not supported
+    input.py:10:14: error[unsupported-syntax] an annotation that runs code is not supported
+    input.py:14:10: error[unsupported-syntax] an annotation that runs code is not supported
+    ");
+    differential::compare(indoc! {"
+        def f(*args: *tuple[int, str]) -> None:
+            print(args)
+
+
+        f(1, 'ok')
+    "});
+    // The body has not bound the name yet, which later releases do not mind.
+    differential::compare_before(
+        "3.14",
+        indoc! {r#"
+            class Pair:
+                def items(self) -> list[int]:
+                    return [1, 2]
+
+                def list(self) -> str:
+                    return "list"
+
+
+            print(Pair().items(), Pair().list())
+        "#},
+    );
 }

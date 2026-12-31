@@ -1013,9 +1013,10 @@ fn modes(source: &str, dynamic: &[(&str, usize)], blocked: &[(&str, usize, &str)
     let path = SystemPath::from_std_path(&path).unwrap();
     let (db, file) = analysis::open(path, Some(PythonVersion::PY312), Purpose::Inspect).unwrap();
     let program = Program::load(&db, file, path, "__main__", None);
-    let mut report = validation::validate(&program, &Classes::collect(&program), Crate::Binary)
-        .err()
-        .unwrap_or_default();
+    let mut report =
+        validation::validate(&program, &db, &Classes::collect(&program), Crate::Binary)
+            .err()
+            .unwrap_or_default();
     report.extend(Report::from_ty(&program.modules[0].model));
     let at = |text: &str, len: usize| {
         let start = TextSize::try_from(source.find(text).unwrap()).unwrap();

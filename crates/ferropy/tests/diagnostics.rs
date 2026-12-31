@@ -2,6 +2,10 @@ mod support;
 
 #[path = "diagnostics/classes.rs"]
 mod classes;
+#[path = "diagnostics/dataclasses.rs"]
+mod dataclasses;
+#[path = "diagnostics/suppressed.rs"]
+mod suppressed;
 
 use std::{fmt::Write as _, fs, path::Path};
 

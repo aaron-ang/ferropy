@@ -60,7 +60,9 @@ fn rejects_items_that_a_union_does_not_support() {
     "}), @"
     input.py:7:12: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
     input.py:11:11: error[unsupported-union] `x` has union type str | list[int] where it needs one type
+    input.py:11:19: error[unsupported-syntax] suppressing the type error `invalid-argument-type` is not supported
     input.py:11:19: error[unsupported-syntax] slicing an object is not supported
+    input.py:15:11: error[unsupported-syntax] suppressing the type error `invalid-argument-type` is not supported
     input.py:15:11: error[unsupported-syntax] `[]` that can call `Bag.__getitem__` with a type that it does not accept is not supported
     input.py:19:5: error[unsupported-union] `x` has union type list[int] | None where it needs one type
     ");
