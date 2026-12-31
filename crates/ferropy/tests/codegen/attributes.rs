@@ -377,3 +377,82 @@ fn rejects_other_uses_of_a_value_of_type_any() {
     input.py:101:13: error[dynamic-type] `value` has type Any
     "#);
 }
+
+// The subclasses declare nothing, so that only their base stores `size`.
+#[test]
+fn setattr_reaches_an_attribute_that_only_a_base_declares() {
+    differential::compare(indoc! {r#"
+        class Base:
+            size: int = 1
+
+
+        class Leaf(Base):
+            pass
+
+
+        def change(leaf: Leaf, name: str, value: int) -> None:
+            setattr(leaf, name, value)
+
+
+        def show(base: Base) -> None:
+            print(base.size)
+
+
+        leaf = Leaf()
+        change(leaf, "size", 5)
+        show(leaf)
+        show(Leaf())
+        setattr(leaf, "size", 6)
+        print(leaf.size, Base.size)
+    "#});
+}
+
+#[test]
+fn rejects_what_a_change_through_a_subclass_makes_wrong() {
+    let program = indoc! {r#"
+        class Base:
+            size: int
+            limit: int | None
+
+            def __init__(self) -> None:
+                self.size = 1
+                self.limit = 2
+
+
+        class Leaf(Base):
+            pass
+
+
+        def drop(leaf: Leaf, name: str) -> None:
+            delattr(leaf, name)
+
+
+        def clear(leaf: Leaf) -> None:
+            setattr(leaf, "limit", None)
+
+
+        def matched(base: Base) -> str:
+            match base:
+                case Base(size=_):
+                    return "there"
+            return "missing"
+
+
+        def tested(base: Base) -> str:
+            if not hasattr(base, "size"):
+                return "missing"
+            return "there"
+
+
+        def limited(base: Base, leaf: Leaf) -> int:
+            if base.limit is not None:
+                clear(leaf)
+                return base.limit
+            return 0
+    "#};
+    insta::assert_snapshot!(differential::rejected(program), @"
+    input.py:24:24: error[unsupported-syntax] class pattern without a guard that reads `size`, which an object may lack, is not supported
+    input.py:30:12: error[unsupported-operation] test for the attribute `size`, which the class declares but an object may lack, is not supported
+    input.py:38:16: error[unsupported-operation] narrowing the attribute `limit`, which other code can change, without first storing it in a local variable is not supported
+    ");
+}

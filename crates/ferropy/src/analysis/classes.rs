@@ -575,11 +575,15 @@ impl<'a, 'db> Classes<'a, 'db> {
     }
 
     /// Report whether a call of `setattr`, or of `delattr` when `deletes` is
-    /// set, can receive an object of `class` itself and the name `name`.
+    /// set, can receive the name `name` and an object of any class that shares
+    /// the storage of that attribute of `class`, also one that only inherits it.
     pub(crate) fn reflects(&self, class: usize, name: &str, deletes: bool) -> bool {
-        self.entries[class].reflections.iter().any(|reflection| {
-            reflection.deletes == deletes
-                && reflection.name.as_deref().is_none_or(|given| given == name)
+        let home = self.home(class, name);
+        self.entries.iter().enumerate().any(|(other, entry)| {
+            entry.reflections.iter().any(|reflection| {
+                reflection.deletes == deletes
+                    && reflection.name.as_deref().is_none_or(|given| given == name)
+            }) && self.home(other, name) == home
         })
     }
 
@@ -627,14 +631,14 @@ impl<'a, 'db> Classes<'a, 'db> {
 
     // Report whether code assigns the attribute `name` of an instance of `class`.
     fn stored_on_instances(&self, class: usize, name: &str) -> bool {
-        self.sharing(class, name).any(|other| {
-            self.reflects(other, name, false)
-                || self.entries[other].assignments.iter().any(|assignment| {
+        self.reflects(class, name, false)
+            || self.sharing(class, name).any(|other| {
+                self.entries[other].assignments.iter().any(|assignment| {
                     assignment.name == name
                         && !assignment.on_class
                         && matches!(assignment.action, Action::Bind | Action::Augment)
                 })
-        })
+            })
     }
 
     /// Report whether `dict` reads an object of `class` as a mapping, which it

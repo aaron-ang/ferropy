@@ -342,11 +342,11 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
         match self.classes.lookup(class, name) {
             Lookup::Value { .. } | Lookup::Exception(_) => true,
             Lookup::Instance => {
-                let deleted = self.classes.sharing(class, name).any(|owner| {
-                    let mut assignments = self.classes.entries[owner].assignments.iter();
-                    assignments.any(|set| set.name == name && set.action == Action::Delete)
-                        || self.classes.reflects(owner, name, true)
-                });
+                let deleted = self.classes.reflects(class, name, true)
+                    || self.classes.sharing(class, name).any(|owner| {
+                        let mut assignments = self.classes.entries[owner].assignments.iter();
+                        assignments.any(|set| set.name == name && set.action == Action::Delete)
+                    });
                 // `__del__` also runs for an object whose `__init__` raised.
                 !deleted
                     && self.classes.finalizer(class).is_none()
