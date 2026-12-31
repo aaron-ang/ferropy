@@ -1278,7 +1278,6 @@ fn text_methods() {
     input.py:38:9: error[unsupported-syntax] decorator on `__repr__` is not supported
     input.py:42:9: error[unsupported-syntax] decorator on `__del__` is not supported
     input.py:47:9: error[incompatible-method-override] Invalid override of method `__str__`: Definition is incompatible with `object.__str__`
-    input.py:47:26: error[unsupported-syntax] `__str__` that returns an iterator is not supported
     input.py:52:9: error[unsupported-syntax] `__str__` with parameters other than the 1 that Python passes by position is not supported
     input.py:53:16: error[unsupported-operation] method `__repr__` of `<class 'object'>` is not supported
     input.py:56:10: error[unsupported-syntax] attribute `__str__` is not supported yet

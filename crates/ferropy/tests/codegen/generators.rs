@@ -1,7 +1,7 @@
 use indoc::indoc;
 
 use crate::differential;
-use crate::support::{self, SNAPSHOT_RELEASE};
+use crate::support::{self, Program, SNAPSHOT_RELEASE};
 
 #[test]
 fn functions_that_yield() {
@@ -534,8 +534,6 @@ fn rejects_what_generators_cannot_hand_back() {
                 print('cleanup')
     "}), @r#"
     input.py:6:12: error[invalid-explicit-return] Return type does not match returned value: expected `str`, found `Literal[2]`
-    input.py:9:15: error[unsupported-type] `Generator[int, Generator[int], Iterator[int]]` has type Generator[int, Generator[int, None, None], Iterator[int]]
-    input.py:11:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:15:12: error[dynamic-type] `yield from items` has type Unknown
     input.py:19:19: error[invalid-implicit-return] Function always implicitly returns `None`, which is not assignable to return type `Iterator[int]`
     input.py:20:13: error[unsupported-syntax] lambda that yields is not supported
@@ -726,35 +724,103 @@ fn rejects_what_generator_methods_do_not_support() {
     "}), @"
     input.py:16:16: error[unsupported-syntax] `yield from` over a value that may be an object of `Channel`, which has `send`, `throw` or `close` is not supported
     input.py:20:5: error[unsupported-syntax] `throw` with several arguments is not supported
-    input.py:21:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:21:12: error[unsupported-syntax] attribute access is not supported yet
     input.py:25:15: error[unsupported-syntax] `value` of a `StopIteration` outside an assignment to a variable with an annotation other than `Final` is not supported
     input.py:26:17: error[unsupported-syntax] `value` of a `StopIteration` outside an assignment to a variable with an annotation other than `Final` is not supported
-    input.py:27:34: error[unsupported-syntax] `value` of a `StopIteration` as a generator or an `Iterable` is not supported
     input.py:28:9: error[unsupported-syntax] `value` of a `StopIteration` outside an assignment to a variable with an annotation other than `Final` is not supported
     ");
 }
 
 #[test]
-fn rejects_generators_outside_their_holders() {
+fn containers_and_attributes_hold_generators() {
+    differential::compare(include_str!("../fixtures/generator_containers.py"));
+    differential::compare(include_str!("../fixtures/generator_uses.py"));
+    differential::compare(include_str!("../fixtures/generator_unpacking.py"));
+}
+
+#[test]
+fn dropping_a_container_closes_its_generators() {
+    differential::compare(include_str!("../fixtures/generator_drops.py"));
+}
+
+#[test]
+fn generators_are_finished_while_their_variables_drop() {
+    differential::compare(include_str!("../fixtures/generator_endings.py"));
+}
+
+#[test]
+fn iterators_that_are_objects_keep_their_methods() {
+    differential::compare(include_str!("../fixtures/generator_objects.py"));
+}
+
+#[test]
+fn stored_functions_take_and_return_generators() {
+    differential::compare(include_str!("../fixtures/generator_callables.py"));
+    differential::compare(include_str!("../fixtures/generator_dunders.py"));
+}
+
+#[test]
+fn generators_read_the_last_value_of_a_comprehension_variable() {
+    differential::compare(include_str!("../fixtures/generator_comprehensions.py"));
+    differential::compare(include_str!(
+        "../fixtures/generator_comprehension_targets.py"
+    ));
+}
+
+#[test]
+fn rejects_what_an_iterator_that_may_be_an_object_decides() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Iterator
+        from collections.abc import Iterable, Iterator
 
 
-        def items() -> Iterator[int]:
-            yield 1
+        class Count:
+            def __iter__(self) -> 'Count':
+                return self
+
+            def __next__(self) -> int:
+                raise StopIteration
+
+            def __contains__(self, value: int) -> bool:
+                return True
 
 
-        (held := items())
-        match items():
-            case _:
-                pass
-        print(*items())
+        def contains(values: Iterator[int] | int) -> bool:
+            if isinstance(values, int):
+                return False
+            return 2 in values
+
+
+        def either(values: Iterable[int] | int) -> None:
+            pass
+
+
+        contains(Count())
     "}), @"
-    input.py:8:2: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:8:10: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:9:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:12:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:12:8: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
+    input.py:18:12: error[unsupported-syntax] `in` on an iterator that can be a `Count` object with a `__contains__` is not supported
+    input.py:21:20: error[unsupported-type] `Iterable[int] | int` has type Iterable[int] | int
     ");
+}
+
+#[test]
+fn modules_share_generators() {
+    differential::compare(Program::from([
+        (
+            "input.py",
+            "import numbers_\nprint(next(numbers_.g), list(numbers_.g))\n",
+        ),
+        ("numbers_.py", "g = (x * 2 for x in range(3))\n"),
+    ]));
+}
+
+// Python leaves the text of generators and iterators unspecified, so CPython's
+// addresses stay out of it.
+#[test]
+fn generators_print_without_an_address() {
+    differential::native_prints(
+        indoc! {"
+            print([iter([1]), zip([1]), (n for n in [1])])
+        "},
+        SNAPSHOT_RELEASE,
+        "[<list_iterator object>, <zip object>, <generator object>]\n",
+    );
 }

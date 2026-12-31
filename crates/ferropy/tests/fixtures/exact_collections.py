@@ -5,6 +5,7 @@
 # with CPython's.
 import builtins
 import traceback
+from collections.abc import Iterator
 
 
 class Loud(list[int]):
@@ -146,6 +147,31 @@ def rebound(replacement, call):
         builtins.len = original_len
 
 
+def heads(iterators: list[Iterator[int]]) -> list[int]:
+    items: list[int] = []
+    for iterator in iterators:
+        items.append(next(iterator))
+    return items
+
+
+def head(iterator: Iterator[int] | None) -> int:
+    if iterator is None:
+        return -1
+    return next(iterator)
+
+
+def held(iterators: dict[str, Iterator[int]], key: str) -> Iterator[int]:
+    return iterators[key]
+
+
+def ticks() -> Iterator[int]:
+    try:
+        yield 1
+        yield 2
+    finally:
+        print("closed")
+
+
 def report(call):
     try:
         print(call())
@@ -212,3 +238,11 @@ globals()["len"] = fake_len
 report(lambda: sizes([1, 2], {"a": 1}))
 del globals()["len"]
 report(lambda: sizes([1, 2], {"a": 1}))
+shared = iter([1, 2, 3])
+report(lambda: heads([shared, shared, ticks()]))
+report(lambda: (head(None), head(shared)))
+report(lambda: head(shared))
+iterators = {"a": ticks()}
+report(lambda: next(held(iterators, "a")))
+report(lambda: held(iterators, "a") is iterators["a"])
+iterators.clear()

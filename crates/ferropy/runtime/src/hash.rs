@@ -66,6 +66,11 @@ fn single(value: &Value) -> Result<i64, Refusal> {
             generator.hash(&mut state);
             signed(state.finish().cast_signed())
         }
+        Value::Generator(generator) => {
+            let mut state = state();
+            generator.hash(&mut state);
+            signed(state.finish().cast_signed())
+        }
         Value::Future(future) => {
             let mut state = state();
             future.hash(&mut state);

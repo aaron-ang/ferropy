@@ -116,6 +116,7 @@ impl Emitter<'_, '_> {
             | RustType::Function
             | RustType::Class
             | RustType::Coroutine
+            | RustType::Generator
             | RustType::AsyncGenerator
             | RustType::Future
             | RustType::Exception
@@ -196,7 +197,6 @@ impl Emitter<'_, '_> {
             }
             RustType::Complex => quote!(rt::format::complex(#value, #spec, PYTHON)?),
             RustType::Callable(_) => bail!("a borrowed function has no text"),
-            RustType::Generator => bail!("a generator has no text"),
             RustType::Iterable => bail!("an iterable has no text"),
             RustType::List
             | RustType::Dict
@@ -208,6 +208,7 @@ impl Emitter<'_, '_> {
             | RustType::Function
             | RustType::Class
             | RustType::Coroutine
+            | RustType::Generator
             | RustType::AsyncGenerator
             | RustType::Future
             | RustType::Exception
@@ -237,6 +238,7 @@ fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Res
         | RustType::Function
         | RustType::Coroutine
         | RustType::AsyncGenerator
+        | RustType::Generator
             if quoted =>
         {
             quote!(Value::from(#value.clone()).repr()?)

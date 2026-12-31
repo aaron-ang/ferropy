@@ -297,25 +297,6 @@ fn rejects_methods_of_built_in_types_that_a_held_value_cannot_call() {
 }
 
 #[test]
-fn rejects_an_object_whose_call_makes_a_generator_as_a_function() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Callable, Iterator
-
-
-        class Count:
-            def __call__(self, n: int) -> Iterator[int]:
-                yield from range(n)
-
-
-        print(list(Count()(3)))
-        held: list[Callable[[int], int]] = [abs]
-        print(held[0](-1))
-    "}), @"
-    input.py:5:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    ");
-}
-
-#[test]
 fn objects_whose_call_makes_a_coroutine_are_functions() {
     differential::compare(indoc! {"
         from collections.abc import Callable
@@ -394,29 +375,6 @@ fn rejects_methods_that_super_or_a_class_body_reads() {
     input.py:5:11: error[unsupported-operation] reading `one`, which this module does not define is not supported
     input.py:10:16: error[unsupported-syntax] method `one` as a value is not supported yet
     input.py:13:7: error[unsupported-syntax] reading `two`, which a class can set to a function, through an object is not supported yet
-    ");
-}
-
-#[test]
-fn generator_method_values_are_rejected() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Iterator
-
-
-        class A:
-            def __init__(self, n: int) -> None:
-                self.n = n
-
-            def gen(self) -> Iterator[int]:
-                yield self.n
-
-
-        a = A(3)
-        f = a.gen
-        print(list(f()))
-    "}), @"
-    input.py:13:5: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:14:12: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
     ");
 }
 

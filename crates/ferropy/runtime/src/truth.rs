@@ -1,9 +1,9 @@
 use num_traits::Zero;
 
 use crate::{
-    AnyObject, AsyncGenerator, Class, Complex64, Coroutine, Exception, Function, Instance, Object,
-    PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Result, Source, Value,
-    asyncio::Future,
+    AnyObject, AsyncGenerator, Class, Complex64, Coroutine, Exception, Function, Generator,
+    Instance, Object, PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple,
+    Result, Source, Value, asyncio::Future,
 };
 
 /// Python truth testing without consuming a value.
@@ -133,9 +133,21 @@ impl Truth for AsyncGenerator {
     }
 }
 
+impl Truth for Generator {
+    fn truth(&self) -> bool {
+        true
+    }
+}
+
 impl Truth for Future {
     fn truth(&self) -> bool {
         true
+    }
+}
+
+impl TryTruth for Generator {
+    fn try_truth(&self) -> Result<bool> {
+        self.object().map_or(Ok(true), |object| object.truth())
     }
 }
 
@@ -199,6 +211,7 @@ impl Truth for Value {
             | Self::Class(_)
             | Self::Coroutine(_)
             | Self::AsyncGenerator(_)
+            | Self::Generator(_)
             | Self::Future(_) => true,
             Self::Function(value) => value.truth(),
         }

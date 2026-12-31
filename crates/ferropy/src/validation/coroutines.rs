@@ -18,10 +18,8 @@ impl<'a> Validator<'a, '_> {
         let Some(returns) = def.returns.as_deref() else {
             return;
         };
-        if def.is_async
-            && let Some(RustType::Generator | RustType::Iterable) = self.representation(returns)
-        {
-            let construct = "`async` function that returns a generator or an `Iterable`";
+        if def.is_async && self.iterable(returns) {
+            let construct = "`async` function that returns an `Iterable`";
             self.unsupported(returns.range(), &Unsupported::new(construct, true));
         }
     }
@@ -38,8 +36,8 @@ impl<'a> Validator<'a, '_> {
         if !parts.is_some_and(|parts| parts.into_iter().all(|part| self.awaitable(part))) {
             let construct = "`await` of anything but a coroutine, an `Awaitable` or an object with an `__await__`";
             self.unsupported(value.range(), &Unsupported::new(construct, true));
-        } else if self.representation(expr) == Some(RustType::Generator) {
-            let construct = "`await` whose result is a generator";
+        } else if self.iterable(expr) {
+            let construct = "`await` whose result is an `Iterable`";
             self.unsupported(value.range(), &Unsupported::new(construct, true));
         }
         if let Expr::Call(call) = value.as_ref()

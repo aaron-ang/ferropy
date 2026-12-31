@@ -55,7 +55,7 @@ pub(super) fn boxed((code, ty): Typed) -> TokenStream {
 
 // Borrow strings; render or copy other values now so later effects cannot
 // change their text. Container rendering also enforces the integer digit limit.
-// The gate rejects displaying a generator or an iterable, but the emitter
+// The gate rejects displaying an iterable, but the emitter
 // still visits the statements it rejects.
 pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
     Ok(match ty {
@@ -78,6 +78,7 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         | RustType::Exception
         | RustType::Function
         | RustType::Coroutine
+        | RustType::Generator
         | RustType::AsyncGenerator
         | RustType::Future => {
             quote!(Value::from(#value.clone()).to_str()?)
@@ -90,7 +91,6 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         RustType::Class => quote!(Value::from(#value).to_str()?),
         RustType::String => value,
         RustType::Callable(_) => bail!("a borrowed function has no text"),
-        RustType::Generator => bail!("a generator has no text"),
         RustType::Iterable => bail!("an iterable has no text"),
     })
 }
@@ -107,7 +107,7 @@ fn is_unit(code: &TokenStream) -> bool {
 
 // Aliases can invalidate ty's narrowed container item types. Check them
 // when unboxing, and retain numeric tags, including bool. No value holds a
-// generator or a `Callable`, but the emitter still visits the statements the
+// `Callable`, but the emitter still visits the statements the
 // gate rejects.
 pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
     let accessor = |ty: RustType| -> Result<(TokenStream, RustType)> {
@@ -127,7 +127,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
                 unreachable!("unions have no accessor")
             }
             RustType::Callable(_) => bail!("no value holds a function as a `Callable`"),
-            RustType::Generator => bail!("no value holds a generator"),
+            RustType::Generator => ("generator", ty),
             RustType::Coroutine => ("coroutine", ty),
             RustType::AsyncGenerator => ("async_generator", ty),
             RustType::Future => ("future", ty),
@@ -309,8 +309,7 @@ impl Emitter<'_, '_> {
 pub(super) fn specialized(value: Typed, general: RustType, target: RustType) -> Typed {
     let (code, ty) = &value;
     let fits = target != Bool && convert(value.clone(), target).is_some();
-    if general != RustType::Value || fits || matches!(ty, RustType::Generator | RustType::Iterable)
-    {
+    if general != RustType::Value || fits || *ty == RustType::Iterable {
         return value;
     }
     checked(boxed((quote!(#code.clone()), *ty)), target).unwrap_or(value)
@@ -344,9 +343,6 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
             quote!(#number.integer()?)
         }
         (_, RustType::Value | RustType::Union(_)) => boxed((code, ty)),
-        (RustType::Value | RustType::Union(_), RustType::Generator) => {
-            quote!(rt::object::stepping(#code))
-        }
         (RustType::Value | RustType::Union(_), RustType::Iterable) => {
             quote!(rt::Iterable::object(#code))
         }
@@ -604,10 +600,10 @@ impl Emitter<'_, '_> {
         at: TextSize,
     ) -> Result<TokenStream> {
         let found = value.1;
-        if target.is_tagged() && matches!(found, RustType::Generator | RustType::Iterable) {
+        if target.is_tagged() && found == RustType::Iterable {
             return Err(Unsupported::operation(
                 &TextRange::empty(at),
-                "type variable or `object` that stands for a generator or an `Iterable`",
+                "type variable or `object` that stands for an `Iterable`",
             ));
         }
         convert(value, target).ok_or_else(|| {

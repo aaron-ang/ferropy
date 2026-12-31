@@ -487,7 +487,7 @@ fn unsupported_async_functions_are_rejected() {
             async def run(self) -> int:
                 return 1
     "}), @"
-    input.py:18:25: error[unsupported-syntax] `async` function that returns a generator or an `Iterable` is not supported yet
+    input.py:18:25: error[unsupported-syntax] `async` function that returns an `Iterable` is not supported yet
     input.py:37:15: error[unsupported-syntax] `async` method `value` is not supported yet
     input.py:40:15: error[unsupported-syntax] `async` method `__len__` is not supported yet
     ");
@@ -531,7 +531,6 @@ fn unsupported_uses_of_coroutines_are_rejected() {
         class Custom(Coroutine[Any, Any, int]):
             pass
     "}), @"
-    input.py:14:23: error[unsupported-syntax] `await` whose result is a generator is not supported yet
     input.py:19:5: error[dynamic-type] `await either` has type Unknown
     input.py:19:11: error[invalid-await] `Awaitable[int] | int` is not awaitable
     input.py:19:11: error[unsupported-syntax] `await` of anything but a coroutine, an `Awaitable` or an object with an `__await__` is not supported yet
@@ -610,4 +609,9 @@ fn awaits_that_objects_cannot_answer_are_rejected() {
     input.py:38:11: error[invalid-await] `Literal[1]` is not awaitable
     input.py:38:11: error[unsupported-syntax] `await` of anything but a coroutine, an `Awaitable` or an object with an `__await__` is not supported yet
     ");
+}
+
+#[test]
+fn coroutines_take_and_return_generators() {
+    differential::compare(include_str!("../fixtures/coroutine_generators.py"));
 }

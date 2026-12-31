@@ -249,7 +249,8 @@ impl Emitter<'_, '_> {
         let cells = self.share_parameters(&names);
         let class = self.rebound_class(def)?;
         let mut body = self.block(&def.body)?;
-        body = quote!(#(#cells)* #class #body);
+        let ending = (yields && !def.is_async).then(|| self.ending());
+        body = quote!(#(#cells)* #class #ending #body);
         if !flow::always_returns(&self.model, &def.body) {
             // Falling off the end returns `None`, when the annotation allows it.
             body.extend(if yields && result == RustType::Value {
@@ -329,6 +330,16 @@ impl Emitter<'_, '_> {
                 #body
             }
         })
+    }
+
+    // Declare the guard that finishes a generator when its body ends, if a
+    // variable that the body then drops can run the program's code.
+    pub(super) fn ending(&self) -> TokenStream {
+        if self.classes.finalizes() {
+            quote!(let _ending = yields.ending();)
+        } else {
+            TokenStream::new()
+        }
     }
 
     // The variables that `function` keeps in cells, because nested functions

@@ -8,7 +8,7 @@ use super::{enumerate, zip};
 
 fn ints(values: &[i64]) -> Generator {
     let items: Vec<_> = values.iter().map(|&n| Ok(Value::Int(n.into()))).collect();
-    Generator::new(items.into_iter())
+    Generator::new(&"iterator", items.into_iter())
 }
 
 #[test]
@@ -43,10 +43,13 @@ fn zip_asks_the_passes_in_order_and_stops_at_the_first_end() {
     let order = Rc::new(RefCell::new(Vec::new()));
     let record = |name: &'static str| {
         let order = order.clone();
-        Generator::new(iter::from_fn(move || {
-            order.borrow_mut().push(name);
-            None
-        }))
+        Generator::new(
+            &"iterator",
+            iter::from_fn(move || {
+                order.borrow_mut().push(name);
+                None
+            }),
+        )
     };
     let mut items = zip(vec![record("a"), record("b")], false);
     assert!(items.next().is_none());

@@ -369,29 +369,6 @@ fn enumerate_reads_variables_rebound_later() {
 // A finalizer that advances the zip would have to hold it, and an object
 // cannot hold a generator yet, so the gate rejects it with the other
 // generators.
-#[test]
-fn rejects_a_zip_held_by_an_object() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Iterator
-
-
-        class Keeper:
-            def __init__(self, pairs: Iterator[tuple[int, int]]) -> None:
-                self.pairs = pairs
-
-
-        def run() -> None:
-            pairs = zip(range(3), range(3))
-            keeper = Keeper(pairs)
-            print(next(pairs))
-            print(list(keeper.pairs))
-
-
-        run()
-    "}), @"
-    input.py:6:22: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    ");
-}
 
 #[test]
 fn map_applies_builtin_and_program_functions() {

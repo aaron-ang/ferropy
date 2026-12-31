@@ -1908,72 +1908,9 @@ fn rejects_functions_that_cannot_be_values() {
     input.py:18:23: error[unsupported-operation] a lambda that a variable or a container holds and that reads `n`, which may change before the lambda runs is not supported yet
     input.py:24:27: error[unsupported-operation] a `key` that may be `None` is not supported yet
     input.py:28:27: error[unsupported-operation] a `key` function whose return type is not known is not supported yet
-    input.py:31:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
     input.py:32:42: error[unsupported-operation] this builtin as a value that a variable or a container holds is not supported yet
     input.py:38:7: error[unsupported-operation] a name that a `def` binds on some paths and an assignment on others is not supported
     input.py:39:18: error[dynamic-type] `x` has type Unknown
-    ");
-}
-
-#[test]
-fn stored_calls_of_generator_functions_are_rejected() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Callable, Iterator
-
-
-        def gen(n: int) -> Iterator[int]:
-            yield n
-
-
-        def ticks() -> Iterator[int]:
-            yield 1
-
-
-        def body() -> None:
-            g = gen
-            for y in g(4):
-                print(y)
-
-
-        f = gen
-        for x in f(3):
-            print(x)
-        body()
-        fs: dict[str, Callable[[], Iterator[int]]] = {}
-        fs[\"a\"] = ticks
-        for z in fs[\"a\"]():
-            print(z)
-
-
-        class Holder:
-            def __init__(self) -> None:
-                self.f: Callable[[], Iterator[int]] = ticks
-
-            def run(self) -> None:
-                for w in self.f():
-                    print(w)
-
-
-        def go(f: Callable[[], Iterator[int]]) -> int:
-            total = 0
-            for v in f():
-                total += v
-            return total
-
-
-        h = go
-        print(h(ticks))
-    "}), @"
-    input.py:13:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:14:14: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:18:5: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:19:10: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:23:11: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:24:10: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:30:47: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:33:18: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:39:14: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
-    input.py:45:9: error[unsupported-operation] a function that takes, reads or returns a generator as a value that a variable or a container holds is not supported yet
     ");
 }
 
@@ -2321,5 +2258,37 @@ fn one_name_from_two_mappings_raises_type_error() {
 
 
         main()
+    "#});
+}
+
+#[test]
+fn functions_that_are_objects_compare_with_their_methods() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class F:
+            def __call__(self) -> int:
+                return 1
+
+            def __eq__(self, other: object) -> bool:
+                print("eq")
+                return True
+
+            def __bool__(self) -> bool:
+                print("bool")
+                return False
+
+
+        def one() -> int:
+            return 1
+
+
+        fs: list[Callable[[], int]] = [F(), one]
+        print(fs[0] == fs[1], fs[1] == fs[1])
+        f = fs[0]
+        print(f == one, one == f)
+        if f:
+            print("yes")
     "#});
 }

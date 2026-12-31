@@ -149,6 +149,9 @@ impl<'a, 'db> Validator<'a, 'db> {
                 // A generator expression makes no object of the program's classes.
                 (_, Some(RustType::Generator)) if haystack.is_generator_expr() => None,
                 (_, Some(RustType::Generator)) => self.iterator_membership_error(),
+                (_, Some(RustType::Value)) if self.may_iterate(haystack) => {
+                    self.union_membership_error()
+                }
                 (Some(needle), Some(_)) => self
                     .searched_classes(haystack)
                     .into_iter()
@@ -590,6 +593,28 @@ impl<'a, 'db> Validator<'a, 'db> {
         let name = self.classes.entries[class].statement.name.as_str();
         Some(format!(
             "`in` on an iterator that can be a `{name}` object with a `__contains__`"
+        ))
+    }
+
+    // Report whether `haystack` has a union type with an iterator among its members.
+    fn may_iterate(&self, haystack: &Expr) -> bool {
+        let ty = haystack.inferred_type(self.model);
+        let members = ty.map(|ty| rust_type::elements(self.model.db(), ty));
+        members.is_some_and(|members| {
+            members
+                .into_iter()
+                .any(|member| self.rust_type(member) == Ok(RustType::Generator))
+        })
+    }
+
+    // The construct that keeps `in` from searching a union whose iterator can be
+    // an object.
+    fn union_membership_error(&self) -> Option<String> {
+        let class = (0..self.classes.entries.len())
+            .find(|&class| self.classes.defined(class, Dunder::Next).is_some())?;
+        let name = self.classes.entries[class].statement.name.as_str();
+        Some(format!(
+            "`in` on a union with an iterator that can be a `{name}` object"
         ))
     }
 

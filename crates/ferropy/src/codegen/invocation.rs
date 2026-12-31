@@ -273,14 +273,11 @@ impl Emitter<'_, '_> {
     // Evaluate an argument that the call collects or binds as a tagged value.
     pub(super) fn collected(&mut self, arg: &Expr) -> Result<TokenStream> {
         if !analysis::unreachable(&self.model, arg.range())
-            && matches!(
-                self.ty(arg),
-                Err(_) | Ok(RustType::Generator | RustType::Iterable)
-            )
+            && matches!(self.ty(arg), Err(_) | Ok(RustType::Iterable))
         {
             return Err(Unsupported::planned(
                 arg,
-                "passing an iterator, an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument",
+                "passing an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument",
             ));
         }
         self.boxed(arg)
@@ -414,6 +411,6 @@ pub(super) type Binding<'c> = (Bound<'c>, Vec<bool>);
 pub(super) fn unrepresented(at: &impl Ranged) -> anyhow::Error {
     Unsupported::operation(
         at,
-        "type variable or `object` that stands for a class, a generator, a `range` or a dict view",
+        "type variable or `object` that stands for a class, a `range` or a dict view",
     )
 }

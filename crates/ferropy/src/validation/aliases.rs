@@ -267,7 +267,9 @@ impl Reads<'_, '_> {
             ty,
             |held| match held {
                 Held::Object(class) => table.family(class.index).any(runs),
-                Held::Any | Held::Dynamic => (0..self.classes.entries.len()).any(runs),
+                Held::Any | Held::Iterator | Held::Dynamic => {
+                    (0..self.classes.entries.len()).any(runs)
+                }
             },
         )
     }

@@ -164,8 +164,8 @@ impl<'a, 'db> Validator<'a, 'db> {
                 for parameter in positional {
                     let ty = parameter.inferred_type(self.model);
                     let ty = ty.and_then(|ty| self.rust_type(ty).ok());
-                    if matches!(ty, Some(RustType::Generator | RustType::Iterable)) {
-                        let construct = "exception argument that is a generator or an iterable";
+                    if ty == Some(RustType::Iterable) {
+                        let construct = "exception argument that is an `Iterable`";
                         let range = parameter.parameter.range();
                         self.unsupported(range, &Unsupported::new(construct, true));
                     }
@@ -1105,9 +1105,9 @@ impl<'a, 'db> Validator<'a, 'db> {
                 Some(Dunder::Del | Dunder::Iter | Dunder::Reversed)
             )
             && let Some(returns) = def.returns.as_deref()
-            && self.handle(returns).is_some()
+            && self.iterable(returns)
         {
-            let construct = format!("`{}` that returns an iterator", member.name);
+            let construct = format!("`{}` that returns an `Iterable`", member.name);
             self.unsupported(returns.range(), &Unsupported::new(construct, false));
         }
     }
@@ -1133,8 +1133,6 @@ impl<'a, 'db> Validator<'a, 'db> {
         } else if let Some(annotation) = wider {
             let construct = "decorated method that takes objects of another class than its own";
             Some((annotation.range(), construct))
-        } else if analysis::yields(def) && !def.is_async {
-            Some((running[0].range(), "decorator on a generator function"))
         } else if returns
             .is_some_and(|ty| self.rust_type(ty).is_ok_and(|ty| ty != RustType::Function))
         {

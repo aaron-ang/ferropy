@@ -256,16 +256,17 @@ fn loops_like_cpython(python: &str) {
 // Native bodies append to lists, index them, read and write dicts and
 // take their lengths, with exact lists and dicts, with subclasses that
 // override those methods, and with keys whose hashing and comparison run
-// Python code. The program prints results and caught tracebacks, so this
-// compares the whole stdout and stderr. 3.11 runs nothing natively.
+// Python code. They also take and return iterators that containers hold. The
+// program prints results and caught tracebacks, so this compares the whole
+// stdout and stderr. 3.11 runs nothing natively.
 fn collections_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::from(include_str!("../fixtures/exact_collections.py"));
     let (binary, warning) = build(&dir, &program, python);
     let expected = if python == "3.11" {
-        "so all 29 of its 29 units run from source in the embedded CPython interpreter"
+        "so all 33 of its 33 units run from source in the embedded CPython interpreter"
     } else {
-        "so 8 of its 29 units run from source in the embedded CPython interpreter"
+        "so 9 of its 33 units run from source in the embedded CPython interpreter"
     };
     assert!(warning.contains(expected), "{warning}");
     same_output(&dir, &binary, &program, python);

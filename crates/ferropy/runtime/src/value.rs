@@ -2,11 +2,11 @@
 
 use std::{array, mem};
 
-use crate::object::{class_of, no_index, no_item, no_length, object_items};
+use crate::object::{class_of, no_index, no_item, no_length, object_items, search};
 use crate::{
-    AnyObject, AsyncGenerator, Class, Complex64, Coroutine, Exception, Function, Handle, Iterable,
-    PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python, Result, Truth,
-    asyncio::Future, compare, error, format, hash, raise, repr, strings,
+    AnyObject, AsyncGenerator, Class, Complex64, Coroutine, Exception, Function, Generator, Handle,
+    Iterable, PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python,
+    Result, Truth, asyncio::Future, compare, error, format, hash, raise, repr, strings,
 };
 
 /// A Python value whose kind is checked when it leaves a container.
@@ -49,6 +49,8 @@ pub enum Value {
     AsyncGenerator(AsyncGenerator),
     /// A task or another future.
     Future(Future),
+    /// A generator or a built-in iterator that the program holds.
+    Generator(Generator),
 }
 
 macro_rules! conversion {
@@ -149,6 +151,7 @@ impl Value {
             Self::Coroutine(_) => "coroutine",
             Self::AsyncGenerator(_) => "async_generator",
             Self::Future(future) => future.class_of().name(),
+            Self::Generator(generator) => generator.class().name(),
         }
     }
 
@@ -175,6 +178,7 @@ impl Value {
             Self::Coroutine(_) => Class::Coroutine,
             Self::AsyncGenerator(_) => Class::AsyncGenerator,
             Self::Future(future) => future.class_of(),
+            Self::Generator(generator) => generator.class(),
         }
     }
 
@@ -202,6 +206,7 @@ impl Value {
             | Self::Function(_)
             | Self::Class(_)
             | Self::Coroutine(_)
+            | Self::Generator(_)
             | Self::AsyncGenerator(_)
             | Self::Future(_) => None,
         }
@@ -230,6 +235,7 @@ impl Value {
             | Self::Function(_)
             | Self::Class(_)
             | Self::Coroutine(_)
+            | Self::Generator(_)
             | Self::AsyncGenerator(_)
             | Self::Future(_)) => Err(other.mismatch("a number")),
         }
@@ -388,6 +394,19 @@ impl Value {
         "future",
         Future
     );
+    /// Unbox an iterator. An object becomes the iterator that calls its
+    /// `__next__`.
+    ///
+    /// # Errors
+    /// Raises a type error for any other value.
+    pub fn generator(self) -> Result<Generator> {
+        match self {
+            Self::Generator(generator) => Ok(generator),
+            Self::Object(object) => Ok(Generator::stepping(object)),
+            other => Err(other.mismatch("an iterator")),
+        }
+    }
+
     /// Unbox a function. A class becomes the function that calls it, and an
     /// object becomes the function that calls its `__call__`.
     ///
@@ -477,8 +496,8 @@ impl Value {
     }
 
     /// Report whether both values are the same object of the program's
-    /// classes, the same coroutine, both `None`, or equal classes, as `is` does
-    /// when one operand can only be one of these.
+    /// classes, the same coroutine or iterator, both `None`, or equal classes, as
+    /// `is` does when one operand can only be one of these.
     #[must_use]
     pub fn is(&self, other: &Self) -> bool {
         match (self, other) {
@@ -488,6 +507,7 @@ impl Value {
             (Self::Coroutine(a), Self::Coroutine(b)) => a == b,
             (Self::AsyncGenerator(a), Self::AsyncGenerator(b)) => a == b,
             (Self::Future(a), Self::Future(b)) => a == b,
+            (Self::Generator(a), Self::Generator(b)) => a == b,
             _ => false,
         }
     }
@@ -561,6 +581,7 @@ impl Value {
             Self::Set(set) => set.into(),
             Self::FrozenSet(set) => set.into(),
             Self::Object(object) => Iterable::object(Self::Object(object)),
+            Self::Generator(generator) => generator.into(),
             other => return Err(other.mismatch("an iterable")),
         })
     }
@@ -652,6 +673,7 @@ impl Value {
             Self::Tuple(tuple) => tuple.contains(needle),
             Self::Set(set) => set.contains(needle),
             Self::FrozenSet(set) => set.contains(needle),
+            Self::Generator(generator) => search(generator.clone(), needle),
             Self::Object(_) => Err(Exception::MISMATCH),
             other => Err(raise!(
                 TypeError,
@@ -683,6 +705,9 @@ impl Value {
                     .collect::<Result<Vec<_>>>()?,
                 false,
             ),
+            Self::Generator(generator) => {
+                unpack(&generator.take(N + 1).collect::<Result<Vec<_>>>()?, false)
+            }
             other => Err(other.not_iterable()),
         }
     }
@@ -724,6 +749,7 @@ impl Value {
             Self::Object(object) => {
                 unpack_starred(object_items(&object)?.collect::<Result<Vec<_>>>()?)
             }
+            Self::Generator(generator) => unpack_starred(generator.collect::<Result<Vec<_>>>()?),
             other => Err(other.not_iterable()),
         }
     }
@@ -734,8 +760,10 @@ impl Value {
     /// # Errors
     /// Raises a type error for a value that is not iterable.
     pub fn starred(self) -> Result<Vec<Value>> {
-        if let Self::Object(object) = self {
-            return object_items(&object)?.collect();
+        match self {
+            Self::Object(object) => return object_items(&object)?.collect(),
+            Self::Generator(generator) => return generator.collect(),
+            _ => {}
         }
         let type_name = self.type_name();
         self.elements().ok_or_else(|| {
@@ -826,6 +854,7 @@ impl Value {
             | Self::Function(_)
             | Self::Class(_)
             | Self::Coroutine(_)
+            | Self::Generator(_)
             | Self::AsyncGenerator(_)
             | Self::Future(_) => {
                 format::object(self.type_name(), spec)?;

@@ -1352,7 +1352,7 @@ impl Emitter<'_, '_> {
         if let Some(held) = self.read_held(call, &object, selector, name)? {
             statements.bind("held", held);
         }
-        let passing = match self.passing(call, inferred)? {
+        let passing = match self.passing(call)? {
             stored::Passing::Values { values, names } => {
                 let held = values.into_iter().enumerate();
                 let held = held.map(|(i, value)| statements.bind(&format!("a{i}"), value));
@@ -1464,7 +1464,7 @@ impl Emitter<'_, '_> {
                 role: Role::Decorated,
                 ..
             } => {
-                let passing = self.passing(call, inferred)?;
+                let passing = self.passing(call)?;
                 let (function, _) = self.class_value(owner, name, RustType::Function);
                 let code = passing.evaluated(&quote!(rt::Global::get(&#function)));
                 expr::checked(code, inferred)?
@@ -1589,7 +1589,7 @@ impl Emitter<'_, '_> {
                 ..
             } => {
                 let object = expr::boxed(self.this(attr, true)?);
-                let passing = self.passing(call, inferred)?;
+                let passing = self.passing(call)?;
                 let (function, _) = self.class_value(owner, &name, RustType::Function);
                 let callee = quote!(rt::Global::get(&#function));
                 let code = passing.bound_in_place(&callee, object, name.as_str());
@@ -2073,13 +2073,10 @@ impl Emitter<'_, '_> {
 
     // Reject a value that no attribute can store.
     pub(super) fn storable(node: &impl Ranged, ty: RustType) -> Result<()> {
-        if matches!(
-            ty,
-            RustType::Callable(_) | RustType::Generator | RustType::Iterable
-        ) {
+        if matches!(ty, RustType::Callable(_) | RustType::Iterable) {
             return Err(Unsupported::planned(
                 node,
-                "storing a function or an iterator in an attribute",
+                "storing a borrowed function or an `Iterable` in an attribute",
             ));
         }
         Ok(())

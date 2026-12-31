@@ -13,11 +13,13 @@ mod suspended;
 
 use std::{
     cell::{RefCell, RefMut},
+    fmt,
+    hash::{Hash, Hasher},
     iter, mem,
     rc::Rc,
 };
 
-use self::suspended::{Kind, Suspended};
+use self::suspended::{Channel, Kind, Suspended};
 pub use self::{
     asynchronous::{AsyncGenerator, aiter},
     coroutine::Coroutine,
@@ -27,7 +29,7 @@ pub(crate) use self::{
     asynchronous::{Hooks, WeakGenerator},
     suspended::{Frame, Resume, Stop},
 };
-use crate::{AnyObject, Exception, ExceptionKind, Result, Value, object::iterate, raise};
+use crate::{AnyObject, Class, Exception, ExceptionKind, Result, Value, object::iterate, raise};
 
 /// The items that one step of a generator expression yields.
 pub type Items = Box<dyn Iterator<Item = Result<Value>>>;
@@ -83,24 +85,39 @@ enum State {
     Exhausted,
 }
 
+struct Iteration {
+    class: Class,
+    // Borrowed while a body runs, so the channel of the body tells how it ends.
+    state: RefCell<State>,
+    channel: Option<Rc<Channel>>,
+}
+
 /// A generator that the program stores, returns or passes: a generator
 /// expression, or a call of a function that yields. Every handle advances the
 /// same items, so they are consumed once. An error or the last item finishes
 /// the generator.
 #[derive(Clone)]
-pub struct Generator(Rc<RefCell<State>>);
+pub struct Generator(Rc<Iteration>);
 
 impl Generator {
-    /// A generator that yields `items` as handles ask for them.
+    /// An iterator of the class named `class` that yields `items` as handles
+    /// ask for them.
     #[must_use]
-    pub fn new(items: impl Iterator<Item = Result<Value>> + 'static) -> Self {
-        Self::from(State::Items(Box::new(items)))
+    pub fn new(
+        class: &'static &'static str,
+        items: impl Iterator<Item = Result<Value>> + 'static,
+    ) -> Self {
+        Self::iterator(class, State::Items(Box::new(items)))
     }
 
-    /// A generator that yields the `items` of a set or dict. An error does not
-    /// finish it, since each step after a change of size raises again.
-    pub(crate) fn container(items: impl Iterator<Item = Result<Value>> + 'static) -> Self {
-        Self::from(State::Container(Box::new(items)))
+    /// An iterator of the class named `class` that yields the `items` of a set
+    /// or dict. An error does not finish it, since each step after a change of
+    /// size raises again.
+    pub(crate) fn container(
+        class: &'static &'static str,
+        items: impl Iterator<Item = Result<Value>> + 'static,
+    ) -> Self {
+        Self::iterator(class, State::Container(Box::new(items)))
     }
 
     /// A generator that runs `body`, which starts when a handle asks for the
@@ -109,14 +126,18 @@ impl Generator {
     where
         F: Future<Output = Result<()>> + 'static,
     {
-        Self::from(State::Body(Suspended::new(Kind::Generator, body)))
+        Self::body(Suspended::new(Kind::Generator, body))
     }
 
-    /// A generator that yields what `step` gives each time, until it gives
-    /// `None`. Neither an error nor the end finishes it, so the next pass asks
-    /// the same step again, as `CPython` asks an iterable again after it raised.
-    pub fn lazy(step: impl Fn() -> Option<Result<Value>> + 'static) -> Self {
-        Self::from(State::Lazy(Rc::new(step)))
+    /// An iterator of the class named `class` that yields what `step` gives each
+    /// time, until it gives `None`. Neither an error nor the end finishes it, so
+    /// the next pass asks the same step again, as `CPython` asks an iterable
+    /// again after it raised.
+    pub fn lazy(
+        class: &'static &'static str,
+        step: impl Fn() -> Option<Result<Value>> + 'static,
+    ) -> Self {
+        Self::iterator(class, State::Lazy(Rc::new(step)))
     }
 
     /// A generator that runs `body` in the same way, for a function that
@@ -125,13 +146,43 @@ impl Generator {
     where
         F: Future<Output = Result<Value>> + 'static,
     {
-        Self::from(State::Body(Suspended::new(Kind::Generator, body)))
+        Self::body(Suspended::new(Kind::Generator, body))
     }
 
     /// A generator that steps the iterator object `iterator`. Neither an error
     /// nor the end finishes it, since a new pass calls the object's `__iter__`.
     pub(crate) fn stepping(iterator: AnyObject) -> Self {
-        Self::from(State::Stepping(iterator))
+        let class = Class::Program(iterator.class());
+        Self::with(class, State::Stepping(iterator), None)
+    }
+
+    fn body(body: Suspended) -> Self {
+        let channel = body.channel();
+        Self::with(Class::Generator, State::Body(body), Some(channel))
+    }
+
+    fn iterator(class: &'static &'static str, state: State) -> Self {
+        Self::with(Class::Iterator(class), state, None)
+    }
+
+    fn with(class: Class, state: State, channel: Option<Rc<Channel>>) -> Self {
+        let state = RefCell::new(state);
+        Self(Rc::new(Iteration {
+            class,
+            state,
+            channel,
+        }))
+    }
+
+    /// The class of the iterator, which is a generator only if the code of the
+    /// program yields its items.
+    pub(crate) fn class(&self) -> Class {
+        self.0.class
+    }
+
+    /// The text of the iterator.
+    pub(crate) fn repr(&self) -> String {
+        format!("<{} object>", self.0.class.name())
     }
 
     /// Start a pass over the items. A generator that steps an iterator object
@@ -140,22 +191,28 @@ impl Generator {
     ///
     /// # Errors
     ///
-    /// Raises what `__iter__` raises, and `ValueError` if the generator is
-    /// running.
+    /// Raises what `__iter__` raises.
     pub fn restart(&self) -> Result<Self> {
-        match self.iterator()? {
+        match self.object() {
             Some(iterator) => iterate(Value::Object(iterator)),
             None => Ok(self.clone()),
         }
     }
 
-    // The iterator object that the generator steps, if it steps one.
-    fn iterator(&self) -> Result<Option<AnyObject>> {
-        let state = self.0.try_borrow().map_err(|_| executing())?;
-        Ok(match &*state {
+    /// The iterator object that the generator steps, if it steps one. No
+    /// generator that is running steps an object.
+    pub(crate) fn object(&self) -> Option<AnyObject> {
+        match &*self.0.state.try_borrow().ok()? {
             State::Stepping(iterator) => Some(iterator.clone()),
             _ => None,
-        })
+        }
+    }
+
+    // Whether the body has ended and drops its variables, which can run code
+    // that asks for the generator.
+    fn is_ending(&self) -> bool {
+        let channel = self.0.channel.as_ref();
+        channel.is_some_and(|channel| channel.is_ending())
     }
 
     /// Take the next item, as the built-in `next` does. The generator stays
@@ -167,7 +224,7 @@ impl Generator {
     /// Raises `StopIteration` at the end, with what the generator returns,
     /// what the generator raises, and `ValueError` if the generator is running.
     pub fn next_item(&self) -> Result<Value> {
-        if let Some(iterator) = self.iterator()? {
+        if let Some(iterator) = self.object() {
             return iterator.next_item();
         }
         item(self.step(Resume::Next)?)
@@ -215,9 +272,11 @@ impl Generator {
     ///
     /// Raises what [`Generator::throw`] raises, with that replacement.
     pub fn throw_replacing_stop(&self, exception: Exception) -> Result<Value> {
-        let state = self.0.try_borrow().map_err(|_| executing())?;
-        let unstarted = matches!(&*state, State::Body(body) if !body.is_started());
-        drop(state);
+        let unstarted = self
+            .0
+            .state
+            .try_borrow()
+            .is_ok_and(|state| matches!(&*state, State::Body(body) if !body.is_started()));
         self.throw(if unstarted {
             leaked(exception, Kind::Generator)
         } else {
@@ -226,7 +285,13 @@ impl Generator {
     }
 
     fn step(&self, resume: Resume) -> Result<Stop> {
-        let mut state = self.0.try_borrow_mut().map_err(|_| executing())?;
+        let Ok(mut state) = self.0.state.try_borrow_mut() else {
+            return match resume {
+                _ if !self.is_ending() => Err(executing()),
+                Resume::Throw(exception) => Err(exception),
+                Resume::Next | Resume::Send(_) => Ok(Stop::Returned(Value::None)),
+            };
+        };
         let State::Body(body) = &mut *state else {
             drop(state);
             return self.step_iterator(resume);
@@ -247,7 +312,7 @@ impl Generator {
     // Take the next item, or the `StopIteration` with which the iterator's
     // `__next__`, or a function that the iterator calls, ends it.
     fn advance(&self) -> Option<Result<Value>> {
-        let state = self.0.borrow();
+        let state = self.0.state.borrow();
         match &*state {
             State::Stepping(iterator) => {
                 let iterator = iterator.clone();
@@ -281,7 +346,11 @@ impl Generator {
 
     // Whether this is a generator of the program that has finished.
     fn is_finished(&self) -> bool {
-        matches!(&*self.0.borrow(), State::Finished)
+        let state = self.0.state.try_borrow();
+        state.map_or_else(
+            |_| self.is_ending(),
+            |state| matches!(&*state, State::Finished),
+        )
     }
 
     /// Finish the generator, running the `finally` clauses around the `yield`
@@ -292,7 +361,13 @@ impl Generator {
     /// Raises what those clauses raise, or `RuntimeError` if the generator
     /// yields again. Raises `ValueError` if the generator is running.
     pub fn close(&self) -> Result<Value> {
-        let mut state = self.0.try_borrow_mut().map_err(|_| executing())?;
+        let Ok(mut state) = self.0.state.try_borrow_mut() else {
+            return if self.is_ending() {
+                Ok(Value::None)
+            } else {
+                Err(executing())
+            };
+        };
         let State::Body(body) = &mut *state else {
             // An iterator that is no generator stays open.
             return Ok(Value::None);
@@ -326,9 +401,34 @@ fn item(stop: Stop) -> Result<Value> {
     }
 }
 
-impl From<State> for Generator {
-    fn from(state: State) -> Self {
-        Self(Rc::new(RefCell::new(state)))
+// An iterator object is the value that it was before the program took it as an
+// iterator, so it keeps its identity and its methods.
+impl From<Generator> for Value {
+    fn from(generator: Generator) -> Self {
+        match generator.object() {
+            Some(object) => Self::Object(object),
+            None => Self::Generator(generator),
+        }
+    }
+}
+
+impl fmt::Debug for Generator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.repr())
+    }
+}
+
+impl PartialEq for Generator {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Generator {}
+
+impl Hash for Generator {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Rc::as_ptr(&self.0).hash(state);
     }
 }
 
@@ -336,8 +436,8 @@ impl Iterator for Generator {
     type Item = Result<Value>;
 
     fn next(&mut self) -> Option<Result<Value>> {
-        let Ok(mut state) = self.0.try_borrow_mut() else {
-            return Some(Err(executing()));
+        let Ok(mut state) = self.0.state.try_borrow_mut() else {
+            return (!self.is_ending()).then(|| Err(executing()));
         };
         let item = match &mut *state {
             State::Items(items) => items.next(),

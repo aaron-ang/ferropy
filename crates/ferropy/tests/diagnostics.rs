@@ -430,17 +430,6 @@ fn dynamic_annotations_report_once() {
 }
 
 #[test]
-fn comprehension_reported_as_construct() {
-    let errors = report(indoc! {"
-        def f(n: int) -> None:
-            print(enumerate(i for i in range(n) if n))
-    "});
-    insta::assert_snapshot!(errors, @"
-    input.py:2:11: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    ");
-}
-
-#[test]
 fn unpacking_in_a_comprehension_is_rejected() {
     let errors = report_on(
         indoc! {"

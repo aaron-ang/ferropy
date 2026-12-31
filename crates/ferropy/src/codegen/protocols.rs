@@ -34,7 +34,11 @@ use crate::{
 // Report whether a value of `ty` can hold an object whose methods can raise.
 fn fallible(ty: RustType) -> bool {
     match ty {
-        RustType::Value | RustType::Union(_) | RustType::Exception | RustType::Function => true,
+        RustType::Value
+        | RustType::Union(_)
+        | RustType::Exception
+        | RustType::Function
+        | RustType::Generator => true,
         RustType::Optional(inner) => fallible(*inner),
         _ => false,
     }

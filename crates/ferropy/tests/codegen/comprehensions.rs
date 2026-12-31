@@ -261,8 +261,6 @@ fn rejects_unsupported_comprehensions() {
         for n in (v for u in range(2) for v in (u + n for _ in range(1))):
             pass
     "}), @"
-    input.py:1:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:2:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:5:22: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
     input.py:8:40: error[unsupported-syntax] generator expression in a `for` statement's generator that reads a variable the loop assigns is not supported yet
     ");
@@ -734,20 +732,7 @@ fn stored_generators_read_deleted_variables() {
 }
 
 #[test]
-fn rejects_misused_stored_generators() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        g = (x for x in range(3))
-        print(g)
-        print(g == g, [g])
-        h = k = (x for x in range(3))
-    "}), @"
-    input.py:2:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:3:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:3:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:3:15: error[unsupported-type] `[g]` has type list[GeneratorType[int, None, None]]
-    input.py:3:16: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:4:9: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    ");
+fn rejects_stored_generators_that_read_another_type() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         from collections.abc import Iterator
 
@@ -788,6 +773,10 @@ fn rejects_misused_stored_generators() {
             return g
 
 
+        def filtered(xs: list[int | None]) -> list[Iterator[int]]:
+            return [(x + m for m in [1, 2]) for x in xs if x is not None]
+
+
         k = 1
         top = (x + k for x in range(3))
         k = 'two'
@@ -797,51 +786,9 @@ fn rejects_misused_stored_generators() {
     input.py:20:16: error[unsupported-syntax] generator expression that reads `n`, which may hold another type when the generator runs is not supported yet
     input.py:28:16: error[unsupported-syntax] generator expression that reads `i`, which may hold another type when the generator runs is not supported yet
     input.py:35:14: error[unsupported-syntax] generator expression that reads `t`, which may hold another type when the generator runs is not supported yet
-    input.py:41:12: error[unsupported-syntax] generator expression that reads `k`, which may hold another type when the generator runs is not supported yet
+    input.py:41:14: error[unsupported-operation] generator expression that reads `x`, which may hold another type when the generator runs is not supported yet
+    input.py:45:12: error[unsupported-syntax] generator expression that reads `k`, which may hold another type when the generator runs is not supported yet
     ");
-}
-
-#[test]
-fn rejects_generators_beside_unsupported_values() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Iterator
-
-
-        def maybe(flag: bool) -> Iterator[int] | None:
-            return (x for x in range(3)) if flag else None
-    "}), @"
-    input.py:4:26: error[unsupported-type] `Iterator[int] | None` has type Iterator[int] | None
-    input.py:5:12: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
-    input.py:5:12: error[unsupported-type] `(x for x in range(3)) if flag else None` has type GeneratorType[int, None, None] | None
-    ");
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        from collections.abc import Iterator
-
-
-        def nested(gs: list[Iterator[int]]) -> None:
-            for g in gs:
-                print(sorted(g))
-
-
-        def later(xs: list[int]) -> None:
-            g = None
-            print(g)
-            g = (x for x in xs)
-            print(sorted(g))
-
-
-        h = (x for x in range(3))
-        print(sorted(h))
-        h = 1
-    "}), @"
-    input.py:4:16: error[unsupported-type] `list[Iterator[int]]` has type list[Iterator[int]]
-    input.py:12:5: error[unsupported-syntax] variable `g` that holds a generator and another value is not supported
-    input.py:16:1: error[unsupported-syntax] variable `h` that holds a generator and another value is not supported
-    ");
-    insta::assert_snapshot!(differential::rejected(Program::from([
-        ("input.py", "import numbers_\nprint(numbers_.g)\n"),
-        ("numbers_.py", "g = (x * 2 for x in range(3))\n"),
-    ])), @"input.py:2:7: error[unsupported-syntax] generator outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet");
 }
 
 #[test]
@@ -908,5 +855,16 @@ fn generators_read_what_other_arguments_assign() {
 
         calls()
         rebound()
+    "});
+}
+
+#[test]
+fn comprehensions_keep_every_target_to_themselves() {
+    differential::compare(indoc! {"
+        b = [7]
+        x = 9
+        print([a + sum(b) for a, *b in [[1, 2, 3], [4, 5]]], b)
+        print([x for [x] in [(1,), (2,)]], x)
+        print({x for (y, [x, *b]) in [(1, (2, 3))]}, x, b)
     "});
 }

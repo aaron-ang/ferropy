@@ -15,7 +15,7 @@ use super::expr::{self, Typed};
 use super::functions::boundary;
 use super::operands::Operand;
 use super::projection::Consumption;
-use super::{Emitter, Shared, Unsupported, stmt, stored};
+use super::{Emitter, Shared, stmt};
 use crate::analysis::{
     self,
     aliases::InferredType,
@@ -31,7 +31,7 @@ impl Emitter<'_, '_> {
     pub(super) fn class_reference(&mut self, name: &ExprName) -> Result<Option<Typed>> {
         if self.names_class_parameter(name) {
             let class = self.class.expect("a class method runs for a class");
-            self.call_later([class], name)?;
+            self.call_later([class], name);
             return Ok(Some((program_class(class), RustType::Class)));
         }
         // A variable made of `cls` can still hold the class.
@@ -39,7 +39,7 @@ impl Emitter<'_, '_> {
         if let Some((parameter, class)) = self.class_parameter.as_ref().zip(self.class)
             && analysis::can_read_parameter(&self.model, parsed, name, parameter)
         {
-            self.call_later([class], name)?;
+            self.call_later([class], name);
         }
         self.class_expr_value(&Expr::Name(name.clone()))
     }
@@ -48,7 +48,7 @@ impl Emitter<'_, '_> {
     // a built-in class or a built-in exception, rather than a variable.
     pub(super) fn class_expr_value(&mut self, expr: &Expr) -> Result<Option<Typed>> {
         if let Some(class) = builtin_class(&self.model, expr) {
-            self.builtin_called_later(self.module, expr, expr)?;
+            self.builtin_called_later(self.module, expr, expr);
             return Ok(Some((class, RustType::Class)));
         }
         let poisoned = matches!(expr, Expr::Name(name) if self.poisoned.contains(name.id.as_str()));
@@ -58,7 +58,7 @@ impl Emitter<'_, '_> {
         if let Some((module, builtin)) = self.program.aliased_builtin(self.module, expr) {
             let model = &self.program.modules[module].model;
             let class = builtin_class(model, builtin).expect("the alias names a built-in class");
-            self.builtin_called_later(module, builtin, expr)?;
+            self.builtin_called_later(module, builtin, expr);
             let guard = self.alias_guard(expr)?;
             return Ok(Some((quote!({ #guard #class }), RustType::Class)));
         }
@@ -71,7 +71,7 @@ impl Emitter<'_, '_> {
                 return self.undeclared_class(expr, RustType::Class).map(Some);
             }
         };
-        self.call_later([class], expr)?;
+        self.call_later([class], expr);
         let class = program_class(class);
         let value = match guard {
             Some(guard) => quote!({ #guard #class }),
@@ -234,44 +234,31 @@ impl Emitter<'_, '_> {
         &mut self,
         classes: impl IntoIterator<Item = usize>,
         at: &impl Ranged,
-    ) -> Result<()> {
+    ) {
         if self.uncalled.contains(&at.range()) {
-            return Ok(());
+            return;
         }
         for class in classes {
-            let init = self.classes.lookup(class, Dunder::Init.into());
-            if let Lookup::Function { owner, role, .. } = init
-                && let Some(sig) = self.method_signature(owner, class, Dunder::Init.into(), role)
-                && stored::check_storable(&sig, at).is_err()
-            {
-                let name = &self.classes.entries[class].statement.name;
-                return Err(Unsupported::planned(
-                    at,
-                    format!("the class `{name}`, whose `__init__` takes a generator, as a value"),
-                ));
-            }
             if self.shared.constructed.insert(class) {
                 self.shared.retry = true;
             }
         }
-        Ok(())
     }
 
     // Note the same for the built-in class that `name` names in the module at
     // `module`. A call of `type` gives any class, which code can call in turn.
-    fn builtin_called_later(&mut self, module: usize, name: &Expr, at: &impl Ranged) -> Result<()> {
+    fn builtin_called_later(&mut self, module: usize, name: &Expr, at: &impl Ranged) {
         let model = &self.program.modules[module].model;
         if analysis::builtin(model, name, "type") {
-            self.type_called_later(at)?;
+            self.type_called_later(at);
         } else if analysis::builtin_class(model, name) == Some("Dict") {
             self.dict_called_later(at);
         }
-        Ok(())
     }
 
-    fn type_called_later(&mut self, at: &impl Ranged) -> Result<()> {
+    fn type_called_later(&mut self, at: &impl Ranged) {
         self.dict_called_later(at);
-        self.call_later(0..self.classes.entries.len(), at)
+        self.call_later(0..self.classes.entries.len(), at);
     }
 
     // Emit a call of `type` with one argument, whose class code can call.
@@ -287,9 +274,9 @@ impl Emitter<'_, '_> {
         };
         match held {
             // The class of a class is `type`.
-            RustType::Class | RustType::Value => self.type_called_later(call)?,
+            RustType::Class | RustType::Value => self.type_called_later(call),
             RustType::Dict | RustType::Iterable => self.dict_called_later(call),
-            _ => self.call_later(self.possible_classes(held), call)?,
+            _ => self.call_later(self.possible_classes(held), call),
         }
         let value = self.tagged_operand(arg)?;
         Ok((quote!(#value.class_of()), RustType::Class))
@@ -300,7 +287,8 @@ impl Emitter<'_, '_> {
         let all = 0..self.classes.entries.len();
         match ty {
             RustType::Optional(inner) => self.possible_classes(*inner),
-            RustType::Value => all.collect(),
+            // An iterator may be an object of the program.
+            RustType::Value | RustType::Generator => all.collect(),
             RustType::Exception => all
                 .filter(|&class| !self.classes.exceptions(class).is_empty())
                 .collect(),
@@ -383,7 +371,7 @@ impl Emitter<'_, '_> {
             (code, RustType::Class | RustType::Function) => code,
             value => self.converted(value, RustType::Class, call.func.start())?,
         };
-        let passing = self.passing(call, inferred)?;
+        let passing = self.passing(call)?;
         expr::checked(passing.evaluated(&class), boundary(inferred))
     }
 }
