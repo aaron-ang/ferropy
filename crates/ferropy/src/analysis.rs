@@ -22,6 +22,8 @@ pub(crate) mod ownership;
 pub(crate) mod rebinding;
 pub(crate) mod unwinding;
 
+use std::collections::HashSet;
+
 use anyhow::{Context, Result, anyhow};
 use ruff_db::files::{self, File};
 use ruff_db::parsed::ParsedModuleRef;
@@ -29,13 +31,14 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_python_ast::name::UnqualifiedName;
 use ruff_python_ast::{
     Alias, Comprehension, Expr, ExprAttribute, ExprName, ExprRef, Identifier, Parameters, Pattern,
-    PythonVersion, Stmt, StmtAssert, StmtFunctionDef, helpers,
+    PythonVersion, Stmt, StmtAssert, StmtClassDef, StmtFunctionDef, helpers,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::{
     definition::{Definition, DefinitionKind},
     place::ScopedPlaceId,
+    scope::NodeWithScopeRef,
     semantic_index,
     symbol::Symbol,
 };
@@ -358,6 +361,63 @@ pub(crate) fn global_definitions<'db>(
         scope.is_global() || symbol.is_some_and(Symbol::is_global)
     });
     definitions
+}
+
+/// Report whether `function` assigns its parameter `name`.
+pub(crate) fn reassigns(model: &SemanticModel, function: &StmtFunctionDef, name: &str) -> bool {
+    let index = semantic_index(model.db(), model.program_file());
+    let scope = index.node_scope(NodeWithScopeRef::Function(function));
+    index
+        .place_table(scope)
+        .symbol_by_name(name)
+        .is_some_and(Symbol::is_reassigned)
+}
+
+/// Report whether `function` binds or annotates `name`, or declares it to be
+/// another scope's variable.
+pub(crate) fn declares(model: &SemanticModel, function: &StmtFunctionDef, name: &str) -> bool {
+    let index = semantic_index(model.db(), model.program_file());
+    let scope = index.node_scope(NodeWithScopeRef::Function(function));
+    index
+        .place_table(scope)
+        .symbol_by_name(name)
+        .is_some_and(|symbol| symbol.is_local() || symbol.has_scope_declaration())
+}
+
+/// The targets of the assignment expressions that bind variables of the body
+/// of `class`.
+pub(crate) fn named_in_body(
+    model: &SemanticModel,
+    parsed: &ParsedModuleRef,
+    class: &StmtClassDef,
+) -> Vec<TextRange> {
+    let db: &dyn ty_python_core::Db = model.db();
+    let index = semantic_index(db, model.program_file());
+    let body = index.node_scope(NodeWithScopeRef::Class(class));
+    index
+        .use_def_map(db, body)
+        .definitions_with_usage()
+        .map(|(_, definition, _)| definition.kind(db))
+        .filter(|kind| matches!(kind, DefinitionKind::NamedExpression(_)))
+        .map(|kind| kind.target_range(parsed))
+        .collect()
+}
+
+/// The names that the functions in `class` bind or read, as the source spells
+/// them.
+pub(crate) fn function_names(model: &SemanticModel, class: &StmtClassDef) -> HashSet<String> {
+    let index = semantic_index(model.db(), model.program_file());
+    let body = index.node_scope(NodeWithScopeRef::Class(class));
+    let mut found = HashSet::new();
+    let mut pending = vec![body];
+    while let Some(parent) = pending.pop() {
+        for (scope, _) in index.child_scopes(parent) {
+            let names = index.place_table(scope).symbols();
+            found.extend(names.map(|symbol| symbol.name().to_string()));
+            pending.push(scope);
+        }
+    }
+    found
 }
 
 /// The definitions of `name` in every scope of the module, including those in

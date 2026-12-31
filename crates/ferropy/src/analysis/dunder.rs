@@ -163,6 +163,10 @@ pub(crate) enum Dunder {
     ANext,
     #[strum(serialize = "__await__")]
     Await,
+    #[strum(serialize = "__init_subclass__")]
+    InitSubclass,
+    #[strum(serialize = "__set_name__")]
+    SetName,
 }
 
 /// What a method does, which the predicates of [`Dunder`] answer for.
@@ -214,6 +218,10 @@ enum Kind {
     /// `async` counterparts, `__aiter__` and `__anext__`, which an `async for`
     /// loop calls, and `__await__`, which an `await` calls.
     Context,
+    /// `__init_subclass__`, which a class statement calls on the parent of the
+    /// new class, and `__set_name__`, which it calls on the values that the body
+    /// binds.
+    Definition,
 }
 
 impl Dunder {
@@ -281,6 +289,7 @@ impl Dunder {
             | Self::AIter
             | Self::ANext
             | Self::Await => Kind::Context,
+            Self::InitSubclass | Self::SetName => Kind::Definition,
         }
     }
 
@@ -305,7 +314,8 @@ impl Dunder {
             | Kind::Format
             | Kind::Iteration
             | Kind::Call
-            | Kind::Context => false,
+            | Kind::Context
+            | Kind::Definition => false,
         }
     }
 
@@ -328,7 +338,8 @@ impl Dunder {
             | Kind::Format
             | Kind::Iteration
             | Kind::Call
-            | Kind::Context => false,
+            | Kind::Context
+            | Kind::Definition => false,
         }
     }
 
@@ -353,7 +364,8 @@ impl Dunder {
             | Kind::Unary
             | Kind::Contains
             | Kind::Round
-            | Kind::Call => false,
+            | Kind::Call
+            | Kind::Definition => false,
         }
     }
 
@@ -390,14 +402,14 @@ impl Dunder {
     /// The number of positional parameters that Python passes to the method,
     /// or `None` when the call site decides.
     pub(crate) fn positional_parameters(self) -> Option<usize> {
-        if self == Self::SetItem {
+        if matches!(self, Self::SetItem | Self::SetName) {
             return Some(3);
         }
         if self.exits() {
             return Some(4);
         }
         match self.kind() {
-            Kind::Init | Kind::Round | Kind::Call => None,
+            Kind::Init | Kind::Round | Kind::Call | Kind::Definition => None,
             Kind::Del
             | Kind::Text
             | Kind::Hash

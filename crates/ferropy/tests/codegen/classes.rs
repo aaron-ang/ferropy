@@ -2961,3 +2961,327 @@ fn sum_and_lazy_builtins_over_items_of_unions() {
         print([(x.n, y.n) for x, y in zip([A(1), B(2)], [B(3), A(4)])], [x.n for x in reversed([A(1), B(2)])])
     "#});
 }
+
+#[test]
+fn super_can_reach_a_class_method_that_names_its_class_as_the_keyword() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Root:
+            @classmethod
+            def make(cls, /, **kw: object) -> None:
+                print("root", sorted(kw))
+
+
+        class Left(Root):
+            @classmethod
+            def make(cls, /, **kw: object) -> None:
+                super().make(cls=1)
+
+
+        class Right(Root):
+            @classmethod
+            def make(cls, **kw: object) -> None:
+                print("right", sorted(kw))
+
+
+        class Both(Left, Right):
+            pass
+
+
+        Left.make()
+        Both.make()
+    "#}), @"input.py:9:9: error[unsupported-operation] inheriting `make` in class `Both`, which overrides what the method uses with other types, is not supported");
+    differential::compare(indoc! {r#"
+        class Root:
+            @classmethod
+            def make(cls, /, **kw: object) -> None:
+                print("root", sorted(kw))
+
+
+        class Left(Root):
+            @classmethod
+            def make(cls, /, **kw: object) -> None:
+                super().make(cls=1)
+
+
+        class Right(Root):
+            @classmethod
+            def make(cls, /, **kw: object) -> None:
+                print("right", sorted(kw))
+
+
+        class Both(Left, Right):
+            pass
+
+
+        Left.make()
+        Both.make()
+    "#});
+}
+
+#[test]
+fn rejects_private_parameters_that_a_keyword_can_name() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Base:
+            def __init_subclass__(cls, *, __tag: int = 0, **kw: int) -> None:
+                print(__tag, kw)
+
+            def run(self, __size: int = 0) -> None:
+                print(__size)
+
+
+        class Child(Base, _Base__tag=7):
+            pass
+    "}), @"
+    input.py:2:35: error[unsupported-syntax] private parameter `__tag` that is not positional-only is not supported
+    input.py:5:19: error[unsupported-syntax] private parameter `__size` that is not positional-only is not supported
+    ");
+    differential::compare(indoc! {"
+        class Base:
+            def run(self, __size: int, /, *__rest: int, **__named: int) -> None:
+                print(__size, __rest, __named)
+
+
+        Base().run(1, 2, _Base__size=3, __size=4)
+    "});
+}
+
+#[test]
+fn rejects_two_spellings_of_a_private_variable() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Base:
+            def __init_subclass__(cls, __tag: int = 0, /) -> None:
+                _Base__tag = 7
+                print(__tag, _Base__tag)
+
+            def run(self, *__rest: int) -> None:
+                __size = 1
+
+                def inner() -> None:
+                    _Base__size = 7
+                    print(__size, _Base__size)
+
+                try:
+                    inner()
+                except ValueError as _Base__rest:
+                    print(_Base__rest)
+
+
+        class Child(Base):
+            pass
+    "}), @"
+    input.py:1:7: error[unsupported-syntax] using both `__rest` and `_Base__rest` in a class is not supported
+    input.py:1:7: error[unsupported-syntax] using both `__size` and `_Base__size` in a class is not supported
+    input.py:1:7: error[unsupported-syntax] using both `__tag` and `_Base__tag` in a class is not supported
+    input.py:9:13: error[unsupported-syntax] nested function is not supported yet
+    ");
+}
+
+#[test]
+fn stored_methods_and_classes_reject_a_keyword_that_names_their_receiver() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Callable
+
+
+        class A:
+            def __init__(self, n: int = 0, /, *rest: int, **kw: int) -> None:
+                print("init", n, rest, kw)
+
+            @classmethod
+            def make(cls, n: int, *rest: int, m: int = 2, **kw: int) -> None:
+                print("made", n, rest, m, kw)
+
+            @classmethod
+            def free(cls, /, n: int = 1, **kw: int) -> None:
+                print("free", n, kw)
+
+
+        class B:
+            def __init__(self, /, **kw: int) -> None:
+                print("init", kw)
+
+
+        def go(f: Callable[..., object], kw: dict[str, int]) -> None:
+            f(1, 2, 3, m=4, x=5)
+            f(7)
+            f(7, **kw)
+
+
+        def named(f: Callable[..., object], kw: dict[str, int]) -> None:
+            f(**kw)
+            f(self=1)
+            f(cls=1)
+
+
+        go(A, {"y": 1})
+        go(A.make, {"y": 1})
+        named(A.free, {"cls": 3, "n": 4})
+        named(B, {"self": 3})
+
+
+        def collides(f: Callable[..., object], name: str) -> None:
+            try:
+                f(**{"n": 1, name: 2})
+            except TypeError:
+                print("error")
+
+
+        collides(A, "self")
+        collides(A.make, "cls")
+        collides(A.free, "cls")
+        stored = A.make
+        unpacked = {"n": 1, "cls": 2}
+        try:
+            stored(**unpacked)
+        except TypeError:
+            print("error")
+    "#});
+}
+
+#[test]
+fn rejects_a_slot_with_the_name_of_a_special_method() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Slots:
+            __slots__ = ("__len__",)
+
+
+        class Sized:
+            def __len__(self) -> int:
+                return 3
+
+
+        class Child(Slots, Sized):
+            pass
+
+
+        print(len(Child()))
+    "#}), @"input.py:2:5: error[unsupported-syntax] `__slots__` with the special name `__len__` is not supported");
+}
+
+#[test]
+fn rejects_super_in_a_method_that_changes_its_first_parameter() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class Base:
+            def __init_subclass__(cls) -> None:
+                cls = 3
+                super().__init_subclass__()
+
+            @classmethod
+            def make(cls) -> None:
+                print("base")
+
+            def run(self) -> None:
+                print("base")
+
+
+        class Child(Base):
+            @classmethod
+            def make(cls) -> None:
+                del cls
+                super().make()
+
+            def run(self) -> None:
+                self = Child()
+                super().run()
+    "#}), @"
+    input.py:4:9: error[unsupported-syntax] `super()` in a method that rebinds or deletes its first parameter is not supported
+    input.py:18:9: error[unsupported-syntax] `super()` in a method that rebinds or deletes its first parameter is not supported
+    input.py:22:9: error[unsupported-syntax] `super()` in a method that rebinds or deletes its first parameter is not supported
+    ");
+}
+
+#[test]
+fn rejects_super_in_a_method_that_binds_its_class_cell() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        class Base:
+            def __init_subclass__(cls) -> None:
+                __class__ = 1
+                print(__class__)
+                super().__init_subclass__()
+
+            def __init__(self) -> None:
+                __class__: int
+                super().__init__()
+
+
+        class Child(Base):
+            pass
+    "}), @"
+    input.py:5:9: error[unsupported-syntax] `super()` in a method with a variable `__class__` is not supported
+    input.py:9:9: error[unsupported-syntax] `super()` in a method with a variable `__class__` is not supported
+    ");
+}
+
+// ty checks the call against the method of `Base`, which takes the keyword.
+#[test]
+fn rejects_a_keyword_that_names_the_first_parameter_of_an_override() {
+    let program = indoc! {r#"
+        class Base:
+            def make(self, /, **kw: object) -> None:
+                print("base", kw)
+
+            @classmethod
+            def build(cls, /, *items: object, **kw: object) -> None:
+                print("base", items, kw)
+
+
+        class Child(Base):
+            def make(self, **kw: object) -> None:
+                print("child", kw)
+
+            @classmethod
+            def build(cls, *items: object, **kw: object) -> None:
+                print("child", items, kw)
+
+
+        def run(x: Base) -> None:
+            x.make(self=1)
+            x.build(cls=1)
+            x.make(cls=1)
+            x.build(self=1)
+
+
+        run(Child())
+    "#};
+    insta::assert_snapshot!(differential::rejected(program), @"
+    input.py:20:5: error[unsupported-operation] a keyword that names the first parameter of an override of `Base.make` is not supported
+    input.py:21:5: error[unsupported-operation] a keyword that names the first parameter of an override of `Base.build` is not supported
+    ");
+}
+
+#[test]
+fn an_override_whose_first_parameter_an_unpacked_keyword_names_raises() {
+    differential::compare(indoc! {r#"
+        class Base:
+            def make(self, /, *items: object, **kw: object) -> None:
+                print("base", items, sorted(kw))
+
+            @classmethod
+            def build(cls, /, **kw: object) -> None:
+                print("build", sorted(kw))
+
+
+        class Child(Base):
+            def make(self, *items: object, **kw: object) -> None:
+                print("child", items, sorted(kw))
+
+            @classmethod
+            def build(cls, **kw: object) -> None:
+                print("child build", sorted(kw))
+
+
+        def run(x: Base, names: dict[str, object]) -> None:
+            try:
+                x.make(**names)
+            except TypeError:
+                print("TypeError")
+            try:
+                x.build(**names)
+            except TypeError:
+                print("TypeError")
+
+
+        for name in ["self", "cls", "other"]:
+            run(Base(), {name: 1})
+            run(Child(), {name: 1})
+    "#});
+}

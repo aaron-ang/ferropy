@@ -50,6 +50,10 @@ impl Emitter<'_, '_> {
                 ([function, iterable], []) => self.filter(function, iterable),
                 _ => Err(unsupported()),
             },
+            "iter" => match args {
+                [function, sentinel] => self.calling(function, sentinel),
+                _ => Err(unsupported()),
+            },
             "reversed" => match (args, keywords) {
                 ([iterable], []) => self.reversed(iterable),
                 _ => Err(unsupported()),
@@ -123,6 +127,12 @@ impl Emitter<'_, '_> {
     // Emit `map(function, *iterables, strict=strict)`, which evaluates the
     // function before the iterables.
     fn map(&mut self, function: &Expr, iterables: &[Expr], strict: Option<&Expr>) -> Result<Typed> {
+        if iterables.is_empty() && self.builtin_function(function) {
+            return Err(Unsupported::operation(
+                function,
+                "a builtin function that takes no iterable",
+            ));
+        }
         let function = self.callable(function, iterables)?;
         let (binds, passes) = self.passes(iterables)?;
         let (strict_bind, strict_read) = self.strict_read(strict)?;
@@ -134,6 +144,20 @@ impl Emitter<'_, '_> {
                 let strict = #strict_read;
                 let passes: Vec<rt::Generator> = #passes;
                 rt::lazy::map(function, passes, strict)?
+            }),
+            RustType::Generator,
+        ))
+    }
+
+    // Emit `iter(function, sentinel)`, which calls the function without
+    // arguments for each item.
+    fn calling(&mut self, function: &Expr, sentinel: &Expr) -> Result<Typed> {
+        let function = self.callable(function, &[])?;
+        let sentinel = expr::boxed(self.expr(sentinel)?);
+        Ok((
+            quote!({
+                let function: rt::lazy::Callable = #function;
+                rt::lazy::calling(function, #sentinel)
             }),
             RustType::Generator,
         ))
@@ -270,12 +294,6 @@ impl Emitter<'_, '_> {
     fn callable(&mut self, function: &Expr, iterables: &[Expr]) -> Result<TokenStream> {
         let method = self.builtin_method_read(function);
         if method.is_some() || self.builtin_function(function) && !self.calls_as_class(function) {
-            if iterables.is_empty() {
-                return Err(Unsupported::operation(
-                    function,
-                    "a builtin function that takes no iterable",
-                ));
-            }
             let guard = self.library_guard(function)?;
             let items = (0..iterables.len()).map(|index| quote!(args[#index].clone()));
             let value = if let Some(name) = self.ordering_function(function) {

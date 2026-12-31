@@ -528,16 +528,19 @@ impl Emitter<'_, '_> {
     }
 
     // Read a module attribute that Python sets before the module's code runs.
-    // Only `__name__` has a value that does not depend on how Python runs.
+    // Native code checks every `assert`, so `__debug__` is true.
     fn module_attribute(&self, name: &ExprName) -> Result<Typed> {
-        if name.id.as_str() != "__name__" {
-            return Err(Unsupported::operation(
+        match name.id.as_str() {
+            "__name__" => {
+                let module = &self.program.modules[self.module].name;
+                Ok((quote!(String::from(#module)), RustType::String))
+            }
+            "__debug__" => Ok((quote!(true), RustType::Bool)),
+            _ => Err(Unsupported::operation(
                 name,
                 format!("reading `{}`", name.id),
-            ));
+            )),
         }
-        let module = &self.program.modules[self.module].name;
-        Ok((quote!(String::from(#module)), RustType::String))
     }
 
     // Read a bound name that has no storage. It names a class of an import that

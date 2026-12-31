@@ -962,3 +962,19 @@ fn rejects_jumps_outside_a_loop_once() {
 fn functions_that_end_in_a_loop_or_a_condition() {
     differential::compare(Program::fixture("exhaustive", "endings.py"));
 }
+
+#[test]
+fn debug_is_true() {
+    differential::compare(indoc! {r#"
+        def level() -> int:
+            if __debug__:
+                return 1
+            return 2
+
+
+        if not __debug__:
+            print("optimized")
+        checked: bool = __debug__
+        print(__debug__, checked, level())
+    "#});
+}

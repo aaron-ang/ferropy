@@ -55,6 +55,11 @@ impl Emitter<'_, '_> {
             let Some(arg) = &keyword.arg else {
                 continue;
             };
+            // The class that a class method takes already has a value.
+            if matches!(&sig.class_parameter, Some((name, Kind::Positional)) if name == arg.as_str())
+            {
+                return Err(invalid());
+            }
             let index = sig.keyword(arg).or(keywords).ok_or_else(invalid)?;
             bound.push((index, &keyword.value));
         }
@@ -96,7 +101,7 @@ impl Emitter<'_, '_> {
         name: &str,
         receiver: &Receiver,
     ) -> Result<Typed> {
-        let captured = sig.captures.len() + usize::from(!matches!(receiver, Receiver::None));
+        let captured = sig.captures.len() + receiver.count();
         let binding = self.bind_arguments(call, &sig, name, captured)?;
         if unpacks(call) {
             return self.invoke_unpacking(call, sig, &binding, receiver, false);
@@ -123,7 +128,7 @@ impl Emitter<'_, '_> {
             Receiver::This(value) => {
                 arguments[captured - 1] = Some((call.start(), value.clone()));
             }
-            Receiver::None | Receiver::New(_) => {}
+            Receiver::None | Receiver::New(_) | Receiver::Statement(_) => {}
         }
         for &(index, arg) in &bound {
             if let Some((_, Kind::Variadic | Kind::Keywords)) = sig.names[index] {
@@ -144,7 +149,7 @@ impl Emitter<'_, '_> {
         // around it go to temporaries in order too.
         // An object exists only once its arguments have run.
         let staged = !ordered
-            || matches!(receiver, Receiver::New(_))
+            || matches!(receiver, Receiver::New(_) | Receiver::Statement(_))
             || emitted.iter().any(|(_, _, setup, _)| !setup.is_empty());
         for (position, (index, arg, setup, mut value)) in emitted.into_iter().enumerate() {
             temporaries.run(setup);
@@ -156,6 +161,18 @@ impl Emitter<'_, '_> {
                 };
                 value = self.hold_operand(&mut temporaries, &temporary, arg, value);
             }
+            // A class statement holds its arguments until the class exists, so the
+            // hook that takes them cannot drop the last reference.
+            let shared = matches!(kind, Some(Kind::Variadic | Kind::Keywords))
+                || !sig.borrowed[index] && !matches!(sig.params[index], RustType::Callable(_));
+            if matches!(receiver, Receiver::Statement(_))
+                && self.classes.finalizes()
+                && !self.stable(arg)
+                && shared
+            {
+                let held = &value.0;
+                value.0 = quote!(#held.clone());
+            }
             if let &Receiver::New(class) = receiver {
                 passed.extend(self.kept(call, class, arg, &value)?);
             }
@@ -164,6 +181,9 @@ impl Emitter<'_, '_> {
                 Some(Kind::Keywords) => keywords.push(keyword_item(call, arg, &value.0)),
                 _ => arguments[index] = Some((arg.start(), value)),
             }
+        }
+        if let Receiver::Statement(body) = receiver {
+            temporaries.run(body.clone());
         }
         collect(&sig, call.start(), &positional, &keywords, &mut arguments);
         for (index, given) in given.iter().enumerate() {
@@ -178,6 +198,10 @@ impl Emitter<'_, '_> {
             return Ok((temporaries.value(code), object));
         }
         let (code, ty) = self.call_copy(sig, arguments, &reachable, &sources)?;
+        if let Receiver::Statement(_) = receiver {
+            // The result drops before the arguments.
+            return Ok((temporaries.block(quote!(#code;)), RustType::None));
+        }
         Ok((temporaries.value(code), ty))
     }
 
@@ -359,6 +383,19 @@ pub(super) enum Receiver<'e> {
     This(Typed),
     // A new object of this class, which `__init__` receives.
     New(usize),
+    // None: a class statement calls the function after these statements, its
+    // body, which run once the arguments have.
+    Statement(TokenStream),
+}
+
+impl Receiver<'_> {
+    // How many parameters take what the call passes before its arguments.
+    pub(super) fn count(&self) -> usize {
+        match self {
+            Self::None | Self::Statement(_) => 0,
+            Self::Object(..) | Self::This(_) | Self::New(_) => 1,
+        }
+    }
 }
 
 pub(super) fn created(class: usize) -> TokenStream {

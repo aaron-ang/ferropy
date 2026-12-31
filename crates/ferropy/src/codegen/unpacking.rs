@@ -39,7 +39,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let mut statements = Sequence::default();
         let mut arguments = self.capture_arguments(&mut sig, call.start())?;
-        let captured = sig.captures.len() + usize::from(!matches!(receiver, Receiver::None));
+        let captured = sig.captures.len() + receiver.count();
         if let Receiver::This(value) = receiver {
             arguments[captured - 1] = Some((call.start(), value.clone()));
         }

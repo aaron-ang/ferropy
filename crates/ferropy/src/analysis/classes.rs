@@ -711,6 +711,12 @@ impl<'a, 'db> Classes<'a, 'db> {
         })
     }
 
+    /// Report whether any class defines `__set_name__`, so that binding a value
+    /// in a class body can run the program's code.
+    pub(crate) fn names_values(&self) -> bool {
+        (0..self.entries.len()).any(|class| self.defined(class, Dunder::SetName).is_some())
+    }
+
     /// Report whether objects of the class at `class` have no hash, since the
     /// first class with an `__eq__` in its method resolution order comes
     /// before any `__hash__`.

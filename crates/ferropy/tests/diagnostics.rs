@@ -459,18 +459,6 @@ fn unpacking_in_a_comprehension_is_rejected() {
 }
 
 #[test]
-fn iter_with_sentinel_is_rejected_by_name() {
-    let errors = report(indoc! {"
-        def tick() -> int:
-            return 1
-        def main() -> None:
-            for v in iter(tick, 1):
-                print(v)
-    "});
-    insta::assert_snapshot!(errors, @"input.py:4:14: error[unsupported-operation] `iter` with a sentinel is not supported");
-}
-
-#[test]
 fn union_operands_need_narrowing() {
     let errors = report(indoc! {"
         def size(x: str | list[int]) -> int:
@@ -668,7 +656,7 @@ fn statement_reports_cover_their_headers() {
     insta::assert_snapshot!(errors, @"
     input.py:1:8: error[unsupported-syntax] importing `functools` from outside the source root is not supported yet
     input.py:4:2: error[unsupported-syntax] a function the program does not define as a value is not supported yet
-    input.py:9:9: error[unsupported-syntax] keyword argument of a class is not supported yet
+    input.py:9:9: error[unsupported-syntax] metaclass is not supported yet
     ");
 }
 

@@ -1007,3 +1007,88 @@ fn rejects_reversed_of_a_set() {
 fn a_function_that_raises_stop_iteration_ends_the_iterator() {
     differential::compare_unordered(include_str!("../fixtures/lazy_builtins_stop.py"));
 }
+
+#[test]
+fn iter_calls_a_function_until_it_returns_the_sentinel() {
+    differential::compare(include_str!("../fixtures/iter_sentinel.py"));
+}
+
+#[test]
+fn iter_drops_the_sentinel_when_a_nested_call_ends_the_iterator() {
+    differential::compare(indoc! {r#"
+        log: list[str] = []
+
+
+        class End:
+            def __del__(self) -> None:
+                log.append("del")
+
+
+        depth = 0
+
+
+        def step() -> object:
+            global depth
+            depth += 1
+            if depth == 2:
+                raise StopIteration
+            if depth == 1:
+                print(next(iterator, None), log)
+            return depth
+
+
+        iterator = iter(step, End())
+        print(next(iterator, "end"), log)
+        print(next(iterator, "end"), log)
+    "#});
+}
+
+#[test]
+fn iter_drops_the_stop_iteration_before_the_sentinel() {
+    differential::compare(indoc! {r#"
+        class Token:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def __del__(self) -> None:
+                print("drop", self.name)
+
+
+        def step() -> int:
+            raise StopIteration(Token("payload"))
+
+
+        iterator = iter(step, Token("sentinel"))
+        print(next(iterator, "end"))
+    "#});
+}
+
+#[test]
+fn rejects_iter_with_a_sentinel_as_the_function_of_map() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        def step() -> int:
+            return 0
+
+
+        items: list[object] = list(map(iter, [step], [0]))
+        print(len(items))
+    "}), @"input.py:5:32: error[unsupported-operation] `iter` with a sentinel as a function that another builtin calls is not supported");
+}
+
+#[test]
+fn rejects_an_iterable_as_the_sentinel_of_iter() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Iterable
+
+
+        def step() -> int:
+            return 1
+
+
+        def run(stop: Iterable[int]) -> None:
+            print(next(iter(step, stop)))
+
+
+        run([2])
+    "}), @"input.py:9:27: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet");
+}

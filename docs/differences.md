@@ -312,8 +312,8 @@ not check the whole annotation.
 
 ## Assertions in native code
 
-Native code always checks `assert` statements. It ignores `PYTHONOPTIMIZE`,
-which makes CPython skip them.
+Native code always checks `assert` statements, and `__debug__` is `True`. It
+ignores `PYTHONOPTIMIZE`, which makes CPython skip them and changes `__debug__`.
 
 ## Running the program
 
