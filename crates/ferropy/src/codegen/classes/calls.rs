@@ -616,7 +616,8 @@ impl Emitter<'_, '_> {
                     return self.undeclared_class(&call, inferred).map(Some);
                 };
                 let receiver = if role == Role::Method {
-                    let owned = !sig.borrowed[0];
+                    let owned =
+                        !sig.borrowed[0] || sig.params[0] != self.program.classes.exact(class);
                     Receiver::This(self.this(&attr, owned)?)
                 } else {
                     Receiver::None
