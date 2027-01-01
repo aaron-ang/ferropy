@@ -19,6 +19,7 @@ use crate::{
         Emitter, Unsupported, class_values, dispatch, exceptions,
         expr::{self, Typed},
         imports,
+        operands::Operand,
         projection::Consumption,
         stmt::{self, Source},
     },
@@ -616,7 +617,12 @@ impl Emitter<'_, '_> {
                     (Target::Union(place, union), left)
                 }
             };
-            let (value, ty) = scope.augmented(assign, left)?;
+            let (value, ty) = scope.augmented(
+                assign.op.into(),
+                &Operand::Expr(&assign.target),
+                &Operand::Expr(&assign.value),
+                left,
+            )?;
             let value = stmt::ungroup(value);
             scope.push(quote!(let value = #value;));
             scope.write(attr, &target, (quote!(value), ty))

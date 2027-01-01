@@ -231,8 +231,8 @@ impl Emitter<'_, '_> {
         let range = ctx.range(left_id).cover(ctx.range(right_id));
         let a = self.value_operand(left)?;
         let b = self.value_operand(right)?;
-        let left = self.operator_operand(ctx.ast(left_id), a);
-        let right = self.operator_operand(ctx.ast(right_id), b);
+        let left = self.operator_operand(&Operand::Expr(ctx.ast(left_id)), a);
+        let right = self.operator_operand(&Operand::Expr(ctx.ast(right_id)), b);
         let (code, _) = self.object_ordering(range, op, left, right)?;
         // The parentheses keep a block that a chain joins with `&&` an
         // expression.

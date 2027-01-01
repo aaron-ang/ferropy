@@ -16,7 +16,10 @@ use super::{
     scope::Access, strings,
 };
 use crate::analysis::{self, dunder::Dunder, exceptions, operators as analysis_operators};
-use crate::hir::{ops::HirOperator, resolve::builtins};
+use crate::hir::{
+    ops::HirOperator,
+    resolve::{builtins, types as resolve_types},
+};
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
@@ -180,7 +183,11 @@ impl Emitter<'_, '_> {
             return self.round_keyword_call(call, inferred);
         }
         if name.id.as_str() == "sum" {
-            return self.fold(call, &iterables::SUM);
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let kinds = resolve_types::fold_kinds(&self.resolve(), call);
+            let python = self.python_type(call);
+            return self.fold(call, &pos, &kw, kinds, &python, &iterables::SUM);
         }
         if name.id.as_str() == "dict" {
             let pos = super::operands::positional_args(args);
@@ -461,7 +468,7 @@ impl Emitter<'_, '_> {
                     && self.converts_index(self.ty(*start)?)
                 {
                     // Both bounds are evaluated before `__index__` runs.
-                    let bounds = [Some(*start), Some(*stop)];
+                    let bounds = [Some(Operand::Expr(start)), Some(Operand::Expr(stop))];
                     let (operands, bounds) = self.integer_operands(&bounds, false, &[0, 1])?;
                     let mut sequence = Sequence::default();
                     let list = sequence.bind("receiver", quote!(&#value));
@@ -732,18 +739,16 @@ impl Emitter<'_, '_> {
         ))
     }
 
-    fn pow_operand<'e>(&self, operand: &Operand<'e>, (code, ty): Typed) -> operators::Operand<'e> {
-        let (expr, name) = match operand {
-            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
-                (Some(*expr), self.python_type(*expr))
-            }
-            Operand::Value(..) => (None, "object".to_owned()),
-        };
+    fn pow_operand(&self, operand: &Operand<'_>, (code, ty): Typed) -> operators::Operand {
+        let described = self.operand_python_type(operand);
+        let name = described.clone().unwrap_or_else(|| "object".to_owned());
         operators::Operand {
             code,
             ty,
             name,
-            expr,
+            described,
+            range: operand.source_range(),
+            signed_literal: operand.signed_literal(),
         }
     }
 
@@ -1098,8 +1103,11 @@ impl Emitter<'_, '_> {
                 quote!(rt::PyRange::from_stop((#end).clone()))
             }
             [Operand::Expr(start), Operand::Expr(end)] => {
-                let (sequence, values) =
-                    self.integer_operands(&[Some(start), Some(end)], false, &[0, 1])?;
+                let (sequence, values) = self.integer_operands(
+                    &[Some(Operand::Expr(start)), Some(Operand::Expr(end))],
+                    false,
+                    &[0, 1],
+                )?;
                 sequence.block(quote!(rt::PyRange::from_bounds(#(#values),*)))
             }
             [start, end] => {
@@ -1113,7 +1121,11 @@ impl Emitter<'_, '_> {
                 Operand::Expr(step),
             ] => {
                 let (sequence, values) = self.integer_operands(
-                    &[Some(start), Some(end), Some(step)],
+                    &[
+                        Some(Operand::Expr(start)),
+                        Some(Operand::Expr(end)),
+                        Some(Operand::Expr(step)),
+                    ],
                     false,
                     &[0, 1, 2],
                 )?;

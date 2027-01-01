@@ -15,7 +15,7 @@ use super::{
     unpacking,
 };
 use crate::analysis::{self, dunder::Dunder};
-use crate::hir::ops::HirPythonVersion;
+use crate::hir::{ops::HirPythonVersion, resolve::types as resolve_types};
 use crate::library::{self, Conversion, Function, Item, Kind, Parameter};
 use crate::rust_type::RustType;
 
@@ -131,7 +131,11 @@ impl Emitter<'_, '_> {
         }
         let guard = self.library_guard(&call.func)?;
         let called = if is_prod(function) {
-            self.fold(call, &iterables::PROD)?
+            let pos = super::operands::positional_args(&call.arguments.args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let kinds = resolve_types::fold_kinds(&self.resolve(), call);
+            let python = self.python_type(call);
+            self.fold(call, &pos, &kw, kinds, &python, &iterables::PROD)?
         } else {
             let givens = self.matched(call, function)?;
             self.library_invoke(function, &givens)?

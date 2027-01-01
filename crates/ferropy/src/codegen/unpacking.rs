@@ -176,14 +176,14 @@ impl Emitter<'_, '_> {
                 if let Some(item) = self.starred_item(&starred.value)? {
                     items.positional(item);
                 }
-                let iterable = self.starred(starred)?;
+                let iterable = self.starred(&super::operands::Operand::Expr(&starred.value))?;
                 quote!(rest.extend(#iterable)?;)
             }
             Step::Iterate(starred) => {
                 if let Some(item) = self.starred_item(&starred.value)? {
                     items.positional(item);
                 }
-                let iterable = self.starred(starred)?;
+                let iterable = self.starred(&super::operands::Operand::Expr(&starred.value))?;
                 quote!(let starred = #iterable;)
             }
             Step::Expand => quote!(rest.extend(starred)?;),

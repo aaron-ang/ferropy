@@ -4,7 +4,7 @@
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use ruff_python_ast::{Expr, Keyword};
+use ruff_python_ast::{Expr, ExprSlice, Keyword};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::arguments::KeywordArg;
@@ -12,6 +12,7 @@ use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, sequence::Sequence};
 use crate::{
     analysis::dunder::Dunder,
+    hir::resolve::builtins,
     rust_type::{Receivers, RustType},
 };
 
@@ -64,6 +65,33 @@ impl<'e> Operand<'e> {
         };
         Some(literal.value.to_str())
     }
+
+    pub(super) fn starred_inner(&self) -> Option<Operand<'e>> {
+        let Operand::Expr(Expr::Starred(starred)) = self else {
+            return None;
+        };
+        Some(Operand::Expr(starred.value.as_ref()))
+    }
+
+    pub(super) fn signed_literal(&self) -> Option<i64> {
+        let (Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr)) = self else {
+            return None;
+        };
+        builtins::signed_literal(expr)
+    }
+
+    pub(super) fn source_range(&self) -> Option<TextRange> {
+        match self {
+            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
+                Some(expr.range())
+            }
+            Operand::Value(..) => None,
+        }
+    }
+}
+
+pub(super) fn slice_bounds(slice: &ExprSlice) -> [Option<Operand<'_>>; 3] {
+    [&slice.lower, &slice.upper, &slice.step].map(|bound| bound.as_deref().map(Operand::Expr))
 }
 
 pub(super) fn positional_args(args: &[Expr]) -> Vec<Operand<'_>> {
@@ -175,8 +203,8 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn index_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
-        if let Operand::Expr(expr) = operand {
-            self.index(expr)
+        if matches!(operand, Operand::Expr(_)) {
+            self.index(operand)
         } else {
             let value = self.integer_operand(operand)?;
             Ok(quote!(&{ #value }))
@@ -299,8 +327,8 @@ impl Emitter<'_, '_> {
         }
         let mut steps = Vec::new();
         for operand in operands {
-            if let Operand::Expr(Expr::Starred(starred)) = operand {
-                let iterable = self.starred(starred)?;
+            if let Some(inner) = operand.starred_inner() {
+                let iterable = self.starred(&inner)?;
                 steps.push(quote!(values.extend(#iterable.starred()?);));
             } else {
                 let value = self.boxed_operand(operand)?;
@@ -312,5 +340,30 @@ impl Emitter<'_, '_> {
             #(#steps)*
             values
         }))
+    }
+
+    pub(super) fn read_int_name_operand(&mut self, operand: &Operand) -> Result<Option<TokenStream>> {
+        let Operand::Expr(Expr::Name(name)) = operand else {
+            return Ok(None);
+        };
+        let (value, ty) = self.read(name, false)?;
+        Ok((ty == RustType::Int).then_some(value))
+    }
+
+    pub(super) fn iterable_operand(&mut self, operand: &Operand) -> Result<Typed> {
+        if let Operand::Expr(expr) = operand {
+            self.iterable(expr)
+        } else {
+            self.value_operand(operand)
+        }
+    }
+
+    pub(super) fn item_type_operand(&self, operand: &Operand) -> RustType {
+        match operand {
+            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
+                self.item_type(expr)
+            }
+            Operand::Value(..) => RustType::Value,
+        }
     }
 }

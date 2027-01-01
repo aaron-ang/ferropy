@@ -262,7 +262,7 @@ impl Emitter<'_, '_> {
         for (index, arg) in args.iter().enumerate() {
             let name = format_ident!("part{index}");
             if let Expr::Starred(starred) = arg {
-                let items = self.starred(starred)?;
+                let items = self.starred(&Operand::Expr(&starred.value))?;
                 binds.push(quote!(let #name = #items.starred()?;));
                 sources.push(value_passes(&name));
             } else {

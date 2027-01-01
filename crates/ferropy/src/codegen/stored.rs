@@ -880,7 +880,7 @@ impl Emitter<'_, '_> {
         let mut statements = Vec::new();
         for arg in &call.arguments.args {
             statements.push(if let Expr::Starred(starred) = arg {
-                let iterable = self.starred(starred)?;
+                let iterable = self.starred(&Operand::Expr(&starred.value))?;
                 if delayed.is_some() {
                     quote!(let starred = #iterable;)
                 } else {

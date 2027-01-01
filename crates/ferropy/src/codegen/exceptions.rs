@@ -264,7 +264,8 @@ impl Emitter<'_, '_> {
         };
         let kind = format_ident!("{kind_name}");
         let arguments = if args.iter().any(Expr::is_starred_expr) {
-            self.elements(args)?
+            let args = super::operands::positional_args(args);
+            self.elements(&args)?
         } else {
             let values = args.iter().map(|arg| self.boxed(arg));
             let values = values.collect::<Result<Vec<_>>>()?;
@@ -288,7 +289,8 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let (new, ty) = (classes::new(class), self.program.classes.exact(class));
         let object = (quote!(object), ty);
-        let arguments = self.elements(args)?;
+        let args = super::operands::positional_args(args);
+        let arguments = self.elements(&args)?;
         let state = state(&object);
         let init = if self.classes.is_group(class) {
             let is_exception_group = self.classes.is_exception_group(class);
@@ -315,7 +317,8 @@ impl Emitter<'_, '_> {
         args: &[Expr],
     ) -> Result<Typed> {
         let state = state(object);
-        let arguments = self.elements(args)?;
+        let args = super::operands::positional_args(args);
+        let arguments = self.elements(&args)?;
         let kind = format_ident!("{builtin}");
         let code = quote!({
             let arguments = #arguments;

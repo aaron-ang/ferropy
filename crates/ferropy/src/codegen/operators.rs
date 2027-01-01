@@ -9,13 +9,13 @@ mod builtin;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, StmtAugAssign};
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::TextRange;
 
 use super::{
     Emitter, Unsupported,
     expr::{self, ExprContext, Typed},
     functions,
+    operands::Operand as CallOperand,
 };
 use crate::{
     analysis::{
@@ -32,15 +32,17 @@ use crate::{
 
 // An operand of a binary operator and the name of its type in messages.
 #[derive(Clone)]
-pub(super) struct Operand<'e> {
+pub(super) struct Operand {
     pub(super) code: TokenStream,
     pub(super) ty: RustType,
     pub(super) name: String,
-    // The source of the operand, when it has one.
-    pub(super) expr: Option<&'e Expr>,
+    // The Python type of the source expression, when it has one.
+    pub(super) described: Option<String>,
+    pub(super) range: Option<TextRange>,
+    pub(super) signed_literal: Option<i64>,
 }
 
-impl Operand<'_> {
+impl Operand {
     // Another handle of an operand that a variable holds.
     fn shared(&self) -> Self {
         let code = &self.code;
@@ -86,18 +88,23 @@ impl Emitter<'_, '_> {
             range,
             kind: operators::Operation::Binary(op),
         };
-        let left = self.operator_operand(ctx.ast(left_id), left);
-        let right = self.operator_operand(ctx.ast(right_id), right);
+        let left = self.operator_operand(&CallOperand::Expr(ctx.ast(left_id)), left);
+        let right = self.operator_operand(&CallOperand::Expr(ctx.ast(right_id)), right);
         self.operate(operation, left, right, inferred)
     }
 
     // Emit the update of an augmented assignment whose target holds `left`: the
     // right side, then the operation, whose value the caller stores.
-    pub(super) fn augmented(&mut self, assign: &StmtAugAssign, left: Typed) -> Result<Typed> {
-        let op: HirOperator = assign.op.into();
-        let right = self.augmented_right(&assign.value, op, left.1)?;
+    pub(super) fn augmented(
+        &mut self,
+        op: HirOperator,
+        target: &CallOperand,
+        value: &CallOperand,
+        left: Typed,
+    ) -> Result<Typed> {
+        let right = self.augmented_right(value, op, left.1)?;
         let operation = Operation {
-            range: assign.target.range().cover(assign.value.range()),
+            range: target.range().cover(value.range()),
             kind: operators::Operation::Augmented(op),
         };
         // A method can return an instance of a subclass of the target's class.
@@ -105,31 +112,42 @@ impl Emitter<'_, '_> {
             RustType::Object(class) => self.program.classes.object(class.index),
             ty => ty,
         };
-        let left = self.operator_operand(&assign.target, left);
-        let right = self.operator_operand(&assign.value, right);
+        let left = self.operator_operand(target, left);
+        let right = self.operator_operand(value, right);
         self.operate(operation, left, right, result)
     }
 
     // The right operand of an augmented assignment. A list or dict takes the
     // items of any iterable, which a `range` has no value for.
-    fn augmented_right(&mut self, value: &Expr, op: HirOperator, left: RustType) -> Result<Typed> {
+    fn augmented_right(
+        &mut self,
+        value: &CallOperand,
+        op: HirOperator,
+        left: RustType,
+    ) -> Result<Typed> {
         if (op == HirOperator::Add && left == RustType::List)
             || (op == HirOperator::BitOr && left == RustType::Dict)
         {
-            self.iterable(value)
+            self.iterable_operand(value)
         } else {
-            self.expr(value)
+            self.value_operand(value)
         }
     }
 
-    // The operand `expr` evaluates to `value`.
-    pub(super) fn operator_operand<'e>(&self, expr: &'e Expr, (code, ty): Typed) -> Operand<'e> {
-        let name = class_name(ty).map_or_else(|| self.python_type(expr), str::to_owned);
+    // The operand `operand` evaluates to `value`.
+    pub(super) fn operator_operand(&self, operand: &CallOperand, (code, ty): Typed) -> Operand {
+        let described = self.operand_python_type(operand);
+        let name = class_name(ty).map_or_else(
+            || described.clone().unwrap_or_else(|| "object".to_owned()),
+            str::to_owned,
+        );
         Operand {
             code,
             ty,
             name,
-            expr: Some(expr),
+            described,
+            range: operand.source_range(),
+            signed_literal: operand.signed_literal(),
         }
     }
 
@@ -198,8 +216,9 @@ impl Emitter<'_, '_> {
     // The type of an operand in a message about the source.
     fn described(&self, operand: &Operand) -> String {
         operand
-            .expr
-            .map_or_else(|| operand.name.clone(), |expr| self.python_type(expr))
+            .described
+            .clone()
+            .unwrap_or_else(|| operand.name.clone())
     }
 
     // Emit the methods that `left OP right` tries, whose value has the type
@@ -316,7 +335,9 @@ impl Emitter<'_, '_> {
                     code,
                     ty: scope.program.classes.exact(concrete),
                     name: scope.classes.entries[concrete].statement.name.to_string(),
-                    expr: None,
+                    described: None,
+                    range: None,
+                    signed_literal: None,
                 };
                 let body = scope.right_operand(operation, &left, right, result)?;
                 Ok((quote!({ #bind #body }), result))
@@ -345,7 +366,9 @@ impl Emitter<'_, '_> {
                     code: handle,
                     ty: scope.program.classes.exact(concrete),
                     name: scope.classes.entries[concrete].statement.name.to_string(),
-                    expr: None,
+                    described: None,
+                    range: None,
+                    signed_literal: None,
                 };
                 let body = scope.attempts_on(operation, left, &right, result)?;
                 Ok((body, result))

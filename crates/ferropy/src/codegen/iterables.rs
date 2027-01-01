@@ -4,16 +4,16 @@
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall};
 use ruff_text_size::Ranged;
 
+use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::operators::{self, Operation};
 use super::{Emitter, Unsupported};
 use crate::{
     analysis::{self, dunder::Dunder},
-    hir::{ops::HirOperator, resolve::types as resolve_types},
+    hir::ops::HirOperator,
     rust_type::{self, Class, RustType},
 };
 
@@ -109,35 +109,41 @@ impl Emitter<'_, '_> {
     // Emit a call of the function that `fold` describes. Python evaluates the
     // iterable, then the start, and then calls `iter` on the iterable, so the
     // source is made last.
-    pub(super) fn fold(&mut self, call: &ExprCall, fold: &Fold) -> Result<Typed> {
-        let (iterable, start) = match (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fold(
+        &mut self,
+        node: &impl Ranged,
+        args: &[Operand],
+        keywords: &[KeywordArg<'_>],
+        kinds: Option<Vec<RustType>>,
+        python: &str,
+        fold: &Fold,
+    ) -> Result<Typed> {
+        let (iterable, start) = match (args, keywords) {
             ([iterable], []) => (iterable, None),
-            ([iterable], [keyword]) if keyword.arg.as_deref() == Some("start") => {
+            ([iterable], [keyword]) if keyword.name == Some("start") => {
                 (iterable, Some(&keyword.value))
             }
             ([iterable, start], []) => (iterable, Some(start)),
             _ => bail!(
                 "{}: unsupported {} call",
-                self.location(call.start()),
+                self.location(node.start()),
                 fold.name
             ),
         };
         let unsupported = || {
             Unsupported::operation(
-                &call.range(),
-                format!("`{}` of `{}` values", fold.name, self.python_type(call)),
+                &node.range(),
+                format!("`{}` of `{python}` values", fold.name),
             )
         };
-        let Some(kinds) = self.fold_kinds(call) else {
+        let Some(kinds) = kinds else {
             return Err(unsupported());
         };
         if kinds.iter().any(|ty| ty.receivers().is_some()) {
             // The result alone does not tell an item that is an `int` from the
             // default start, which ty adds to it for an empty iterable.
-            if start.is_none() && self.item_type(iterable).receivers().is_none() {
+            if start.is_none() && self.item_type_operand(iterable).receivers().is_none() {
                 return Err(unsupported());
             }
             let mut rest = kinds;
@@ -154,10 +160,10 @@ impl Emitter<'_, '_> {
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(unsupported)?;
-            return self.fold_objects(call, fold, iterable, start, classes);
+            return self.fold_objects(node, fold, iterable, start, classes);
         }
         let start_type = match start {
-            Some(start) => self.ty(start)?,
+            Some(start) => self.operand_type(start)?,
             None => RustType::Int,
         };
         let target = match kinds.as_slice() {
@@ -184,7 +190,8 @@ impl Emitter<'_, '_> {
             _ => return Err(unsupported()),
         };
         let (start_code, start_ty) = self.fold_start(fold, start)?;
-        let (value, source) = self.iterable_source(iterable, &format_ident!("iterable"), false)?;
+        let (value, source) =
+            self.iterable_source_operand(iterable, &format_ident!("iterable"), false)?;
         let start_value = expr::boxed((quote!(start), start_ty));
         let total = fold.call(&source, &start_value);
         let (result, ty) = fold_result(quote!(total), target)?;
@@ -204,10 +211,10 @@ impl Emitter<'_, '_> {
     // with each later one. An empty source gives the start.
     fn fold_objects(
         &mut self,
-        call: &ExprCall,
+        node: &impl Ranged,
         fold: &Fold,
-        iterable: &Expr,
-        start: Option<&Expr>,
+        iterable: &Operand,
+        start: Option<&Operand>,
         classes: Vec<&'static Class>,
     ) -> Result<Typed> {
         let names: Vec<_> = classes.iter().map(|class| class.name.as_str()).collect();
@@ -219,10 +226,12 @@ impl Emitter<'_, '_> {
         {
             (start_code, start_ty) = (converted, object);
         }
-        let start_name = start.map_or_else(|| "int".to_owned(), |start| self.python_type(start));
-        let (value, source) = self.iterable_source(iterable, &format_ident!("iterable"), false)?;
+        let start_described = start.and_then(|start| self.operand_python_type(start));
+        let start_name = start_described.clone().unwrap_or_else(|| "int".to_owned());
+        let (value, source) =
+            self.iterable_source_operand(iterable, &format_ident!("iterable"), false)?;
         let operation = Operation {
-            range: call.range(),
+            range: node.range(),
             kind: analysis::operators::Operation::Binary(fold.operator),
         };
         if !self.keeps_type(operation, start_ty, object, object)
@@ -232,29 +241,35 @@ impl Emitter<'_, '_> {
                 "`{}` of `{name}` objects whose operator can return another type",
                 fold.name
             );
-            return Err(Unsupported::operation(&call.range(), construct));
+            return Err(Unsupported::operation(&node.range(), construct));
         }
-        let item = |code: TokenStream| -> Result<operators::Operand<'_>> {
+        let item = |code: TokenStream| -> Result<operators::Operand> {
             let (code, ty) = expr::unbox(code, object)?;
             Ok(operators::Operand {
                 code,
                 ty,
                 name: name.clone(),
-                expr: None,
+                described: None,
+                range: None,
+                signed_literal: None,
             })
         };
         let start_operand = operators::Operand {
             code: quote!(start),
             ty: start_ty,
             name: start_name,
-            expr: start,
+            described: start_described,
+            range: start.and_then(Operand::source_range),
+            signed_literal: start.and_then(Operand::signed_literal),
         };
         let (first, _) = self.operate(operation, start_operand, item(quote!(first))?, object)?;
         let total_operand = operators::Operand {
             code: quote!(total),
             ty: object,
             name: name.clone(),
-            expr: None,
+            described: None,
+            range: None,
+            signed_literal: None,
         };
         let (step, _) = self.operate(operation, total_operand, item(quote!(item))?, object)?;
         let (empty, total, result) = if start_ty == object {
@@ -290,18 +305,12 @@ impl Emitter<'_, '_> {
 
     // The start of a fold, which is that of the function unless the call gives
     // one.
-    fn fold_start(&mut self, fold: &Fold, start: Option<&Expr>) -> Result<Typed> {
+    fn fold_start(&mut self, fold: &Fold, start: Option<&Operand>) -> Result<Typed> {
         if let Some(start) = start {
-            return self.expr(start);
+            return self.value_operand(start);
         }
         let start = Literal::u8_unsuffixed(fold.start);
         Ok((quote!(PyInt::from(#start)), RustType::Int))
-    }
-
-    // The representations of the types of a fold's result, or `None` when
-    // one has none.
-    fn fold_kinds(&self, call: &ExprCall) -> Option<Vec<RustType>> {
-        resolve_types::fold_kinds(&self.resolve(), call)
     }
 }
 

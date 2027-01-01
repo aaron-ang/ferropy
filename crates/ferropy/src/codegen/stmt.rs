@@ -406,7 +406,12 @@ impl Emitter<'_, '_> {
             }
             HirExpr::Name(name) => {
                 let left = self.expr_id(hir_body, target)?;
-                let (value, ty) = self.augmented(assign, left)?;
+                let (value, ty) = self.augmented(
+                    assign.op.into(),
+                    &super::operands::Operand::Expr(&assign.target),
+                    &super::operands::Operand::Expr(&assign.value),
+                    left,
+                )?;
                 self.assign(name, value, ty)
             }
             HirExpr::Subscript { raw: sub, .. } => self.augment_item(assign, sub),
@@ -683,11 +688,18 @@ impl Emitter<'_, '_> {
         Ok(match args {
             _ if !args.iter().any(Expr::is_starred_expr) => None,
             [Expr::Starred(starred)] if evaluated > 0 => {
-                let iterable = temporaries.bind("p0", self.starred(starred)?);
+                let iterable =
+                    temporaries.bind("p0", self.starred(&super::operands::Operand::Expr(&starred.value))?);
                 Some(quote!(#iterable.starred()?))
             }
-            _ if evaluated == 0 => Some(self.elements(args)?),
-            _ => Some(temporaries.bind("p0", self.elements(args)?)),
+            _ if evaluated == 0 => {
+                let args = super::operands::positional_args(args);
+                Some(self.elements(&args)?)
+            }
+            _ => {
+                let args = super::operands::positional_args(args);
+                Some(temporaries.bind("p0", self.elements(&args)?))
+            }
         })
     }
 
