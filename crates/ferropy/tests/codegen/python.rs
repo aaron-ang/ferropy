@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::Path,
+    path::{MAIN_SEPARATOR, Path},
     process::{Command, Output},
 };
 
@@ -45,6 +45,7 @@ per_release!(
     rejects_other_names_for_packages,
     bundled_unlisted_imports,
     listed_names,
+    runs_under_project_paths,
 );
 per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: overrides, generics, exception_groups);
 per_release!(free_threaded_only: rejects_free_threaded);
@@ -328,6 +329,92 @@ fn moved_like_source(python: &str, fixture: &str, entry: &str, name: &str, data:
             support::Outcome::of(&expected),
             "{python}, optimize={optimize}"
         );
+    }
+}
+
+// Tracebacks, warnings, `co_filename` and `inspect` show what they show with
+// the source, except that each module's path is relative to the project.
+fn runs_under_project_paths(python: &str) {
+    const MODULE: &str = indoc! {r#"
+        import warnings
+
+        warnings.warn("loading")
+
+        class Half:
+            def of(self, n: int) -> int:
+                return n // (n - n)
+
+        def half(n: int) -> int:
+            return Half().of(n)
+    "#};
+    const CALLER: &str = indoc! {r#"
+        import importlib
+        import inspect
+        import sys
+        import traceback
+        import warnings
+
+        entry, *names = sys.argv[1:]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            importlib.import_module(entry)
+        for warning in caught:
+            print(warnings.formatwarning(warning.message, warning.category, warning.filename, warning.lineno))
+        for name in [entry, *names]:
+            module = sys.modules[name]
+            for function in (module.half, module.Half.of):
+                function = inspect.unwrap(function)
+                print(function.__code__.co_filename, inspect.getsourcefile(function))
+                print(inspect.getsource(function))
+            if name != entry:  # A class is looked up by `__file__`, the extension.
+                print(inspect.getsource(module.Half))
+            try:
+                module.half(3)
+            except ZeroDivisionError as error:
+                print("".join(traceback.format_tb(error.__traceback__.tb_next)))
+    "#};
+    for (entry, name, others) in [
+        ("app.py", "app", &["helpers"][..]),
+        ("pkg/__init__.py", "pkg", &["pkg.core", "helpers"]),
+    ] {
+        let dir = support::test_dir();
+        let source = dir.join("source");
+        let out = dir.join("out");
+        fs::create_dir(&out).unwrap();
+        let imports = format!("import {}\n", others.join(", "));
+        let program = [
+            (entry.to_owned(), imports + MODULE),
+            ("helpers.py".to_owned(), MODULE.to_owned()),
+            ("pkg/core.py".to_owned(), MODULE.to_owned()),
+        ];
+        for (path, text) in program {
+            let path = source.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        support::lock(&source, &format!("{name}.python"));
+        let executable = support::stdout(
+            support::cpython(python).args(["-c", "import sys; print(sys.executable)"]),
+        );
+        support::stdout(
+            extension_command(&source, python, entry, executable.trim())
+                .arg("-o")
+                .arg(&out),
+        );
+        let [expected, actual] = [&source, &out].map(|dir| {
+            fs::write(dir.join("caller.py"), CALLER).unwrap();
+            support::stdout(
+                support::cpython(python)
+                    .current_dir(dir)
+                    .arg("caller.py")
+                    .arg(name)
+                    .args(others),
+            )
+        });
+        let prefix = format!("{}{}", source.display(), MAIN_SEPARATOR);
+        let expected = expected.replace(&prefix, "").replace(MAIN_SEPARATOR, "/");
+        assert!(actual.contains("helpers.py helpers.py"), "{actual}");
+        assert_eq!(actual, expected, "{python}, {entry}");
     }
 }
 

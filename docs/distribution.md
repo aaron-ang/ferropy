@@ -23,6 +23,19 @@ The DLL's name follows the target release, such as `python311.dll` for
 for the same release can share them. The build replaces files with the same
 names, but never the input or the executable.
 
+## Local paths
+
+Release builds leave out the directories of the machine that built them. Panic
+messages name `/cargo`, `/rust`, `/target` and `/build` in place of Cargo's
+home, the Rust toolchain and the build directories. The modules of a Python
+extension [run under their paths in the project](differences.md#paths-of-modules-in-python-extensions).
+Two outputs keep local paths:
+
+- `--debug` builds, and release builds that Cargo's configuration gives debug
+  information, keep the paths for debuggers.
+- The crate that `--lib` writes is compiled by your own Cargo build, whose
+  settings decide.
+
 ## Bundled packages
 
 A fallback binary bundles the installed packages the program imports, with

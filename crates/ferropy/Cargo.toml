@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 anyhow = { workspace = true }
 backon = { version = "1", default-features = false, features = ["std-blocking-sleep"] }
+cargo-config2 = "0.1"
 cargo_metadata = { workspace = true }
 cbindgen = { version = "0.29", default-features = false }
 clap = { workspace = true, features = ["derive"] }

@@ -425,6 +425,20 @@ parameter. These differences remain:
   twice: the condition of a `while` loop on 3.12 and 3.13, and a comparison
   used as a condition on 3.12.
 
+## Paths of modules in Python extensions
+
+A module in a Python extension runs under its path in the project, such as
+`app.py` or `pkg/core.py`, with `/` on every platform. CPython uses the path that
+it loaded the source from. Tracebacks, warnings and `co_filename` show the
+project path, so it does not equal `__file__`, which names the extension or a
+path beside it, and a directory in the `skip_file_prefixes` of `warnings.warn`
+does not match it.
+
+Source lines still appear, because the extension puts them in `linecache`. Where
+Python reads the file instead, it can find another file of that path in the
+working directory: after `linecache.clearcache()`, and when 3.11 and 3.12 print an
+uncaught exception.
+
 ## Crashes
 
 A fallback binary without native functions runs a host stripped of its

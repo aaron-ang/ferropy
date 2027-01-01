@@ -148,16 +148,11 @@ fn bundle(program: &Program) -> Vec<TokenStream> {
             ancestor = parent;
         }
         let run = format_ident!("run{module}");
-        let (kind, rel) = if source.path.file_name() == Some("__init__.py") {
-            (
-                quote!(ferropy_cpython::bundle::Kind::Package(#run)),
-                format!("{}/__init__.py", name.replace('.', "/")),
-            )
+        let rel = embedded::project_path(source);
+        let kind = if source.path.file_stem() == Some("__init__") {
+            quote!(ferropy_cpython::bundle::Kind::Package(#run))
         } else {
-            (
-                quote!(ferropy_cpython::bundle::Kind::Module(#run)),
-                format!("{}.py", name.replace('.', "/")),
-            )
+            quote!(ferropy_cpython::bundle::Kind::Module(#run))
         };
         let text = source::source_text(source.model.db(), source.model.file()).to_string();
         table.push(quote! {

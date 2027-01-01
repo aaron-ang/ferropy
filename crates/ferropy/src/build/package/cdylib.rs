@@ -10,7 +10,6 @@ pub(super) fn manifest(
     name: &str,
     dependencies: &toml::Table,
     build_dependencies: Option<&toml::Table>,
-    rpath: bool,
 ) -> Result<String> {
     let package = package_name(dir, name)?;
     let library = crate_name(name);
@@ -29,11 +28,9 @@ pub(super) fn manifest(
 
         [profile.dev]
         panic = "unwind"
-        rpath = (rpath)
 
         [profile.release]
         panic = "unwind"
-        rpath = (rpath)
 
         [workspace]
     };

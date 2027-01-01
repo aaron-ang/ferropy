@@ -12,7 +12,7 @@ use ruff_text_size::{Ranged as _, TextRange};
 use crate::{
     diagnostics::Report,
     exports, marker,
-    program::{self, Program, Source},
+    program::{self, Module, Program, Source},
     syntax::Unsupported,
 };
 
@@ -379,6 +379,18 @@ fn unparsable(name: &str) -> String {
     format!("importing `{name}`, which does not parse,")
 }
 
+/// The module's file, relative to the directory that its top-level name is
+/// found in and with `/` on every platform. The module runs under this path, so
+/// that the extension does not name directories of the machine that built it.
+pub(super) fn project_path(module: &Module) -> String {
+    let path = module.name.replace('.', "/");
+    if module.path.file_stem() == Some("__init__") {
+        format!("{path}/__init__.py")
+    } else {
+        format!("{path}.py")
+    }
+}
+
 /// Run the module's source, where each function and method that
 /// `functions` names, by the line of its `def` and its index, has the
 /// decorator that binds it to its native function as Python creates it.
@@ -395,20 +407,13 @@ pub(super) fn embedded(
     let indices = functions
         .iter()
         .map(|(line, index)| quote!(indices.set_item(#line, #index)?;));
-    // The entry runs under its build path. A bundled module runs under the
-    // file its spec names, beside the extension.
-    let filename = if module == 0 {
-        let path = bundled.path.as_str();
-        quote!(let filename = #path.to_owned();)
-    } else {
-        quote!(let filename: String = module.getattr("__file__")?.extract()?;)
-    };
+    let filename = project_path(bundled);
     let original = source::source_text(bundled.model.db(), bundled.model.file());
     let size = original.len();
     let lines: Vec<_> = original.lines().map(|line| format!("{line}\n")).collect();
     quote! {
-        #filename
-        py.import("linecache")?.getattr("cache")?.set_item(&filename, (#size, py.None(), vec![#(#lines),*], &filename))?;
+        let filename = #filename;
+        py.import("linecache")?.getattr("cache")?.set_item(filename, (#size, py.None(), vec![#(#lines),*], filename))?;
         let builtins = py.import("builtins")?;
         let marker = PyModule::new(py, "ferropy")?;
         let flags = PyDict::new(py);
@@ -430,7 +435,7 @@ pub(super) fn embedded(
         let parse = PyDict::new(py);
         parse.set_item("dont_inherit", true)?;
         parse.set_item("flags", py.import("_ast")?.getattr("PyCF_ONLY_AST")?)?;
-        let tree = builtins.getattr("compile")?.call((#text, &filename, "exec"), Some(&parse))?;
+        let tree = builtins.getattr("compile")?.call((#text, filename, "exec"), Some(&parse))?;
         let indices = PyDict::new(py);
         #(#indices)*
         let helper = PyDict::new(py);
@@ -438,7 +443,7 @@ pub(super) fn embedded(
         builtins.getattr("exec")?.call1((decorate, &helper))?;
         helper.as_any().get_item("install")?.call1((&marker, bind))?;
         let tree = helper.as_any().get_item("decorate")?.call1((tree, indices, #key))?;
-        let code = builtins.getattr("compile")?.call((tree, &filename, "exec"), Some(&flags))?;
+        let code = builtins.getattr("compile")?.call((tree, filename, "exec"), Some(&flags))?;
         builtins.getattr("exec")?.call1((code, &globals))?;
         globals.del_item(#key)?;
     }
