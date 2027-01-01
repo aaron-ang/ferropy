@@ -11,7 +11,7 @@ use super::{
     scope::Access,
     stdlib, stmt,
 };
-use crate::analysis::{operators as analysis_operators, ownership::Operations};
+use crate::analysis::ownership::Operations;
 use crate::hir::span::{Offset, Span, Spanned};
 use crate::hir::{
     body::{ExprId, HirBody},
@@ -1179,7 +1179,7 @@ impl Emitter<'_, '_> {
         }
         let (value, ty) = self.expr_in(ctx, operand)?;
         if ty.receivers().is_some()
-            && let Some(dunder) = analysis_operators::unary_method(op)
+            && let Some(dunder) = op.dunder()
         {
             let label = format!("unary {op}");
             return self.object_unary(expr.range(), dunder, &label, (value, ty), inferred);

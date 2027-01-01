@@ -9,8 +9,8 @@ use crate::analysis::{
     self, aliases,
     classes::{Classes, Lookup, Role},
     dataclasses, decorators,
-    dunder::Dunder,
 };
+use crate::hir::dunder::Dunder;
 use crate::program::Program;
 use crate::syntax;
 

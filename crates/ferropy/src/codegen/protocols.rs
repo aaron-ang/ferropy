@@ -19,16 +19,14 @@ use super::{
     expr::{self, Typed, discard},
     functions, iteration,
 };
+use crate::hir::dunder::Dunder;
 use crate::hir::span::Span;
 use crate::hir::{
     nodes::{CallNode, ExprNode},
     ops::HirPythonVersion,
     resolve::{Form, Lookup, Role},
 };
-use crate::{
-    analysis::dunder::Dunder,
-    rust_type::{Receivers, RustType},
-};
+use crate::rust_type::{Receivers, RustType};
 
 // Report whether a value of `ty` can hold an object whose methods can raise.
 fn fallible(ty: RustType) -> bool {

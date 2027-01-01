@@ -7,15 +7,14 @@ use ruff_text_size::Ranged;
 use ty_python_semantic::types::Type;
 
 use super::{Validator, names};
-use crate::hir::resolve::builtins;
+use crate::hir::{dunder::Dunder, ops, resolve::builtins};
 use crate::{
     analysis::{
         self,
         aliases::InferredType,
         closure,
-        dunder::Dunder,
         iterables::{self, Form},
-        named, operators,
+        named,
     },
     library::Conversion,
     rust_type::{self, RustType},
@@ -35,7 +34,7 @@ impl<'a> Validator<'a, '_> {
         };
         let accepts_int = self
             .parameter_type(method, 1)
-            .is_some_and(|param| operators::accepts(param, RustType::Int));
+            .is_some_and(|param| ops::accepts(param, RustType::Int));
         accepts_int && self.return_type(method).is_some()
     }
 

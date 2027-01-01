@@ -11,14 +11,13 @@ use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::{KnownClass, Type};
 
 use super::Validator;
+use crate::hir::dunder::Dunder;
 use crate::{
     analysis::{
         self,
         aliases::InferredType,
         classes::{Lookup, Role},
-        closure,
-        dunder::Dunder,
-        exceptions,
+        closure, exceptions,
         literals::Uses,
     },
     rust_type::{self, Class, RustType},

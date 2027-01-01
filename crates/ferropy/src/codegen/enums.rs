@@ -14,9 +14,9 @@ use super::{
     operands::Operand,
     stmt,
 };
+use crate::hir::dunder::Dunder;
 use crate::hir::span::{Span, Spanned};
 use crate::{
-    analysis::dunder::Dunder,
     hir::resolve::{Classes, EnumGiven as Given, Enumeration},
     rust_type::{Class, RustType},
 };

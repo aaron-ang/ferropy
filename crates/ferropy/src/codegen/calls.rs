@@ -13,7 +13,8 @@ use super::{
     Emitter, Signature, Unsupported, bytes, imports, iterables, projection::Consumption,
     scope::Access, strings, unpacking,
 };
-use crate::analysis::{dunder::Dunder, operators as analysis_operators};
+use crate::analysis::operators as analysis_operators;
+use crate::hir::dunder::Dunder;
 use crate::hir::resolve::{Binding, exceptions as resolve_exceptions};
 use crate::hir::span::Spanned;
 use crate::hir::{
@@ -417,7 +418,10 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         let receiver = self.ty(&attr.value())?;
-        if attr.attr() == "__aiter__" && args.is_empty() && receiver.receivers().is_none() {
+        if attr.attr() == Dunder::AIter.as_str()
+            && args.is_empty()
+            && receiver.receivers().is_none()
+        {
             return self.aiter(&Operand::from_node(attr.value()), inferred);
         }
         if receiver.is_set() {

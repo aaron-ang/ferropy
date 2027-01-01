@@ -22,9 +22,9 @@ use crate::analysis::{
     self,
     classes::{Base, Classes, MemberKind, Role, Scope},
     dataclasses, decorators,
-    dunder::Dunder,
 };
 use crate::exports;
+use crate::hir::dunder::Dunder;
 use crate::program::Program;
 use crate::rust_type::{Callable, RustType};
 

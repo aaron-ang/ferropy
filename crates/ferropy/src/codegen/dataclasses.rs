@@ -19,7 +19,7 @@ use super::{
     state::{Fallback, Kind},
     stmt,
 };
-use crate::analysis::dunder::Dunder;
+use crate::hir::dunder::Dunder;
 use crate::hir::nodes::ExprNode;
 use crate::hir::ops::{HirCmpOp, HirPythonVersion};
 use crate::hir::resolve::{DataclassDefault as Default, DataclassField as Field, Role};

@@ -13,9 +13,9 @@ use super::{
     operands::Operand,
     state::{Capture, Coroutine},
 };
-use crate::analysis::dunder::Dunder;
 pub(super) use crate::hir::decl::nested_key;
 use crate::hir::decl::{HirClass, HirClassRole, HirFunction, HirParameter, HirProgram};
+use crate::hir::dunder::Dunder;
 use crate::hir::nodes::{ExprNode, StmtNode};
 use crate::hir::resolve::{
     Lookup, Role,

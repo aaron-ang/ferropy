@@ -17,8 +17,9 @@ use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::{KnownClass, Type, UnionType};
 
 use crate::analysis::Model;
+use crate::hir::dunder::Dunder;
 use crate::{
-    analysis::{self, aliases::InferredType, classes, dunder::Dunder},
+    analysis::{self, aliases::InferredType, classes},
     library,
     syntax::Unsupported,
 };

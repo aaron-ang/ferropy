@@ -6,31 +6,17 @@ use std::ptr;
 use ruff_python_ast::StmtFunctionDef;
 
 use crate::{
-    analysis::{
-        classes::{self, Classes},
+    analysis::classes::{self, Classes},
+    hir::{
         dunder::Dunder,
-    },
-    hir::ops::{
-        HirCmpOp,
-        HirOperator::{self, Add, BitAnd, BitOr, BitXor, LShift, Mult, RShift, Sub},
-        HirUnaryOp,
+        ops::{
+            HirCmpOp,
+            HirOperator::{self, Add, BitAnd, BitOr, BitXor, LShift, Mult, RShift, Sub},
+        },
     },
     program::Program,
     rust_type::RustType,
 };
-
-/// Report whether `op` with a left operand of type `left` formats text, which
-/// the emitter does not translate, even when the right operand is an object.
-pub(crate) fn formats_text(op: HirOperator, left: RustType) -> bool {
-    op == HirOperator::Mod && matches!(left, RustType::String | RustType::Bytes)
-}
-
-/// Report whether a parameter of type `param` takes an argument of type
-/// `other`, as a call passes it: a `bool` for an `int`, too.
-pub(crate) fn accepts(param: RustType, other: RustType) -> bool {
-    let int = matches!(param, RustType::Int | RustType::Optional(RustType::Int));
-    param.join(other) == param || (int && other == RustType::Bool)
-}
 
 /// The operand whose method an attempt calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,16 +42,6 @@ pub(crate) struct Attempt<'a> {
     /// Whether the method can return `NotImplemented`, so that Python tries
     /// the next attempt.
     pub(crate) defers: bool,
-}
-
-/// The name of the method that `op` calls on its left operand, or on its right
-/// operand when `reflected`.
-pub(crate) const fn method(op: HirOperator, reflected: bool) -> Dunder {
-    if reflected {
-        op.reflected_dunder()
-    } else {
-        op.dunder()
-    }
 }
 
 /// An operation that calls methods of its operands, which the emitter and the
@@ -110,7 +86,7 @@ impl Operation {
             Self::Binary(op) | Self::Augmented(op) => {
                 (Some(op.dunder()), Some(op.reflected_dunder()))
             }
-            Self::Ordering(op) => ordering_methods(op).unzip(),
+            Self::Ordering(op) => op.ordering_dunders().unzip(),
         };
         let in_place = match self {
             Self::Augmented(op) => Some(op.in_place_dunder()),
@@ -248,7 +224,7 @@ fn ordering_attempts<'a, 'db>(
     left: Option<usize>,
     right: Option<usize>,
 ) -> Vec<Attempt<'a>> {
-    let Some((forward, swapped)) = ordering_methods(op) else {
+    let Some((forward, swapped)) = op.ordering_dunders() else {
         return Vec::new();
     };
     let order = match (left, right) {
@@ -332,18 +308,6 @@ fn sequence<'a, 'db>(
         }
     }
     attempts
-}
-
-/// The method of the ordering comparison `op`, and the one that the other
-/// operand receives for the swapped comparison.
-pub(crate) const fn ordering_methods(op: HirCmpOp) -> Option<(Dunder, Dunder)> {
-    op.ordering_dunders()
-}
-
-/// The method that the unary operator `op` calls on its operand, or `None`
-/// for `not`, which tests the truth of the operand instead.
-pub(crate) const fn unary_method(op: HirUnaryOp) -> Option<Dunder> {
-    op.dunder()
 }
 
 /// The method that `dunder` calls on an object of the class `concrete`, which

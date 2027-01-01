@@ -7,7 +7,21 @@ use std::fmt;
 
 use ruff_python_ast::{BoolOp, CmpOp, Operator, PythonVersion, UnaryOp};
 
-use crate::analysis::dunder::Dunder;
+use super::dunder::Dunder;
+use crate::rust_type::RustType;
+
+/// Report whether `op` with a left operand of type `left` formats text, which
+/// the emitter does not translate, even when the right operand is an object.
+pub(crate) fn formats_text(op: HirOperator, left: RustType) -> bool {
+    op == HirOperator::Mod && matches!(left, RustType::String | RustType::Bytes)
+}
+
+/// Report whether a parameter of type `param` takes an argument of type
+/// `other`, as a call passes it: a `bool` for an `int`, too.
+pub(crate) fn accepts(param: RustType, other: RustType) -> bool {
+    let int = matches!(param, RustType::Int | RustType::Optional(RustType::Int));
+    param.join(other) == param || (int && other == RustType::Bool)
+}
 
 /// Binary or augmented-assignment operator in HIR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -164,7 +178,8 @@ impl HirCmpOp {
             Self::NotIn => "not in",
         }
     }
-    /// Forward and swapped dunder methods for ordering comparisons.
+
+    /// Ordering comparison dunder pair `(forward, swapped)`, or `None` for non-ordering ops.
     pub(crate) const fn ordering_dunders(self) -> Option<(Dunder, Dunder)> {
         Some(match self {
             Self::Lt => (Dunder::Lt, Dunder::Gt),
@@ -236,7 +251,8 @@ impl HirUnaryOp {
             Self::USub => "-",
         }
     }
-    /// Dunder method for this unary operator, or `None` for `not`.
+
+    /// Special method called by this unary operator, or `None` for `not`.
     pub(crate) const fn dunder(self) -> Option<Dunder> {
         match self {
             Self::USub => Some(Dunder::Neg),

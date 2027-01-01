@@ -13,8 +13,9 @@ use super::{
     stmt::Source,
     unwind,
 };
-use crate::analysis::{dunder::Dunder, ownership::Operations};
+use crate::analysis::ownership::Operations;
 use crate::hir::body::{BlockId, HirBody, StmtId};
+use crate::hir::dunder::Dunder;
 use crate::hir::span::Spanned;
 use crate::rust_type::RustType::{self, Int, List};
 

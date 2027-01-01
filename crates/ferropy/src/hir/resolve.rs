@@ -54,13 +54,14 @@ pub(crate) use crate::analysis::exceptions::Attribute as ExceptionAttribute;
 pub(crate) use crate::analysis::iterables::Form;
 pub(crate) use crate::analysis::rebinding::Rebound;
 use crate::analysis::{
-    self, Model as AnalysisModel, class_patterns, closure, decorators, dunder::Dunder, flow,
-    managers, named, rebinding,
+    self, Model as AnalysisModel, class_patterns, closure, decorators, flow, managers, named,
+    rebinding,
 };
 #[cfg(test)]
 pub(crate) use crate::analysis::{Purpose, open};
 use crate::db::TranspilerDb;
 use crate::diagnostics;
+use crate::hir::dunder::Dunder;
 use crate::library;
 use crate::program;
 pub(crate) use crate::program::{Binding, FunctionRead, Module, Program, Root, Source};

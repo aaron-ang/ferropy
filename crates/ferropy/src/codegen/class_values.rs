@@ -13,7 +13,7 @@ use super::functions::boundary;
 use super::operands::{CallSite, Operand};
 use super::projection::Consumption;
 use super::{Emitter, Shared, stmt};
-use crate::analysis::dunder::Dunder;
+use crate::hir::dunder::Dunder;
 use crate::hir::resolve::{Classes, Lookup, Role};
 use crate::hir::span::Spanned;
 use crate::rust_type::RustType;

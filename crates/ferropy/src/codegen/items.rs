@@ -18,8 +18,8 @@ use super::{
 };
 use crate::hir::span::{Span, Spanned};
 use crate::{
-    analysis::{dunder::Dunder, ownership::Operations},
-    hir::ops::HirOperator,
+    analysis::ownership::Operations,
+    hir::{dunder::Dunder, ops::HirOperator},
     rust_type::{Receivers, RustType},
 };
 

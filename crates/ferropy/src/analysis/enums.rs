@@ -9,12 +9,12 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::types::{Type, list_members};
 
 use crate::analysis::Model;
+use crate::hir::dunder::Dunder;
 use crate::{
     analysis::{
         self,
         aliases::InferredType,
         classes::{Member, MemberKind, Role},
-        dunder::Dunder,
     },
     syntax::{self, Unsupported},
 };

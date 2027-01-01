@@ -5,8 +5,9 @@ use ruff_text_size::Ranged;
 use ty_python_semantic::types::Type;
 
 use super::Validator;
+use crate::hir::dunder::Dunder;
 use crate::{
-    analysis::{aliases::InferredType, asynchronous, dunder::Dunder},
+    analysis::{aliases::InferredType, asynchronous},
     library::Operation,
     rust_type::{self, RustType},
     syntax::{self, Unsupported},

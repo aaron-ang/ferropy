@@ -14,10 +14,11 @@ use super::loops::Exits;
 use super::scope::Local;
 use super::unwind::ActiveFrame;
 use super::{Crate, Unsupported, finals, functions};
-use crate::analysis::{dunder::Dunder, ownership::Operations};
+use crate::analysis::ownership::Operations;
 pub(super) use crate::hir::decl::HirParameterKind as Kind;
 use crate::hir::{
     self,
+    dunder::Dunder,
     resolve::{self, Classes, InferredType, Module, Program, Rebound, Role, Uses, shared_methods},
     span::{Offset, Span, Spanned},
 };

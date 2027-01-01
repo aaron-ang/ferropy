@@ -12,7 +12,7 @@ use super::{
     operands::Operand,
     stmt, unwind,
 };
-use crate::analysis::dunder::Dunder;
+use crate::hir::dunder::Dunder;
 use crate::hir::span::Spanned;
 use crate::hir::{
     body::{BlockId, HirBody, HirExceptHandler},
@@ -336,7 +336,7 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         match resolve_exceptions::builtin_exception_kind(&self.resolve(), attr.value().as_ast()) {
-            Some((kind_name, _)) if attr.attr() == "__init__" => {
+            Some((kind_name, _)) if attr.attr() == Dunder::Init.as_str() => {
                 self.initialize_first(call, kind_name).map(Some)
             }
             _ => Ok(None),

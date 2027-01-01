@@ -9,7 +9,7 @@ use ruff_text_size::Ranged;
 
 use super::{Validator, operators::Method};
 use crate::{
-    analysis::{dunder::Dunder, operators},
+    hir::{dunder::Dunder, ops},
     rust_type::RustType,
     syntax::Unsupported,
 };
@@ -120,7 +120,7 @@ impl Validator<'_, '_> {
                 }
                 let declared = self.parameter_type(method, index);
                 let fits =
-                    |other: RustType| declared.is_none_or(|param| operators::accepts(param, other));
+                    |other: RustType| declared.is_none_or(|param| ops::accepts(param, other));
                 for other in self.concrete(ty) {
                     let other = other.map_or(ty, |class| self.program.classes.exact(class));
                     if !fits(other) {
@@ -134,7 +134,7 @@ impl Validator<'_, '_> {
             }
             if let (Access::Get, Some(result)) = (access, result)
                 && let Some(returned) = self.return_type(method)
-                && !operators::accepts(result, returned)
+                && !ops::accepts(result, returned)
                 && !general.is_some_and(|general| self.returns_anything(general))
             {
                 return Some(format!(

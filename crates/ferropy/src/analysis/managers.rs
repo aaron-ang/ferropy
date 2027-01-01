@@ -5,8 +5,9 @@ use ruff_python_ast::Expr;
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::{KnownClass, Type, list_members};
 
-use super::{aliases::InferredType, dunder::Dunder};
+use super::aliases::InferredType;
 use crate::analysis::Model;
+use crate::hir::dunder::Dunder;
 
 /// Report whether a `with` statement over `manager`, or an `async with` one if
 /// `is_async`, can suppress an exception. It cannot if the `__exit__` or

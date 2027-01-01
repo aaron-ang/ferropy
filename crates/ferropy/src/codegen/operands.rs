@@ -19,9 +19,9 @@ use super::projection::Consumption;
 use super::stmt::Source;
 use super::stored::Passing;
 use super::{Emitter, Unsupported, sequence::Sequence};
+use crate::hir::dunder::Dunder;
 use crate::hir::span::{Offset, Span, Spanned};
 use crate::{
-    analysis::dunder::Dunder,
     hir::{
         body::{BlockId, HirBody, StmtId},
         nodes::{

@@ -12,9 +12,10 @@ use super::{
     Emitter, Unsupported, classes, expr, expr::Typed, functions, operands::Operand,
     projection::Consumption, stmt,
 };
+use crate::hir::dunder::Dunder;
 use crate::hir::span::{Offset, Spanned};
 use crate::{
-    analysis::{dunder::Dunder, ownership::Operations},
+    analysis::ownership::Operations,
     hir::{
         nodes::FunctionDefNode,
         resolve::{Lookup, MemberKind, Role, types as resolve_types},

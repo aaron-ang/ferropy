@@ -13,7 +13,7 @@ use super::{
     operands::Operand,
     stored::Passing,
 };
-use crate::analysis::dunder::Dunder;
+use crate::hir::dunder::Dunder;
 use crate::hir::ops::HirPythonVersion;
 use crate::hir::resolve::InferredType;
 use crate::hir::span::{Span, Spanned};

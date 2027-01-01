@@ -12,7 +12,7 @@ use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
 use super::operands::{CallSite, Operand};
 use super::{Emitter, Unsupported, enums, iteration};
-use crate::analysis::dunder::Dunder;
+use crate::hir::dunder::Dunder;
 use crate::hir::nodes::{CallNode, ExprNode};
 use crate::hir::resolve::Form;
 use crate::hir::span::Spanned;

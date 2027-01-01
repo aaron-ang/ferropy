@@ -13,7 +13,7 @@ use super::{
     expr::{self, Typed},
     imports,
 };
-use crate::analysis::dunder::Dunder;
+use crate::hir::dunder::Dunder;
 use crate::hir::span::{Offset, Span, Spanned};
 use crate::hir::{
     nodes::{CallNode, ClassDefNode, FunctionDefNode, NameNode},

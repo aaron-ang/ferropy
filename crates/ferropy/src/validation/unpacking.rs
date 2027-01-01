@@ -12,8 +12,9 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::types::{KnownClass, Type};
 
 use super::Validator;
+use crate::hir::dunder::Dunder;
 use crate::{
-    analysis::{aliases::InferredType, dunder::Dunder},
+    analysis::aliases::InferredType,
     rust_type::{self, RustType},
     syntax::Unsupported,
 };

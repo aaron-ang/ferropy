@@ -11,7 +11,7 @@ use super::{
     Emitter, Signature, class_values::program_class, classes, expr, operands::Operand,
     scope::Storage, state::ClassParameter,
 };
-use crate::analysis::dunder::Dunder;
+use crate::hir::dunder::Dunder;
 use crate::hir::span::Spanned;
 use crate::hir::{
     decl::{self, HirFunction},
