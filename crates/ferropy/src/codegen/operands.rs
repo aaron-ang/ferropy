@@ -4,17 +4,19 @@
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use ruff_python_ast::{Expr, ExprAttribute, ExprSlice, Keyword};
+use ruff_python_ast::{Expr, ExprAttribute, ExprSlice, Keyword, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::arguments::KeywordArg;
-use super::expr::{self, Typed};
+use super::expr::{self, Admitted, Typed};
+use super::functions::Implicit;
 use super::iteration::{Iterated, Kind as IterKind};
 use super::{Emitter, Unsupported, sequence::Sequence};
 use crate::{
-    analysis::{dunder::Dunder, iterables::Form},
+    analysis::{self, dunder::Dunder, iterables::Form},
     hir::resolve::{builtins, ordering::OrderItems, types as resolve_types},
     rust_type::{self, Receivers, RustType},
+    syntax,
 };
 
 /// An argument of a builtin function or method.
@@ -79,6 +81,10 @@ impl<'e> Operand<'e> {
             return None;
         };
         builtins::signed_literal(expr)
+    }
+
+    pub(super) fn is_constant(&self) -> bool {
+        matches!(self, Operand::Expr(expr) if syntax::constant(expr))
     }
 
     pub(super) fn source_range(&self) -> Option<TextRange> {
@@ -343,7 +349,10 @@ impl<'db> Emitter<'_, 'db> {
         }))
     }
 
-    pub(super) fn read_int_name_operand(&mut self, operand: &Operand) -> Result<Option<TokenStream>> {
+    pub(super) fn read_int_name_operand(
+        &mut self,
+        operand: &Operand,
+    ) -> Result<Option<TokenStream>> {
         let Operand::Expr(Expr::Name(name)) = operand else {
             return Ok(None);
         };
@@ -442,7 +451,10 @@ impl<'db> Emitter<'_, 'db> {
         matches!(operand, Operand::Expr(expr) if self.calls_as_class(expr))
     }
 
-    pub(super) fn library_guard_operand(&mut self, operand: &Operand) -> Result<Option<TokenStream>> {
+    pub(super) fn library_guard_operand(
+        &mut self,
+        operand: &Operand,
+    ) -> Result<Option<TokenStream>> {
         if let Operand::Expr(expr) = operand {
             self.library_guard(expr)
         } else {
@@ -465,7 +477,10 @@ impl<'db> Emitter<'_, 'db> {
         types: &OrderItems<'db>,
     ) -> Result<Typed> {
         let Operand::Expr(expr) = operand else {
-            bail!("{}: expected ordering function", self.location(operand.start()));
+            bail!(
+                "{}: expected ordering function",
+                self.location(operand.start())
+            );
         };
         self.ordering_value(expr, name, args, types)
     }
@@ -488,7 +503,10 @@ impl<'db> Emitter<'_, 'db> {
         returns: RustType,
     ) -> Result<Typed> {
         let Operand::Expr(expr) = operand else {
-            bail!("{}: expected builtin function", self.location(operand.start()));
+            bail!(
+                "{}: expected builtin function",
+                self.location(operand.start())
+            );
         };
         self.builtin_value(expr, args, returns)
     }
@@ -498,5 +516,55 @@ impl<'db> Emitter<'_, 'db> {
             return Ok(None);
         };
         self.function_value(expr)
+    }
+
+    pub(super) fn stable_operand(&self, operand: &Operand) -> bool {
+        !matches!(operand, Operand::Expr(expr) if !self.stable(expr))
+    }
+
+    pub(super) fn is_union_operand(&self, operand: &Operand) -> bool {
+        matches!(operand, Operand::Expr(expr) if self.union_of(expr).is_some())
+    }
+
+    pub(super) fn setter_admitted(&self, setter: &StmtFunctionDef) -> Option<Admitted> {
+        let annotation = setter
+            .parameters
+            .iter_non_variadic_params()
+            .nth(1)?
+            .annotation()?;
+        self.admitted(annotation)
+    }
+
+    pub(super) fn def_default_operands<'d>(
+        &self,
+        def: &'d StmtFunctionDef,
+    ) -> Vec<Option<Operand<'d>>> {
+        def.parameters
+            .iter_non_variadic_params()
+            .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
+            .map(|param| param.default.as_deref().map(Operand::Expr))
+            .collect()
+    }
+
+    // Return the checks that a read of `function` runs first if the runtime
+    // provides it: that the imports it goes through have bound their names.
+    pub(super) fn library_guard(&mut self, function: &Expr) -> Result<Option<TokenStream>> {
+        if self
+            .program
+            .library_function(self.module, function)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        match function {
+            Expr::Name(name) if !analysis::builtin(&self.model, function, &name.id) => {
+                self.guard(name)
+            }
+            Expr::Attribute(attr) => {
+                let checks = self.attribute_checks(attr)?;
+                Ok((!checks.is_empty()).then_some(checks))
+            }
+            _ => Ok(None),
+        }
     }
 }

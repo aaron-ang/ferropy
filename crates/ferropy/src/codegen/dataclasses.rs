@@ -173,7 +173,9 @@ impl<'a> Emitter<'a, '_> {
                 }
                 Some(Fallback::Stored(key))
             }
-            Default::Value(value) => Some(self.declare_default(value, ty, key, None)?),
+            Default::Value(value) => {
+                Some(self.declare_default(&super::operands::Operand::Expr(value), ty, key, None)?)
+            }
             Default::Factory(factory) => Some(match self.empty_container(factory) {
                 Some(value) => Fallback::Constant(value),
                 None => Fallback::Called(key),

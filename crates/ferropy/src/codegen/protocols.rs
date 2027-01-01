@@ -275,7 +275,9 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         if !matches!(self.operand_form(haystack), Form::Value)
             || (matches!(haystack, Operand::Expr(_))
-                && self.operand_type(haystack).is_ok_and(|ty| ty == RustType::Generator))
+                && self
+                    .operand_type(haystack)
+                    .is_ok_and(|ty| ty == RustType::Generator))
         {
             return self.iterated_membership(range, needle, haystack);
         }

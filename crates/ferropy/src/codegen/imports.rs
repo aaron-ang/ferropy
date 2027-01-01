@@ -148,7 +148,15 @@ impl Emitter<'_, '_> {
             self.program
                 .source(self.module, import.module.as_deref(), import.level)
         {
-            return self.library_import(import, &module);
+            let aliases: Vec<_> = import
+                .names
+                .iter()
+                .map(|alias| {
+                    let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                    (alias.name.as_str(), name.as_str(), name.range())
+                })
+                .collect();
+            return self.library_import(&aliases, &module);
         }
         if !import.is_lazy {
             self.run_imports(self.program.import_from(self.module, import));

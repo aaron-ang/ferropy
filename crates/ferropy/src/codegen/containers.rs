@@ -287,11 +287,7 @@ impl Emitter<'_, '_> {
     // Emit `dict.fromkeys` with its iterable of keys and its value, which is
     // `None` when the call gives none.
     // Python evaluates the value before it calls `iter` on the keys.
-    pub(super) fn dict_from_keys(
-        &mut self,
-        node: &impl Ranged,
-        args: &[Operand],
-    ) -> Result<Typed> {
+    pub(super) fn dict_from_keys(&mut self, node: &impl Ranged, args: &[Operand]) -> Result<Typed> {
         let code = match args {
             [keys] => {
                 let keys = self.source_operand(keys)?;

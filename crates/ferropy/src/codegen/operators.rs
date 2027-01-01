@@ -51,6 +51,11 @@ impl Operand {
             ..self.clone()
         }
     }
+
+    // The type of an operand in a message about the source.
+    fn described(&self) -> String {
+        self.described.clone().unwrap_or_else(|| self.name.clone())
+    }
 }
 
 // The operation of an expression or of an augmented assignment.
@@ -178,8 +183,8 @@ impl Emitter<'_, '_> {
                 format!(
                     "`{}` between `{}` and `{}`",
                     op.as_str(),
-                    self.described(&left),
-                    self.described(&right)
+                    left.described(),
+                    right.described()
                 ),
             ));
         }
@@ -211,14 +216,6 @@ impl Emitter<'_, '_> {
                             operation.kind.candidates(self.classes, None, Some(class));
                         methods.next().is_none()
                     })
-    }
-
-    // The type of an operand in a message about the source.
-    fn described(&self, operand: &Operand) -> String {
-        operand
-            .described
-            .clone()
-            .unwrap_or_else(|| operand.name.clone())
     }
 
     // Emit the methods that `left OP right` tries, whose value has the type

@@ -659,7 +659,7 @@ impl Emitter<'_, '_> {
     // same function.
     fn stored_builtin(&mut self, function: &Expr) -> Result<Typed> {
         if let Some(runtime) = self.program.library_function(self.module, function) {
-            return self.stored_library(function, runtime);
+            return self.stored_library(&Operand::Expr(function), runtime);
         }
         let name = function
             .as_name_expr()

@@ -127,7 +127,7 @@ impl Emitter<'_, '_> {
         &mut self,
         node: &impl Ranged,
         operation: Operation,
-        guard: Option<TokenStream>,
+        guard: Option<&TokenStream>,
         args: &[Operand],
         keywords: &[KeywordArg<'_>],
         result: RustType,

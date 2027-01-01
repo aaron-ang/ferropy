@@ -334,14 +334,8 @@ impl Emitter<'_, '_> {
                         .operand_python_type(&receiver_operand)
                         .unwrap_or_else(|| "object".to_owned());
                     let returns = RustType::Value;
-                    let value = self.builtin_method(
-                        &attr_range,
-                        receiver,
-                        &python,
-                        name,
-                        args,
-                        returns,
-                    )?;
+                    let value =
+                        self.builtin_method(&attr_range, receiver, &python, name, args, returns)?;
                     let value = expr::boxed(value);
                     return Ok(quote!({
                         #setup

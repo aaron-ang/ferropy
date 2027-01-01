@@ -74,7 +74,9 @@ impl Emitter<'_, '_> {
             let guard = self.library_guard(&call.func)?;
             let pos = super::operands::positional_args(&call.arguments.args);
             let kw = super::operands::keyword_args(&call.arguments.keywords);
-            if let Some(value) = self.asyncio_awaited(call, operation, guard, &pos, &kw, result)? {
+            if let Some(value) =
+                self.asyncio_awaited(call, operation, guard.as_ref(), &pos, &kw, result)?
+            {
                 return Ok(Awaited::Value(value));
             }
         }

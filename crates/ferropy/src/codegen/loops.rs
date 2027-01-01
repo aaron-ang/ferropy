@@ -453,7 +453,9 @@ impl Emitter<'_, '_> {
     ) -> Result<(Sequence, TokenStream, TokenStream, Literal)> {
         let args = call.arguments.args.as_ref();
         let (sequence, values) = match args {
-            [end] => self.integer_operands(&[Some(super::operands::Operand::Expr(end))], false, &[0])?,
+            [end] => {
+                self.integer_operands(&[Some(super::operands::Operand::Expr(end))], false, &[0])?
+            }
             [start, end] | [start, end, _] => self.integer_operands(
                 &[
                     Some(super::operands::Operand::Expr(start)),
