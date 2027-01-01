@@ -346,8 +346,10 @@ impl Emitter<'_, '_> {
             return self.aiter(&attr.value, inferred);
         }
         if receiver.is_set() {
+            let receiver = self.borrowed(&attr.value)?;
+            let python = self.python_type(&attr.value);
             let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
-            return self.set_method(attr, &args, inferred);
+            return self.set_method_of(attr, receiver, &python, &attr.attr, &args, inferred);
         }
         if receiver == RustType::Exception && exceptions::is_group_method(&attr.attr) {
             return self.group_method(attr, args, inferred);

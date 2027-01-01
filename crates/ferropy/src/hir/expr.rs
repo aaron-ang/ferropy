@@ -7,11 +7,12 @@
 
 use la_arena::{Arena, Idx};
 use ruff_python_ast::{
-    BoolOp, Expr, ExprAttribute, ExprAwait, ExprBinOp, ExprBoolOp, ExprBytesLiteral, ExprCall,
-    ExprCompare, ExprDict, ExprDictComp, ExprFString, ExprGenerator, ExprIf, ExprLambda, ExprList,
-    ExprListComp, ExprName, ExprNamed, ExprNumberLiteral, ExprSet, ExprSetComp, ExprStarred,
-    ExprStringLiteral, ExprSubscript, ExprTuple, ExprUnaryOp, ExprYield, ExprYieldFrom,
-    FStringPartRef, InterpolatedStringElement, Operator, UnaryOp,
+    BoolOp, CmpOp, ConversionFlag, Expr, ExprAttribute, ExprAwait, ExprBinOp, ExprBoolOp,
+    ExprBytesLiteral, ExprCall, ExprCompare, ExprDict, ExprDictComp, ExprGenerator, ExprIf,
+    ExprLambda, ExprList, ExprListComp, ExprName, ExprNamed, ExprNumberLiteral, ExprSet,
+    ExprSetComp, ExprStarred, ExprStringLiteral, ExprSubscript, ExprTuple, ExprUnaryOp, ExprYield,
+    ExprYieldFrom, FStringPartRef, InterpolatedStringElement, InterpolatedStringElements, Operator,
+    UnaryOp,
 };
 use ruff_text_size::{Ranged, TextRange};
 
@@ -29,6 +30,27 @@ pub(crate) struct HirExprNode<'a> {
     pub(crate) ty: Option<RustType>,
     pub(crate) kind: HirExpr<'a>,
     pub(crate) ast: &'a Expr,
+}
+
+/// Conversion flag on an f-string interpolation field (`!s`, `!r`, `!a`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HirConversion {
+    None,
+    Str,
+    Repr,
+    Ascii,
+}
+
+/// One lowered part of an f-string or its format specification.
+#[derive(Clone)]
+pub(crate) enum HirFStringPart<'a> {
+    Literal(String),
+    Field {
+        expr: ExprId<'a>,
+        debug_text: Option<String>,
+        conversion: HirConversion,
+        format_spec: Option<Vec<HirFStringPart<'a>>>,
+    },
 }
 
 /// Recursive expression kinds lowered into [`HirExprNode`].
@@ -59,6 +81,7 @@ pub(crate) enum HirExpr<'a> {
         raw: &'a ExprBoolOp,
     },
     Compare {
+        ops: Vec<CmpOp>,
         operands: Vec<ExprId<'a>>,
         raw: &'a ExprCompare,
     },
@@ -126,8 +149,7 @@ pub(crate) enum HirExpr<'a> {
         raw: &'a ExprYieldFrom,
     },
     FString {
-        interpolations: Vec<ExprId<'a>>,
-        raw: &'a ExprFString,
+        parts: Vec<HirFStringPart<'a>>,
     },
     Starred {
         value: ExprId<'a>,
@@ -245,6 +267,7 @@ where
             raw: boolean,
         },
         Expr::Compare(cmp) => HirExpr::Compare {
+            ops: cmp.ops.to_vec(),
             operands: lower_slice(arena, &cmp.operands, child),
             raw: cmp,
         },
@@ -339,20 +362,18 @@ where
             raw: delegation,
         },
         Expr::FString(fstring) => {
-            let mut interpolations = Vec::new();
+            let mut parts = Vec::new();
             for part in &fstring.value {
-                if let FStringPartRef::FString(part) = part {
-                    for elt in &part.elements {
-                        if let InterpolatedStringElement::Interpolation(interp) = elt {
-                            interpolations.push(child(arena, &interp.expression));
-                        }
+                match part {
+                    FStringPartRef::Literal(literal) => {
+                        parts.push(HirFStringPart::Literal(literal.value.to_string()));
+                    }
+                    FStringPartRef::FString(part) => {
+                        lower_fstring_elements(arena, &part.elements, child, &mut parts);
                     }
                 }
             }
-            HirExpr::FString {
-                interpolations,
-                raw: fstring,
-            }
+            HirExpr::FString { parts }
         }
         Expr::Starred(starred) => HirExpr::Starred {
             value: child(arena, &starred.value),
@@ -376,6 +397,47 @@ where
             raw: gen_expr,
         },
         _ => HirExpr::Unsupported,
+    }
+}
+
+fn lower_fstring_elements<'a, F>(
+    arena: &mut Arena<HirExprNode<'a>>,
+    elements: &'a InterpolatedStringElements,
+    child: &mut F,
+    parts: &mut Vec<HirFStringPart<'a>>,
+) where
+    F: FnMut(&mut Arena<HirExprNode<'a>>, &'a Expr) -> ExprId<'a>,
+{
+    for element in elements {
+        match element {
+            InterpolatedStringElement::Literal(literal) => {
+                parts.push(HirFStringPart::Literal(literal.value.to_string()));
+            }
+            InterpolatedStringElement::Interpolation(field) => {
+                let expr = child(arena, &field.expression);
+                let debug_text = field
+                    .debug_text
+                    .as_ref()
+                    .map(|debug| debug.as_str().to_owned());
+                let conversion = match field.conversion {
+                    ConversionFlag::None => HirConversion::None,
+                    ConversionFlag::Str => HirConversion::Str,
+                    ConversionFlag::Repr => HirConversion::Repr,
+                    ConversionFlag::Ascii => HirConversion::Ascii,
+                };
+                let format_spec = field.format_spec.as_deref().map(|spec| {
+                    let mut spec_parts = Vec::new();
+                    lower_fstring_elements(arena, &spec.elements, child, &mut spec_parts);
+                    spec_parts
+                });
+                parts.push(HirFStringPart::Field {
+                    expr,
+                    debug_text,
+                    conversion,
+                    format_spec,
+                });
+            }
+        }
     }
 }
 
