@@ -158,7 +158,7 @@ impl Emitter<'_, '_> {
                 .stored_builtin_method(attr, &Operand::Expr(&attr.value), &attr.attr, taken)
                 .map(Some);
         }
-        if self.builtin_function(expr) {
+        if self.builtin_function(crate::hir::nodes::ExprNode::from_ast(expr)) {
             return if is_function_literal {
                 // `class_reference` reads a built-in class.
                 self.stored_builtin(expr).map(Some)
@@ -841,7 +841,7 @@ impl Emitter<'_, '_> {
         let pos = operands::positional_args(&call.arguments.args);
         let kw = operands::keyword_args(&call.arguments.keywords);
         self.check_enum_call(call, &Operand::Expr(&call.func), &pos, &kw)?;
-        if unpacks(call) {
+        if unpacks(crate::hir::nodes::CallNode::from_ast(call)) {
             return self.merged(call).map(Passing::Merged);
         }
         let mut values = Vec::new();
@@ -881,7 +881,7 @@ impl Emitter<'_, '_> {
         // the keywords and `**` mappings, each group in source order. It
         // evaluates a run of named keywords before it merges their names, and
         // reads the items of a `delayed` argument last.
-        let delayed = unpacking::delayed(call);
+        let delayed = unpacking::delayed(crate::hir::nodes::CallNode::from_ast(call));
         let mut statements = Vec::new();
         for arg in &call.arguments.args {
             statements.push(if let Expr::Starred(starred) = arg {
@@ -906,7 +906,9 @@ impl Emitter<'_, '_> {
                 names.push(quote!(rest.keyword(#name, #id)?;));
             } else {
                 statements.append(&mut names);
-                statements.push(self.string_mapping(&keyword.value)?);
+                statements.push(
+                    self.string_mapping(crate::hir::nodes::ExprNode::from_ast(&keyword.value))?,
+                );
             }
         }
         statements.append(&mut names);

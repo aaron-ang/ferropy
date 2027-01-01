@@ -53,7 +53,8 @@ impl Emitter<'_, '_> {
         if let Some(function) = self.program.library_function(self.module, &call.func) {
             let pos = operands::positional_args(&call.arguments.args);
             let kw = operands::keyword_args(&call.arguments.keywords);
-            let passing = if super::unpacking::unpacks(call) {
+            let passing = if super::unpacking::unpacks(crate::hir::nodes::CallNode::from_ast(call))
+            {
                 Some(self.passing(call)?)
             } else {
                 None
@@ -82,7 +83,9 @@ impl Emitter<'_, '_> {
             _ => true,
         };
         if variable {
-            if let Some(called) = self.call_function_local(call)? {
+            if let Some(called) =
+                self.call_function_local(crate::hir::nodes::CallNode::from_ast(call))?
+            {
                 return specialized(called, inferred);
             }
             if let Some(called) = self.call_stored(call, inferred)? {
@@ -101,7 +104,7 @@ impl Emitter<'_, '_> {
         let Some((sig, guard)) = self.named_function(call, name, "calling")? else {
             return Ok((quote!(unreachable!()), inferred));
         };
-        let called = self.invoke(call, sig, &name.id)?;
+        let called = self.invoke(crate::hir::nodes::CallNode::from_ast(call), sig, &name.id)?;
         let called = specialized(called, self.result_type(inferred))?;
         Ok(imports::guarded(guard, called))
     }
@@ -128,7 +131,8 @@ impl Emitter<'_, '_> {
             );
         }
         if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {
-            let called = self.invoke(call, sig, &attr.attr)?;
+            let called =
+                self.invoke(crate::hir::nodes::CallNode::from_ast(call), sig, &attr.attr)?;
             let called = specialized(called, self.result_type(inferred))?;
             return Ok(imports::guarded(guard, called));
         }

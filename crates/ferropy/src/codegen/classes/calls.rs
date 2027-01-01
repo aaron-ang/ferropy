@@ -27,6 +27,7 @@ use crate::{
         state::Kind,
         stored,
     },
+    hir::nodes::{CallNode, ExprNode},
     rust_type::{Class, Receivers, RustType, Union},
 };
 
@@ -130,24 +131,25 @@ impl Emitter<'_, '_> {
             return self.undeclared_class(call, inferred).map(Some);
         };
         let label = original(&targets[0].sig.name).to_owned();
+        let call_node = CallNode::from_ast(call);
+        let value_node = ExprNode::from_ast(&attr.value);
         if class.extended {
             if let Some(sig) = shared_target(&targets, class) {
-                let receiver = Receiver::Object(&attr.value, (value, RustType::Object(class)));
-                return self.invoke_on(call, sig, &label, &receiver).map(Some);
+                let receiver = Receiver::Object(value_node, (value, RustType::Object(class)));
+                return self.invoke_on(call_node, sig, &label, &receiver).map(Some);
             }
             let selector = Selector::Object(Receivers::Class(class));
-            let object = (attr.value.as_ref(), (value, selector));
             return self
-                .invoke_dispatched(call, &label, object, &targets)
+                .invoke_dispatched(call_node, &label, (value_node, (value, selector)), &targets)
                 .map(Some);
         }
         let sig = targets.remove(0).sig;
         if role == Role::Method {
-            let receiver = Receiver::Object(&attr.value, (value, RustType::Object(class)));
-            return self.invoke_on(call, sig, &label, &receiver).map(Some);
+            let receiver = Receiver::Object(value_node, (value, RustType::Object(class)));
+            return self.invoke_on(call_node, sig, &label, &receiver).map(Some);
         }
         let effects = (!self.stable(&attr.value)).then(|| quote!(#value;));
-        let called = self.invoke(call, sig, &label)?;
+        let called = self.invoke(call_node, sig, &label)?;
         Ok(Some(imports::guarded(effects, called)))
     }
 
@@ -169,9 +171,11 @@ impl Emitter<'_, '_> {
         let label = original(&sig.name).to_owned();
         if role == Role::Method {
             let receiver = Receiver::This((value, RustType::Class));
-            return self.invoke_on(call, sig, &label, &receiver).map(Some);
+            return self
+                .invoke_on(CallNode::from_ast(call), sig, &label, &receiver)
+                .map(Some);
         }
-        self.invoke(call, sig, &label).map(Some)
+        self.invoke(CallNode::from_ast(call), sig, &label).map(Some)
     }
 
     // Call the method `attr` of an object of one of a union's classes. Return
@@ -234,8 +238,11 @@ impl Emitter<'_, '_> {
         };
         let label = original(&targets[0].sig.name).to_owned();
         let (value, receivers) = self.object_receivers(&attr.value)?;
-        let object = (attr.value.as_ref(), (value, Selector::Object(receivers)));
-        self.invoke_dispatched(call, &label, object, &targets)
+        let object = (
+            ExprNode::from_ast(attr.value.as_ref()),
+            (value, Selector::Object(receivers)),
+        );
+        self.invoke_dispatched(CallNode::from_ast(call), &label, object, &targets)
     }
 
     // Call the `__call__` of the object that `call` calls, which takes the
@@ -247,8 +254,11 @@ impl Emitter<'_, '_> {
             };
             let label = original(&targets[0].sig.name).to_owned();
             let (value, receivers) = self.object_receivers(&call.func)?;
-            let object = (call.func.as_ref(), (value, Selector::Object(receivers)));
-            return self.invoke_dispatched(call, &label, object, &targets);
+            let object = (
+                ExprNode::from_ast(call.func.as_ref()),
+                (value, Selector::Object(receivers)),
+            );
+            return self.invoke_dispatched(CallNode::from_ast(call), &label, object, &targets);
         }
         let (value, class) = self.object(&call.func)?;
         let Some(mut targets) = self.targets(class, CALL, |concrete| concrete) else {
@@ -257,12 +267,15 @@ impl Emitter<'_, '_> {
         let label = original(&targets[0].sig.name).to_owned();
         if class.extended {
             let selector = Selector::Object(Receivers::Class(class));
-            let object = (call.func.as_ref(), (value, selector));
-            return self.invoke_dispatched(call, &label, object, &targets);
+            let object = (ExprNode::from_ast(call.func.as_ref()), (value, selector));
+            return self.invoke_dispatched(CallNode::from_ast(call), &label, object, &targets);
         }
         let sig = targets.remove(0).sig;
-        let receiver = Receiver::Object(&call.func, (value, RustType::Object(class)));
-        self.invoke_on(call, sig, &label, &receiver)
+        let receiver = Receiver::Object(
+            ExprNode::from_ast(&call.func),
+            (value, RustType::Object(class)),
+        );
+        self.invoke_on(CallNode::from_ast(call), sig, &label, &receiver)
     }
 
     // Report whether an object of `class` can have a decorated or runtime-replaced method `name`.
@@ -412,7 +425,7 @@ impl Emitter<'_, '_> {
             Receiver::None
         };
         let label = original(&sig.name).to_owned();
-        self.invoke_on(call, sig, &label, &receiver)
+        self.invoke_on(CallNode::from_ast(call), sig, &label, &receiver)
     }
 
     // Call a function that a class names, such as `Class.method(object)`,
@@ -470,7 +483,10 @@ impl Emitter<'_, '_> {
                         _ => shared_target(&targets, own),
                     }
                 {
-                    return Ok(imports::guarded(guard, self.invoke(call, sig, &label)?));
+                    return Ok(imports::guarded(
+                        guard,
+                        self.invoke(CallNode::from_ast(call), sig, &label)?,
+                    ));
                 }
                 // The object is the first argument of the call, not a receiver.
                 let mut targets = targets;
@@ -478,15 +494,15 @@ impl Emitter<'_, '_> {
                     target.passed = Passed::Explicit;
                 }
                 let selector = Selector::Object(Receivers::Class(own));
-                let object = (object, (value, selector));
-                self.invoke_dispatched(call, &label, object, &targets)?
+                let object = (ExprNode::from_ast(object), (value, selector));
+                self.invoke_dispatched(CallNode::from_ast(call), &label, object, &targets)?
             }
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, name, role) else {
                     return self.undeclared_class(call, inferred);
                 };
                 let label = original(&sig.name).to_owned();
-                self.invoke(call, sig, &label)?
+                self.invoke(CallNode::from_ast(call), sig, &label)?
             }
             Lookup::Exception(builtin) if dunder == Some(Dunder::Init) => {
                 self.initialize_first(call, builtin)?
@@ -586,7 +602,7 @@ impl Emitter<'_, '_> {
         if call.arguments.args.len() == leading && call.arguments.keywords.is_empty() {
             return Ok(done);
         }
-        match self.pass_nothing(call, "object.__init__", leading)? {
+        match self.pass_nothing(CallNode::from_ast(call), "object.__init__", leading)? {
             Some(checks) => Ok(imports::guarded(Some(checks), done)),
             None => self.undeclared_class(call, inferred),
         }
@@ -627,7 +643,13 @@ impl Emitter<'_, '_> {
                     Receiver::None
                 };
                 let label = original(&sig.name).to_owned();
-                self.invoke_super(call, sig, &label, &receiver, class != defining)
+                self.invoke_super(
+                    CallNode::from_ast(call),
+                    sig,
+                    &label,
+                    &receiver,
+                    class != defining,
+                )
             }
             Lookup::Exception(builtin) if dunder == Some(Dunder::Init) => {
                 let object = self.this(attr, false)?;
@@ -744,7 +766,7 @@ impl Emitter<'_, '_> {
             };
             let label = self.classes.entries[class].statement.name.to_string();
             let receiver = Receiver::This((class_values::program_class(class), RustType::Class));
-            let called = self.invoke_on(call, sig, &label, &receiver)?;
+            let called = self.invoke_on(CallNode::from_ast(call), sig, &label, &receiver)?;
             return if called.1 == inferred {
                 Ok(called)
             } else {
@@ -763,7 +785,7 @@ impl Emitter<'_, '_> {
             }
             Lookup::Instance => {
                 let name = self.classes.entries[class].statement.name.as_str();
-                let Some(checks) = self.pass_nothing(call, name, 0)? else {
+                let Some(checks) = self.pass_nothing(CallNode::from_ast(call), name, 0)? else {
                     return self.undeclared_class(call, inferred);
                 };
                 let object = (new(class), self.program.classes.exact(class));
@@ -778,7 +800,7 @@ impl Emitter<'_, '_> {
             return self.undeclared_class(call, inferred);
         };
         let label = self.classes.entries[class].statement.name.to_string();
-        self.invoke_on(call, sig, &label, &Receiver::New(class))
+        self.invoke_on(CallNode::from_ast(call), sig, &label, &Receiver::New(class))
     }
 
     // Call an accessor of a property with the instance at `receiver`.

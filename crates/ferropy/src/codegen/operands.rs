@@ -38,6 +38,7 @@ use crate::{
     },
     hir::{
         body::{BlockId, HirBody, StmtId},
+        nodes::{CallNode, ExprNode, FunctionDefNode},
         ops::HirCmpOp,
         resolve::{
             Model, builtins,
@@ -66,6 +67,10 @@ pub(super) enum Operand<'e> {
 }
 
 impl<'e> Operand<'e> {
+    pub(super) fn from_node(node: ExprNode<'e>) -> Self {
+        Self::Expr(node.as_ast())
+    }
+
     pub(super) fn start(&self) -> TextSize {
         match self {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => expr.start(),
@@ -694,11 +699,11 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn builtin_function_operand(&self, operand: &Operand) -> bool {
-        matches!(operand, Operand::Expr(expr) if self.builtin_function(expr))
+        matches!(operand, Operand::Expr(expr) if self.builtin_function(ExprNode::from_ast(expr)))
     }
 
     pub(super) fn calls_as_class_operand(&self, operand: &Operand) -> bool {
-        matches!(operand, Operand::Expr(expr) if self.calls_as_class(expr))
+        matches!(operand, Operand::Expr(expr) if self.calls_as_class(ExprNode::from_ast(expr)))
     }
 
     pub(super) fn library_guard_operand(
@@ -795,13 +800,13 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(key) = key else {
             bail!("{}: expected key function", self.location(key.start()));
         };
-        self.key_function(key, item)
+        self.key_function(ExprNode::from_ast(key), item)
     }
 
     pub(super) fn is_builtin_key_operand(&self, key: &Operand) -> bool {
         matches!(
             key,
-            Operand::Expr(expr) if self.builtin_function(expr) || self.builtin_method_read(expr).is_some()
+            Operand::Expr(expr) if self.builtin_function(ExprNode::from_ast(expr)) || self.builtin_method_read(expr).is_some()
         )
     }
 
@@ -882,7 +887,7 @@ impl<'db> Emitter<'_, 'db> {
                 self.location(operand.start())
             );
         };
-        self.builtin_value(expr, args, returns)
+        self.builtin_value(ExprNode::from_ast(expr), args, returns)
     }
 
     pub(super) fn function_value_operand(&mut self, operand: &Operand) -> Result<Option<Typed>> {
@@ -915,7 +920,9 @@ impl<'db> Emitter<'_, 'db> {
     ) -> Vec<Option<Operand<'d>>> {
         def.parameters
             .iter_non_variadic_params()
-            .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
+            .skip(usize::from(
+                self.implicit_parameter(FunctionDefNode::from_ast(def)) == Implicit::Class,
+            ))
             .map(|param| param.default.as_deref().map(Operand::Expr))
             .collect()
     }
@@ -1429,7 +1436,12 @@ impl<'db> Emitter<'_, 'db> {
                 self.location(receiver.start())
             );
         };
-        self.invoke_dispatched(call.0, label, (receiver, (class, selector)), targets)
+        self.invoke_dispatched(
+            CallNode::from_ast(call.0),
+            label,
+            (ExprNode::from_ast(receiver), (class, selector)),
+            targets,
+        )
     }
 
     pub(super) fn passing_site(&mut self, call: CallSite<'_>) -> Result<Passing> {

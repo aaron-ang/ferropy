@@ -176,7 +176,11 @@ impl Emitter<'_, '_> {
         if call.arguments.is_empty() {
             return Ok(done);
         }
-        match self.pass_nothing(call, "object.__init_subclass__", 0)? {
+        match self.pass_nothing(
+            crate::hir::nodes::CallNode::from_ast(call),
+            "object.__init_subclass__",
+            0,
+        )? {
             Some(checks) => Ok(imports::guarded(Some(checks), done)),
             None => self.undeclared_class(call, inferred),
         }
@@ -267,7 +271,12 @@ impl Emitter<'_, '_> {
             },
         };
         let label = format!("{}.{name}", self.classes.entries[owner].statement.name);
-        let (code, _): Typed = self.invoke_on(&call, sig, &label, &Receiver::Statement(body))?;
+        let (code, _): Typed = self.invoke_on(
+            crate::hir::nodes::CallNode::from_ast(&call),
+            sig,
+            &label,
+            &Receiver::Statement(body),
+        )?;
         self.push(code);
         Ok(())
     }

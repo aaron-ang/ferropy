@@ -16,18 +16,30 @@ pub(crate) mod recovery;
 pub(crate) mod shared_methods;
 pub(crate) mod types;
 
+use std::collections::HashSet;
+
 use anyhow::{Context as _, Result, anyhow};
-use ruff_db::source;
+use ruff_db::{
+    files::File as RuffFile,
+    source,
+    system::{SystemPath as RuffSystemPath, SystemPathBuf as RuffSystemPathBuf},
+};
 use ruff_python_ast::{Expr, ExprRef, Stmt};
 use ruff_python_stdlib::{builtins as stdlib_builtins, identifiers};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::types::Type;
 
+use super::nodes::{ExprNode, FunctionDefNode};
 use super::ops::HirPythonVersion;
 
 use crate::analysis::{
-    Model as AnalysisModel, aliases::InferredType, classes::Classes, dunder::Dunder,
-    enums::Enumeration, managers,
+    self, Model as AnalysisModel,
+    aliases::InferredType,
+    classes::{Classes, Role},
+    closure, decorators,
+    dunder::Dunder,
+    enums::Enumeration,
+    flow, managers, rebinding,
 };
 use crate::diagnostics;
 use crate::program::{self, Module, Program};
@@ -40,13 +52,13 @@ pub(crate) type Model<'db> = AnalysisModel<'db>;
 pub(crate) type ModuleName = ty_module_resolver::ModuleName;
 
 /// Opaque file handle passed through `codegen` without importing `ruff_db`.
-pub(crate) type File = ruff_db::files::File;
+pub(crate) type File = RuffFile;
 
 /// Opaque system path handle passed through `codegen` without importing `ruff_db`.
-pub(crate) type SystemPath = ruff_db::system::SystemPath;
+pub(crate) type SystemPath = RuffSystemPath;
 
 /// Opaque owned system path passed through `codegen` without importing `ruff_db`.
-pub(crate) type SystemPathBuf = ruff_db::system::SystemPathBuf;
+pub(crate) type SystemPathBuf = RuffSystemPathBuf;
 
 /// Opaque Python version passed through `codegen` without importing `ruff_python_ast`.
 pub(crate) type PythonVersion = ruff_python_ast::PythonVersion;
@@ -187,5 +199,85 @@ impl<'a, 'db> Context<'a, 'db> {
             .any(|(name, annotation)| {
                 annotation.range() == range || name.as_str() == &source[range]
             })
+    }
+
+    pub(crate) fn is_never(&self, expr: ExprNode<'_>) -> bool {
+        analysis::never(self.model, expr.0)
+    }
+
+    pub(crate) fn is_builtin(&self, expr: ExprNode<'_>, name: &str) -> bool {
+        analysis::builtin(self.model, expr.0, name)
+    }
+
+    pub(crate) fn builtin_class(&self, expr: ExprNode<'_>) -> Option<&'static str> {
+        analysis::builtin_class(self.model, expr.0)
+    }
+
+    pub(crate) fn is_super(&self, expr: ExprNode<'_>) -> bool {
+        analysis::is_super(self.model, expr.0)
+    }
+
+    pub(crate) fn is_str_class_method(&self, expr: ExprNode<'_>) -> bool {
+        builtins::str_class_method(self.model, expr.0)
+    }
+
+    pub(crate) fn is_param_spec_attribute(&self, expr: ExprNode<'_>) -> bool {
+        expr.inferred_type(self.model)
+            .is_some_and(|ty| rust_type::is_param_spec_attribute(self.model.db(), ty))
+    }
+
+    pub(crate) fn function_free_names(&self, def: FunctionDefNode<'_>) -> Vec<String> {
+        let parsed = &self.program.modules[self.module].parsed;
+        closure::free_names(self.model, parsed, def.0)
+            .into_iter()
+            .map(|free| free.name.id.to_string())
+            .collect()
+    }
+
+    pub(crate) fn function_defers(&self, def: FunctionDefNode<'_>) -> bool {
+        self.class
+            .zip(self.defining)
+            .is_some_and(|(concrete, owner)| {
+                analysis::classes::defers(self.program, self.classes, concrete, owner, def.0)
+            })
+    }
+
+    pub(crate) fn function_role(&self, defining: usize, def: FunctionDefNode<'_>) -> Role {
+        self.classes.role_of(defining, def.0).1
+    }
+
+    pub(crate) fn function_has_descriptor(&self, def: FunctionDefNode<'_>) -> bool {
+        decorators::descriptor(self.model, def.0).is_some()
+    }
+
+    pub(crate) fn function_returns_none(&self, def: FunctionDefNode<'_>) -> bool {
+        types::returns_none(self, def.0)
+    }
+
+    pub(crate) fn function_yields(&self, def: FunctionDefNode<'_>) -> bool {
+        let _ = self;
+        analysis::yields(def.0)
+    }
+
+    pub(crate) fn function_returns_value(&self, def: FunctionDefNode<'_>) -> bool {
+        let _ = self;
+        analysis::returns_value(def.0)
+    }
+
+    pub(crate) fn function_always_returns(&self, def: FunctionDefNode<'_>) -> bool {
+        flow::always_returns(self.model, &def.0.body)
+    }
+
+    pub(crate) fn function_declared_globals(&self, def: FunctionDefNode<'_>) -> HashSet<String> {
+        let _ = self;
+        rebinding::declared_globals(def.0)
+    }
+
+    pub(crate) fn function_stores_name(&self, def: FunctionDefNode<'_>, name: &str) -> bool {
+        let _ = self;
+        def.0
+            .body
+            .iter()
+            .any(|stmt| analysis::stored_names(stmt).contains(&name))
     }
 }

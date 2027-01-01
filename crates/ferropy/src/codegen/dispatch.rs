@@ -3,10 +3,11 @@
 use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprCall};
 use ruff_text_size::{Ranged, TextSize};
 
+use super::invocation::{Binding, Bound, Receiver, collect, keyword_item};
 use super::sequence::Sequence;
+use super::unpacking::{Items, Step, steps, unpacks};
 use super::{
     Emitter, Mismatch, Signature, Unsupported, class_values, classes,
     expr::{self, Typed},
@@ -14,9 +15,7 @@ use super::{
     stmt,
 };
 use crate::analysis;
-
-use super::invocation::{Binding, Bound, Receiver, collect, keyword_item};
-use super::unpacking::{Items, Step, steps, unpacks};
+use crate::hir::nodes::{CallNode, ExprNode, KeywordNode};
 use crate::rust_type::{Receivers, RustType};
 
 impl Emitter<'_, '_> {
@@ -62,7 +61,7 @@ impl Emitter<'_, '_> {
     // the methods of its bases different parameters.
     fn bind_targets<'c>(
         &self,
-        call: &'c ExprCall,
+        call: CallNode<'c>,
         targets: &[Callee],
         name: &str,
         general: usize,
@@ -78,7 +77,7 @@ impl Emitter<'_, '_> {
                 // ty checks the call against the method at `general` alone.
                 Err(_) if position != general && names_receiver(call, target) => {
                     return Err(Unsupported::operation(
-                        call,
+                        &call,
                         format!(
                             "a keyword that names the first parameter of an override of `{name}`"
                         ),
@@ -95,9 +94,9 @@ impl Emitter<'_, '_> {
     // passes as the first argument when a target is explicit.
     pub(super) fn invoke_dispatched(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         name: &str,
-        object: (&Expr, (TokenStream, Selector)),
+        object: (ExprNode<'_>, (TokenStream, Selector)),
         targets: &[Callee],
     ) -> Result<Typed> {
         // One `await` takes the results of the bodies of all the methods or a
@@ -111,7 +110,7 @@ impl Emitter<'_, '_> {
             return Ok((quote!(unreachable!()), targets[0].sig.returns));
         };
         let mut statements = Sequence::default();
-        let object = statements.hold_code(self.stable(object), "object", value);
+        let object = statements.hold_code(self.stable(object.as_ast()), "object", value);
         if unpacks(call) {
             let (code, ty) =
                 self.unpack_dispatched(call, (&object, selector), targets, &bindings)?;
@@ -146,7 +145,7 @@ impl Emitter<'_, '_> {
                 }
                 let (mut positional, mut keywords) = (Vec::new(), Vec::new());
                 for (general_index, arg, runs, value) in &values {
-                    let index = parameter_of(bound, arg)?;
+                    let index = parameter_of(bound, *arg)?;
                     let value = value.clone();
                     match sig.collects(index) {
                         Some(Kind::Variadic) => {
@@ -154,14 +153,14 @@ impl Emitter<'_, '_> {
                             continue;
                         }
                         Some(_) => {
-                            keywords.push(keyword_item(call, arg, &expr::boxed(value)));
+                            keywords.push(keyword_item(call, *arg, &expr::boxed(value)));
                             continue;
                         }
                         None => {}
                     }
                     let general = targets[general].sig.taken(*general_index);
                     let value = match runs {
-                        true => override_argument(&sig, index, value, general, *arg)?,
+                        true => override_argument(&sig, index, value, general, arg)?,
                         false => (value.0, sig.params[index]),
                     };
                     reachable[index] = *runs;
@@ -192,7 +191,7 @@ impl Emitter<'_, '_> {
         name: &str,
         given: usize,
         statements: &mut Sequence,
-    ) -> Result<Vec<(usize, &'c Expr, bool, Typed)>> {
+    ) -> Result<Vec<(usize, ExprNode<'c>, bool, Typed)>> {
         let general_bound = &bound_arguments(bindings, general)?.0;
         // Each argument with its parameter in the general method, and its value.
         let mut values = Vec::new();
@@ -205,14 +204,15 @@ impl Emitter<'_, '_> {
             else {
                 // The methods take the argument as different types, so it has
                 // its own type, which each method converts.
-                let (code, ty) = self.expr(arg)?;
+                let (code, ty) = self.expr(arg.as_ast())?;
                 let value = (statements.bind(&format!("a{position}"), code), ty);
                 values.push((index, arg, true, value));
                 continue;
             };
             let (setup, value) = self.argument(&sig, index, arg)?;
             statements.run(setup);
-            let value = statements.hold_operand(self.stable(arg), &format!("a{position}"), value);
+            let value =
+                statements.hold_operand(self.stable(arg.as_ast()), &format!("a{position}"), value);
             values.push((index, arg, true, value));
         }
         Ok(values)
@@ -222,7 +222,7 @@ impl Emitter<'_, '_> {
     // that the call unpacks, which run in the arm for that class.
     fn unpack_dispatched(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         (object, selector): (&TokenStream, Selector),
         targets: &[Callee],
         bindings: &[Option<Binding>],
@@ -232,7 +232,7 @@ impl Emitter<'_, '_> {
             .any(|target| target.passed == Passed::Explicit)
         {
             return Err(Unsupported::operation(
-                call,
+                &call,
                 "argument unpacking after an explicit object in a call that can run several methods",
             ));
         }
@@ -267,7 +267,7 @@ impl Emitter<'_, '_> {
     // method that ty checks the call against.
     fn refuse_unpacked(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         sig: &Signature,
         bound: &Bound,
     ) -> Result<Typed> {
@@ -275,7 +275,7 @@ impl Emitter<'_, '_> {
         let mut statements = Vec::new();
         for step in steps(call, sig, bound) {
             if let Step::Pass(_, arg) = step {
-                let (code, _) = self.expr(arg)?;
+                let (code, _) = self.expr(arg.as_ast())?;
                 statements.push(quote!(let _ = #code;));
             } else {
                 statements.extend(self.gather(step, &mut Items::default())?);
@@ -323,7 +323,7 @@ pub(super) enum Passed {
 
 // Report whether a keyword of `call` names the parameter of `target` that takes
 // the object or its class, which already has a value.
-fn names_receiver(call: &ExprCall, target: &Callee) -> bool {
+fn names_receiver(call: CallNode<'_>, target: &Callee) -> bool {
     let first = match target.passed {
         Passed::Bound => target.sig.names.first().and_then(Option::as_ref),
         Passed::Explicit | Passed::Unused => target.sig.class_parameter.as_ref(),
@@ -331,11 +331,7 @@ fn names_receiver(call: &ExprCall, target: &Callee) -> bool {
     let Some((first, Kind::Positional)) = first else {
         return false;
     };
-    let mut names = call
-        .arguments
-        .keywords
-        .iter()
-        .filter_map(|k| k.arg.as_ref());
+    let mut names = call.keywords().filter_map(KeywordNode::arg);
     names.any(|name| name == first.as_str())
 }
 
@@ -372,7 +368,7 @@ fn bound_arguments<'a, 'c>(
 }
 
 // The parameter of a method that binds `arg`, in a binding of that method.
-fn parameter_of(bound: &Bound, arg: &Expr) -> Result<usize> {
+fn parameter_of(bound: &Bound, arg: ExprNode<'_>) -> Result<usize> {
     bound
         .iter()
         .find(|(_, bound)| bound.range() == arg.range())
@@ -388,7 +384,7 @@ fn shared_parameter(
     targets: &[Callee],
     bindings: &[Option<Binding>],
     general: usize,
-    (index, arg): (usize, &Expr),
+    (index, arg): (usize, ExprNode<'_>),
     name: &str,
 ) -> Result<Option<Signature>> {
     let mut params = Vec::new();
@@ -413,7 +409,7 @@ fn shared_parameter(
             .any(|&(ty, _)| ty != first && (special(ty) || special(first)))
     {
         return Err(Unsupported::operation(
-            arg,
+            &arg,
             format!("argument that methods named `{name}` take as different types"),
         ));
     }

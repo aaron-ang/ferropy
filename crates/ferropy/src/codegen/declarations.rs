@@ -311,7 +311,7 @@ impl Emitter<'_, '_> {
         defaults.splice(0..0, vec![None; count]);
         let annotation = hir_fn
             .returns
-            .annotation
+            .annotation_node()
             .ok_or_else(|| anyhow!("{}: unannotated return", self.location(def.start())))?;
         // The first definition keeps its signature, which its body emits with.
         if self.functions.contains_key(&key) {
@@ -320,7 +320,7 @@ impl Emitter<'_, '_> {
         let returns = if same_class && let Some(lowered_returns) = hir_fn.returns.ty {
             lowered_returns
         } else {
-            self.declared_result(def, annotation, role)?
+            self.declared_result(hir_fn.def_node(), annotation, role)?
         };
         let coroutine = hir_fn
             .kind

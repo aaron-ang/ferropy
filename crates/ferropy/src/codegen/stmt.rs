@@ -275,7 +275,7 @@ impl Emitter<'_, '_> {
         }
         let defaults = self.def_default_operands(def);
         self.store_defaults(&key, &defaults, |scope| scope.check_signature(def))?;
-        self.define(def, &key)
+        self.define(crate::hir::nodes::FunctionDefNode::from_ast(def), &key)
     }
 
     pub(super) fn stmt(&mut self, hir_body: &HirBody, stmt_id: StmtId) -> Result<()> {
@@ -454,7 +454,10 @@ impl Emitter<'_, '_> {
         value: Option<ExprId>,
     ) -> Result<()> {
         let value = match (value, self.returns) {
-            (Some(expr_id), Some(ty)) => self.return_value(hir_body.expr(expr_id).ast, ty)?,
+            (Some(expr_id), Some(ty)) => self.return_value(
+                crate::hir::nodes::ExprNode::from_ast(hir_body.expr(expr_id).ast),
+                ty,
+            )?,
             (None, Some(ty)) => {
                 expr::convert((quote!(()), RustType::None), ty).ok_or_else(|| {
                     anyhow!(
