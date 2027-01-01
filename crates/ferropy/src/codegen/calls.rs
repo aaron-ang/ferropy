@@ -730,27 +730,7 @@ impl Emitter<'_, '_> {
                 (quote!(#n.round(#digits)?), RustType::Number)
             }
             ("set" | "frozenset", _) => self.set_constructor(node, name, args)?,
-            ("slice", [upper]) => {
-                let upper = self.boxed_operand(upper)?;
-                (
-                    quote!(PySlice::new(Value::None, #upper, Value::None)),
-                    RustType::Slice,
-                )
-            }
-            ("slice", [lower, upper]) => {
-                let lower = self.boxed_operand(lower)?;
-                let upper = self.boxed_operand(upper)?;
-                (
-                    quote!(PySlice::new(#lower, #upper, Value::None)),
-                    RustType::Slice,
-                )
-            }
-            ("slice", [lower, upper, step]) => {
-                let lower = self.boxed_operand(lower)?;
-                let upper = self.boxed_operand(upper)?;
-                let step = self.boxed_operand(step)?;
-                (quote!(PySlice::new(#lower, #upper, #step)), RustType::Slice)
-            }
+            ("slice", [_, ..]) if args.len() <= 3 => self.slice_constructor(args)?,
             ("list" | "tuple" | "any" | "all" | "sum", _) => {
                 self.iterable_builtin(node, name, args)?
             }
@@ -794,6 +774,29 @@ impl Emitter<'_, '_> {
             }
         };
         Ok(result)
+    }
+
+    // Emit a `slice(stop)`, `slice(start, stop)`, or `slice(start, stop, step)` call.
+    fn slice_constructor(&mut self, args: &[Operand]) -> Result<Typed> {
+        let (lower, upper, step) = match args {
+            [upper] => (
+                quote!(Value::None),
+                self.boxed_operand(upper)?,
+                quote!(Value::None),
+            ),
+            [lower, upper] => (
+                self.boxed_operand(lower)?,
+                self.boxed_operand(upper)?,
+                quote!(Value::None),
+            ),
+            [lower, upper, step] => (
+                self.boxed_operand(lower)?,
+                self.boxed_operand(upper)?,
+                self.boxed_operand(step)?,
+            ),
+            _ => unreachable!("slice_constructor takes 1 to 3 arguments"),
+        };
+        Ok((quote!(PySlice::new(#lower, #upper, #step)), RustType::Slice))
     }
 
     // Emit a call of `object.__setattr__`, which does what `setattr` does since

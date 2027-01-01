@@ -888,6 +888,7 @@ fn known_rust_type<'db>(
         return Err(UnsupportedType::Dynamic);
     }
     // Checked in order, because `bool` subclasses `int`.
+    let tuple = Type::homogeneous_tuple(db, environment, instance(KnownClass::Object));
     let targets = [
         (instance(KnownClass::Bool), RustType::Bool),
         (instance(KnownClass::Int), RustType::Int),
@@ -900,10 +901,7 @@ fn known_rust_type<'db>(
         (instance(KnownClass::Set), RustType::Set),
         (instance(KnownClass::FrozenSet), RustType::FrozenSet),
         (instance(KnownClass::Slice), RustType::Slice),
-        (
-            Type::homogeneous_tuple(db, environment, instance(KnownClass::Object)),
-            RustType::Tuple,
-        ),
+        (tuple, RustType::Tuple),
         (instance(KnownClass::BaseException), RustType::Exception),
     ];
     for (target, rust_type) in targets {

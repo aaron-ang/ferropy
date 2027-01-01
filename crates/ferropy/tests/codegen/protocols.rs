@@ -415,7 +415,7 @@ fn a_subclass_that_no_code_uses_inherits_the_methods_that_the_runtime_calls() {
 
 #[test]
 fn classes_with_only_getitem_iterate_as_sequences() {
-    differential::compare(indoc! {r#"
+    differential::compare(indoc! {"
         from collections.abc import Iterator
 
 
@@ -481,7 +481,7 @@ fn classes_with_only_getitem_iterate_as_sequences() {
 
         print(consume_union(Iter()), consume_union(seq))
         print(consume_mixed(seq), consume_mixed([7, 8]))
-    "#});
+    "});
 }
 
 #[test]

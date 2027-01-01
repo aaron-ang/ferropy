@@ -61,7 +61,7 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
             let value = stmt::ungroup(value);
             quote!(PyNumber::from(#value))
         }
-        RustType::Int | RustType::Number => quote!(#value.to_str()?),
+        RustType::Int | RustType::Number | RustType::Slice => quote!(#value.to_str()?),
         List
         | Dict
         | Tuple
@@ -87,7 +87,6 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
             quote!(#value.to_str()?)
         }
         RustType::Bytes => quote!(#value.to_str()),
-        RustType::Slice => quote!(#value.to_str()?),
         RustType::Class => quote!(Value::from(#value).to_str()?),
         RustType::String => value,
         RustType::Callable(_) => bail!("a borrowed function has no text"),
@@ -759,18 +758,13 @@ impl Emitter<'_, '_> {
                 quote!(PyTuple::new(#elements))
             }
             Expr::Slice(slice) => {
-                let lower = match &slice.lower {
-                    Some(expr) => self.boxed(expr)?,
-                    None => quote!(Value::None),
+                let mut bound = |expr: &Option<Box<Expr>>| -> Result<TokenStream> {
+                    expr.as_deref()
+                        .map_or_else(|| Ok(quote!(Value::None)), |expr| self.boxed(expr))
                 };
-                let upper = match &slice.upper {
-                    Some(expr) => self.boxed(expr)?,
-                    None => quote!(Value::None),
-                };
-                let step = match &slice.step {
-                    Some(expr) => self.boxed(expr)?,
-                    None => quote!(Value::None),
-                };
+                let lower = bound(&slice.lower)?;
+                let upper = bound(&slice.upper)?;
+                let step = bound(&slice.step)?;
                 return Ok((quote!(PySlice::new(#lower, #upper, #step)), RustType::Slice));
             }
             Expr::Dict(dict) => self.dict(dict)?,
