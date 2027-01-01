@@ -105,10 +105,15 @@ impl Emitter<'_, '_> {
         };
         Rc::make_mut(&mut self.functions).insert(class_key, signature);
         // Each class that inherits a method has its own copy, whose `self` has
-        // the type of that class's objects.
+        // the type of that class's objects, unless the method is shared across
+        // the family via `&E{index}`.
         for concrete in self.program.classes.family(index).collect::<Vec<_>>() {
             self.in_class(index, concrete, |scope| {
                 for (def, key, role) in scope.methods(index, class) {
+                    let (name, _) = scope.classes.role_of(index, def);
+                    if concrete != index && scope.is_shared_method(index, &name, role) {
+                        continue;
+                    }
                     let key = classes::copy_key(key, index, concrete);
                     let declared = scope.declare(def, key, None, false, last_effect, Some(role));
                     scope.undeclared(def, declared)?;
@@ -205,9 +210,20 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn implicit_object_type(&self, class: usize) -> RustType {
+    fn implicit_object_type(
+        &self,
+        class: usize,
+        def: &StmtFunctionDef,
+        role: Option<Role>,
+    ) -> RustType {
         if self.classes.is_metaclass(class) {
             RustType::Class
+        } else if self.defining.is_some_and(|owner| {
+            role == Some(Role::Method)
+                && class == owner
+                && self.is_shared_method(owner, &self.classes.role_of(owner, def).0, Role::Method)
+        }) {
+            self.program.classes.object(class)
         } else {
             self.program.classes.exact(class)
         }
@@ -252,7 +268,7 @@ impl Emitter<'_, '_> {
                     class_parameter = name;
                 } else {
                     let class = self.class.expect("a class holds its methods");
-                    let ty = self.implicit_object_type(class);
+                    let ty = self.implicit_object_type(class, def, role);
                     params.push(ty);
                     annotated.push((ty, None));
                     names.push(name);
