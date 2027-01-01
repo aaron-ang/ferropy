@@ -898,6 +898,7 @@ fn dynamic_attributes_like_cpython(python: &str) {
         import any_values
         import get_attributes
         import set_attributes
+        import workers
 
 
         def untyped(value):
@@ -916,6 +917,25 @@ fn dynamic_attributes_like_cpython(python: &str) {
         (
             "set_attributes.py",
             include_str!("../fixtures/set_attributes.py"),
+        ),
+        // The `try` takes the error for an attribute that only the class from
+        // outside the program defines.
+        (
+            "workers.py",
+            indoc! {"
+                import threading
+
+
+                class Worker(threading.Thread):
+                    def stop(self) -> None:
+                        try:
+                            self.join()
+                        except RuntimeError:
+                            print('not started')
+
+
+                Worker().stop()
+            "},
         ),
     ]);
     let (binary, _) = build(&dir, &program, python);

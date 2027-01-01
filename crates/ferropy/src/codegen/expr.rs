@@ -319,6 +319,12 @@ pub(super) fn mismatch() -> TokenStream {
     quote!({ return Err(rt::Exception::MISMATCH) })
 }
 
+// Raise `exception` in place of a value of type `ty`. Unlike `return`, the
+// code is an operand, which the code around it can call or read through.
+pub(super) fn raised(exception: &TokenStream, ty: RustType) -> TokenStream {
+    quote!(Err::<#ty, rt::Exception>(#exception)?)
+}
+
 // Start a pass over a generator. A generator that steps an iterator object
 // calls the object's `__iter__` again, which only a program with a `__next__`
 // can observe, so other programs keep the generator as it is.

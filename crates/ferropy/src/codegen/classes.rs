@@ -1854,7 +1854,7 @@ impl Emitter<'_, '_> {
                 rt::ExceptionKind::AttributeError,
                 None
             ));
-            return Ok((quote!(return Err(#missing)), RustType::Value));
+            return Ok((expr::raised(&missing, RustType::Value), RustType::Value));
         };
         let scope = self.program.classes.scope(Some(class.index));
         let environment = self.model.program_environment();

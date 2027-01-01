@@ -620,3 +620,25 @@ fn classes_in_code_that_never_runs() {
         print(early())
     "});
 }
+
+// The report holds only the base class that the gate rejects.
+#[test]
+fn reads_attributes_of_rejected_bases_in_try() {
+    insta::assert_snapshot!(differential::rejected(indoc! {"
+        import threading
+
+
+        class Worker(threading.Thread):
+            def stop(self) -> None:
+                try:
+                    self.join()
+                except RuntimeError:
+                    print('not started')
+
+
+        Worker().stop()
+    "}), @"
+    input.py:1:8: error[unsupported-syntax] importing `threading` from outside the source root is not supported yet
+    input.py:4:14: error[unsupported-syntax] base class from outside the program is not supported yet
+    ");
+}
