@@ -113,9 +113,11 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         });
         let extra = classes.holds_undeclared(index);
         let raises = !classes.exceptions(index).is_empty();
-        let release = release(&attributes, extra, raises);
+        let grouped = classes.is_group(index);
+        let release = release(&attributes, extra, raises, grouped);
         let extra = extra.then(|| quote!(pub(crate) extra: rt::Extra,));
         let raisable = raises.then(|| quote!(pub(crate) raisable: rt::Raisable,));
+        let group = grouped.then(|| quote!(pub(crate) group: rt::GroupState,));
         let finalizer = hook(classes, shared, index, Dunder::Del);
         let texts = texts(classes, shared, index)?;
         let equality = equality(classes, shared, index);
@@ -125,6 +127,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let reversal = reversal(classes, shared, index);
         let merge = containers::merge_hook(shared, class.module, index);
         let callable = callable(classes, shared, index);
+        let derive = derive(classes, shared, index)?;
         let finalize = finalizer.map(|sig| {
             let finalize = run(sig, shared, None);
             quote! {
@@ -151,21 +154,28 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let module = &program.modules[class.module].name;
         let doc = format!(" `{module}.{name}`");
         let description_item = description_item(program, classes, shared, index);
-        let state = raisable.as_ref().map(|_| {
+        let state = raises.then(|| {
+            let group = grouped.then(|| {
+                quote!(
+                    fn group(&self) -> Option<&rt::GroupState> {
+                        Some(&self.group)
+                    }
+                )
+            });
             quote! {
-                fn raisable(&self) -> Option<&rt::Raisable> {
-                    Some(&self.raisable)
-                }
+                fn raisable(&self) -> Option<&rt::Raisable> { Some(&self.raisable) }
+                #group
             }
         });
         items.extend(quote! {
             #description_item
             #[doc = #doc]
             #[derive(Default)]
-            pub(crate) struct #id { #(#fields,)* #extra #raisable #finalizer #weakrefs }
+            pub(crate) struct #id { #(#fields,)* #extra #raisable #group #finalizer #weakrefs }
             impl rt::Instance for #id {
                 const CLASS: &'static rt::Description = &#description;
                 #state
+                #derive
                 #release
                 #finalize
                 #weakrefs_method
@@ -182,7 +192,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         if let RustType::Object(class) = program.classes.object(index)
             && class.extended
         {
-            items.extend(family(program, class, &attributes));
+            items.extend(family(program, classes, class, &attributes));
         }
     }
     let imports = runtime_imports(&identifiers(&items));
@@ -195,6 +205,7 @@ fn release(
     attributes: &[(usize, &String, RustType)],
     extra: bool,
     raises: bool,
+    grouped: bool,
 ) -> Option<TokenStream> {
     // Values release in the order they are popped, last first.
     let released: Vec<_> = attributes
@@ -204,11 +215,13 @@ fn release(
         .map(|(slot, ..)| format_ident!("a{slot}"))
         .collect();
     let raises = raises.then(|| quote!(self.raisable.release(values);));
+    let grouped = grouped.then(|| quote!(self.group.release(values);));
     let extra = extra.then(|| quote!(self.extra.release(values);));
-    (raises.is_some() || extra.is_some() || !released.is_empty()).then(|| {
+    (raises.is_some() || grouped.is_some() || extra.is_some() || !released.is_empty()).then(|| {
         quote! {
             fn release(&self, values: &mut Vec<Value>) {
                 #raises
+                #grouped
                 #extra
                 #(self.#released.release(values);)*
             }
@@ -257,18 +270,80 @@ fn description_item(
 // The descriptions of the classes after `class` in its resolution order.
 fn bases(classes: &Classes, class: usize) -> Vec<TokenStream> {
     let order = classes.resolution_order(class).unwrap_or_default();
-    let descriptions = order.iter().skip(1).filter_map(|base| match base {
-        Base::Class(base) => {
-            let base = format_ident!("D{base}");
-            Some(quote!(&#base))
+    let add_exception = classes.is_exception_group(class)
+        && !order
+            .iter()
+            .any(|base| matches!(base, Base::Exception("Exception")));
+    let mut descriptions = Vec::new();
+    for base in order.iter().skip(1) {
+        match base {
+            Base::Class(base) => {
+                let base = format_ident!("D{base}");
+                descriptions.push(quote!(&#base));
+            }
+            Base::Exception(name) => {
+                let kind = format_ident!("{name}");
+                descriptions.push(quote!(rt::ExceptionKind::#kind.class()));
+                if add_exception && *name == "BaseExceptionGroup" {
+                    descriptions.push(quote!(rt::ExceptionKind::Exception.class()));
+                }
+            }
+            Base::External(_) | Base::Unknown => {}
         }
-        Base::Exception(name) => {
-            let kind = format_ident!("{name}");
-            Some(quote!(rt::ExceptionKind::#kind.class()))
+    }
+    descriptions
+}
+
+// Emit the `derive` hook for a subclass of `BaseExceptionGroup` that overrides
+// `derive`.
+fn derive(classes: &Classes, shared: &Shared, index: usize) -> Result<TokenStream> {
+    if !classes.is_group(index) {
+        return Ok(TokenStream::new());
+    }
+    let Lookup::Function {
+        owner,
+        role: Role::Method,
+        ..
+    } = classes.lookup(index, "derive")
+    else {
+        return Ok(TokenStream::new());
+    };
+    let owner_class = &classes.entries[owner];
+    let key = copy_key(
+        method_key(&owner_class.statement.name, "derive", Role::Method),
+        owner,
+        index,
+    );
+    let Some(sig) = shared.signatures[owner_class.module].get(&key) else {
+        return Ok(TokenStream::new());
+    };
+    if sig.params.len() != 2 {
+        return Ok(TokenStream::new());
+    }
+    let other = format_ident!("exceptions");
+    let (arg, _) = expr::unbox(quote!(#other), sig.params[1])?;
+    let call = run(sig, shared, Some(&other));
+    let converted = match sig.returns {
+        RustType::Exception => quote!(Ok(Some(#call?))),
+        RustType::Object(class) if class.exception => {
+            quote!(Ok(Some(rt::Exception::from(#call?))))
         }
-        Base::External(_) | Base::Unknown => None,
-    });
-    descriptions.collect()
+        returns => {
+            let boxed = expr::boxed((quote!(#call?), returns));
+            quote! {
+                let derived = rt::Exception::try_from(#boxed).map_err(|_| {
+                    rt::Exception::type_error("derive must return an instance of BaseExceptionGroup")
+                })?;
+                Ok(Some(derived))
+            }
+        }
+    };
+    Ok(quote! {
+        fn derive(object: &rt::Object<Self>, #other: Value) -> rt::Result<Option<rt::Exception>> {
+            let #other = &#arg;
+            #converted
+        }
+    })
 }
 
 // The copy of the method `name` that the runtime calls for objects of the
@@ -741,6 +816,7 @@ fn takes_objects(ty: RustType) -> bool {
 // that every one of them stores have the same field in each.
 fn family(
     program: &Program,
+    all_classes: &Classes,
     class: &'static Class,
     attributes: &[(usize, &String, RustType)],
 ) -> TokenStream {
@@ -785,6 +861,13 @@ fn family(
             }
         }
     });
+    let group = all_classes.is_group(class.index).then(|| {
+        quote! {
+            pub(crate) fn group(&self) -> &rt::GroupState {
+                match self { #(Self::#variants(object) => &object.group,)* }
+            }
+        }
+    });
     let exception = class.exception.then(|| {
         quote! {
             impl From<#name> for rt::Exception {
@@ -803,6 +886,7 @@ fn family(
             }
             #(#fields)*
             #raisable
+            #group
         }
         #exception
         impl rt::Handle for #name {
@@ -1216,6 +1300,11 @@ impl Emitter<'_, '_> {
             // What `object` or a built-in exception defines.
             Lookup::Instance if dunder == Some(Dunder::Init) => None,
             Lookup::Instance | Lookup::Exception(_) if text.is_some() => None,
+            Lookup::Exception(_) if !on_class && analysis::exceptions::is_group_method(&name) => {
+                return self
+                    .group_method(attr, &call.arguments.args, inferred)
+                    .map(Some);
+            }
             _ if self.held_function(call) => return Ok(None),
             _ => None,
         };
@@ -1305,9 +1394,16 @@ impl Emitter<'_, '_> {
             return self.call_decorated(call, &name, object, inferred).map(Some);
         }
         let methods = concrete
-            .into_iter()
-            .all(|class| matches!(self.classes.lookup(class, &name), Lookup::Function { .. }));
+            .iter()
+            .all(|&class| matches!(self.classes.lookup(class, &name), Lookup::Function { .. }));
         if !methods {
+            if analysis::exceptions::is_group_method(&name)
+                && concrete.iter().all(|&class| self.classes.is_group(class))
+            {
+                return self
+                    .group_method(attr, &call.arguments.args, inferred)
+                    .map(Some);
+            }
             return Ok(None);
         }
         self.union_call(call, attr, union, inferred).map(Some)
@@ -1785,6 +1881,10 @@ impl Emitter<'_, '_> {
             {
                 let (object, _) = self.this(attr, false)?;
                 Ok(default_text(&object, text))
+            }
+            Lookup::Exception(_) if analysis::exceptions::is_group_method(&name) => {
+                let (object, _) = self.this(attr, true)?;
+                self.super_group_method(attr, &object, &call.arguments.args, inferred)
             }
             _ if self.held_function(call) => return Ok(None),
             _ => self.undeclared_class(call, inferred),

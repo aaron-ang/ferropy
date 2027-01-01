@@ -169,10 +169,7 @@ impl Emitter<'_, '_> {
             }
             let (setup, mut value) = self.argument(&sig, index, arg)?;
             if overrides && value.1 == RustType::Value && sig.params[index] != RustType::Value {
-                let admitted = sig
-                    .annotated
-                    .get(index)
-                    .and_then(|(_, admitted)| admitted.as_ref());
+                let admitted = sig.annotated.get(index).and_then(|(_, ok)| ok.as_ref());
                 let code = value.0;
                 value = expr::conforming(quote!(#code.clone()), held(sig.params[index]), admitted)?;
             }

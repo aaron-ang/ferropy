@@ -340,7 +340,7 @@ impl Emitter<'_, '_> {
             return self.set_method(attr, &args, inferred);
         }
         if receiver == RustType::Exception && exceptions::is_group_method(&attr.attr) {
-            return self.group_method(attr, args);
+            return self.group_method(attr, args, inferred);
         }
         let kind = match receiver {
             RustType::Generator => Some("generator"),

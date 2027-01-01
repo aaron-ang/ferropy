@@ -174,9 +174,6 @@ fn try_translation() {
 #[test]
 fn rejects_what_try_cannot_translate() {
     insta::assert_snapshot!(differential::rejected(indoc! {r#"
-        class Subgroup(ExceptionGroup[ValueError]):
-            pass
-
         def fail(kind: int, classes: type[ValueError]) -> str:
             try:
                 raise ValueError(kind)
@@ -194,9 +191,8 @@ fn rejects_what_try_cannot_translate() {
 
         fail(1, ValueError)
     "#}), @"
-    input.py:1:16: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
-    input.py:9:12: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
-    input.py:11:13: error[unsupported-syntax] matching an exception with `UnicodeTranslateError` is not supported yet
+    input.py:6:12: error[unsupported-syntax] matching an exception with `KeyboardInterrupt` is not supported
+    input.py:8:13: error[unsupported-syntax] matching an exception with `UnicodeTranslateError` is not supported yet
     ");
 }
 

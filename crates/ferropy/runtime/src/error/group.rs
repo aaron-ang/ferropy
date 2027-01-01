@@ -251,8 +251,7 @@ impl Split {
     fn new(group: AnyObject) -> Self {
         let children = group
             .group()
-            .map(GroupState::members)
-            .unwrap_or_default()
+            .map_or_default(GroupState::members)
             .into_iter();
         Self {
             group,
@@ -359,10 +358,10 @@ impl Exception {
     /// Raises a type error if the exception is not a group.
     pub fn group_message(&self) -> Result<String> {
         let object = self.group_of()?;
-        Ok(object
+        object
             .group()
-            .expect("group_of returns a group object")
-            .message())
+            .map(GroupState::message)
+            .ok_or_else(|| raise!(TypeError, "expected an exception group"))
     }
 
     /// The exceptions that the group holds, in order.
@@ -371,10 +370,10 @@ impl Exception {
     /// Raises a type error if the exception is not a group.
     pub fn exceptions(&self) -> Result<PyTuple> {
         let object = self.group_of()?;
-        Ok(object
+        object
             .group()
-            .expect("group_of returns a group object")
-            .children())
+            .map(GroupState::children)
+            .ok_or_else(|| raise!(TypeError, "expected an exception group"))
     }
 
     /// A group with this group's message that holds `exceptions`, as

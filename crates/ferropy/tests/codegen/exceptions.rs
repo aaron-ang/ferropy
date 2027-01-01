@@ -697,16 +697,9 @@ fn an_uncaught_exception_prints_its_own_text() {
 
 #[test]
 fn rejects_exception_classes_it_cannot_translate() {
-    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+    insta::assert_snapshot!(differential::rejected(indoc! {r"
         class Stop(StopIteration):
             pass
-
-        class Group(ExceptionGroup):
-            pass
-
-        class Subgroup(ExceptionGroup[ValueError]):
-            def __str__(self) -> str:
-                return ""
 
         class Interrupt(KeyboardInterrupt):
             pass
@@ -722,14 +715,12 @@ fn rejects_exception_classes_it_cannot_translate() {
 
         class Conflict(OSError, SystemExit):
             pass
-    "#}), @"
-    input.py:4:13: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
-    input.py:7:16: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet
-    input.py:11:17: error[unsupported-syntax] class that inherits from `KeyboardInterrupt` is not supported
-    input.py:14:14: error[unsupported-syntax] class that inherits from `UnicodeDecodeError` is not supported yet
-    input.py:18:5: error[unsupported-syntax] binding `args`, which a built-in exception defines, in a class body is not supported yet
-    input.py:21:5: error[unsupported-syntax] binding `code`, which a built-in exception defines, in a class body is not supported yet
-    input.py:23:7: error[instance-layout-conflict] Class will raise `TypeError` at runtime due to incompatible bases: Bases `OSError` and `SystemExit` cannot be combined in multiple inheritance
+    "}), @"
+    input.py:4:17: error[unsupported-syntax] class that inherits from `KeyboardInterrupt` is not supported
+    input.py:7:14: error[unsupported-syntax] class that inherits from `UnicodeDecodeError` is not supported yet
+    input.py:11:5: error[unsupported-syntax] binding `args`, which a built-in exception defines, in a class body is not supported yet
+    input.py:14:5: error[unsupported-syntax] binding `code`, which a built-in exception defines, in a class body is not supported yet
+    input.py:16:7: error[instance-layout-conflict] Class will raise `TypeError` at runtime due to incompatible bases: Bases `OSError` and `SystemExit` cannot be combined in multiple inheritance
     ");
 }
 
@@ -1253,4 +1244,199 @@ fn union_exception_attributes_are_assigned() {
         mk(False).args = ("x",)
         print(mk(True).args)
     "#});
+}
+
+#[test]
+fn exception_group_subclasses_basic_and_errors() {
+    differential::compare(indoc! {r#"
+        class PlainEG(ExceptionGroup):
+            pass
+
+        class TypedEG(ExceptionGroup[ValueError]):
+            pass
+
+        class PlainBEG(BaseExceptionGroup):
+            pass
+
+        def main() -> None:
+            g = PlainEG("boom", [ValueError("a"), TypeError("b")])
+            print(
+                isinstance(g, PlainEG),
+                isinstance(g, ExceptionGroup),
+                isinstance(g, BaseExceptionGroup),
+                isinstance(g, Exception),
+            )
+            print(g.message, g.exceptions, g.args, str(g), repr(g))
+
+            matched, rest = g.split(ValueError)
+            print(type(matched), matched, type(rest), rest)
+            sub = g.subgroup(TypeError)
+            print(type(sub), sub)
+            d = g.derive([KeyError("k")])
+            print(type(d), isinstance(d, PlainEG), isinstance(d, ExceptionGroup), d)
+
+            tg = TypedEG("typed", [ValueError("v")])
+            print(isinstance(tg, ExceptionGroup), isinstance(tg, Exception), tg.message, repr(tg))
+
+            bg = PlainBEG("base", [ValueError("v")])
+            print(
+                isinstance(bg, PlainBEG),
+                isinstance(bg, BaseExceptionGroup),
+                isinstance(bg, ExceptionGroup),
+                isinstance(bg, Exception),
+                repr(bg),
+            )
+            bg2 = PlainBEG("sys", [SystemExit(1)])
+            print(bg2.message, bg2.exceptions)
+
+            cls: type[PlainEG] = PlainEG
+            made = cls("via-cls", [ValueError("c")])
+            print(isinstance(made, PlainEG), made.message, made.exceptions)
+
+            try:
+                PlainEG("empty", [])
+            except ValueError:
+                print("eg rejects empty")
+
+            try:
+                raise g
+            except Exception as caught:
+                print("caught as Exception:", isinstance(caught, PlainEG), caught)
+
+        main()
+    "#});
+}
+
+#[test]
+fn exception_group_subclasses_override_init_and_derive() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterable
+
+        class TaggedEG(ExceptionGroup):
+            def __init__(
+                self,
+                msg: str,
+                excs: list[Exception],
+            ) -> None:
+                super().__init__(msg, excs)
+                self.code = 0
+
+            def derive(self, excs: Iterable[Exception]) -> "TaggedEG":
+                out = TaggedEG(self.message, list(excs))
+                out.code = self.code
+                return out
+
+        class ChildTaggedEG(TaggedEG):
+            pass
+
+        class SuperDeriveEG(ExceptionGroup):
+            def derive(self, excs: Iterable[Exception]) -> ExceptionGroup:
+                return super().derive(list(excs))
+
+        def describe(g: TaggedEG | SuperDeriveEG) -> None:
+            print(g.message, len(g.exceptions), g.subgroup(ValueError))
+
+        def main() -> None:
+            g = TaggedEG("outer", [ValueError("v1"), TypeError("t1")])
+            g.code = 7
+            print(g.code, g.message, g.exceptions, g.args, repr(g))
+
+            matched, rest = g.split(ValueError)
+            print(
+                isinstance(matched, TaggedEG),
+                isinstance(rest, TaggedEG),
+                matched,
+                rest,
+            )
+            if isinstance(matched, TaggedEG):
+                print("matched code:", matched.code)
+            if isinstance(rest, TaggedEG):
+                print("rest code:", rest.code)
+
+            sub = g.subgroup(TypeError)
+            if isinstance(sub, TaggedEG):
+                print("sub code:", sub.code, sub.exceptions)
+
+            inner = TaggedEG("inner", [ValueError("v2"), KeyError("k")])
+            inner.code = 9
+            outer = TaggedEG("nest", [ValueError("v"), inner])
+            outer.code = 5
+            try:
+                try:
+                    raise outer
+                except* ValueError as eg:
+                    print("caught*:", isinstance(eg, TaggedEG), eg.message, eg.exceptions)
+                    if isinstance(eg, TaggedEG):
+                        print("caught* code:", eg.code)
+            except TaggedEG as rem:
+                print("remaining:", rem.code, rem.message, rem.exceptions)
+
+            c = ChildTaggedEG("child", [ValueError("cv"), TypeError("ct")])
+            c.code = 11
+            csub = c.subgroup(ValueError)
+            print("child sub:", isinstance(csub, TaggedEG), csub)
+
+            s = SuperDeriveEG("sup", [ValueError("sv"), TypeError("st")])
+            ssub = s.subgroup(ValueError)
+            print("super derive:", type(ssub), ssub)
+
+            describe(g)
+            describe(s)
+
+        main()
+    "#});
+}
+
+#[test]
+fn uncaught_exception_group_subclass_prints_nested_exceptions() {
+    for python in RELEASES {
+        differential::native_stderr(
+            indoc! {r#"
+                class MyEG(ExceptionGroup):
+                    pass
+
+                raise MyEG("top", [ValueError("one"), MyEG("sub", [KeyError("k")])])
+            "#},
+            python,
+            indoc! {"
+                MyEG: top (2 sub-exceptions)
+                  ValueError: one
+                  MyEG: sub (1 sub-exception)
+                    KeyError: 'k'
+            "},
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_group_subclass_uses() {
+    insta::assert_snapshot!(differential::rejected(indoc! {r#"
+        class MyEG(ExceptionGroup):
+            pass
+
+        class StaticDerive(ExceptionGroup):
+            @staticmethod
+            def derive(excs: list[Exception]) -> ExceptionGroup:
+                return ExceptionGroup("m", excs)
+
+        class ArityDerive(ExceptionGroup):
+            def derive(self) -> ExceptionGroup:
+                return ExceptionGroup("m", [ValueError()])
+
+        def f(g: MyEG) -> None:
+            try:
+                raise g
+            except* MyEG:
+                pass
+            g.split(MyEG)
+            g.subgroup(MyEG)
+    "#}), @"
+    input.py:6:9: error[unsupported-syntax] binding `derive`, which a built-in exception defines, to something other than a method is not supported
+    input.py:6:9: error[incompatible-method-override] Invalid override of method `derive`: Definition is incompatible with `BaseExceptionGroup.derive`
+    input.py:10:9: error[unsupported-syntax] `derive` with parameters other than `self` and the exceptions is not supported
+    input.py:10:9: error[incompatible-method-override] Invalid override of method `derive`: Definition is incompatible with `BaseExceptionGroup.derive`
+    input.py:16:13: error[unsupported-syntax] `except*` clause that catches `MyEG` is not supported
+    input.py:18:13: error[unsupported-syntax] `split` with `MyEG` is not supported
+    input.py:19:16: error[unsupported-syntax] `subgroup` with `MyEG` is not supported
+    ");
 }

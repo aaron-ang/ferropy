@@ -102,7 +102,14 @@ impl Emitter<'_, '_> {
             let value = if sig.defaults[index].is_some() {
                 self.unpacked_or_default(call, &sig, index, &slot, item, overrides)?
             } else {
-                unpacked(call, quote!(bound.required(#slot)), &sig, index, item, overrides)?
+                unpacked(
+                    call,
+                    quote!(bound.required(#slot)),
+                    &sig,
+                    index,
+                    item,
+                    overrides,
+                )?
             };
             arguments[index] = Some((call.start(), value));
         }

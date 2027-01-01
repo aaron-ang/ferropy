@@ -338,9 +338,20 @@ impl Emitter<'_, '_> {
                     return Ok(TokenStream::new());
                 };
                 let (bindings, call) = self.initialize_tagged(sig, name, class, at)?;
-                let arguments = self.keeps_arguments(class).then(
-                    || quote!(object.raisable.set_args(PyTuple::new(arguments.positional()));),
-                );
+                let arguments = if self.classes.is_group(class) {
+                    let is_exception_group = self.classes.is_exception_group(class);
+                    Some(quote! {
+                        object.group.initialize(
+                            &object.raisable,
+                            #is_exception_group,
+                            arguments.positional(),
+                        )?;
+                    })
+                } else {
+                    self.keeps_arguments(class).then(
+                        || quote!(object.raisable.set_args(PyTuple::new(arguments.positional()));),
+                    )
+                };
                 quote! {
                     let object = #new;
                     #arguments
@@ -350,10 +361,19 @@ impl Emitter<'_, '_> {
             }
             Lookup::Exception(builtin) => {
                 let kind = format_ident!("{builtin}");
-                quote! {
-                    let arguments = rt::ExceptionKind::#kind.arguments(#name, &arguments)?;
-                    let object = #new;
-                    object.raisable.initialize(rt::ExceptionKind::#kind, arguments);
+                if self.classes.is_group(class) {
+                    let is_exception_group = self.classes.is_exception_group(class);
+                    quote! {
+                        let arguments = rt::ExceptionKind::#kind.arguments(#name, &arguments)?;
+                        let object = #new;
+                        object.group.initialize(&object.raisable, #is_exception_group, arguments)?;
+                    }
+                } else {
+                    quote! {
+                        let arguments = rt::ExceptionKind::#kind.arguments(#name, &arguments)?;
+                        let object = #new;
+                        object.raisable.initialize(rt::ExceptionKind::#kind, arguments);
+                    }
                 }
             }
             _ => quote! {
