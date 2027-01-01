@@ -84,6 +84,7 @@ fn artifacts(
     variables: &[(&str, &OsStr)],
     intermediates: Option<&Path>,
 ) -> Result<Vec<Artifact>> {
+    let config = Config::load_with_cwd(dir).context("cannot read Cargo's configuration")?;
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo
         .current_dir(dir)
@@ -98,7 +99,7 @@ fn artifacts(
     if profile == Profile::Release {
         cargo
             .arg("--release")
-            .env("CARGO_ENCODED_RUSTFLAGS", release_flags(dir)?);
+            .env("CARGO_ENCODED_RUSTFLAGS", release_flags(&config, dir)?);
     }
     let output = cargo
         .stderr(Stdio::inherit())
@@ -122,8 +123,7 @@ fn artifacts(
 // in `dir`. The last mapping of a path wins, so the user's own come last. Ours
 // are the same for every program, so that builds share dependencies. Cargo's
 // `trim-paths` is not stable yet. A debug build keeps the paths for debuggers.
-fn release_flags(dir: &Path) -> Result<String> {
-    let config = Config::load_with_cwd(dir).context("cannot read Cargo's configuration")?;
+fn release_flags(config: &Config, dir: &Path) -> Result<String> {
     let triple = match config.build.target.as_deref() {
         Some([target, ..]) => target.triple().to_owned(),
         _ => config.host_triple()?.to_owned(),
