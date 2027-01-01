@@ -116,8 +116,9 @@ uint32_t ferropy_finance_calculate_tax(
   `int` outside `int64_t`), and `5` when a `str` output buffer is too small.
 - **String outputs:** When a call returns status `5`, the function has already
   run and the library holds the UTF-8 result for the calling thread. Allocate
-  `text.required` bytes and call `ferropy_<module>_take_string(&text, &error)`
-  to retrieve it without re-running Python.
+  `text.required` bytes into `text.buffer`, set `text.capacity`, and call
+  `ferropy_<module>_take_string(&text, &error)` to retrieve it without
+  re-running Python.
 - **Error buffers and threading:** Pass an optional caller-owned
   `Ferropy_<module>_Error` buffer for diagnostic messages. The first calling
   thread owns module state; calls from other threads return status `1`.

@@ -42,7 +42,7 @@ compiled extensions bring their full module tree and required dependencies.
 
 ## Program data
 
-To bundle non-Python files from an existing wheel:
+In fallback binaries, bundle non-Python files from an existing wheel with:
 
 ```sh
 ferropy build --data-from-wheel dist/demo-1.0-py3-none-any.whl app.py

@@ -37,7 +37,7 @@ Native code uses reference counting without a cycle collector:
   recursion limit: unbounded recursion overflows the OS stack and aborts the
   process rather than raising `RecursionError`.
 - `except`, `finally`, and `with` exits do not run on stack overflow, OS
-  out-of-memory, Ctrl-C, or broken `stdout`/`stdin` I/O. (Oversized sequence
+  out-of-memory, Ctrl-C, or broken `stdout` output. (Oversized sequence
   repetitions still raise `MemoryError`.)
 
 ## Runtime type checks
@@ -89,7 +89,8 @@ Python installation:
   ignored. Other interpreter flags (such as `PYTHONWARNINGS`, `PYTHONUTF8`,
   `PYTHONDONTWRITEBYTECODE`) follow CPython.
 - The bundled standard library omits `test`. Tcl/Tk (`tkinter`, `turtle`,
-  `idlelib`) is included only when imported directly or named with `--include`.
+  `idlelib`) is included only when imported (directly or transitively) or named
+  with `--include`.
 - Dynamic imports (such as `importlib.import_module` or entry points) are not
   detected statically; pass `--include <module>` to bundle them. See
   [distribution](distribution.md#bundled-packages) for package bundling rules.
