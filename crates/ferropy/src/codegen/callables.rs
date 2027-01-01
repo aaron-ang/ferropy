@@ -4,7 +4,6 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, ExprLambda};
 use ruff_text_size::Ranged;
 
 use super::classes;
@@ -15,8 +14,10 @@ use super::operands::Operand;
 use super::state::Kind;
 use super::unpacking::unpacks;
 use super::{Emitter, Mismatch, Signature, Unsupported};
-use crate::analysis;
-use crate::hir::{decl, resolve::builtins};
+use crate::hir::{
+    decl,
+    nodes::{CallNode, ExprNode, LambdaNode},
+};
 use crate::rust_type::{Callable, RustType};
 
 // What a function value returns for its arguments.
@@ -33,17 +34,20 @@ impl Emitter<'_, '_> {
     // The representation of a parameter annotation. A `Callable` parameter
     // borrows the function it receives, unless the annotation leaves out its
     // parameters.
-    pub(super) fn annotation(&self, annotation: &Expr) -> Result<RustType> {
-        decl::annotation_type(&self.resolve(), annotation)
+    pub(super) fn annotation<'a>(&self, annotation: impl Into<ExprNode<'a>>) -> Result<RustType> {
+        decl::annotation_node_type(&self.resolve(), annotation.into())
     }
 
     // Read a parameter that borrows a function. One that a generator or a
     // stored lambda reads holds the function instead, to outlive the call.
-    fn function_local(&mut self, expr: &Expr) -> Result<Option<(TokenStream, &'static Callable)>> {
-        let Expr::Name(name) = expr else {
+    fn function_local(
+        &mut self,
+        expr: ExprNode<'_>,
+    ) -> Result<Option<(TokenStream, &'static Callable)>> {
+        let Some(name) = expr.as_name() else {
             return Ok(None);
         };
-        let key = name.id.as_str();
+        let key = name.id();
         let Some(local) = self.locals.get(key) else {
             return Ok(None);
         };
@@ -59,20 +63,20 @@ impl Emitter<'_, '_> {
     }
 
     // Call the function that a `Callable` parameter holds, as `call` does.
-    pub(super) fn call_function_local(&mut self, call: &ExprCall) -> Result<Option<Typed>> {
-        let Some((function, callable)) = self.function_local(&call.func)? else {
+    pub(super) fn call_function_local(&mut self, call: CallNode<'_>) -> Result<Option<Typed>> {
+        let Some((function, callable)) = self.function_local(call.func())? else {
             return Ok(None);
         };
         // A `Callable` parameter that a call passes by position is a Rust
         // closure, which has no parameter names. A keyword or unpacked call
         // holds the function instead.
-        if unpacks(call) || !call.arguments.keywords.is_empty() {
-            if let Expr::Name(name) = call.func.as_ref() {
-                self.widen(name.id.as_str(), name.range(), RustType::Function)?;
+        if unpacks(call) || call.has_keywords() {
+            if let Some(name) = call.func().as_name() {
+                self.widen(name.id(), name.range(), RustType::Function)?;
             }
             return Ok(None);
         }
-        let args = call.arguments.args.as_ref();
+        let args: Vec<_> = call.args().collect();
         if args.len() != callable.params.len() {
             bail!(
                 "{}: invalid call of a function value",
@@ -80,8 +84,8 @@ impl Emitter<'_, '_> {
             );
         }
         let mut values = Vec::new();
-        for (arg, &ty) in args.iter().zip(&callable.params) {
-            values.push(self.expected(arg, ty)?);
+        for (arg, &ty) in args.into_iter().zip(&callable.params) {
+            values.push(self.expected(arg.as_ast(), ty)?);
         }
         Ok(Some((quote!(#function(#(#values),*)?), callable.returns)))
     }
@@ -100,7 +104,7 @@ impl Emitter<'_, '_> {
     // must run first.
     pub(super) fn function_argument(
         &mut self,
-        expr: &Expr,
+        expr: ExprNode<'_>,
         callable: &'static Callable,
     ) -> Result<(TokenStream, TokenStream)> {
         if let Some((code, found)) = self.function_local(expr)?
@@ -149,7 +153,7 @@ impl Emitter<'_, '_> {
     // receives the value as `item`, the representation of the values.
     pub(super) fn key_function(
         &mut self,
-        key: &Expr,
+        key: ExprNode<'_>,
         item: RustType,
     ) -> Result<(TokenStream, TokenStream, RustType)> {
         let arg = if self.builtin_function(key) || self.builtin_method_read(key).is_some() {
@@ -170,29 +174,32 @@ impl Emitter<'_, '_> {
 
     // Report whether `function` names a builtin function or class, or a
     // method of a builtin class, which run as a call of them does.
-    pub(super) fn builtin_function(&self, function: &Expr) -> bool {
+    pub(super) fn builtin_function(&self, function: ExprNode<'_>) -> bool {
         if self
             .program
-            .library_function(self.module, function)
+            .library_function(self.module, function.as_ast())
             .is_some()
         {
             return true;
         }
-        match function {
-            Expr::Name(name) => analysis::builtin(&self.model, function, &name.id),
-            Expr::Attribute(attr) => analysis::builtin_class(&self.model, &attr.value).is_some(),
-            _ => false,
+        let resolve = self.resolve();
+        if let Some(name) = function.as_name() {
+            return resolve.is_builtin(function, name.id());
         }
+        if let Some(attr) = function.as_attr() {
+            return resolve.builtin_class(attr.value()).is_some();
+        }
+        false
     }
 
     // Report whether `function` gives a class that code calls through its
     // value, since no code calls it with evaluated arguments directly.
-    pub(super) fn calls_as_class(&self, function: &Expr) -> bool {
+    pub(super) fn calls_as_class(&self, function: ExprNode<'_>) -> bool {
         let direct = matches!(
-            analysis::builtin_class(&self.model, function),
+            self.resolve().builtin_class(function),
             Some(class) if class != "Dict"
         );
-        !direct && matches!(self.ty(function), Ok(RustType::Class))
+        !direct && matches!(self.ty(&function), Ok(RustType::Class))
     }
 
     // Call a builtin function, class or method with arguments that are
@@ -200,79 +207,80 @@ impl Emitter<'_, '_> {
     // first.
     pub(super) fn builtin_value(
         &mut self,
-        function: &Expr,
+        function: ExprNode<'_>,
         args: Vec<Typed>,
         returns: RustType,
     ) -> Result<Typed> {
         let at = function.start();
         if args.iter().any(|&(_, ty)| ty == RustType::Iterable) {
             return Err(Unsupported::operation(
-                function,
+                &function,
                 "builtin function value that takes an `Iterable`",
             ));
         }
         let mut args = args.into_iter();
-        if let Some(runtime) = self.program.library_function(self.module, function) {
+        if let Some(runtime) = self
+            .program
+            .library_function(self.module, function.as_ast())
+        {
             let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
-            return self.library_call(function, runtime, args);
+            return self.library_call(&function, runtime, args);
         }
-        match function {
-            Expr::Name(name) if name.id.as_str() == "bytes" => {
+        if let Some(name) = function.as_name() {
+            if name.id() == "bytes" {
                 let args = args.map(|arg| Operand::Value(arg, at)).collect();
-                self.bytes_constructor(function, args, Vec::new())
+                return self.bytes_constructor(&function, args, Vec::new());
             }
-            Expr::Name(name) => {
-                let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
-                // The caller converts the result to `returns`.
-                self.builtin(function, &name.id, &args, RustType::Value)
-            }
-            Expr::Attribute(_) if builtins::str_class_method(&self.model, function) => {
-                let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
-                self.str_maketrans(function, &args)
-            }
-            Expr::Attribute(attr) => {
-                let Some((code, ty)) = args.next() else {
-                    return Err(Unsupported::operation(
-                        function,
-                        format!("method `{}` without a receiver", attr.attr),
-                    ));
-                };
-                let class = match analysis::builtin_class(&self.model, &attr.value) {
-                    Some("Str") => RustType::String,
-                    Some("Bytes") => RustType::Bytes,
-                    Some("List") => RustType::List,
-                    Some("Dict") => RustType::Dict,
-                    Some("Tuple") => RustType::Tuple,
-                    Some("Set") => RustType::Set,
-                    Some("FrozenSet") => RustType::FrozenSet,
-                    Some("Slice") => RustType::Slice,
-                    _ => RustType::Number,
-                };
-                let receiver = if ty.is_tagged() {
-                    expr::unbox(code, class)?
-                } else {
-                    (code, ty)
-                };
-                let python = match attr.value.as_ref() {
-                    Expr::Name(class) => class.id.to_string(),
-                    _ => bail!("{}: expected a builtin class", self.location(at)),
-                };
-                self.builtin_method(
-                    function,
-                    receiver,
-                    &python,
-                    &attr.attr,
-                    args.collect(),
-                    returns,
-                )
-            }
-            _ => bail!("{}: expected a builtin", self.location(at)),
+            let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
+            // The caller converts the result to `returns`.
+            return self.builtin(&function, name.id(), &args, RustType::Value);
         }
+        if let Some(attr) = function.as_attr() {
+            if self.resolve().is_str_class_method(function) {
+                let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
+                return self.str_maketrans(&function, &args);
+            }
+            let Some((code, ty)) = args.next() else {
+                return Err(Unsupported::operation(
+                    &function,
+                    format!("method `{}` without a receiver", attr.attr()),
+                ));
+            };
+            let class = match self.resolve().builtin_class(attr.value()) {
+                Some("Str") => RustType::String,
+                Some("Bytes") => RustType::Bytes,
+                Some("List") => RustType::List,
+                Some("Dict") => RustType::Dict,
+                Some("Tuple") => RustType::Tuple,
+                Some("Set") => RustType::Set,
+                Some("FrozenSet") => RustType::FrozenSet,
+                Some("Slice") => RustType::Slice,
+                _ => RustType::Number,
+            };
+            let receiver = if ty.is_tagged() {
+                expr::unbox(code, class)?
+            } else {
+                (code, ty)
+            };
+            let Some(class_name) = attr.value().as_name() else {
+                bail!("{}: expected a builtin class", self.location(at));
+            };
+            let python = class_name.id().to_owned();
+            return self.builtin_method(
+                &function,
+                receiver,
+                &python,
+                attr.attr(),
+                args.collect(),
+                returns,
+            );
+        }
+        bail!("{}: expected a builtin", self.location(at))
     }
 
     fn function_body(
         &mut self,
-        function: &Expr,
+        function: ExprNode<'_>,
         args: Vec<Typed>,
         returns: RustType,
     ) -> Result<Body> {
@@ -281,11 +289,11 @@ impl Emitter<'_, '_> {
 
     fn called_body(
         &mut self,
-        function: &Expr,
+        function: ExprNode<'_>,
         args: Vec<Typed>,
         returns: RustType,
     ) -> Result<Body> {
-        if let Expr::Lambda(lambda) = function {
+        if let Some(lambda) = function.as_lambda() {
             return self.lambda_body(lambda, args);
         }
         if let Some((code, callable)) = self.function_local(function)? {
@@ -320,10 +328,11 @@ impl Emitter<'_, '_> {
             });
         }
         if let Some(attr) = self.builtin_method_read(function) {
-            let (setup, receiver) = self.held_receiver(attr, &Operand::Expr(&attr.value))?;
-            let python = self.python_type(&attr.value);
+            let (setup, receiver) =
+                self.held_receiver(attr.as_ast(), &Operand::from_node(attr.value()))?;
+            let python = self.python_type(attr.value().as_ast());
             let value =
-                self.builtin_method(function, receiver, &python, &attr.attr, args, returns)?;
+                self.builtin_method(&function, receiver, &python, attr.attr(), args, returns)?;
             return Ok(Body {
                 setup,
                 bindings: TokenStream::new(),
@@ -338,10 +347,12 @@ impl Emitter<'_, '_> {
                 value,
             });
         }
-        let found = match function {
-            Expr::Name(name) => self.named_function(function, name, "passing")?,
-            Expr::Attribute(attr) => self.module_attribute_function(function, attr, "passing")?,
-            _ => None,
+        let found = if let Some(name) = function.as_name() {
+            self.named_function(&function, name, "passing")?
+        } else if let Some(attr) = function.as_attr() {
+            self.module_attribute_function(&function, attr, "passing")?
+        } else {
+            None
         };
         let Some((sig, guard)) = found else {
             return Err(Mismatch::error(format!(
@@ -358,23 +369,27 @@ impl Emitter<'_, '_> {
 
     // The object and the name of the method that a call of `function` runs: the
     // `__call__` of an object, or a method that an object binds.
-    fn method_receiver<'e>(&self, function: &'e Expr) -> Result<Option<(&'e Expr, String)>> {
+    fn method_receiver<'e>(
+        &self,
+        function: ExprNode<'e>,
+    ) -> Result<Option<(ExprNode<'e>, String)>> {
         if self.holds_object(function)? {
             return Ok(Some((function, classes::CALL.to_owned())));
         }
-        let Expr::Attribute(attr) = function else {
+        let Some(attr) = function.as_attr() else {
             return Ok(None);
         };
-        if analysis::is_super(&self.model, &attr.value) || !self.holds_object(&attr.value)? {
+        if self.resolve().is_super(attr.value()) || !self.holds_object(attr.value())? {
             return Ok(None);
         }
-        let name = self.classes.mangled(self.defining, &attr.attr);
-        Ok(Some((&attr.value, name)))
+        let name = self.classes.mangled(self.defining, attr.attr());
+        Ok(Some((attr.value(), name)))
     }
 
     // Report whether `expr` gives an object of a class of the program.
-    fn holds_object(&self, expr: &Expr) -> Result<bool> {
-        Ok(self.union_of(expr).is_some() || matches!(self.class_of(expr)?, Some((_, false))))
+    fn holds_object(&self, expr: ExprNode<'_>) -> Result<bool> {
+        Ok(self.union_of(expr.as_ast()).is_some()
+            || matches!(self.class_of(expr.as_ast())?, Some((_, false))))
     }
 
     // Call the method `name` of the object that `object` gives, which the code
@@ -382,18 +397,18 @@ impl Emitter<'_, '_> {
     // decorates the method or holds the function as an attribute.
     fn method_body(
         &mut self,
-        function: &Expr,
-        object: &Expr,
+        function: ExprNode<'_>,
+        object: ExprNode<'_>,
         name: &str,
         args: &[Typed],
     ) -> Result<Option<Body>> {
-        let Some(receivers) = self.ty(object)?.receivers() else {
+        let Some(receivers) = self.ty(&object)?.receivers() else {
             return Ok(None);
         };
         let Some(targets) = self.receiver_targets(receivers, name) else {
             return Ok(None);
         };
-        let (code, receivers) = self.object_receivers(object)?;
+        let (code, receivers) = self.object_receivers(object.as_ast())?;
         let id = format_ident!("h{}", function.start().to_u32());
         let value = self.dispatch(
             function.start(),
@@ -422,13 +437,8 @@ impl Emitter<'_, '_> {
         }))
     }
 
-    fn lambda_body(&mut self, lambda: &ExprLambda, args: Vec<Typed>) -> Result<Body> {
-        let parameters = lambda
-            .parameters
-            .as_deref()
-            .map_or_else(Vec::new, |parameters| {
-                parameters.iter_non_variadic_params().collect()
-            });
+    fn lambda_body(&mut self, lambda: LambdaNode<'_>, args: Vec<Typed>) -> Result<Body> {
+        let parameters = lambda.non_variadic_params();
         if parameters.len() != args.len() {
             return Err(Mismatch::error(format!(
                 "{}: invalid lambda",
@@ -441,20 +451,21 @@ impl Emitter<'_, '_> {
         let mut setup = TokenStream::new();
         for default in parameters
             .iter()
-            .filter_map(|parameter| parameter.default.as_deref())
+            .filter_map(|parameter| parameter.default())
         {
-            let (code, _) = self.expr(default)?;
+            let (code, _) = self.expr(default.as_ast())?;
             setup.extend(quote!(let _ = #code;));
         }
         let mut params = Vec::new();
         let mut values = Vec::new();
         for (parameter, arg) in parameters.iter().zip(args) {
-            let fitted = self.fit(arg, self.ty(*parameter)?, lambda)?;
-            params.push((parameter.name().as_str(), fitted.1));
+            let fitted = self.fit(arg, self.ty(parameter)?, &lambda)?;
+            params.push((parameter.name(), fitted.1));
             values.push(fitted);
         }
-        let (value, scope) =
-            self.lambda_scope(lambda, &params, |emitter| emitter.expr(&lambda.body))?;
+        let (value, scope) = self.lambda_scope(lambda, &params, |emitter| {
+            emitter.expr(lambda.body().as_ast())
+        })?;
         let mut bindings = TokenStream::new();
         for ((id, ty, mutable), arg) in scope.params.into_iter().zip(values) {
             let qualifier = mutable.then(|| quote!(mut));
@@ -473,7 +484,7 @@ impl Emitter<'_, '_> {
     // evaluated, filling in its captures and defaults.
     fn invoke_values(
         &mut self,
-        function: &Expr,
+        function: ExprNode<'_>,
         mut sig: Signature,
         args: Vec<Typed>,
     ) -> Result<Typed> {

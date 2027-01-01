@@ -16,20 +16,41 @@ pub(crate) mod recovery;
 pub(crate) mod shared_methods;
 pub(crate) mod types;
 
+use std::collections::HashSet;
+
 use anyhow::{Context as _, Result, anyhow};
-use ruff_db::source;
-use ruff_python_ast::{Expr, ExprRef};
+use ruff_db::{
+    files::File as RuffFile,
+    source,
+    system::{SystemPath as RuffSystemPath, SystemPathBuf as RuffSystemPathBuf},
+};
+use ruff_python_ast::{
+    Expr, ExprName, ExprRef, Stmt,
+    visitor::{self, Visitor},
+};
+use ruff_python_stdlib::{builtins as stdlib_builtins, identifiers};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::types::Type;
 
+use super::nodes::{
+    AssertNode, ClassDefNode, ComprehensionNode, DecoratorNode, ExprNode, FunctionDefNode,
+    GeneratorNode, LambdaNode, MatchClassNode, NameNode, OwnedNameNode, PatternNode, StmtNode,
+    StmtSliceNode, TryNode, WithItemNode, WithNode,
+};
 use super::ops::HirPythonVersion;
 
 use crate::analysis::{
-    Model as AnalysisModel, aliases::InferredType, classes::Classes, dunder::Dunder,
-    enums::Enumeration, managers,
+    self, Model as AnalysisModel,
+    aliases::InferredType,
+    class_patterns,
+    classes::{Classes, Role},
+    closure, decorators,
+    dunder::Dunder,
+    enums::Enumeration,
+    flow, managers, named, rebinding,
 };
 use crate::diagnostics;
-use crate::program::Program;
+use crate::program::{self, Module, Program};
 use crate::rust_type::{self, RustType, UnsupportedType};
 
 /// Opaque semantic model handle passed through `codegen/` without importing `ty_*`.
@@ -37,6 +58,60 @@ pub(crate) type Model<'db> = AnalysisModel<'db>;
 
 /// Opaque Python module name handle passed through `codegen` without importing `ty_*`.
 pub(crate) type ModuleName = ty_module_resolver::ModuleName;
+
+/// Opaque file handle passed through `codegen` without importing `ruff_db`.
+pub(crate) type File = RuffFile;
+
+/// Opaque system path handle passed through `codegen` without importing `ruff_db`.
+pub(crate) type SystemPath = RuffSystemPath;
+
+/// Opaque owned system path passed through `codegen` without importing `ruff_db`.
+pub(crate) type SystemPathBuf = RuffSystemPathBuf;
+
+/// Opaque Python version passed through `codegen` without importing `ruff_python_ast`.
+pub(crate) type PythonVersion = ruff_python_ast::PythonVersion;
+
+/// Return the source text of `module`.
+pub(crate) fn module_source_text(module: &Module<'_>) -> String {
+    source::source_text(module.model.db(), module.model.file()).to_string()
+}
+
+/// Report whether `name` is a Python builtin in the given minor release.
+pub(crate) fn is_python_builtin(name: &str, minor: u8) -> bool {
+    stdlib_builtins::is_python_builtin(name, minor, false)
+}
+
+/// Report whether `name` is a valid Python identifier.
+pub(crate) fn is_identifier(name: &str) -> bool {
+    identifiers::is_identifier(name)
+}
+
+/// Return the `(module_name, range)` pairs for runtime imports in `module`.
+pub(crate) fn runtime_import_names<'a>(module: &'a Module<'_>) -> Vec<(&'a str, TextRange)> {
+    let mut found = Vec::new();
+    for (stmt, _) in program::runtime_imports(module.parsed.suite(), &module.dead) {
+        match stmt {
+            Stmt::Import(import) => {
+                found.extend(
+                    import
+                        .names
+                        .iter()
+                        .map(|alias| (alias.name.as_str(), alias.range())),
+                );
+            }
+            Stmt::ImportFrom(import) if import.level == 0 => {
+                found.extend(
+                    import
+                        .module
+                        .iter()
+                        .map(|name| (name.as_str(), name.range())),
+                );
+            }
+            _ => {}
+        }
+    }
+    found
+}
 
 /// Construct an owned semantic model for `module` in `program`.
 pub(crate) fn module_model<'db>(program: &Program<'db>, module: usize) -> Model<'db> {
@@ -132,5 +207,473 @@ impl<'a, 'db> Context<'a, 'db> {
             .any(|(name, annotation)| {
                 annotation.range() == range || name.as_str() == &source[range]
             })
+    }
+
+    pub(crate) fn is_never(&self, expr: ExprNode<'_>) -> bool {
+        analysis::never(self.model, expr.0)
+    }
+
+    pub(crate) fn is_builtin(&self, expr: ExprNode<'_>, name: &str) -> bool {
+        analysis::builtin(self.model, expr.0, name)
+    }
+
+    pub(crate) fn builtin_class(&self, expr: ExprNode<'_>) -> Option<&'static str> {
+        analysis::builtin_class(self.model, expr.0)
+    }
+
+    pub(crate) fn is_super(&self, expr: ExprNode<'_>) -> bool {
+        analysis::is_super(self.model, expr.0)
+    }
+
+    pub(crate) fn is_str_class_method(&self, expr: ExprNode<'_>) -> bool {
+        builtins::str_class_method(self.model, expr.0)
+    }
+
+    pub(crate) fn is_param_spec_attribute(&self, expr: ExprNode<'_>) -> bool {
+        expr.inferred_type(self.model)
+            .is_some_and(|ty| rust_type::is_param_spec_attribute(self.model.db(), ty))
+    }
+
+    pub(crate) fn function_free_names(&self, def: FunctionDefNode<'_>) -> Vec<String> {
+        let parsed = &self.program.modules[self.module].parsed;
+        closure::free_names(self.model, parsed, def.0)
+            .into_iter()
+            .map(|free| free.name.id.to_string())
+            .collect()
+    }
+
+    pub(crate) fn function_defers(&self, def: FunctionDefNode<'_>) -> bool {
+        self.class
+            .zip(self.defining)
+            .is_some_and(|(concrete, owner)| {
+                analysis::classes::defers(self.program, self.classes, concrete, owner, def.0)
+            })
+    }
+
+    pub(crate) fn function_role(&self, defining: usize, def: FunctionDefNode<'_>) -> Role {
+        self.classes.role_of(defining, def.0).1
+    }
+
+    pub(crate) fn function_has_descriptor(&self, def: FunctionDefNode<'_>) -> bool {
+        decorators::descriptor(self.model, def.0).is_some()
+    }
+
+    pub(crate) fn function_returns_none(&self, def: FunctionDefNode<'_>) -> bool {
+        types::returns_none(self, def.0)
+    }
+
+    pub(crate) fn function_yields(&self, def: FunctionDefNode<'_>) -> bool {
+        let _ = self;
+        analysis::yields(def.0)
+    }
+
+    pub(crate) fn function_returns_value(&self, def: FunctionDefNode<'_>) -> bool {
+        let _ = self;
+        analysis::returns_value(def.0)
+    }
+
+    pub(crate) fn function_always_returns(&self, def: FunctionDefNode<'_>) -> bool {
+        flow::always_returns(self.model, &def.0.body)
+    }
+
+    pub(crate) fn function_declared_globals(&self, def: FunctionDefNode<'_>) -> HashSet<String> {
+        let _ = self;
+        rebinding::declared_globals(def.0)
+    }
+
+    pub(crate) fn function_stores_name(&self, def: FunctionDefNode<'_>, name: &str) -> bool {
+        let _ = self;
+        def.0
+            .body
+            .iter()
+            .any(|stmt| analysis::stored_names(stmt).contains(&name))
+    }
+
+    pub(crate) fn lambda_unfixed(&self, lambda: LambdaNode<'a>) -> Option<NameNode<'a>> {
+        let parsed = &self.program.modules[self.module].parsed;
+        closure::unfixed(self.model, parsed, lambda.0).map(NameNode)
+    }
+
+    pub(crate) fn generator_shared_reads(
+        &self,
+        generator: GeneratorNode<'_>,
+    ) -> Vec<OwnedNameNode> {
+        let parsed = &self.program.modules[self.module].parsed;
+        closure::shared(self.model, parsed, generator.0)
+            .into_iter()
+            .map(|shared| OwnedNameNode(shared.reads[0].clone()))
+            .collect()
+    }
+
+    pub(crate) fn awaits_in(
+        &self,
+        generators: &[ComprehensionNode<'_>],
+        elements: &[ExprNode<'_>],
+    ) -> bool {
+        let _ = self;
+        let clauses: Vec<_> = generators.iter().map(|g| g.0.clone()).collect();
+        let elts: Vec<_> = elements.iter().map(|e| e.0).collect();
+        analysis::awaits_in(&clauses, &elts)
+    }
+
+    pub(crate) fn is_steady_binding(&self, bindings: &[OwnedNameNode], name: NameNode<'_>) -> bool {
+        let read = name.inferred_type(self.model);
+        let environment = self.model.program_environment();
+        bindings.iter().all(|binding| {
+            binding
+                .0
+                .inferred_type(self.model)
+                .zip(read)
+                .is_some_and(|(bound, read)| {
+                    bound.is_assignable_to(self.model.db(), &environment, read)
+                })
+        })
+    }
+
+    pub(crate) fn pattern_capture_type(&self, name: &str, range: TextRange) -> RustType {
+        struct Reads<'e> {
+            name: &'e str,
+            found: Vec<&'e ExprName>,
+        }
+        impl<'e> Visitor<'e> for Reads<'e> {
+            fn visit_expr(&mut self, expr: &'e Expr) {
+                if let Expr::Name(name) = expr
+                    && name.ctx.is_load()
+                    && name.id.as_str() == self.name
+                {
+                    self.found.push(name);
+                }
+                visitor::walk_expr(self, expr);
+            }
+        }
+        let db = self.model.db();
+        let parsed = &self.program.modules[self.module].parsed;
+        let mut reads = Reads {
+            name,
+            found: Vec::new(),
+        };
+        reads.visit_body(parsed.suite());
+        reads
+            .found
+            .into_iter()
+            .filter(|read| {
+                self.model
+                    .reaching_definitions(read)
+                    .is_some_and(|reaching| {
+                        reaching.definitions().iter().any(|definition| {
+                            definition.file(db) == self.model.file()
+                                && definition.focus_range(db, parsed).range() == range
+                        })
+                    })
+            })
+            .map(|read| self.ty(read).unwrap_or(RustType::Value))
+            .reduce(RustType::join)
+            .unwrap_or(RustType::Value)
+    }
+
+    pub(crate) fn pattern_captures<'e>(
+        &self,
+        pattern: PatternNode<'e>,
+    ) -> Vec<(&'e str, TextRange)> {
+        let _ = self;
+        named::captures(pattern.0)
+            .into_iter()
+            .map(|id| (id.id.as_str(), id.range()))
+            .collect()
+    }
+
+    pub(crate) fn class_pattern_is_builtin(&self, cls: ExprNode<'_>) -> bool {
+        let builtin = self.program.builtin_source(self.module, cls.0);
+        builtin.is_some_and(|(module, class)| {
+            analysis::builtin_class(&self.program.modules[module].model, class).is_some()
+        })
+    }
+
+    pub(crate) fn class_pattern_attributes<'e>(
+        &self,
+        class: usize,
+        pattern: MatchClassNode<'e>,
+    ) -> Result<Vec<(String, PatternNode<'e>)>> {
+        let attributes = class_patterns::attributes(self.classes, class, pattern.0)
+            .map_err(|unsupported| anyhow!(unsupported.message()))?;
+        Ok(attributes
+            .into_iter()
+            .map(|(name, pat)| (name, PatternNode(pat)))
+            .collect())
+    }
+
+    pub(crate) fn class_pattern_keywords<'e>(
+        &self,
+        pattern: MatchClassNode<'e>,
+    ) -> Vec<(String, PatternNode<'e>)> {
+        let _ = self;
+        class_patterns::keywords(pattern.0)
+            .map(|(name, pat)| (name, PatternNode(pat)))
+            .collect()
+    }
+
+    pub(crate) fn is_marker_decorator(&self, decorator: DecoratorNode<'_>) -> bool {
+        decorators::marks(self.model, decorator.0)
+    }
+
+    pub(crate) fn annotations_evaluated(&self, python: HirPythonVersion) -> bool {
+        let suite = self.program.modules[self.module].parsed.suite();
+        analysis::annotations(suite, python) == analysis::Annotations::Evaluated
+    }
+
+    pub(crate) fn is_module_level(&self, name: NameNode<'_>) -> bool {
+        analysis::module_level(self.model, name.0)
+    }
+
+    pub(crate) fn is_valued_type(&self, name: &str) -> bool {
+        let definitions = analysis::global_definitions(self.model, name);
+        definitions.len() > 1
+            && definitions
+                .iter()
+                .any(|&definition| !self.program.binds_alias(definition))
+    }
+
+    pub(crate) fn package_binds_name(&self, package: usize, name: &str) -> bool {
+        let suite = self.program.modules[package].parsed.suite();
+        suite.iter().any(|stmt| {
+            let (aliases, from) = match stmt {
+                Stmt::Import(import) => (&import.names, false),
+                Stmt::ImportFrom(import) => (&import.names, true),
+                _ => return false,
+            };
+            aliases
+                .iter()
+                .any(|alias| program::bound_name(alias, from) == name)
+        })
+    }
+
+    pub(crate) fn assert_passes(&self, assert: AssertNode<'_>) -> bool {
+        analysis::passes(self.model, assert.0)
+    }
+
+    pub(crate) fn expr_is_false(&self, expr: ExprNode<'_>) -> bool {
+        let _ = self;
+        flow::is_false(expr.0)
+    }
+
+    pub(crate) fn clauses_diverge(&self, clauses: TryNode<'_>) -> bool {
+        flow::clauses_diverge(self.model, clauses.0)
+    }
+
+    pub(crate) fn stmt_slice_runs(&self, stmts: StmtSliceNode<'_>) -> bool {
+        flow::runs(self.model, stmts.0)
+    }
+
+    pub(crate) fn stmt_slice_deletions<'e>(&self, stmts: StmtSliceNode<'e>) -> HashSet<&'e str> {
+        let _ = self;
+        analysis::deletions::within(stmts.0)
+    }
+
+    pub(crate) fn try_pre_finally_deletions<'e>(&self, clauses: TryNode<'e>) -> Vec<&'e str> {
+        let _ = self;
+        let mut names = Vec::new();
+        for body in flow::clauses_before_finally(clauses.0) {
+            names.extend(analysis::deletions::within(body));
+        }
+        names
+    }
+
+    pub(crate) fn with_diverges_within(
+        &self,
+        statement: WithNode<'_>,
+        rest: &[WithItemNode<'_>],
+    ) -> bool {
+        let offset = statement.0.items.len() - rest.len();
+        flow::diverges_within(self.model, statement.0, &statement.0.items[offset..])
+    }
+
+    pub(crate) fn manager_suppresses(&self, expr: ExprNode<'_>, is_async: bool) -> bool {
+        managers::suppresses(self.model, expr.0, is_async)
+    }
+
+    pub(crate) fn named_exceptions<'e>(&self, classes: ExprNode<'e>) -> Vec<ExprNode<'e>> {
+        let _ = self;
+        analysis::exceptions::named(classes.0)
+            .iter()
+            .map(ExprNode)
+            .collect()
+    }
+
+    pub(crate) fn accepts_name(
+        &self,
+        definer: usize,
+        def: FunctionDefNode<'_>,
+        owner: usize,
+    ) -> bool {
+        classes::accepts_name(self, definer, def.0, owner)
+    }
+
+    pub(crate) fn named_bound<'e>(
+        &self,
+        expr: ExprNode<'e>,
+        outcome: Option<bool>,
+    ) -> HashSet<&'e str> {
+        let _ = self;
+        named::bound(expr.0, outcome)
+    }
+
+    pub(crate) fn is_final(&self, name: NameNode<'_>) -> bool {
+        analysis::is_final(self.model, name.0)
+    }
+
+    pub(crate) fn is_implicit_name(&self, name: NameNode<'_>) -> bool {
+        analysis::implicit(self.model, name.0)
+    }
+
+    pub(crate) fn is_generic_base(&self, expr: ExprNode<'_>) -> bool {
+        analysis::classes::generic_base(self.model, expr.0)
+    }
+
+    pub(crate) fn is_unreachable(&self, range: TextRange) -> bool {
+        analysis::unreachable(self.model, range)
+    }
+
+    pub(crate) fn reads_alias_name(&self, name: NameNode<'_>) -> bool {
+        self.program.reads_alias_name(self.module, name.0)
+    }
+
+    pub(crate) fn module_of(&self, expr: ExprNode<'_>) -> Option<usize> {
+        self.program.module_of(self.module, expr.0)
+    }
+
+    pub(crate) fn class_defined_by(&self, class: ClassDefNode<'_>) -> usize {
+        self.classes.defined_by(self.model, class.0)
+    }
+
+    pub(crate) fn method_role_of(&self, class: usize, def: FunctionDefNode<'_>) -> (String, Role) {
+        self.classes.role_of(class, def.0)
+    }
+
+    pub(crate) fn holds_only_objects(&self, expr: ExprNode<'_>) -> bool {
+        let Some(ty) = expr.inferred_type(self.model) else {
+            return false;
+        };
+        let classes = self.program.classes.scope(self.defining.or(self.class));
+        let environment = self.model.program_environment();
+        rust_type::holds_only_objects(self.model.db(), &environment, classes, ty)
+    }
+
+    pub(crate) fn names_class_parameter(&self, name: NameNode<'_>, range: TextRange) -> bool {
+        let parsed = &self.program.modules[self.module].parsed;
+        analysis::names_parameter(self.model, parsed, name.0, range)
+    }
+
+    pub(crate) fn can_read_class_parameter(
+        &self,
+        name: NameNode<'_>,
+        param_name: &str,
+        range: TextRange,
+    ) -> bool {
+        let parsed = &self.program.modules[self.module].parsed;
+        analysis::can_read_parameter(
+            self.model,
+            parsed,
+            name.0,
+            &ruff_python_ast::Identifier::new(param_name.to_owned(), range),
+        )
+    }
+
+    pub(crate) fn order_items_from_nodes(
+        &self,
+        exprs: &[ExprNode<'_>],
+    ) -> ordering::OrderItems<'db> {
+        let cloned: Vec<_> = exprs.iter().map(|expr| (*expr.0).clone()).collect();
+        ordering::OrderItems::from_iterables(self, &cloned)
+    }
+
+    pub(crate) fn builtin_class_info(
+        &self,
+        expr: ExprNode<'_>,
+    ) -> Option<(classes::BuiltinClass, bool, bool)> {
+        let class = classes::builtin_class(self.model, expr.0)?;
+        let is_type = analysis::builtin(self.model, expr.0, "type");
+        let is_dict = analysis::builtin_class(self.model, expr.0) == Some("Dict");
+        Some((class, is_type, is_dict))
+    }
+
+    pub(crate) fn aliased_builtin_class_info(
+        &self,
+        expr: ExprNode<'_>,
+    ) -> Option<(classes::BuiltinClass, bool, bool)> {
+        let (module, builtin) = self.program.aliased_builtin(self.module, expr.0)?;
+        let model = &self.program.modules[module].model;
+        let class = classes::builtin_class(model, builtin)?;
+        let is_type = analysis::builtin(model, builtin, "type");
+        let is_dict = analysis::builtin_class(model, builtin) == Some("Dict");
+        Some((class, is_type, is_dict))
+    }
+
+    pub(crate) fn python_type_node(&self, expr: ExprNode<'_>) -> String {
+        self.python_type(expr.0)
+    }
+
+    pub(crate) fn lambda_walrus_targets<'e>(&self, lambda: LambdaNode<'e>) -> Vec<&'e str> {
+        let _ = self;
+        named::targets(&lambda.0.body)
+            .into_iter()
+            .map(|target| target.id.as_str())
+            .collect()
+    }
+
+    pub(crate) fn stored_names<'b>(&self, stmt: StmtNode<'b>) -> Vec<&'b str> {
+        let _ = self;
+        analysis::stored_names(stmt.0)
+    }
+
+    pub(crate) fn stmt_is_gated(&self, stmt: StmtNode<'_>, gated: &[TextRange]) -> bool {
+        struct Nested(Vec<TextRange>);
+        impl<'e> Visitor<'e> for Nested {
+            fn visit_stmt(&mut self, stmt: &'e Stmt) {
+                self.0.push(stmt.range());
+            }
+        }
+        let _ = self;
+        let mut nested = Nested(Vec::new());
+        visitor::walk_stmt(&mut nested, stmt.0);
+        let outer = stmt.range();
+        gated.iter().any(|&range| {
+            range.contains_range(outer)
+                || (outer.contains_range(range)
+                    && !nested.0.iter().any(|inner| inner.contains_range(range)))
+        })
+    }
+
+    pub(crate) fn header_target_names(&self, stmt: StmtNode<'_>) -> Vec<String> {
+        let _ = self;
+        named::header_targets(stmt.0)
+            .into_iter()
+            .map(|name| name.id.to_string())
+            .collect()
+    }
+
+    pub(crate) fn is_overload_def(&self, def: FunctionDefNode<'_>) -> bool {
+        decorators::overload(self.model, def.0)
+    }
+
+    pub(crate) fn is_decorated_def(&self, def: FunctionDefNode<'_>) -> bool {
+        decorators::decorated(self.program, self.module, def.0)
+    }
+
+    pub(crate) fn running_decorators<'e>(
+        &self,
+        def: FunctionDefNode<'e>,
+    ) -> Vec<DecoratorNode<'e>> {
+        decorators::running(self.program, self.module, def.0)
+            .into_iter()
+            .map(DecoratorNode)
+            .collect()
+    }
+
+    pub(crate) fn binding_callable_name(&self, module: usize, name: &str) -> Option<(usize, &str)> {
+        match self.program.binding(module, name) {
+            program::Binding::Function(source, def) => Some((source, def.name.as_str())),
+            program::Binding::Class(source, class) => Some((source, class.name.as_str())),
+            _ => None,
+        }
     }
 }

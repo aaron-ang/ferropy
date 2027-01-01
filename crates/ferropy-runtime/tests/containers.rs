@@ -504,7 +504,6 @@ fn optional_values_box_unbox_and_test() {
 
 #[test]
 fn isinstance_follows_the_class_hierarchy() {
-    use ferropy_runtime::Class;
     assert!(Value::Bool(true).is_instance(&[Class::Int]));
     assert!(!int(1).is_instance(&[Class::Bool]));
     assert!(!int(1).is_instance(&[Class::Float]));

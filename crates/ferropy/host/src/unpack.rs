@@ -5,6 +5,8 @@
 //! once extraction succeeds. A rebuilt program gets its own directory and
 //! reuses the same interpreter home.
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::{
     error::Error,
     fs::{self, File},
@@ -136,11 +138,7 @@ fn extract(
     let contents = temporary.path().join("contents");
     ZipArchive::new(Cursor::new(archive))?.extract(&contents)?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        fs::set_permissions(&contents, fs::Permissions::from_mode(0o700))?;
-    }
+    fs::set_permissions(&contents, fs::Permissions::from_mode(0o700))?;
     policy
         .verifier()
         .secure_dir(&contents)?

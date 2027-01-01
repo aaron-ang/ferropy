@@ -1,9 +1,9 @@
 mod signatures;
 mod wrappers;
 
+use crate::hir::resolve::SystemPath;
 use anyhow::{Context, Result};
 use quote::quote;
-use ruff_db::system::SystemPath;
 
 use super::{Checked, Crate};
 use crate::db::TranspilerDb;

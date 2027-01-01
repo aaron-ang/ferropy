@@ -25,6 +25,7 @@ use crate::analysis::{
     dataclasses::{Default, Field},
     dunder::Dunder,
 };
+use crate::hir::nodes::ExprNode;
 use crate::hir::ops::{HirCmpOp, HirPythonVersion};
 use crate::rust_type::{Class, RustType};
 use crate::syntax;
@@ -172,15 +173,18 @@ impl<'a> Emitter<'a, '_> {
                 }
                 Some(Fallback::Stored(key))
             }
-            Default::Value(value) => {
-                Some(self.declare_default(&Operand::Expr(value), ty, key, None)?)
-            }
-            Default::Factory(factory) => {
-                Some(match self.empty_container(&Operand::Expr(factory)) {
+            Default::Value(value) => Some(self.declare_default(
+                &Operand::Expr(ExprNode::from_ast(value)),
+                ty,
+                key,
+                None,
+            )?),
+            Default::Factory(factory) => Some(
+                match self.empty_container(&Operand::Expr(ExprNode::from_ast(factory))) {
                     Some(value) => Fallback::Constant(value),
                     None => Fallback::Called(key),
-                })
-            }
+                },
+            ),
         })
     }
 
@@ -200,7 +204,7 @@ impl<'a> Emitter<'a, '_> {
         let dataclass = class.dataclass.iter().flat_map(|found| &found.names);
         let enumeration = class.enumeration.iter().flat_map(|found| &found.names);
         for name in dataclass.chain(enumeration) {
-            match self.check_bound(name) {
+            match self.check_bound(ExprNode::from_ast(name)) {
                 Ok(checks) => self.push(checks),
                 Err(error) => self.rejected.push(error.downcast()?),
             }
@@ -227,11 +231,12 @@ impl<'a> Emitter<'a, '_> {
             return Ok(None);
         };
         Ok(Some(match field.default {
-            Default::Value(value) => Given::Value(Operand::Expr(value)),
+            Default::Value(value) => Given::Value(Operand::Expr(ExprNode::from_ast(value))),
             Default::Required => Given::Other,
             Default::Factory(factory) => {
-                if self.empty_container(&Operand::Expr(factory)).is_some() {
-                    let checks = self.check_bound(factory)?;
+                let factory_node = ExprNode::from_ast(factory);
+                if self.empty_container(&Operand::Expr(factory_node)).is_some() {
+                    let checks = self.check_bound(factory_node)?;
                     self.push(checks);
                 } else {
                     let function = self.expected(factory, RustType::Function)?;
@@ -468,7 +473,7 @@ impl<'a> Emitter<'a, '_> {
 
     fn order_body(&mut self, class: &'static Class, op: HirCmpOp) -> Result<TokenStream> {
         for field in self.fields(class.index) {
-            self.check_ordered_field(op, field.annotation)?;
+            self.check_ordered_field(op, ExprNode::from_ast(field.annotation))?;
         }
         let left = self.field_values(class, &quote!(object))?;
         let right = self.field_values(class, &quote!(other))?;

@@ -119,6 +119,12 @@ pub(crate) struct HirReturn<'a> {
     pub(crate) annotation: Option<&'a Expr>,
 }
 
+impl<'a> HirReturn<'a> {
+    pub(crate) fn annotation_node(&self) -> Option<super::nodes::ExprNode<'a>> {
+        self.annotation.map(super::nodes::ExprNode)
+    }
+}
+
 /// A lowered function or method declaration.
 #[derive(Clone)]
 pub(crate) struct HirFunction<'a> {
@@ -141,6 +147,12 @@ pub(crate) struct HirFunction<'a> {
     pub(crate) body: HirBody<'a>,
     /// Original AST node, retained for signature/diagnostic metadata.
     pub(crate) def: &'a StmtFunctionDef,
+}
+
+impl<'a> HirFunction<'a> {
+    pub(crate) fn def_node(&self) -> super::nodes::FunctionDefNode<'a> {
+        super::nodes::FunctionDefNode(self.def)
+    }
 }
 
 /// Semantic role of a lowered class declaration.
@@ -317,6 +329,13 @@ pub(crate) fn annotation_type(ctx: &Context<'_, '_>, annotation: &Expr) -> Resul
         .collect::<Result<Vec<_>>>()?;
     let returns = iteration::boundary(ctx.ty(callable.returns)?);
     Ok(RustType::Callable(Callable::intern(params, returns)))
+}
+
+pub(crate) fn annotation_node_type(
+    ctx: &Context<'_, '_>,
+    annotation: super::nodes::ExprNode<'_>,
+) -> Result<RustType> {
+    annotation_type(ctx, annotation.0)
 }
 
 /// Lower a parameter type that outlives the call (default, generator, coroutine).

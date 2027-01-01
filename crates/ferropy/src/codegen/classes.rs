@@ -22,7 +22,6 @@ use std::rc::Rc;
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprName};
 use ruff_text_size::{Ranged, TextSize};
 
 pub(super) use structs::define;
@@ -38,12 +37,14 @@ use super::{
 };
 use crate::{
     analysis::{
-        aliases::InferredType,
         classes::{Lookup, Role, Scope},
         ownership::Operations,
     },
-    hir::resolve::classes as resolve_classes,
-    rust_type::{self, Class, Receivers, RustType, Union},
+    hir::{
+        nodes::{ExprNode, NameNode},
+        resolve::classes as resolve_classes,
+    },
+    rust_type::{Class, Receivers, RustType, Union},
 };
 
 pub(super) use crate::hir::decl::method_key;
@@ -102,26 +103,29 @@ pub(super) enum ClassGuard {
 impl Emitter<'_, '_> {
     // The class of the program that `expr` is an instance of, or that it
     // names when the flag is set.
-    pub(super) fn class_of(&self, expr: &Expr) -> Result<Option<(usize, bool)>> {
+    pub(super) fn class_of<'e>(
+        &self,
+        expr: impl Into<ExprNode<'e>>,
+    ) -> Result<Option<(usize, bool)>> {
         resolve_classes::class_of(&self.resolve(), expr)
     }
 
     // Report whether `name` stands in the class that it names.
-    pub(super) fn enclosed(&self, name: &ExprName) -> bool {
+    pub(super) fn enclosed(&self, name: NameNode<'_>) -> bool {
         self.class_body.is_none() && self.names_class(self.defining, name)
     }
 
     // Report whether `name` means the class that the class body being
     // emitted defines, which is not bound yet.
-    pub(super) fn unbound(&self, name: &ExprName) -> bool {
+    pub(super) fn unbound(&self, name: NameNode<'_>) -> bool {
         self.names_class(self.class_body, name)
     }
 
-    fn names_class(&self, class: Option<usize>, name: &ExprName) -> bool {
+    fn names_class(&self, class: Option<usize>, name: NameNode<'_>) -> bool {
         class.is_some_and(|class| {
             let class = &self.classes.entries[class];
             class.module == self.module
-                && class.statement.name.as_str() == name.id.as_str()
+                && class.statement.name.as_str() == name.id()
                 && class.statement.range().contains_range(name.range())
         })
     }
@@ -136,10 +140,15 @@ impl Emitter<'_, '_> {
     }
 
     // Find the check for the class `expr` names. `cls` always holds a class.
-    pub(super) fn class_guard(&mut self, expr: &Expr, verb: &str) -> Result<ClassGuard> {
-        if let Expr::Subscript(subscript) = expr {
-            let guard = self.class_guard(&subscript.value, verb)?;
-            let arguments = self.check_bound(&subscript.slice)?;
+    pub(super) fn class_guard<'e>(
+        &mut self,
+        expr: impl Into<ExprNode<'e>>,
+        verb: &str,
+    ) -> Result<ClassGuard> {
+        let expr = expr.into();
+        if let Some(subscript) = expr.as_subscript() {
+            let guard = self.class_guard(subscript.value(), verb)?;
+            let arguments = self.check_bound(subscript.slice())?;
             return Ok(match guard {
                 ClassGuard::Declared(guard) if !arguments.is_empty() => {
                     ClassGuard::Declared(Some(quote!(#guard #arguments)))
@@ -164,48 +173,48 @@ impl Emitter<'_, '_> {
             return Ok(ClassGuard::Undeclared);
         }
         if matches!(class.scope, Scope::Function)
-            && let Expr::Name(name) = expr
+            && let Some(name) = expr.as_name()
         {
-            if self.poisoned.contains(name.id.as_str()) {
+            if self.poisoned.contains(name.id()) {
                 return Ok(ClassGuard::Undeclared);
             }
-            if self.locals.contains_key(name.id.as_str())
-                || self.comprehension_variable(name.id.as_str()).is_some()
+            if self.locals.contains_key(name.id())
+                || self.comprehension_variable(name.id()).is_some()
             {
                 return Err(Unsupported::operation(
-                    name,
-                    format!("{verb} `{}` where a local variable shadows it", name.id),
+                    &name,
+                    format!("{verb} `{}` where a local variable shadows it", name.id()),
                 ));
             }
             let own = self.function.as_deref().is_some_and(|enclosing| {
                 class.key == format!("{enclosing}.<locals>.{}", class.statement.name)
             });
-            if own && !self.bound.contains(name.id.as_str()) {
+            if own && !self.bound.contains(name.id()) {
                 return Err(call_ops::unrun(name, verb));
             }
             return Ok(ClassGuard::Declared(None));
         }
         // The type gives the class that an alias names, so only the alias itself
         // needs a check.
-        match expr {
-            Expr::Name(name) if self.program.reads_alias_name(self.module, name) => {
-                if self.poisoned.contains(name.id.as_str()) {
-                    return Ok(ClassGuard::Undeclared);
-                }
-                return Ok(ClassGuard::Declared(self.guard(name)?));
+        if let Some(name) = expr.as_name()
+            && self.resolve().reads_alias_name(name)
+        {
+            if self.poisoned.contains(name.id()) {
+                return Ok(ClassGuard::Undeclared);
             }
-            Expr::Attribute(attr) => {
-                let owner = self.program.module_of(self.module, &attr.value);
-                if owner.is_some_and(|owner| self.program.names_alias(owner, &attr.attr)) {
-                    return Ok(ClassGuard::Declared(Some(self.attribute_checks(attr)?)));
-                }
+            return Ok(ClassGuard::Declared(self.guard(name)?));
+        } else if let Some(attr) = expr.as_attr() {
+            let owner = self.resolve().module_of(attr.value());
+            if owner.is_some_and(|owner| self.program.names_alias(owner, attr.attr())) {
+                return Ok(ClassGuard::Declared(Some(self.attribute_checks(attr)?)));
             }
-            _ => {}
         }
-        let found = match expr {
-            Expr::Name(name) => self.named_function(name, name, verb)?,
-            Expr::Attribute(attr) => self.module_attribute_function(attr, attr, verb)?,
-            _ => None,
+        let found = if let Some(name) = expr.as_name() {
+            self.named_function(&name, name, verb)?
+        } else if let Some(attr) = expr.as_attr() {
+            self.module_attribute_function(&attr, attr, verb)?
+        } else {
+            None
         };
         Ok(found.map_or(ClassGuard::Undeclared, |(_, guard)| {
             ClassGuard::Declared(guard)
@@ -410,7 +419,11 @@ impl Emitter<'_, '_> {
     // The object or union of objects that `expr` evaluates to, borrowed. An
     // expression of a union type holds a tagged value, which a value stored as
     // one of its classes is tagged into, cloning the handle of a stored place.
-    pub(super) fn object_receivers(&mut self, expr: &Expr) -> Result<(TokenStream, Receivers)> {
+    pub(super) fn object_receivers<'e>(
+        &mut self,
+        expr: impl Into<ExprNode<'e>>,
+    ) -> Result<(TokenStream, Receivers)> {
+        let expr = expr.into();
         let union = self.union_of(expr);
         match (self.borrowed(expr)?, union) {
             ((code, ty), Some(union)) => {
@@ -431,9 +444,13 @@ impl Emitter<'_, '_> {
 
     // An object whose attributes or methods the code uses. A local that
     // holds `None` too gives a reference, which spares a copy of the handle.
-    pub(super) fn object(&mut self, expr: &Expr) -> Result<(TokenStream, &'static Class)> {
-        let narrowed = self.ty(expr)?;
-        if let Expr::Name(name) = expr
+    pub(super) fn object<'e>(
+        &mut self,
+        expr: impl Into<ExprNode<'e>>,
+    ) -> Result<(TokenStream, &'static Class)> {
+        let expr = expr.into();
+        let narrowed = self.ty(&expr)?;
+        if let Some(name) = expr.as_name()
             && let Some((place, storage @ RustType::Optional(&RustType::Object(class)))) =
                 self.stored(name)
             && !expr::casts(storage, narrowed)
@@ -449,8 +466,8 @@ impl Emitter<'_, '_> {
 
     // The union that the object of `expr` is one of, when its type is a union
     // of classes.
-    pub(super) fn union_of(&self, expr: &Expr) -> Option<&'static Union> {
-        match self.ty(expr) {
+    pub(super) fn union_of<'e>(&self, expr: impl Into<ExprNode<'e>>) -> Option<&'static Union> {
+        match self.ty(&expr.into()) {
             Ok(RustType::Union(union)) => Some(union),
             _ => None,
         }
@@ -502,20 +519,10 @@ impl Emitter<'_, '_> {
     // Report whether an operand can only be an object of the program's
     // classes, an exception, or `None`.
     fn only_objects(&self, operand: &Operand) -> Result<bool> {
-        let Operand::Expr(expr) = operand else {
+        let Some(expr) = operand.as_node() else {
             return Ok(self.operand_type(operand)?.is_object_or_none());
         };
-        let Some(ty) = expr.inferred_type(&self.model) else {
-            return Ok(false);
-        };
-        let classes = self.program.classes.scope(self.defining.or(self.class));
-        let environment = self.model.program_environment();
-        Ok(rust_type::holds_only_objects(
-            self.model.db(),
-            &environment,
-            classes,
-            ty,
-        ))
+        Ok(self.resolve().holds_only_objects(expr))
     }
 
     // Emit an identity test where an operand is an object, or return `None`
@@ -525,10 +532,9 @@ impl Emitter<'_, '_> {
         left: &Operand,
         right: &Operand,
     ) -> Result<Option<TokenStream>> {
-        let none = |operand: &Operand| matches!(operand, Operand::Expr(Expr::NoneLiteral(_)));
         let (l, r) = (self.operand_type(left)?, self.operand_type(right)?);
         let objects = self.only_objects(left)? || self.only_objects(right)?;
-        if none(left) || none(right) || !objects {
+        if left.is_none_literal() || right.is_none_literal() || !objects {
             return Ok(None);
         }
         if comparisons::same_object(l, left, r, right) {

@@ -8,10 +8,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_python_ast::{
-    Comprehension, Expr, ExprDictComp, ExprGenerator, ExprList, ExprListComp, ExprName,
-    ExprSetComp, ExprTuple, StmtFor,
-};
 use ruff_text_size::{Ranged, TextRange};
 use syn::Lifetime;
 
@@ -23,9 +19,12 @@ use super::{
     expr::{self, Typed},
     unwind,
 };
-use crate::analysis::{self, aliases::InferredType, closure};
 use crate::hir::{
     body::{BlockId, HirBody, StmtId},
+    nodes::{
+        ComprehensionNode, DictCompNode, ExprNode, ForNode, GeneratorNode, ListCompNode, NameNode,
+        OwnedNameNode, SetCompNode,
+    },
     ops::HirPythonVersion,
 };
 use crate::rust_type::RustType;
@@ -42,7 +41,7 @@ pub(super) struct Frame {
 struct Target {
     name: String,
     // Where the comprehension binds the name.
-    bindings: Vec<ExprName>,
+    bindings: Vec<OwnedNameNode>,
 }
 
 impl Target {
@@ -64,32 +63,29 @@ impl Frame {
         }
     }
 
-    fn new(generators: &[Comprehension]) -> Self {
-        fn collect(target: &Expr, targets: &mut Vec<Target>) {
-            match target {
-                Expr::Name(name) => {
-                    let known = targets.iter_mut().find(|target| target.name == *name.id);
-                    if let Some(target) = known {
-                        target.bindings.push(name.clone());
-                        return;
-                    }
-                    targets.push(Target {
-                        name: name.id.to_string(),
-                        bindings: vec![name.clone()],
-                    });
+    fn new(generators: &[ComprehensionNode<'_>]) -> Self {
+        fn collect(target: ExprNode<'_>, targets: &mut Vec<Target>) {
+            if let Some(name) = target.as_name() {
+                let known = targets.iter_mut().find(|target| target.name == name.id());
+                if let Some(target) = known {
+                    target.bindings.push(name.to_owned());
+                    return;
                 }
-                Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
-                    for element in elts {
-                        collect(element, targets);
-                    }
+                targets.push(Target {
+                    name: name.id().to_owned(),
+                    bindings: vec![name.to_owned()],
+                });
+            } else if let Some(elts) = target.sequence_elts() {
+                for element in elts {
+                    collect(element, targets);
                 }
-                Expr::Starred(starred) => collect(&starred.value, targets),
-                _ => {}
+            } else if let Some(starred) = target.as_starred() {
+                collect(starred.value(), targets);
             }
         }
         let mut targets = Vec::new();
         for generator in generators {
-            collect(&generator.target, &mut targets);
+            collect(generator.target(), &mut targets);
         }
         Self {
             targets,
@@ -192,8 +188,8 @@ impl Emitter<'_, '_> {
     // Read the comprehension variable `name` out of its cell, or return `None`
     // for a variable that has none. A stored generator reads it when it runs,
     // though ty gives the type that the variable has where the generator is.
-    pub(super) fn shared_variable(&self, name: &ExprName) -> Result<Option<TokenStream>> {
-        let key = name.id.as_str();
+    pub(super) fn shared_variable(&self, name: NameNode<'_>) -> Result<Option<TokenStream>> {
+        let key = name.id();
         let Some(depth) = self.frame(key) else {
             return Ok(None);
         };
@@ -202,19 +198,12 @@ impl Emitter<'_, '_> {
         if self.shared(depth, index).is_none() {
             return Ok(None);
         }
-        let read = name.inferred_type(&self.model);
-        let environment = self.model.program_environment();
-        let steady = frame.targets[index].bindings.iter().all(|binding| {
-            binding
-                .inferred_type(&self.model)
-                .zip(read)
-                .is_some_and(|(bound, read)| {
-                    bound.is_assignable_to(self.model.db(), &environment, read)
-                })
-        });
+        let steady = self
+            .resolve()
+            .is_steady_binding(&frame.targets[index].bindings, name);
         if depth < self.stored_depth && !steady {
             return Err(Unsupported::planned(
-                name,
+                &name,
                 format!(
                     "generator expression that reads `{key}`, which may hold another type when \
                      the generator runs"
@@ -227,23 +216,28 @@ impl Emitter<'_, '_> {
 
     pub(super) fn list_comprehension(
         &mut self,
-        comprehension: &ExprListComp,
+        comprehension: ListCompNode<'_>,
     ) -> Result<TokenStream> {
         let result = self.result();
-        let generators = &comprehension.generators;
-        let loops = self.building(generators, &[&comprehension.elt], |scope| {
-            let element = scope.boxed(&comprehension.elt)?;
+        let generators = comprehension.generators();
+        let elt = comprehension.elt();
+        let loops = self.building(&generators, &[elt], |scope| {
+            let element = scope.boxed(elt.as_ast())?;
             scope.push(quote!(#result.push(#element);));
             Ok(())
         })?;
         Ok(quote!({ let mut #result = Vec::new(); #loops PyList::new(#result) }))
     }
 
-    pub(super) fn set_comprehension(&mut self, comprehension: &ExprSetComp) -> Result<TokenStream> {
+    pub(super) fn set_comprehension(
+        &mut self,
+        comprehension: SetCompNode<'_>,
+    ) -> Result<TokenStream> {
         let result = self.result();
-        let generators = &comprehension.generators;
-        let loops = self.building(generators, &[&comprehension.elt], |scope| {
-            let element = scope.boxed(&comprehension.elt)?;
+        let generators = comprehension.generators();
+        let elt = comprehension.elt();
+        let loops = self.building(&generators, &[elt], |scope| {
+            let element = scope.boxed(elt.as_ast())?;
             scope.push(quote!(#result.add(#element)?;));
             Ok(())
         })?;
@@ -253,17 +247,19 @@ impl Emitter<'_, '_> {
     // Python evaluates each key before its value.
     pub(super) fn dict_comprehension(
         &mut self,
-        comprehension: &ExprDictComp,
+        comprehension: DictCompNode<'_>,
     ) -> Result<TokenStream> {
         let result = self.result();
-        let key = comprehension.key.as_deref();
-        let elements: Vec<_> = key.into_iter().chain([&*comprehension.value]).collect();
-        let loops = self.building(&comprehension.generators, &elements, |scope| {
-            let Some(key) = &comprehension.key else {
+        let key = comprehension.key();
+        let value_node = comprehension.value();
+        let elements: Vec<_> = key.into_iter().chain([value_node]).collect();
+        let generators = comprehension.generators();
+        let loops = self.building(&generators, &elements, |scope| {
+            let Some(key) = key else {
                 bail!("{}: dict unpacking", scope.location(comprehension.start()));
             };
-            let key = scope.boxed(key)?;
-            let value = scope.boxed(&comprehension.value)?;
+            let key = scope.boxed(key.as_ast())?;
+            let value = scope.boxed(value_node.as_ast())?;
             scope.push(quote!(#result.set(#key, #value)?;));
             Ok(())
         })?;
@@ -280,39 +276,31 @@ impl Emitter<'_, '_> {
         &mut self,
         hir_body: &HirBody,
         stmt_id: StmtId,
-        stmt: &StmtFor,
-        generator: &ExprGenerator,
+        stmt: ForNode<'_>,
+        generator: GeneratorNode<'_>,
         body_id: BlockId,
         orelse_id: BlockId,
     ) -> Result<()> {
-        let mut exits = self.exits(
-            hir_body,
-            stmt_id,
-            !stmt.orelse.is_empty(),
-            generator.generators.len(),
-        );
+        let generators = generator.generators();
+        let mut exits = self.exits(hir_body, stmt_id, stmt.has_orelse(), generators.len());
         let label = exits.next.clone();
-        let loops = self.comprehension(&generator.generators, label.as_ref(), false, |scope| {
-            let (item, ty) = scope.expr(&generator.elt)?;
+        let loops = self.comprehension(&generators, label.as_ref(), false, |scope| {
+            let (item, ty) = scope.expr(generator.elt().as_ast())?;
             let item = stmt::ungroup(item);
             let frame = scope.comprehensions.pop().expect("the generator's frame");
-            scope.forget_deleted(StmtSlice(&stmt.body));
-            let body = scope.loop_body(
-                hir_body,
-                StmtSlice(&stmt.body),
-                body_id,
-                &mut exits,
-                |scope| {
-                    if stmt.target.is_name_expr() {
-                        scope.push(quote!(let item = #item;));
-                        scope.assign_target(&stmt.target, quote!(item), Source::Typed(ty))
-                    } else {
-                        let item = expr::boxed((item, ty));
-                        scope.push(quote!(let item = #item;));
-                        scope.bind_item(&Operand::Expr(&stmt.target))
-                    }
-                },
-            );
+            let body_slice = StmtSlice(stmt.body());
+            scope.forget_deleted(body_slice);
+            let target = stmt.target();
+            let body = scope.loop_body(hir_body, body_slice, body_id, &mut exits, |scope| {
+                if target.is_name() {
+                    scope.push(quote!(let item = #item;));
+                    scope.assign_target(target.as_ast(), quote!(item), Source::Typed(ty))
+                } else {
+                    let item = expr::boxed((item, ty));
+                    scope.push(quote!(let item = #item;));
+                    scope.bind_item(&Operand::from_node(target))
+                }
+            });
             scope.comprehensions.push(frame);
             scope.push(body?);
             Ok(())
@@ -324,11 +312,15 @@ impl Emitter<'_, '_> {
     // written, as an iterator of results. The first iterable is evaluated
     // here, and each later step runs when the consumer asks for an item.
     // A `gen` block can replace the chain once Rust stabilizes them (#262).
-    pub(super) fn generator_items(&mut self, generator: &ExprGenerator) -> Result<TokenStream> {
-        let (first, rest) = split(generator);
-        let head = self.head(&Operand::Expr(&first.iter), Operand::Expr(&first.target))?;
-        self.comprehensions.push(Frame::new(&generator.generators));
-        let step = self.lazy_step(&head, first, rest, &generator.elt);
+    pub(super) fn generator_items(&mut self, generator: GeneratorNode<'_>) -> Result<TokenStream> {
+        let generators = generator.generators();
+        let (first, rest) = split(&generators);
+        let head = self.head(
+            &Operand::from_node(first.iterable()),
+            Operand::from_node(first.target()),
+        )?;
+        self.comprehensions.push(Frame::new(&generators));
+        let step = self.lazy_step(&head, first, rest, generator.elt());
         let cells = self.declare_shared();
         self.comprehensions.pop();
         let items = head.flat_map(&step?);
@@ -342,14 +334,12 @@ impl Emitter<'_, '_> {
     // A generator expression that the program stores, returns or passes.
     // Its body runs after its scope goes on, so it reads the variables that
     // the scope may bind or delete later at their current value.
-    pub(super) fn stored_generator(&mut self, generator: &ExprGenerator) -> Result<TokenStream> {
-        let parsed = &self.program.modules[self.module].parsed;
-        for shared in closure::shared(&self.model, parsed, generator) {
-            let name = shared.reads[0];
-            let key = name.id.as_str();
+    pub(super) fn stored_generator(&mut self, generator: GeneratorNode<'_>) -> Result<TokenStream> {
+        for name in self.resolve().generator_shared_reads(generator) {
+            let key = name.id();
             // Module code keeps the variable as module state.
             if self.returns.is_none() && !self.is_global(key) {
-                let ty = self.ty(name)?;
+                let ty = self.ty(&name)?;
                 self.global(self.module, key, ty);
                 self.retry = true;
             }
@@ -357,11 +347,12 @@ impl Emitter<'_, '_> {
                 self.retry = true;
             }
         }
-        let (first, rest) = split(generator);
-        let produces = analysis::awaits_in(&generator.generators, &[&generator.elt]);
+        let generators = generator.generators();
+        let (first, rest) = split(&generators);
+        let produces = self.resolve().awaits_in(&generators, &[generator.elt()]);
         // A generator expression that this one iterates runs its steps later
         // too.
-        let nested = usize::from(first.iter.is_generator_expr());
+        let nested = usize::from(first.iterable().is_generator());
         let depth = self.comprehensions.len();
         let outside = self.stored_depth;
         if nested > 0 {
@@ -374,7 +365,7 @@ impl Emitter<'_, '_> {
         let head = head?;
         let items = head.evaluate();
         self.stored_depth = depth;
-        self.comprehensions.push(Frame::new(&generator.generators));
+        self.comprehensions.push(Frame::new(&generators));
         self.generating += 1;
         let body = self.capture(|scope| {
             let cells = scope.declare_shared();
@@ -383,7 +374,7 @@ impl Emitter<'_, '_> {
                 scope.push(scope.ending());
             }
             scope.generator(&head, None, first, rest, |scope| {
-                let element = scope.boxed(&generator.elt)?;
+                let element = scope.boxed(generator.elt().as_ast())?;
                 scope.yield_value(&element, produces);
                 Ok(())
             })
@@ -442,9 +433,9 @@ impl Emitter<'_, '_> {
     fn lazy_step(
         &mut self,
         head: &Head,
-        generator: &Comprehension,
-        rest: &[Comprehension],
-        element: &Expr,
+        generator: ComprehensionNode<'_>,
+        rest: &[ComprehensionNode<'_>],
+        element: ExprNode<'_>,
     ) -> Result<TokenStream> {
         let depth = self.comprehensions.len() - 1;
         let outer: HashSet<String> = self.comprehensions[depth]
@@ -456,18 +447,20 @@ impl Emitter<'_, '_> {
             .collect();
         let body = self.capture(|scope| {
             scope.bind_head(head)?;
-            for condition in &generator.ifs {
-                let test = scope.condition(condition)?;
+            for condition in generator.ifs() {
+                let test = scope.condition(condition.as_ast())?;
                 scope.push(quote!(if !(#test) { return Ok(rt::skipped()); }));
             }
             let items = match rest.split_first() {
                 None => {
-                    let element = scope.boxed(element)?;
+                    let element = scope.boxed(element.as_ast())?;
                     quote!(rt::yielded(#element))
                 }
-                Some((next, rest)) => {
-                    let head =
-                        scope.head(&Operand::Expr(&next.iter), Operand::Expr(&next.target))?;
+                Some((&next, rest)) => {
+                    let head = scope.head(
+                        &Operand::from_node(next.iterable()),
+                        Operand::from_node(next.target()),
+                    )?;
                     let step = scope.lazy_step(&head, next, rest, element)?;
                     let items = head.flat_map(&step);
                     quote!(rt::chained(#items))
@@ -517,12 +510,12 @@ impl Emitter<'_, '_> {
     // its own, out of which no `StopIteration` comes.
     fn comprehension(
         &mut self,
-        generators: &[Comprehension],
+        generators: &[ComprehensionNode<'_>],
         label: Option<&Lifetime>,
         coroutine: bool,
         finish: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<TokenStream> {
-        let (first, rest) = generators
+        let (&first, rest) = generators
             .split_first()
             .expect("a comprehension has a generator");
         let head = self.clause_head(first)?;
@@ -550,10 +543,10 @@ impl Emitter<'_, '_> {
         result
     }
 
-    fn clause_head<'a>(&mut self, clause: &'a Comprehension) -> Result<Head<'a>> {
-        let iter = Operand::Expr(&clause.iter);
-        let target = Operand::Expr(&clause.target);
-        if clause.is_async {
+    fn clause_head<'a>(&mut self, clause: ComprehensionNode<'a>) -> Result<Head<'a>> {
+        let iter = Operand::from_node(clause.iterable());
+        let target = Operand::from_node(clause.target());
+        if clause.is_async() {
             self.async_head(&iter, target)
         } else {
             self.head(&iter, target)
@@ -564,15 +557,15 @@ impl Emitter<'_, '_> {
     // never run, so names they assign stay as they were.
     fn building(
         &mut self,
-        generators: &[Comprehension],
-        elements: &[&Expr],
+        generators: &[ComprehensionNode<'_>],
+        elements: &[ExprNode<'_>],
         finish: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<TokenStream> {
         let before = self.bound.clone();
         // An async comprehension is a coroutine before Python 3.12.
         let coroutine = self.python() < HirPythonVersion::PY312
             && self.shared.stop_iteration
-            && analysis::awaits_in(generators, elements);
+            && self.resolve().awaits_in(generators, elements);
         let loops = self.comprehension(generators, None, coroutine, finish)?;
         self.bound = before;
         Ok(loops)
@@ -582,23 +575,23 @@ impl Emitter<'_, '_> {
         &mut self,
         head: &Head,
         label: Option<&Lifetime>,
-        generator: &Comprehension,
-        rest: &[Comprehension],
+        generator: ComprehensionNode<'_>,
+        rest: &[ComprehensionNode<'_>],
         finish: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
         let mut tests = Vec::new();
         let mut body = self.capture(|scope| {
             scope.bind_head(head)?;
-            for condition in &generator.ifs {
+            for condition in generator.ifs() {
                 let before = scope.bound.clone();
-                tests.push(scope.condition(condition)?);
+                tests.push(scope.condition(condition.as_ast())?);
                 scope.bind_named(&before, condition, Some(true));
             }
             Ok(())
         })?;
         let mut inner = self.capture(|scope| match rest.split_first() {
             None => finish(scope),
-            Some((next, rest)) => {
+            Some((&next, rest)) => {
                 let head = scope.clause_head(next)?;
                 scope.push(head.evaluate());
                 scope.generator(&head, label, next, rest, finish)
@@ -614,11 +607,13 @@ impl Emitter<'_, '_> {
     }
 }
 
-fn split(generator: &ExprGenerator) -> (&Comprehension, &[Comprehension]) {
-    generator
-        .generators
+fn split<'a, 'b>(
+    generators: &'b [ComprehensionNode<'a>],
+) -> (ComprehensionNode<'a>, &'b [ComprehensionNode<'a>]) {
+    let (&first, rest) = generators
         .split_first()
-        .expect("a generator expression has a generator")
+        .expect("a generator expression has a generator");
+    (first, rest)
 }
 
 pub(super) fn is_local(name: &str) -> bool {

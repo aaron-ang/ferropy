@@ -116,6 +116,12 @@ pub(crate) struct HirElifElse<'a> {
     pub(crate) body: BlockId<'a>,
 }
 
+impl<'a> HirExceptHandler<'a> {
+    pub(crate) fn node(&self) -> super::nodes::ExceptHandlerNode<'a> {
+        super::nodes::ExceptHandlerNode::from_ast(self.raw)
+    }
+}
+
 /// An `except` or `except*` handler of a [`HirStmt::Try`].
 #[derive(Clone)]
 pub(crate) struct HirExceptHandler<'a> {

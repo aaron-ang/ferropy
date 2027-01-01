@@ -22,6 +22,7 @@ use crate::analysis::{
 };
 pub(super) use crate::hir::decl::nested_key;
 use crate::hir::decl::{HirClass, HirClassRole, HirFunction, HirParameter, HirProgram};
+use crate::hir::nodes::ExprNode;
 use crate::hir::resolve::call_free::{self, Reads, call_free};
 use crate::rust_type::RustType;
 
@@ -291,13 +292,13 @@ impl Emitter<'_, '_> {
             // (possibly optional) can widen when a caller supplies a `bool`.
             let (mut ty, admitted) = self.resolve_parameter(hir_fn, param, same_class)?;
             annotated.push((ty, admitted));
-            let default = match param.default {
-                Some(default) => {
-                    let captures = nested.then_some(&mut captures);
-                    let local = default_key(classes::original(&key), &param.name);
-                    Some(self.declare_default(&Operand::Expr(default), &mut ty, local, captures)?)
-                }
-                None => None,
+            let default = if let Some(default) = param.default {
+                let captures = nested.then_some(&mut captures);
+                let local = default_key(classes::original(&key), &param.name);
+                let default = Operand::Expr(ExprNode::from_ast(default));
+                Some(self.declare_default(&default, &mut ty, local, captures)?)
+            } else {
+                None
             };
             params.push(ty);
             names.push(Some((param.name.clone(), param.kind)));
@@ -311,7 +312,7 @@ impl Emitter<'_, '_> {
         defaults.splice(0..0, vec![None; count]);
         let annotation = hir_fn
             .returns
-            .annotation
+            .annotation_node()
             .ok_or_else(|| anyhow!("{}: unannotated return", self.location(def.start())))?;
         // The first definition keeps its signature, which its body emits with.
         if self.functions.contains_key(&key) {
@@ -320,7 +321,7 @@ impl Emitter<'_, '_> {
         let returns = if same_class && let Some(lowered_returns) = hir_fn.returns.ty {
             lowered_returns
         } else {
-            self.declared_result(def, annotation, role)?
+            self.declared_result(hir_fn.def_node(), annotation, role)?
         };
         let coroutine = hir_fn
             .kind

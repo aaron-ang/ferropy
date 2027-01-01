@@ -5,20 +5,19 @@ use std::mem;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprCall};
 use ruff_text_size::{Ranged, TextSize};
 
+use super::functions::{boundary, held};
 use super::operands::Operand;
 use super::sequence::Sequence;
+use super::unpacking::unpacks;
 use super::{
     Emitter, Mismatch, Signature, Unsupported, classes, coroutines,
     expr::{self, Typed},
     state::Kind,
 };
 use crate::analysis;
-
-use super::functions::{boundary, held};
-use super::unpacking::unpacks;
+use crate::hir::nodes::{CallNode, ExprNode, KeywordNode};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -28,7 +27,7 @@ impl Emitter<'_, '_> {
     // first starred one on have no known parameter.
     pub(super) fn bind_arguments<'c>(
         &self,
-        call: &'c ExprCall,
+        call: CallNode<'c>,
         sig: &Signature,
         name: &str,
         captured: usize,
@@ -42,9 +41,9 @@ impl Emitter<'_, '_> {
         let positions = sig.positions().max(captured);
         let variadic = sig.variadic(Kind::Variadic);
         let keywords = sig.variadic(Kind::Keywords);
-        let mut bound = Vec::with_capacity(call.arguments.len());
-        let leading = call.arguments.args.iter();
-        for (index, arg) in (captured..).zip(leading.take_while(|arg| !arg.is_starred_expr())) {
+        let mut bound = Vec::with_capacity(call.arg_count());
+        let leading = call.args();
+        for (index, arg) in (captured..).zip(leading.take_while(|arg| !arg.is_starred())) {
             let index = if index < positions {
                 index
             } else {
@@ -52,17 +51,16 @@ impl Emitter<'_, '_> {
             };
             bound.push((index, arg));
         }
-        for keyword in &call.arguments.keywords {
-            let Some(arg) = &keyword.arg else {
+        for keyword in call.keywords() {
+            let Some(arg) = keyword.arg() else {
                 continue;
             };
             // The class that a class method takes already has a value.
-            if matches!(&sig.class_parameter, Some((name, Kind::Positional)) if name == arg.as_str())
-            {
+            if matches!(&sig.class_parameter, Some((name, Kind::Positional)) if name == arg) {
                 return Err(invalid());
             }
             let index = sig.keyword(arg).or(keywords).ok_or_else(invalid)?;
-            bound.push((index, &keyword.value));
+            bound.push((index, keyword.value()));
         }
         let mut given = vec![false; sig.params.len()];
         given[..captured].fill(true);
@@ -90,14 +88,19 @@ impl Emitter<'_, '_> {
     }
 
     // Call a first-party function, filling in defaults for missing arguments.
-    pub(super) fn invoke(&mut self, call: &ExprCall, sig: Signature, name: &str) -> Result<Typed> {
+    pub(super) fn invoke(
+        &mut self,
+        call: CallNode<'_>,
+        sig: Signature,
+        name: &str,
+    ) -> Result<Typed> {
         self.invoke_on(call, sig, name, &Receiver::None)
     }
 
     // Call a function that takes `receiver` before the arguments.
     pub(super) fn invoke_on(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         sig: Signature,
         name: &str,
         receiver: &Receiver,
@@ -110,7 +113,7 @@ impl Emitter<'_, '_> {
     // call against, so unpacked and dynamic arguments are checked at runtime.
     pub(super) fn invoke_super(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         sig: Signature,
         name: &str,
         receiver: &Receiver,
@@ -121,7 +124,7 @@ impl Emitter<'_, '_> {
 
     fn invoke_bound(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         mut sig: Signature,
         name: &str,
         receiver: &Receiver,
@@ -137,7 +140,7 @@ impl Emitter<'_, '_> {
         // unless they are stable.
         let ordered = bound
             .iter()
-            .filter(|(_, arg)| !self.stable(arg))
+            .filter(|(_, arg)| !self.stable(arg.as_ast()))
             .is_sorted_by_key(|&(index, _)| index);
         let mut temporaries = Sequence::default();
         let mut arguments = self.capture_arguments(&mut sig, call.start())?;
@@ -148,7 +151,7 @@ impl Emitter<'_, '_> {
         let mut passed = Vec::new();
         match receiver {
             Receiver::Object(object, value) => {
-                let value = self.receiver(&sig, object, value.clone())?;
+                let value = self.receiver(&sig, *object, value.clone())?;
                 emitted.push((captured - 1, *object, TokenStream::new(), value));
             }
             Receiver::This(value) => {
@@ -190,7 +193,7 @@ impl Emitter<'_, '_> {
                     Some(Kind::Variadic | Kind::Keywords) => format!("v{position}"),
                     _ => format!("a{index}"),
                 };
-                value = temporaries.hold_operand(self.stable(arg), &temporary, value);
+                value = temporaries.hold_operand(self.stable(arg.as_ast()), &temporary, value);
             }
             // A class statement holds its arguments until the class exists, so the
             // hook that takes them cannot drop the last reference.
@@ -198,7 +201,7 @@ impl Emitter<'_, '_> {
                 || !sig.borrowed[index] && !matches!(sig.params[index], RustType::Callable(_));
             if matches!(receiver, Receiver::Statement(_))
                 && self.classes.finalizes()
-                && !self.stable(arg)
+                && !self.stable(arg.as_ast())
                 && shared
             {
                 let held = &value.0;
@@ -241,21 +244,21 @@ impl Emitter<'_, '_> {
     pub(super) fn receiver(
         &mut self,
         sig: &Signature,
-        object: &Expr,
+        object: ExprNode<'_>,
         value: Typed,
     ) -> Result<Typed> {
         let first = sig.captures.len();
         if sig.borrowed[first] {
-            if sig.params[first] == value.1 || !object.is_name_expr() {
+            if sig.params[first] == value.1 || !object.is_name() {
                 Ok(value)
             } else {
                 let (code, ty) = value;
                 Ok((quote!(#code.clone()), ty))
             }
-        } else if !object.is_name_expr() {
+        } else if !object.is_name() {
             Ok(value)
         } else {
-            self.expr(object)
+            self.expr(object.as_ast())
         }
     }
 
@@ -263,19 +266,18 @@ impl Emitter<'_, '_> {
     // if it is an exception that keeps the argument.
     pub(super) fn kept(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         class: usize,
-        arg: &Expr,
+        arg: ExprNode<'_>,
         (value, ty): &Typed,
     ) -> Result<Option<TokenStream>> {
-        let mut positional = call.arguments.args.iter();
         if self.classes.exceptions(class).is_empty()
-            || !positional.any(|other| other.range() == arg.range())
+            || !call.args().any(|other| other.range() == arg.range())
         {
             return Ok(None);
         }
-        Ok(Some(if self.stable(arg) {
-            self.boxed(arg)?
+        Ok(Some(if self.stable(arg.as_ast()) {
+            self.boxed(arg.as_ast())?
         } else {
             expr::boxed((quote!(#value.clone()), *ty))
         }))
@@ -285,12 +287,12 @@ impl Emitter<'_, '_> {
     // `sig`, before `arguments`.
     pub(super) fn built(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         class: usize,
         sig: Signature,
         mut arguments: Vec<Option<(TextSize, Typed)>>,
         reachable: &[bool],
-        sources: &[Option<&Expr>],
+        sources: &[Option<ExprNode<'_>>],
     ) -> Result<Typed> {
         let object = self.program.classes.exact(class);
         let first = sig.captures.len();
@@ -310,39 +312,39 @@ impl Emitter<'_, '_> {
         &mut self,
         sig: &Signature,
         index: usize,
-        arg: &Expr,
+        arg: ExprNode<'_>,
     ) -> Result<(TokenStream, Typed)> {
         Ok(match sig.params[index] {
             RustType::Callable(callable) => {
                 let (setup, function) = self.function_argument(arg, callable)?;
                 (setup, (function, sig.params[index]))
             }
-            RustType::Iterable => (TokenStream::new(), self.iterable(&Operand::Expr(arg))?),
-            RustType::Function if matches!(self.ty(arg), Ok(RustType::Class)) => {
-                let function = self.expected(arg, RustType::Function)?;
+            RustType::Iterable => (TokenStream::new(), self.iterable(&Operand::from_node(arg))?),
+            RustType::Function if matches!(self.ty(&arg), Ok(RustType::Class)) => {
+                let function = self.expected(arg.as_ast(), RustType::Function)?;
                 (TokenStream::new(), (function, RustType::Function))
             }
             RustType::Function if self.builtin_function(arg) => {
-                (TokenStream::new(), self.expr(arg)?)
+                (TokenStream::new(), self.expr(arg.as_ast())?)
             }
             // A value without a native representation cannot be passed to a type variable.
-            _ if self.ty(arg).is_err() => return Err(unrepresented(arg)),
-            _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
-            _ => (TokenStream::new(), self.expr(arg)?),
+            _ if self.ty(&arg).is_err() => return Err(unrepresented(&arg)),
+            _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg.as_ast())?),
+            _ => (TokenStream::new(), self.expr(arg.as_ast())?),
         })
     }
 
     // Evaluate an argument that the call collects or binds as a tagged value.
-    pub(super) fn collected(&mut self, arg: &Expr) -> Result<TokenStream> {
+    pub(super) fn collected(&mut self, arg: ExprNode<'_>) -> Result<TokenStream> {
         if !analysis::unreachable(&self.model, arg.range())
-            && matches!(self.ty(arg), Err(_) | Ok(RustType::Iterable))
+            && matches!(self.ty(&arg), Err(_) | Ok(RustType::Iterable))
         {
             return Err(Unsupported::planned(
-                arg,
+                &arg,
                 "passing an `Iterable` to `*args`, to `**kwargs` or after a starred argument",
             ));
         }
-        self.boxed(arg)
+        self.boxed(arg.as_ast())
     }
 
     // Call the copy of `sig` that takes `arguments`, one for each parameter.
@@ -352,7 +354,7 @@ impl Emitter<'_, '_> {
         mut sig: Signature,
         arguments: Vec<Option<(TextSize, Typed)>>,
         reachable: &[bool],
-        sources: &[Option<&Expr>],
+        sources: &[Option<ExprNode<'_>>],
     ) -> Result<Typed> {
         // Choose a copy before converting any argument. A later argument
         // can require the wide copy, which takes every parameter wide.
@@ -392,10 +394,14 @@ impl Emitter<'_, '_> {
         for (index, (argument, &ty)) in arguments.into_iter().zip(&sig.params).enumerate() {
             let (at, value) = argument.expect("every parameter has an argument or a default");
             let value = match sources.get(index).copied().flatten() {
-                Some(arg @ Expr::Name(name))
-                    if sig.borrowed[index] && value.1 != ty && self.stored(name).is_some() =>
+                Some(arg)
+                    if sig.borrowed[index]
+                        && value.1 != ty
+                        && arg
+                            .as_name()
+                            .is_some_and(|name| self.stored(name).is_some()) =>
                 {
-                    self.expr(arg)?
+                    self.expr(arg.as_ast())?
                 }
                 _ => value,
             };
@@ -416,7 +422,7 @@ impl Emitter<'_, '_> {
 pub(super) enum Receiver<'e> {
     None,
     // The object whose method the code calls, with its value.
-    Object(&'e Expr, Typed),
+    Object(ExprNode<'e>, Typed),
     // The object that the method being emitted runs for.
     This(Typed),
     // A new object of this class, which `__init__` receives.
@@ -442,17 +448,19 @@ pub(super) fn created(class: usize) -> TokenStream {
 }
 
 // The name of the keyword argument with the value `arg`.
-fn keyword_name<'c>(call: &'c ExprCall, arg: &Expr) -> &'c str {
-    call.arguments
-        .keywords
-        .iter()
-        .find(|keyword| keyword.value.range() == arg.range())
-        .and_then(|keyword| keyword.arg.as_deref())
+fn keyword_name<'c>(call: CallNode<'c>, arg: ExprNode<'_>) -> &'c str {
+    call.keywords()
+        .find(|keyword| keyword.value().range() == arg.range())
+        .and_then(KeywordNode::arg)
         .expect("a named keyword passes the argument")
 }
 
 // The item that a keyword argument adds to `**kwargs`.
-pub(super) fn keyword_item(call: &ExprCall, arg: &Expr, value: &TokenStream) -> TokenStream {
+pub(super) fn keyword_item(
+    call: CallNode<'_>,
+    arg: ExprNode<'_>,
+    value: &TokenStream,
+) -> TokenStream {
     let name = keyword_name(call, arg);
     quote!((Value::Str(#name.to_owned()), #value))
 }
@@ -477,7 +485,7 @@ pub(super) fn collect(
 }
 
 // Arguments with the index of the parameter each binds.
-pub(super) type Bound<'c> = Vec<(usize, &'c Expr)>;
+pub(super) type Bound<'c> = Vec<(usize, ExprNode<'c>)>;
 
 // The arguments that bind, and whether each parameter got one.
 pub(super) type Binding<'c> = (Bound<'c>, Vec<bool>);

@@ -1,18 +1,91 @@
 //! Semantic queries for import resolution, submodule import checks, and
 //! imported function bindings.
 
-use ruff_python_ast::{Alias, ExprName, Identifier, StmtClassDef, StmtFunctionDef, StmtImportFrom};
+use std::collections::{HashMap, HashSet};
+
+use ruff_python_ast::{
+    Alias, Expr, ExprName, Identifier, Stmt, StmtClassDef, StmtFunctionDef, StmtImportFrom,
+};
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::Type;
 
-use super::Context;
+use super::{Context, call_free};
 use crate::analysis::{
     self,
     aliases::{self, InferredType},
     exceptions,
 };
-use crate::program::{self, Binding};
+use crate::hir::decl::HirModule;
+use crate::program::{self, Binding, Program};
+
+/// Compute the early-bound names and early-bound module aliases for `hir_module`.
+pub(crate) fn early_bindings(
+    program: &Program<'_>,
+    module: usize,
+    hir_module: &HirModule<'_>,
+) -> (HashSet<String>, HashMap<String, Vec<String>>) {
+    let prefix = hir_module
+        .reachable
+        .iter()
+        .copied()
+        .take_while(|&stmt| call_free::inert(program, module, stmt))
+        .collect::<Vec<_>>();
+    let mut early = HashSet::new();
+    for stmt in &prefix {
+        let (aliases, from) = match stmt {
+            Stmt::Import(import) => (&import.names, false),
+            Stmt::ImportFrom(import) => (&import.names, true),
+            _ => continue,
+        };
+        early.extend(
+            aliases
+                .iter()
+                .map(|alias| program::bound_name(alias, from).to_owned()),
+        );
+    }
+    for stmt in &prefix {
+        let targets = match stmt {
+            Stmt::ClassDef(class) => {
+                early.insert(class.name.to_string());
+                continue;
+            }
+            Stmt::FunctionDef(def) => {
+                early.insert(def.name.to_string());
+                continue;
+            }
+            Stmt::Assign(assign) => assign.targets.iter().collect(),
+            Stmt::AnnAssign(assign) if assign.value.is_some() => vec![assign.target.as_ref()],
+            _ => continue,
+        };
+        early.extend(
+            targets
+                .into_iter()
+                .filter_map(Expr::as_name_expr)
+                .map(|name| name.id.to_string()),
+        );
+    }
+    let mut early_modules = HashMap::<_, Vec<_>>::new();
+    for stmt in prefix {
+        let (aliases, from) = match stmt {
+            Stmt::Import(import) => (&import.names, false),
+            Stmt::ImportFrom(import) => (&import.names, true),
+            _ => continue,
+        };
+        for alias in aliases {
+            let modules = early_modules
+                .entry(program::bound_name(alias, from).to_owned())
+                .or_default();
+            // Any other import binds the name to something else.
+            if from || alias.asname.is_some() {
+                modules.clear();
+            } else {
+                modules.push(alias.name.to_string());
+            }
+        }
+    }
+    (early, early_modules)
+}
 
 /// A strict-gate rejection discovered while resolving import semantics.
 pub(crate) struct ImportRejection {

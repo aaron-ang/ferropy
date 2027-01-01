@@ -19,7 +19,7 @@ use crate::{
         dunder::Dunder,
         ownership::Operations,
     },
-    hir::resolve::types as resolve_types,
+    hir::{nodes::FunctionDefNode, resolve::types as resolve_types},
     rust_type::{Class, Receivers, RustType},
     syntax,
 };
@@ -379,7 +379,7 @@ impl Emitter<'_, '_> {
             return Ok(self.undeclared_class(node, access.result())?.0);
         };
         let values = if access == Access::Set {
-            let admitted = self.setter_admitted(def);
+            let admitted = self.setter_admitted(FunctionDefNode::from_ast(def));
             vec![expr::conforming(
                 quote!(value),
                 sig.params[1],

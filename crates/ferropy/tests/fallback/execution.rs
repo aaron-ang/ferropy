@@ -1,5 +1,9 @@
 #[cfg(any(target_os = "linux", windows))]
 use std::ffi::OsStr;
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStrExt as _;
+#[cfg(windows)]
+use std::{ffi::OsString, os::windows::ffi::OsStringExt as _};
 use std::{fs, process::Output};
 
 #[cfg(unix)]
@@ -248,8 +252,6 @@ fn raises_like_cpython(python: &str) {
 // Linux permits non-UTF-8 filenames. APFS requires valid UTF-8.
 #[cfg(target_os = "linux")]
 fn runs_with_non_utf8_paths(python: &str) {
-    use std::os::unix::ffi::OsStrExt as _;
-
     runs_from_paths(
         python,
         OsStr::from_bytes(b"cache-\xff"),
@@ -261,8 +263,6 @@ fn runs_with_non_utf8_paths(python: &str) {
 // which no UTF-8 string can.
 #[cfg(windows)]
 fn runs_with_unpaired_surrogate_paths(python: &str) {
-    use std::{ffi::OsString, os::windows::ffi::OsStringExt as _};
-
     let name = |prefix: &str, suffix: &str| {
         let units: Vec<u16> = prefix
             .encode_utf16()

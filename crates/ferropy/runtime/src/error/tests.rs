@@ -1,4 +1,12 @@
-use super::{Error, Exception, ExceptionKind, Raisable, Repr};
+use super::{
+    Error, Exception,
+    ExceptionKind::{
+        self, BaseException, BaseExceptionGroup, ConnectionResetError, Exception as BaseExc,
+        ExceptionGroup, ImportError, KeyError, LookupError, OSError, SyntaxError, SystemExit,
+        TypeError, ValueError,
+    },
+    Raisable, Repr,
+};
 use crate::{Attribute, Description, Instance, Object, PyInt, PyList, PyTuple, Unhandled, Value};
 
 // Python compares exceptions by identity, and tests by what they say.
@@ -12,10 +20,10 @@ static CONFIG_ERROR: Description = Description {
     name: "ConfigError",
     module: "settings",
     bases: &[
-        ExceptionKind::KeyError.class(),
-        ExceptionKind::LookupError.class(),
+        KeyError.class(),
+        LookupError.class(),
         ExceptionKind::Exception.class(),
-        ExceptionKind::BaseException.class(),
+        BaseException.class(),
     ],
     construct: None,
     members: None,
@@ -62,19 +70,17 @@ fn display_writes_the_class_before_the_message() {
 fn messages_without_arguments_are_borrowed() {
     assert!(matches!(
         raise!(ValueError, "empty separator").0,
-        Repr::Static(ExceptionKind::ValueError, "empty separator")
+        Repr::Static(ValueError, "empty separator")
     ));
     let count = 2;
     assert!(matches!(
         raise!(ValueError, "expected {count}").0,
-        Repr::Owned(ExceptionKind::ValueError, _)
+        Repr::Owned(ValueError, _)
     ));
 }
 
 #[test]
 fn str_and_repr_follow_the_arguments() {
-    use ExceptionKind::{ImportError, KeyError, SyntaxError, SystemExit, ValueError};
-
     for (kind, arguments, str, repr) in [
         (ValueError, vec![], "", "ValueError()"),
         (ValueError, vec![text("")], "", "ValueError('')"),
@@ -107,19 +113,19 @@ fn str_and_repr_follow_the_arguments() {
 
 #[test]
 fn only_an_argument_other_than_a_string_needs_an_object() {
-    let light = Exception::raised(ExceptionKind::ValueError, [text("a")]);
+    let light = Exception::raised(ValueError, [text("a")]);
     assert!(matches!(light.0, Repr::Owned(..)));
-    let full = Exception::raised(ExceptionKind::ValueError, [int(1)]);
+    let full = Exception::raised(ValueError, [int(1)]);
     assert!(matches!(full.0, Repr::Object(_)));
 }
 
 #[test]
 fn a_shared_exception_keeps_its_identity_and_attributes() {
-    let raised = Exception::raised(ExceptionKind::ValueError, [text("a")]).shared();
+    let raised = Exception::raised(ValueError, [text("a")]).shared();
     let other = raised.clone();
     assert!(raised.same(&other));
     assert!(raised.same(&other.clone().shared()));
-    let cause = Exception::raised(ExceptionKind::KeyError, [text("k")]);
+    let cause = Exception::raised(KeyError, [text("k")]);
     let other = other.caused_by(Some(cause));
     let state = raised.raisable().unwrap();
     assert_eq!(state.cause().unwrap().message(), "'k'");
@@ -132,7 +138,7 @@ fn a_shared_exception_keeps_its_identity_and_attributes() {
 
 #[test]
 fn an_exception_that_holds_itself_has_no_text() {
-    let raised = Exception::raised(ExceptionKind::ValueError, []).shared();
+    let raised = Exception::raised(ValueError, []).shared();
     let state = raised.raisable().unwrap();
     state.set_args(PyTuple::new(vec![raised.clone().into()]));
     assert_eq!(
@@ -152,19 +158,17 @@ fn an_exception_that_holds_itself_has_no_text() {
 fn a_class_of_the_program_derives_from_the_built_in_ones() {
     let object = Object::new(ConfigError::default());
     let arguments = vec![text("port")];
-    object
-        .raisable
-        .initialize(ExceptionKind::KeyError, arguments);
+    object.raisable.initialize(KeyError, arguments);
     object.line.set(3.into());
     let raised = Exception::from(object.clone());
     assert!(raised.inherits(&CONFIG_ERROR));
-    assert!(raised.is(ExceptionKind::LookupError));
-    assert!(!raised.is(ExceptionKind::ValueError));
-    assert_eq!(raised.kind(), ExceptionKind::KeyError);
+    assert!(raised.is(LookupError));
+    assert!(!raised.is(ValueError));
+    assert_eq!(raised.kind(), KeyError);
     assert_eq!(raised.to_string(), "settings.ConfigError: 'port'");
     let found = raised.object::<Object<ConfigError>>().unwrap();
     assert!(found.is(&object));
-    let other = Exception::raised(ExceptionKind::KeyError, []);
+    let other = Exception::raised(KeyError, []);
     assert!(other.object::<Object<ConfigError>>().is_err());
 }
 
@@ -177,14 +181,13 @@ fn an_error_leaves_the_thread() {
         ConfigError::default(),
     ))));
     assert_eq!(error.class_name(), "ConfigError");
-    assert_eq!(error.kind(), ExceptionKind::KeyError);
+    assert_eq!(error.kind(), KeyError);
     assert_eq!(error.message(), "");
 }
 
 #[test]
 fn the_code_of_a_system_exit_decides_the_status() {
-    let ending =
-        |arguments: Vec<Value>| Exception::raised(ExceptionKind::SystemExit, arguments).ending();
+    let ending = |arguments: Vec<Value>| Exception::raised(SystemExit, arguments).ending();
     let status = |text: &str| ending(vec![Value::Int(text.parse::<PyInt>().unwrap())]);
     assert_eq!(status("7"), (7, None));
     let truncated = if cfg!(windows) { -1 } else { 2 };
@@ -200,17 +203,13 @@ fn the_code_of_a_system_exit_decides_the_status() {
 
 #[test]
 fn a_kind_is_an_instance_of_its_base_classes() {
-    use ExceptionKind::{
-        BaseException, ConnectionResetError, Exception, KeyError, LookupError, OSError, SystemExit,
-    };
-
-    for class in [KeyError, LookupError, Exception, BaseException] {
+    for class in [KeyError, LookupError, BaseExc, BaseException] {
         assert!(KeyError.is(class));
     }
     assert!(ConnectionResetError.is(OSError));
     assert!(!KeyError.is(OSError));
     assert!(!LookupError.is(KeyError));
-    assert!(!SystemExit.is(Exception));
+    assert!(!SystemExit.is(BaseExc));
 }
 
 fn exception(kind: ExceptionKind, argument: Value) -> Value {
@@ -227,8 +226,6 @@ fn members(split: &PyTuple) -> [Value; 2] {
 
 #[test]
 fn a_group_checks_its_arguments_in_cpythons_order() {
-    use ExceptionKind::{BaseExceptionGroup, ExceptionGroup, SystemExit, TypeError, ValueError};
-
     let one = exception(ValueError, int(1));
     let list = |items: Vec<Value>| Value::List(PyList::new(items));
     let cases = [
@@ -264,45 +261,39 @@ fn a_group_checks_its_arguments_in_cpythons_order() {
 
 #[test]
 fn a_group_says_its_message_and_exceptions() {
-    let one = exception(ExceptionKind::ValueError, int(1));
-    let made = group(ExceptionKind::ExceptionGroup, "g", vec![one.clone()]);
+    let one = exception(ValueError, int(1));
+    let made = group(ExceptionGroup, "g", vec![one.clone()]);
     assert_eq!(made.group_message().unwrap(), "g");
     let exceptions = made.exceptions().unwrap();
     assert_eq!(exceptions.values().len(), 1);
     assert!(exceptions.values()[0].is(&one));
-    let plain = Exception::raised(ExceptionKind::ValueError, []);
-    assert_eq!(
-        plain.group_message().unwrap_err().kind(),
-        ExceptionKind::TypeError
-    );
-    assert_eq!(
-        plain.exceptions().unwrap_err().kind(),
-        ExceptionKind::TypeError
-    );
+    let plain = Exception::raised(ValueError, []);
+    assert_eq!(plain.group_message().unwrap_err().kind(), TypeError);
+    assert_eq!(plain.exceptions().unwrap_err().kind(), TypeError);
 }
 
 #[test]
 fn a_group_reads_as_its_message_and_count() {
-    let one = exception(ExceptionKind::ValueError, int(1));
-    let two = exception(ExceptionKind::TypeError, int(2));
-    let pair = group(ExceptionKind::ExceptionGroup, "g", vec![one.clone(), two]);
+    let one = exception(ValueError, int(1));
+    let two = exception(TypeError, int(2));
+    let pair = group(ExceptionGroup, "g", vec![one.clone(), two]);
     assert_eq!(pair.to_str().unwrap(), "g (2 sub-exceptions)");
-    let single = group(ExceptionKind::ExceptionGroup, "g", vec![one.clone()]);
+    let single = group(ExceptionGroup, "g", vec![one.clone()]);
     assert_eq!(single.to_str().unwrap(), "g (1 sub-exception)");
-    let outer = Exception::raised(ExceptionKind::ValueError, [Value::from(single)]);
+    let outer = Exception::raised(ValueError, [Value::from(single)]);
     assert_eq!(outer.to_str().unwrap(), "g (1 sub-exception)");
 }
 
 #[test]
 fn a_group_reprs_its_exceptions_in_the_brackets_of_its_arguments() {
-    let one = exception(ExceptionKind::ValueError, int(1));
-    let list = group(ExceptionKind::ExceptionGroup, "g", vec![one.clone()]);
+    let one = exception(ValueError, int(1));
+    let list = group(ExceptionGroup, "g", vec![one.clone()]);
     assert_eq!(
         Value::from(list).repr().unwrap(),
         "ExceptionGroup('g', [ValueError(1)])"
     );
     let tuple = Exception::group(
-        ExceptionKind::BaseExceptionGroup,
+        BaseExceptionGroup,
         [text("t"), Value::Tuple(PyTuple::new(vec![one.clone()]))],
     )
     .unwrap();
@@ -311,13 +302,10 @@ fn a_group_reprs_its_exceptions_in_the_brackets_of_its_arguments() {
         "ExceptionGroup('t', (ValueError(1),))"
     );
     let pair = Exception::group(
-        ExceptionKind::ExceptionGroup,
+        ExceptionGroup,
         [
             text("t"),
-            Value::Tuple(PyTuple::new(vec![
-                one,
-                exception(ExceptionKind::TypeError, int(2)),
-            ])),
+            Value::Tuple(PyTuple::new(vec![one, exception(TypeError, int(2))])),
         ],
     )
     .unwrap();
@@ -329,12 +317,8 @@ fn a_group_reprs_its_exceptions_in_the_brackets_of_its_arguments() {
 
 #[test]
 fn an_exception_that_holds_a_group_that_holds_it_has_no_repr() {
-    let inner = Exception::raised(ExceptionKind::ValueError, []).shared();
-    let outer = group(
-        ExceptionKind::ExceptionGroup,
-        "g",
-        vec![inner.clone().into()],
-    );
+    let inner = Exception::raised(ValueError, []).shared();
+    let outer = group(ExceptionGroup, "g", vec![inner.clone().into()]);
     let state = inner.raisable().unwrap();
     state.set_args(PyTuple::new(vec![outer.clone().into()]));
     let repr = Value::from(outer).repr();
@@ -343,17 +327,9 @@ fn an_exception_that_holds_a_group_that_holds_it_has_no_repr() {
 
 #[test]
 fn a_group_displays_its_nested_exceptions_indented() {
-    let value = exception(ExceptionKind::ValueError, text("a\nb"));
-    let inner = group(
-        ExceptionKind::ExceptionGroup,
-        "n\nm",
-        vec![exception(ExceptionKind::TypeError, int(2))],
-    );
-    let outer = group(
-        ExceptionKind::ExceptionGroup,
-        "g",
-        vec![value, inner.into()],
-    );
+    let value = exception(ValueError, text("a\nb"));
+    let inner = group(ExceptionGroup, "n\nm", vec![exception(TypeError, int(2))]);
+    let outer = group(ExceptionGroup, "g", vec![value, inner.into()]);
     assert_eq!(
         outer.to_string(),
         "ExceptionGroup: g (2 sub-exceptions)\n  ValueError: a\n  b\n  ExceptionGroup: n\n  m (1 sub-exception)\n    TypeError: 2"
@@ -362,16 +338,14 @@ fn a_group_displays_its_nested_exceptions_indented() {
 
 #[test]
 fn split_keeps_the_message_cause_and_shape() {
-    use ExceptionKind::{KeyError, TypeError, ValueError};
-
     let nested = group(
-        ExceptionKind::ExceptionGroup,
+        ExceptionGroup,
         "n",
         vec![exception(TypeError, int(2)), exception(ValueError, int(3))],
     );
     let cause = Exception::raised(KeyError, [text("k")]).shared();
     let whole = group(
-        ExceptionKind::ExceptionGroup,
+        ExceptionGroup,
         "g",
         vec![
             exception(ValueError, int(1)),
@@ -397,15 +371,11 @@ fn split_keeps_the_message_cause_and_shape() {
 
 #[test]
 fn a_whole_match_is_the_same_group() {
-    let whole = group(
-        ExceptionKind::ExceptionGroup,
-        "g",
-        vec![exception(ExceptionKind::ValueError, int(1))],
-    );
+    let whole = group(ExceptionGroup, "g", vec![exception(ValueError, int(1))]);
     let [matched, rest] = members(&whole.split(|_| true).unwrap());
     assert!(matched.exception().unwrap().same(&whole));
     assert!(matches!(rest, Value::None));
-    let subgroup = whole.subgroup(|e| e.is(ExceptionKind::KeyError)).unwrap();
+    let subgroup = whole.subgroup(|e| e.is(KeyError)).unwrap();
     assert!(subgroup.is_none());
 }
 
@@ -413,13 +383,11 @@ fn a_whole_match_is_the_same_group() {
 fn a_group_nested_deeply_splits_and_drops_without_recursion() {
     const DEPTH: usize = 100_000;
 
-    let mut deep = exception(ExceptionKind::ValueError, int(1))
-        .exception()
-        .unwrap();
+    let mut deep = exception(ValueError, int(1)).exception().unwrap();
     for _ in 0..DEPTH {
-        deep = group(ExceptionKind::ExceptionGroup, "d", vec![deep.into()]);
+        deep = group(ExceptionGroup, "d", vec![deep.into()]);
     }
-    let [matched, rest] = members(&deep.split(|e| e.is(ExceptionKind::ValueError)).unwrap());
+    let [matched, rest] = members(&deep.split(|e| e.is(ValueError)).unwrap());
     assert!(matches!(matched, Value::Object(_)));
     assert!(matches!(rest, Value::None));
     drop(matched);
@@ -428,18 +396,15 @@ fn a_group_nested_deeply_splits_and_drops_without_recursion() {
 
 #[test]
 fn split_needs_a_group() {
-    let plain = Exception::raised(ExceptionKind::ValueError, [int(1)]);
+    let plain = Exception::raised(ValueError, [int(1)]);
     assert!(plain.split(|_| true).is_err());
 }
 
 fn two_kinds() -> Exception {
     group(
-        ExceptionKind::ExceptionGroup,
+        ExceptionGroup,
         "g",
-        vec![
-            exception(ExceptionKind::ValueError, int(1)),
-            exception(ExceptionKind::TypeError, int(2)),
-        ],
+        vec![exception(ValueError, int(1)), exception(TypeError, int(2))],
     )
 }
 
@@ -450,10 +415,7 @@ fn repr(exception: Exception) -> String {
 #[test]
 fn a_bare_raise_merges_back_into_the_original_shape() {
     let mut handled = Unhandled::new(two_kinds());
-    let found = handled
-        .matched(|e| e.is(ExceptionKind::ValueError))
-        .unwrap()
-        .unwrap();
+    let found = handled.matched(|e| e.is(ValueError)).unwrap().unwrap();
     assert_eq!(repr(found.clone()), "ExceptionGroup('g', [ValueError(1)])");
     handled.raised(found);
     let error = handled.finish().unwrap_err();
@@ -466,10 +428,7 @@ fn a_bare_raise_merges_back_into_the_original_shape() {
 #[test]
 fn a_raise_with_a_new_mark_stands_beside_the_rest() {
     let mut handled = Unhandled::new(two_kinds());
-    let found = handled
-        .matched(|e| e.is(ExceptionKind::ValueError))
-        .unwrap()
-        .unwrap();
+    let found = handled.matched(|e| e.is(ValueError)).unwrap().unwrap();
     handled.raised(found.raised_anew());
     let error = handled.finish().unwrap_err();
     assert_eq!(
@@ -491,26 +450,18 @@ fn one_new_exception_with_nothing_left_is_not_wrapped() {
 
 #[test]
 fn an_unmatched_exception_that_is_not_a_group_comes_back_as_it_was() {
-    let original = Exception::raised(ExceptionKind::ValueError, [int(1)]).shared();
+    let original = Exception::raised(ValueError, [int(1)]).shared();
     let mut handled = Unhandled::new(original.clone());
-    assert!(
-        handled
-            .matched(|e| e.is(ExceptionKind::TypeError))
-            .unwrap()
-            .is_none()
-    );
+    assert!(handled.matched(|e| e.is(TypeError)).unwrap().is_none());
     let error = handled.finish().unwrap_err();
     assert!(error.same(&original));
 }
 
 #[test]
 fn a_matched_exception_that_is_not_a_group_is_wrapped_in_a_group() {
-    let original = Exception::raised(ExceptionKind::ValueError, [int(1)]).shared();
+    let original = Exception::raised(ValueError, [int(1)]).shared();
     let mut handled = Unhandled::new(original);
-    let wrapped = handled
-        .matched(|e| e.is(ExceptionKind::ValueError))
-        .unwrap()
-        .unwrap();
+    let wrapped = handled.matched(|e| e.is(ValueError)).unwrap().unwrap();
     assert_eq!(repr(wrapped), "ExceptionGroup('', (ValueError(1),))");
     assert!(handled.finish().is_ok());
 }
@@ -518,11 +469,8 @@ fn a_matched_exception_that_is_not_a_group_is_wrapped_in_a_group() {
 #[test]
 fn a_changed_cause_makes_a_group_new() {
     let mut handled = Unhandled::new(two_kinds());
-    let found = handled
-        .matched(|e| e.is(ExceptionKind::ValueError))
-        .unwrap()
-        .unwrap();
-    let cause = Exception::raised(ExceptionKind::KeyError, [text("k")]).shared();
+    let found = handled.matched(|e| e.is(ValueError)).unwrap().unwrap();
+    let cause = Exception::raised(KeyError, [text("k")]).shared();
     found.raisable().unwrap().set_cause(Some(cause));
     handled.raised(found);
     let error = handled.finish().unwrap_err();

@@ -5,7 +5,6 @@ use std::{rc::Rc, str::FromStr};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, Parameter, StmtFunctionDef};
 use ruff_text_size::Ranged;
 
 use super::captures::inherited_key;
@@ -13,10 +12,11 @@ use super::{
     Emitter, Signature, class_values::program_class, classes, expr, operands::Operand,
     scope::Storage, state::ClassParameter,
 };
-use crate::analysis::{self, classes::Role, closure, decorators, dunder::Dunder, flow, rebinding};
+use crate::analysis::{self, classes::Role, dunder::Dunder};
 use crate::hir::{
     decl::{self, HirFunction},
-    resolve::{iteration, types as resolve_types},
+    nodes::{ExprNode, FunctionDefNode},
+    resolve::iteration,
 };
 use crate::rust_type::RustType;
 
@@ -44,14 +44,13 @@ pub(super) enum Implicit {
 impl Emitter<'_, '_> {
     // Poison unusable parameters so checking can continue after signature failure.
     pub(super) fn check_body(&mut self, hir_fn: &HirFunction) -> Result<TokenStream> {
-        let def = hir_fn.def;
-        let parsed = &self.program.modules[self.module].parsed;
-        for free in closure::free_names(&self.model, parsed, def) {
-            self.poison(&free.name.id);
+        let def = hir_fn.def_node();
+        for free in self.resolve().function_free_names(def) {
+            self.poison(&free);
         }
         let implicit = self.implicit_parameter(def);
         self.class_parameter = None;
-        for (index, param) in def.parameters.iter().enumerate() {
+        for (index, (param, is_variadic)) in def.all_params_with_variadic_flag().enumerate() {
             match implicit {
                 Implicit::Object(object) if index == 0 => {
                     self.bind_parameter(param.name(), object);
@@ -60,27 +59,26 @@ impl Emitter<'_, '_> {
                 Implicit::Class if index == 0 => {
                     let param_name = param.name();
                     self.class_parameter = Some(ClassParameter {
-                        name: param_name.as_str().to_owned(),
-                        range: param_name.range(),
+                        name: param_name.to_owned(),
+                        range: param.name_range(),
                     });
-                    self.bound.insert(param_name.to_string());
+                    self.bound.insert(param_name.to_owned());
                     continue;
                 }
                 _ => {}
             }
-            let annotation = param.annotation().filter(|_| !param.is_variadic());
-            match annotation.map(|annotation| self.ty(annotation)) {
+            let annotation = param.annotation().filter(|_| !is_variadic);
+            match annotation.map(|annotation| self.ty(&annotation)) {
                 Some(Ok(ty)) => self.bind_parameter(param.name(), boundary(ty)),
                 _ => self.poison(param.name()),
             }
         }
         let returns = def
-            .returns
-            .as_deref()
+            .returns()
             .and_then(|annotation| self.return_type(annotation).ok());
-        self.returns = Some(body_returns(def, returns.map_or(RustType::Value, boundary)));
-        self.produces = def.is_async;
-        self.declared = rebinding::declared_globals(def);
+        self.returns = Some(self.body_returns(def, returns.map_or(RustType::Value, boundary)));
+        self.produces = def.is_async();
+        self.declared = self.resolve().function_declared_globals(def);
         let body = self.block(&hir_fn.body, hir_fn.body.entry());
         self.declared.clear();
         self.returns = None;
@@ -89,44 +87,41 @@ impl Emitter<'_, '_> {
     }
 
     // A function that never returns has no value to represent.
-    fn return_type(&self, annotation: &Expr) -> Result<RustType> {
-        if analysis::never(&self.model, annotation) {
+    fn return_type(&self, annotation: ExprNode<'_>) -> Result<RustType> {
+        if self.resolve().is_never(annotation) {
             return Ok(RustType::None);
         }
-        self.ty(annotation)
+        self.ty(&annotation)
     }
 
     // A method that can return `NotImplemented` returns `None` for it.
     pub(super) fn declared_result(
         &self,
-        def: &StmtFunctionDef,
-        annotation: &Expr,
+        def: FunctionDefNode<'_>,
+        annotation: ExprNode<'_>,
         role: Option<Role>,
     ) -> Result<RustType> {
         let returns = self.return_type(annotation)?;
         let deferrable =
-            role == Some(Role::Method) && Dunder::from_str(&def.name).is_ok_and(Dunder::can_defer);
-        let defers = deferrable
-            && self
-                .class
-                .zip(self.defining)
-                .is_some_and(|(concrete, owner)| {
-                    analysis::classes::defers(self.program, self.classes, concrete, owner, def)
-                });
+            role == Some(Role::Method) && Dunder::from_str(def.name()).is_ok_and(Dunder::can_defer);
+        let defers = deferrable && self.resolve().function_defers(def);
         Ok(if defers { returns.optional() } else { returns })
     }
 
-    pub(super) fn implicit_parameter(&self, def: &StmtFunctionDef) -> Implicit {
+    pub(super) fn implicit_parameter(&self, def: FunctionDefNode<'_>) -> Implicit {
         let (Some(class), Some(defining)) = (self.class, self.defining) else {
             return Implicit::None;
         };
-        let (name, role) = self.classes.role_of(defining, def);
+        let resolve = self.resolve();
+        let role = resolve.function_role(defining, def);
         match role {
             Role::Static => Implicit::None,
-            Role::Decorated if decorators::descriptor(&self.model, def).is_some() => Implicit::None,
+            Role::Decorated if resolve.function_has_descriptor(def) => Implicit::None,
             Role::Class => Implicit::Class,
             _ if self.classes.is_metaclass(class) => Implicit::Object(RustType::Class),
-            Role::Method if class == defining && self.is_shared_method(defining, &name, role) => {
+            Role::Method
+                if class == defining && self.is_shared_method(defining, def.name(), role) =>
+            {
                 Implicit::Object(self.program.classes.object(class))
             }
             _ => Implicit::Object(self.program.classes.exact(class)),
@@ -134,8 +129,8 @@ impl Emitter<'_, '_> {
     }
 
     // A tagged return type joins any union, so check ty's type for `None`.
-    fn returns_none(&self, def: &StmtFunctionDef) -> bool {
-        resolve_types::returns_none(&self.resolve(), def)
+    fn returns_none(&self, def: FunctionDefNode<'_>) -> bool {
+        self.resolve().function_returns_none(def)
     }
 
     pub(super) fn function(&mut self, hir_fn: &HirFunction, key: &str) -> Result<TokenStream> {
@@ -215,14 +210,14 @@ impl Emitter<'_, '_> {
         params: &[RustType],
         returns: RustType,
     ) -> Result<TokenStream> {
-        let def = hir_fn.def;
-        self.class_parameter = match (self.implicit_parameter(def), def.parameters.iter().next()) {
+        let def = hir_fn.def_node();
+        self.class_parameter = match (self.implicit_parameter(def), def.parameters().next()) {
             (Implicit::Class, Some(param)) => {
                 let param_name = param.name();
-                self.bound.insert(param_name.to_string());
+                self.bound.insert(param_name.to_owned());
                 Some(ClassParameter {
-                    name: param_name.as_str().to_owned(),
-                    range: param_name.range(),
+                    name: param_name.to_owned(),
+                    range: param.name_range(),
                 })
             }
             _ => None,
@@ -231,18 +226,18 @@ impl Emitter<'_, '_> {
         let shared = self.shared_locals(&sig.name);
         self.cells.extend(shared);
         self.bind_parameters(&names, sig, params);
-        let yields = analysis::yields(def);
-        let result = body_returns(def, returns);
+        let yields = self.resolve().function_yields(def);
+        let result = self.body_returns(def, returns);
         self.returns = Some(result);
-        self.produces = def.is_async;
-        self.declared = rebinding::declared_globals(def);
+        self.produces = def.is_async();
+        self.declared = self.resolve().function_declared_globals(def);
         let widened = self.widen_objects(&names);
         let cells = self.share_parameters(&names);
         let class = self.rebound_class(def)?;
         let mut body = self.block(&hir_fn.body, hir_fn.body.entry())?;
-        let ending = (yields && !def.is_async).then(|| self.ending());
+        let ending = (yields && !def.is_async()).then(|| self.ending());
         body = quote!(#(#cells)* #class #ending #body);
-        if !flow::always_returns(&self.model, &def.body) {
+        if !self.resolve().function_always_returns(def) {
             // Falling off the end returns `None`, when the annotation allows it.
             body.extend(if yields && result == RustType::Value {
                 quote!(Ok(Value::None))
@@ -302,7 +297,7 @@ impl Emitter<'_, '_> {
                 .filter(|(_, ty)| !ty.is_copy() && !matches!(ty, RustType::Callable(_)))
                 .map(|(place, _)| place);
             body = quote!(#(_ = &#kept;)* #body);
-            body = if def.is_async {
+            body = if def.is_async() {
                 asynchronous(&body, returns, classes::original(&sig.name))
             } else {
                 suspended(&body, returns, result)
@@ -346,12 +341,11 @@ impl Emitter<'_, '_> {
 
     // Store the class in the variable that a class method makes of its `cls` when
     // it assigns the name, for a read that a path without the assignment reaches.
-    fn rebound_class(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
+    fn rebound_class(&mut self, def: FunctionDefNode<'_>) -> Result<TokenStream> {
         let Some(name) = self.class_parameter.clone() else {
             return Ok(TokenStream::new());
         };
-        let stores = |stmt| analysis::stored_names(stmt).contains(&name.as_str());
-        if !def.body.iter().any(stores) {
+        if !self.resolve().function_stores_name(def, name.as_str()) {
             return Ok(TokenStream::new());
         }
         let class = self.class.expect("a class method runs for a class");
@@ -362,7 +356,7 @@ impl Emitter<'_, '_> {
     }
 
     // The names of the locals that the parameters of a function start with.
-    fn parameter_names(&self, def: &StmtFunctionDef, sig: &Signature) -> Vec<String> {
+    fn parameter_names(&self, def: FunctionDefNode<'_>, sig: &Signature) -> Vec<String> {
         // A capture the body does not read only passes through to sibling
         // calls, so it must not shadow the body's own names.
         sig.captures
@@ -375,9 +369,9 @@ impl Emitter<'_, '_> {
                 }
             })
             .chain(
-                parameters(def)
+                def.parameters()
                     .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
-                    .map(|param| param.name.to_string()),
+                    .map(|param| param.name().to_owned()),
             )
             .collect()
     }
@@ -413,18 +407,22 @@ impl Emitter<'_, '_> {
 
     // A return can widen the signature after callers have already used it.
     // Keep the runtime kind of a bool even when ty accepts it as an int.
-    pub(super) fn return_value(&mut self, expr: &Expr, target: RustType) -> Result<TokenStream> {
+    pub(super) fn return_value(
+        &mut self,
+        expr: ExprNode<'_>,
+        target: RustType,
+    ) -> Result<TokenStream> {
         if analysis::unreachable(&self.model, expr.range()) {
             return Ok(expr::mismatch());
         }
         // The runtime reads `None` as `NotImplemented`.
-        if analysis::builtin(&self.model, expr, "NotImplemented") {
+        if self.resolve().is_builtin(expr, "NotImplemented") {
             return Ok(quote!(None));
         }
         let value = if target == RustType::Iterable {
-            self.iterable(&Operand::Expr(expr))?
+            self.iterable(&Operand::from_node(expr))?
         } else {
-            self.expr(expr)?
+            self.expr(expr.as_ast())?
         };
         let wide = boundary(target);
         if wide != target && target.join(value.1) != target {
@@ -462,8 +460,8 @@ impl Emitter<'_, '_> {
     // Bind the name that a def defines, once it has evaluated its defaults.
     // Calling by Rust path must not expose a function before Python's def,
     // so module state records a def that may not run, or one in a cycle.
-    pub(super) fn define(&mut self, def: &StmtFunctionDef, key: &str) -> Result<()> {
-        let name = def.name.as_str();
+    pub(super) fn define(&mut self, def: FunctionDefNode<'_>, key: &str) -> Result<()> {
+        let name = def.name();
         if let Some(sig) = self.functions.get(key).cloned() {
             self.define_value(def, sig)?;
         }
@@ -476,6 +474,19 @@ impl Emitter<'_, '_> {
         }
         self.bind_import(name);
         Ok(())
+    }
+
+    // The type of the values that the `return` statements of `def` give, where a
+    // call returns `returns`. A generator hands its value over as a tagged one.
+    fn body_returns(&self, def: FunctionDefNode<'_>, returns: RustType) -> RustType {
+        let resolve = self.resolve();
+        if !resolve.function_yields(def) {
+            returns
+        } else if resolve.function_returns_value(def) {
+            RustType::Value
+        } else {
+            RustType::None
+        }
     }
 
     // Keep local calls and calls from other modules on the same signature.
@@ -498,31 +509,8 @@ impl Emitter<'_, '_> {
     }
 }
 
-// The parameters of `def` in the order of its signature: those that take
-// one argument each, then `*args` and `**kwargs`.
-fn parameters(def: &StmtFunctionDef) -> impl Iterator<Item = &Parameter> {
-    let parameters = &def.parameters;
-    parameters
-        .iter_non_variadic_params()
-        .map(|param| &param.parameter)
-        .chain(parameters.vararg.as_deref())
-        .chain(parameters.kwarg.as_deref())
-}
-
 pub(super) fn wide_id(sig: &Signature) -> Ident {
     format_ident!("f{}_wide", sig.index)
-}
-
-// The type of the values that the `return` statements of `def` give, where a
-// call returns `returns`. A generator hands its value over as a tagged one.
-fn body_returns(def: &StmtFunctionDef, returns: RustType) -> RustType {
-    if !analysis::yields(def) {
-        returns
-    } else if analysis::returns_value(def) {
-        RustType::Value
-    } else {
-        RustType::None
-    }
 }
 
 // Make the body of an `async` function that yields, whose name is `name`, the

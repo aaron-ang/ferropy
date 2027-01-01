@@ -5,11 +5,11 @@ use std::mem;
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, ExprStarred};
 use ruff_text_size::Ranged;
 
 use super::functions::held;
 use super::invocation::{Binding, Bound, Receiver, created};
+use super::operands::Operand;
 use super::sequence::Sequence;
 use super::{
     Emitter, Signature, Unsupported, classes,
@@ -17,9 +17,10 @@ use super::{
     projection::Consumption,
     state::Kind,
 };
-use crate::analysis::{self, aliases::InferredType};
+use crate::analysis;
+use crate::hir::nodes::{CallNode, ExprNode, StarredNode};
 use crate::hir::resolve::projection::ContainerKind;
-use crate::rust_type::{self, RustType};
+use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
     // Call a first-party function with starred arguments or `**` unpacking.
@@ -29,7 +30,7 @@ impl Emitter<'_, '_> {
     // that the object does not have, whose parameters take other types.
     pub(super) fn invoke_unpacking(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         mut sig: Signature,
         (bound, given): &Binding,
         receiver: &Receiver,
@@ -42,8 +43,8 @@ impl Emitter<'_, '_> {
             arguments[captured - 1] = Some((call.start(), value.clone()));
         }
         if let Receiver::Object(object, value) = receiver {
-            let value = self.receiver(&sig, object, value.clone())?;
-            let value = statements.hold_operand(self.stable(object), "receiver", value);
+            let value = self.receiver(&sig, *object, value.clone())?;
+            let value = statements.hold_operand(self.stable(object.as_ast()), "receiver", value);
             arguments[captured - 1] = Some((object.start(), value));
         }
         let mut reachable = vec![true; sig.params.len()];
@@ -67,7 +68,8 @@ impl Emitter<'_, '_> {
             }
             let (setup, value) = self.argument(&sig, index, arg)?;
             statements.run(setup);
-            let mut value = statements.hold_operand(self.stable(arg), &format!("a{index}"), value);
+            let mut value =
+                statements.hold_operand(self.stable(arg.as_ast()), &format!("a{index}"), value);
             if let &Receiver::New(class) = receiver {
                 passed.extend(self.kept(call, class, arg, &value)?);
             }
@@ -124,16 +126,15 @@ impl Emitter<'_, '_> {
     // `None` for a call that names an argument, which ty reports.
     pub(super) fn pass_nothing(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         name: &str,
         leading: usize,
     ) -> Result<Option<TokenStream>> {
-        let args = call.arguments.args.iter().skip(leading);
-        let keywords = call.arguments.keywords.iter();
+        let args = call.args().skip(leading);
         let delayed = delayed(call);
         let mut steps = Vec::new();
         for arg in args {
-            let Expr::Starred(starred) = arg else {
+            let Some(starred) = arg.as_starred() else {
                 return Ok(None);
             };
             steps.push(if delayed.is_some() {
@@ -142,11 +143,11 @@ impl Emitter<'_, '_> {
                 Step::Extend(starred)
             });
         }
-        for keyword in keywords {
-            if keyword.arg.is_some() {
+        for keyword in call.keywords() {
+            if keyword.arg().is_some() {
                 return Ok(None);
             }
-            steps.push(Step::Unpack(&keyword.value));
+            steps.push(Step::Unpack(keyword.value()));
         }
         steps.extend(delayed.map(|_| Step::Expand));
         let mut statements = Vec::new();
@@ -164,32 +165,32 @@ impl Emitter<'_, '_> {
     // Collect the arguments of a step that no parameter takes yet, which
     // `items` records the types of.
     pub(super) fn gather(&mut self, step: Step, items: &mut Items) -> Result<Vec<TokenStream>> {
-        let held = |arg: &Expr| format_ident!("v{}", arg.start().to_u32());
+        let held = |arg: ExprNode<'_>| format_ident!("v{}", arg.start().to_u32());
         let statement = match step {
             Step::Pass(..) => bail!("a passed argument has a parameter"),
             Step::Push(arg) => {
                 let value = self.collected(arg)?;
-                items.positional(self.ty(arg)?);
+                items.positional(self.ty(&arg)?);
                 quote!(rest.push(#value);)
             }
             Step::Extend(starred) => {
-                if let Some(item) = self.starred_item(&starred.value)? {
+                if let Some(item) = self.starred_item(starred.value())? {
                     items.positional(item);
                 }
-                let iterable = self.starred(&super::operands::Operand::Expr(&starred.value))?;
+                let iterable = self.starred(&Operand::from_node(starred.value()))?;
                 quote!(rest.extend(#iterable)?;)
             }
             Step::Iterate(starred) => {
-                if let Some(item) = self.starred_item(&starred.value)? {
+                if let Some(item) = self.starred_item(starred.value())? {
                     items.positional(item);
                 }
-                let iterable = self.starred(&super::operands::Operand::Expr(&starred.value))?;
+                let iterable = self.starred(&Operand::from_node(starred.value()))?;
                 quote!(let starred = #iterable;)
             }
             Step::Expand => quote!(rest.extend(starred)?;),
             Step::Hold(arg) => {
                 let value = self.collected(arg)?;
-                items.keyword(self.ty(arg)?);
+                items.keyword(self.ty(&arg)?);
                 let temporary = held(arg);
                 quote!(let #temporary = #value;)
             }
@@ -206,10 +207,8 @@ impl Emitter<'_, '_> {
             Step::Unpack(mapping) => {
                 let merge = self.string_mapping(mapping)?;
                 // ty checks the values of `P.kwargs` one by one.
-                let forwarded = mapping
-                    .inferred_type(&self.model)
-                    .is_some_and(|ty| rust_type::is_param_spec_attribute(self.model.db(), ty));
-                if !forwarded && self.ty(mapping)? == RustType::Dict {
+                let forwarded = self.resolve().is_param_spec_attribute(mapping);
+                if !forwarded && self.ty(&mapping)? == RustType::Dict {
                     items.keyword(self.mutable_item_type(mapping, RustType::Dict)?);
                 }
                 merge
@@ -220,23 +219,23 @@ impl Emitter<'_, '_> {
 
     // Merge the mapping that `**` unpacks into `rest`. CPython checks its keys
     // only once the call runs.
-    pub(super) fn string_mapping(&mut self, mapping: &Expr) -> Result<TokenStream> {
-        if self.ty(mapping)? == RustType::Dict
+    pub(super) fn string_mapping(&mut self, mapping: ExprNode<'_>) -> Result<TokenStream> {
+        if self.ty(&mapping)? == RustType::Dict
             && !matches!(self.dict_key_type(mapping), Ok(RustType::String))
         {
             return Err(Unsupported::operation(
-                mapping,
+                &mapping,
                 "`**` unpacking a mapping whose keys are not proven to be `str`",
             ));
         }
-        self.merge_mapping(&super::operands::Operand::Expr(mapping))
+        self.merge_mapping(&Operand::from_node(mapping))
     }
 
     // The type of the items that a starred argument passes, or `None` for a
     // tuple, whose items ty checks one by one, and for an object, whose methods
     // return items of the type that ty checks.
-    fn starred_item(&self, iterable: &Expr) -> Result<Option<RustType>> {
-        let class = match self.ty(iterable)? {
+    fn starred_item(&self, iterable: ExprNode<'_>) -> Result<Option<RustType>> {
+        let class = match self.ty(&iterable)? {
             RustType::Tuple | RustType::Object(_) | RustType::Union(_) => return Ok(None),
             RustType::String => return Ok(Some(RustType::String)),
             RustType::Bytes | RustType::Range => return Ok(Some(RustType::Int)),
@@ -253,7 +252,7 @@ impl Emitter<'_, '_> {
     // default.
     fn unpacked_or_default(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         sig: &Signature,
         index: usize,
         slot: &Literal,
@@ -277,20 +276,15 @@ impl Emitter<'_, '_> {
 }
 
 // Report whether a call unpacks an iterable or a mapping.
-pub(super) fn unpacks(call: &ExprCall) -> bool {
-    call.arguments.args.iter().any(Expr::is_starred_expr)
-        || call
-            .arguments
-            .keywords
-            .iter()
-            .any(|keyword| keyword.arg.is_none())
+pub(super) fn unpacks(call: CallNode<'_>) -> bool {
+    call.args().any(ExprNode::is_starred) || call.keywords().any(|keyword| keyword.arg().is_none())
 }
 
 // Bind the arguments that the source does not match to a parameter. `given`
 // tells which parameters the call passes, the first `captured` of them
 // before its arguments.
 fn bind_unpacked(
-    call: &ExprCall,
+    call: CallNode<'_>,
     sig: &Signature,
     bound: &Bound,
     given: &[bool],
@@ -341,11 +335,10 @@ pub(super) fn bound_parameter(name: &str, kind: Kind, default: bool) -> TokenStr
 }
 
 // The number of positional arguments before the first starred one.
-fn leading(call: &ExprCall) -> usize {
-    let args = &call.arguments.args;
-    args.iter()
-        .position(Expr::is_starred_expr)
-        .unwrap_or(args.len())
+fn leading(call: CallNode<'_>) -> usize {
+    call.args()
+        .position(ExprNode::is_starred)
+        .unwrap_or_else(|| call.args().count())
 }
 
 // The types of the unpacked values that a call passes by position and by
@@ -376,7 +369,7 @@ fn join(a: Option<RustType>, b: Option<RustType>) -> Option<RustType> {
 // Read `value`, one of the unpacked values with the type `item`, as the type
 // of parameter `index` of `sig`.
 fn unpacked(
-    call: &ExprCall,
+    call: CallNode<'_>,
     value: TokenStream,
     sig: &Signature,
     index: usize,
@@ -385,7 +378,7 @@ fn unpacked(
 ) -> Result<Typed> {
     let target = held(sig.params[index]);
     match item {
-        Some(item) => Consumption::Typed.project(call, value, target, item),
+        Some(item) => Consumption::Typed.project(&call, value, target, item),
         None if overrides => {
             let admitted = sig
                 .annotated
@@ -400,38 +393,37 @@ fn unpacked(
 // A step of a call that unpacks arguments.
 pub(super) enum Step<'c> {
     // Pass an argument to the parameter at an index.
-    Pass(usize, &'c Expr),
+    Pass(usize, ExprNode<'c>),
     // Add a positional argument with no known parameter.
-    Push(&'c Expr),
+    Push(ExprNode<'c>),
     // Add the items of a starred argument.
-    Extend(&'c ExprStarred),
+    Extend(StarredNode<'c>),
     // Evaluate the starred argument that `delayed` returns.
-    Iterate(&'c ExprStarred),
+    Iterate(StarredNode<'c>),
     // Add the items of that argument.
     Expand,
     // Evaluate a keyword argument for `**kwargs`.
-    Hold(&'c Expr),
+    Hold(ExprNode<'c>),
     // Merge the names of a run of keyword arguments, with the values that
     // `**kwargs` receives.
-    Named(Vec<(&'c str, Option<&'c Expr>)>),
+    Named(Vec<(&'c str, Option<ExprNode<'c>>)>),
     // Merge the entries of a mapping.
-    Unpack(&'c Expr),
+    Unpack(ExprNode<'c>),
 }
 
 // The starred argument whose items `CPython` reads only when the call runs,
 // after it evaluates the keywords: one that is the only positional argument.
-pub(super) fn delayed(call: &ExprCall) -> Option<&ExprStarred> {
-    match &*call.arguments.args {
-        [Expr::Starred(starred)] if !call.arguments.keywords.is_empty() => Some(starred),
-        _ => None,
-    }
+pub(super) fn delayed(call: CallNode<'_>) -> Option<StarredNode<'_>> {
+    call.has_keywords()
+        .then(|| call.single_starred_arg())
+        .flatten()
 }
 
 // The steps of a call that unpacks arguments, in the order `CPython` takes
 // them: the positional arguments, then the keywords, merging each run of
 // named keywords when a mapping or the end follows it, then the items of a
 // `delayed` argument.
-pub(super) fn steps<'c>(call: &'c ExprCall, sig: &Signature, bound: &Bound<'c>) -> Vec<Step<'c>> {
+pub(super) fn steps<'c>(call: CallNode<'c>, sig: &Signature, bound: &Bound<'c>) -> Vec<Step<'c>> {
     let leading = leading(call);
     let delayed = delayed(call);
     let mut steps: Vec<Step> = bound[..leading]
@@ -440,16 +432,16 @@ pub(super) fn steps<'c>(call: &'c ExprCall, sig: &Signature, bound: &Bound<'c>) 
             Some((_, Kind::Variadic)) => Step::Push(arg),
             _ => Step::Pass(index, arg),
         })
-        .chain(call.arguments.args[leading..].iter().map(|arg| match arg {
-            Expr::Starred(starred) if delayed.is_some() => Step::Iterate(starred),
-            Expr::Starred(starred) => Step::Extend(starred),
-            _ => Step::Push(arg),
+        .chain(call.args_from(leading).map(|arg| match arg.as_starred() {
+            Some(starred) if delayed.is_some() => Step::Iterate(starred),
+            Some(starred) => Step::Extend(starred),
+            None => Step::Push(arg),
         }))
         .collect();
     let mut named = Vec::new();
     let mut keywords = bound[leading..].iter();
-    for keyword in &call.arguments.keywords {
-        if let Some(name) = &keyword.arg {
+    for keyword in call.keywords() {
+        if let Some(name) = keyword.arg() {
             let &(index, arg) = keywords.next().expect("each named keyword is bound");
             let held = matches!(sig.names[index], Some((_, Kind::Keywords)));
             steps.push(if held {
@@ -457,10 +449,10 @@ pub(super) fn steps<'c>(call: &'c ExprCall, sig: &Signature, bound: &Bound<'c>) 
             } else {
                 Step::Pass(index, arg)
             });
-            named.push((name.as_str(), held.then_some(arg)));
+            named.push((name, held.then_some(arg)));
         } else {
             steps.push(Step::Named(mem::take(&mut named)));
-            steps.push(Step::Unpack(&keyword.value));
+            steps.push(Step::Unpack(keyword.value()));
         }
     }
     steps.push(Step::Named(named));

@@ -3,22 +3,21 @@
 
 use std::{collections::HashSet, mem};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{
-    Expr, ExprName, Identifier, Pattern, PatternMatchAs, PatternMatchClass, PatternMatchMapping,
-    PatternMatchOr, PatternMatchSequence, PatternOrKeyword, Singleton,
-    visitor::{self, Visitor},
-};
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextRange};
 
 use super::{
     Emitter, exceptions,
     expr::{self, Typed},
 };
-use crate::analysis::{self, class_patterns, named};
+use crate::analysis::class_patterns;
 use crate::hir::body::{ExprId, HirBody, HirMatchCase};
+use crate::hir::nodes::{
+    ExprNode, HirPattern, HirSingleton, MatchClassNode, MatchMapNode, MatchOrNode, MatchSeqNode,
+    PatternNode,
+};
 use crate::rust_type::RustType;
 
 // A value that a pattern tests: the subject, or an item of a container.
@@ -31,7 +30,7 @@ struct Tested {
 }
 
 struct Capture<'e> {
-    name: &'e Identifier,
+    name: (&'e str, TextRange),
     value: Typed,
 }
 
@@ -62,8 +61,8 @@ impl Test<'_> {
     }
 
     // Bind an item for `pattern` to test, or none for a wildcard.
-    fn bind(&mut self, pattern: &Pattern) -> (TokenStream, Option<Tested>) {
-        if pattern.is_wildcard() && pattern.capture_name().is_none() {
+    fn bind(&mut self, pattern: PatternNode<'_>) -> (TokenStream, Option<Tested>) {
+        if pattern.is_ignored_wildcard() {
             return (quote!(_), None);
         }
         let place = self.item();
@@ -85,32 +84,12 @@ fn scalar(ty: RustType) -> bool {
 }
 
 // Whether a pattern reads the class, attributes or items of its subject.
-fn structural(pattern: &Pattern) -> bool {
-    match pattern {
-        Pattern::MatchSequence(_) | Pattern::MatchMapping(_) | Pattern::MatchClass(_) => true,
-        Pattern::MatchAs(PatternMatchAs { pattern, .. }) => {
-            pattern.as_deref().is_some_and(structural)
-        }
-        Pattern::MatchOr(PatternMatchOr { patterns, .. }) => patterns.iter().any(structural),
-        Pattern::MatchValue(_) | Pattern::MatchSingleton(_) | Pattern::MatchStar(_) => false,
-    }
-}
-
-// The reads of a name.
-struct Reads<'e> {
-    name: &'e str,
-    found: Vec<&'e ExprName>,
-}
-
-impl<'e> Visitor<'e> for Reads<'e> {
-    fn visit_expr(&mut self, expr: &'e Expr) {
-        if let Expr::Name(name) = expr
-            && name.ctx.is_load()
-            && name.id.as_str() == self.name
-        {
-            self.found.push(name);
-        }
-        visitor::walk_expr(self, expr);
+fn structural(pattern: PatternNode<'_>) -> bool {
+    match pattern.kind() {
+        HirPattern::Sequence(_) | HirPattern::Mapping(_) | HirPattern::Class(_) => true,
+        HirPattern::As { pattern, .. } => pattern.is_some_and(structural),
+        HirPattern::Or(or_pat) => or_pat.patterns().any(structural),
+        HirPattern::Value(_) | HirPattern::Singleton(_) | HirPattern::Star => false,
     }
 }
 
@@ -124,14 +103,17 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         let subject_expr = hir_body.expr(subject_id).ast;
         let ty = self.ty(subject_expr)?;
-        let scalar = scalar(ty) && !cases.iter().any(|case| structural(case.pattern));
+        let scalar = scalar(ty)
+            && !cases
+                .iter()
+                .any(|case| structural(PatternNode::from_ast(case.pattern)));
         let before = self.bound.clone();
         let (value, ty) = if scalar {
             self.expr_id(hir_body, subject_id)?
         } else {
             (self.boxed(subject_expr)?, RustType::Value)
         };
-        self.bind_named(&before, subject_expr, None);
+        self.bind_named(&before, ExprNode::from_ast(subject_expr), None);
         let subject = Tested {
             place: format_ident!("subject"),
             ty,
@@ -147,7 +129,7 @@ impl Emitter<'_, '_> {
             self.bound.clone_from(&before);
             self.poisoned.clone_from(&poisoned);
             let mut test = Test::default();
-            self.pattern(case.pattern, &subject, &mut test)?;
+            self.pattern(PatternNode::from_ast(case.pattern), &subject, &mut test)?;
             let captures = mem::take(&mut test.captures);
             let bind = self.capture(|scope| scope.bind_captures(captures))?;
             let otherwise = (!code.is_empty()).then(|| quote!(else));
@@ -162,7 +144,7 @@ impl Emitter<'_, '_> {
                     let guard = hir_body.expr(guard_id).ast;
                     let matched = self.bound.clone();
                     test.conditions.push(self.truth(guard)?);
-                    self.bind_named(&matched, guard, Some(true));
+                    self.bind_named(&matched, ExprNode::from_ast(guard), Some(true));
                 }
                 let condition = test.condition();
                 let body = self.block(hir_body, case.body)?;
@@ -189,66 +171,42 @@ impl Emitter<'_, '_> {
     }
 
     fn bind_captures(&mut self, captures: Vec<Capture>) -> Result<()> {
-        for Capture { name, value } in captures {
+        for Capture {
+            name: (name, range),
+            value,
+        } in captures
+        {
             let (value, ty) = match value {
                 (value, RustType::Value | RustType::Union(_)) => {
-                    expr::unbox(value, self.capture_type(name))?
+                    expr::unbox(value, self.resolve().pattern_capture_type(name, range))?
                 }
                 value => value,
             };
-            self.bind(&name.id, name.range(), value, ty)?;
+            self.bind(name, range, value, ty)?;
         }
         Ok(())
     }
 
-    // The type that holds a capture at every read of it. ty exposes no type
-    // for the capture itself, which nothing can narrow before it is read.
-    fn capture_type(&self, name: &Identifier) -> RustType {
-        let db = self.model.db();
-        let parsed = &self.program.modules[self.module].parsed;
-        let mut reads = Reads {
-            name: &name.id,
-            found: Vec::new(),
-        };
-        reads.visit_body(parsed.suite());
-        reads
-            .found
-            .into_iter()
-            .filter(|read| {
-                self.model
-                    .reaching_definitions(read)
-                    .is_some_and(|reaching| {
-                        reaching.definitions().iter().any(|definition| {
-                            definition.file(db) == self.model.file()
-                                && definition.focus_range(db, parsed).range() == name.range()
-                        })
-                    })
-            })
-            .map(|read| self.ty(read).unwrap_or(RustType::Value))
-            .reduce(RustType::join)
-            .unwrap_or(RustType::Value)
-    }
-
     fn pattern<'e>(
         &mut self,
-        pattern: &'e Pattern,
+        pattern: PatternNode<'e>,
         tested: &Tested,
         test: &mut Test<'e>,
     ) -> Result<()> {
         let place = &tested.place;
-        match pattern {
-            Pattern::MatchValue(pattern) => {
-                let condition = self.equals(tested, &pattern.value)?;
+        match pattern.kind() {
+            HirPattern::Value(value) => {
+                let condition = self.equals(tested, value)?;
                 test.conditions.push(condition);
             }
-            Pattern::MatchSingleton(pattern) => {
-                let expected = pattern.value == Singleton::True;
-                test.conditions.push(match (pattern.value, tested.ty) {
-                    (Singleton::None, RustType::Value | RustType::Union(_)) => {
+            HirPattern::Singleton(singleton) => {
+                let expected = singleton == HirSingleton::True;
+                test.conditions.push(match (singleton, tested.ty) {
+                    (HirSingleton::None, RustType::Value | RustType::Union(_)) => {
                         quote!(#place.is_none())
                     }
-                    (Singleton::True, RustType::Bool) => quote!(#place),
-                    (Singleton::False, RustType::Bool) => quote!((!#place)),
+                    (HirSingleton::True, RustType::Bool) => quote!(#place),
+                    (HirSingleton::False, RustType::Bool) => quote!((!#place)),
                     (_, RustType::Value | RustType::Union(_)) => {
                         quote!(rt::patterns::is_bool(&#place, #expected))
                     }
@@ -258,9 +216,9 @@ impl Emitter<'_, '_> {
                     _ => quote!(false),
                 });
             }
-            Pattern::MatchSequence(pattern) => self.sequence(pattern, place, test)?,
-            Pattern::MatchMapping(pattern) => self.mapping(pattern, place, test)?,
-            Pattern::MatchAs(PatternMatchAs { pattern, name, .. }) => {
+            HirPattern::Sequence(pattern) => self.sequence(pattern, place, test)?,
+            HirPattern::Mapping(pattern) => self.mapping(pattern, place, test)?,
+            HirPattern::As { pattern, name } => {
                 if let Some(pattern) = pattern {
                     let tested = Tested {
                         last: tested.last && name.is_none(),
@@ -280,9 +238,9 @@ impl Emitter<'_, '_> {
                     });
                 }
             }
-            Pattern::MatchOr(pattern) => self.alternatives(pattern, tested, test)?,
-            Pattern::MatchClass(pattern) => self.class_pattern(pattern, tested, test)?,
-            Pattern::MatchStar(_) => {
+            HirPattern::Or(pattern) => self.alternatives(pattern, tested, test)?,
+            HirPattern::Class(pattern) => self.class_pattern(pattern, tested, test)?,
+            HirPattern::Star => {
                 bail!("{}: unsupported pattern", self.location(pattern.start()))
             }
         }
@@ -290,9 +248,12 @@ impl Emitter<'_, '_> {
     }
 
     // Test `subject == value`.
-    fn equals(&mut self, Tested { place, ty, .. }: &Tested, value: &Expr) -> Result<TokenStream> {
-        if let Expr::StringLiteral(literal) = value {
-            let text = literal.value.to_str();
+    fn equals(
+        &mut self,
+        Tested { place, ty, .. }: &Tested,
+        value: ExprNode<'_>,
+    ) -> Result<TokenStream> {
+        if let Some(text) = value.string_literal() {
             return Ok(match ty {
                 RustType::String => quote!((#place == #text)),
                 RustType::Value | RustType::Union(_) => {
@@ -302,10 +263,10 @@ impl Emitter<'_, '_> {
             });
         }
         if ty.is_tagged() {
-            let value = self.boxed(value)?;
+            let value = self.boxed(value.as_ast())?;
             return Ok(quote!(#place.equals(&#value)?));
         }
-        let (value, other) = self.expr(value)?;
+        let (value, other) = self.expr(value.as_ast())?;
         Ok(if *ty == other {
             quote!((#place == #value))
         } else if ty.is_numeric() && other.is_numeric() {
@@ -326,14 +287,18 @@ impl Emitter<'_, '_> {
 
     fn sequence<'e>(
         &mut self,
-        pattern: &'e PatternMatchSequence,
+        pattern: MatchSeqNode<'e>,
         place: &Ident,
         test: &mut Test<'e>,
     ) -> Result<()> {
-        let star = pattern.patterns.iter().position(Pattern::is_match_star);
+        let patterns = pattern.patterns();
+        let star = patterns
+            .iter()
+            .copied()
+            .position(PatternNode::is_match_star);
         let mut items = Vec::new();
         let mut nested = Vec::new();
-        for pattern in &pattern.patterns {
+        for &pattern in &patterns {
             if pattern.is_match_star() {
                 continue;
             }
@@ -345,7 +310,7 @@ impl Emitter<'_, '_> {
             let (before, after) = items.split_at(star);
             let before = quote!([#(#before),*]);
             let after = quote!([#(#after),*]);
-            if let Some(name) = pattern.patterns[star].capture_name() {
+            if let Some(name) = patterns[star].capture_name() {
                 let between = test.item();
                 test.captures.push(Capture {
                     name,
@@ -367,7 +332,7 @@ impl Emitter<'_, '_> {
 
     fn mapping<'e>(
         &mut self,
-        pattern: &'e PatternMatchMapping,
+        pattern: MatchMapNode<'e>,
         place: &Ident,
         test: &mut Test<'e>,
     ) -> Result<()> {
@@ -375,7 +340,7 @@ impl Emitter<'_, '_> {
         let mut items = Vec::new();
         let mut nested = Vec::new();
         for (key, pattern) in pattern.key_pattern_pairs() {
-            keys.push(self.boxed(key)?);
+            keys.push(self.boxed(key.as_ast())?);
             let (item, tested) = test.bind(pattern);
             items.push(item);
             nested.extend(tested.map(|tested| (pattern, tested)));
@@ -397,20 +362,20 @@ impl Emitter<'_, '_> {
 
     fn class_pattern<'e>(
         &mut self,
-        pattern: &'e PatternMatchClass,
+        pattern: MatchClassNode<'e>,
         tested: &Tested,
         test: &mut Test<'e>,
     ) -> Result<()> {
         let place = &tested.place;
+        let cls = pattern.cls();
         // ty gives the class no type where it finds that no value gets here.
-        if analysis::never(&self.model, &pattern.cls) {
+        if self.resolve().is_never(cls) {
             test.conditions.push(quote!(false));
-            let patterns = pattern
-                .arguments
-                .items
-                .iter()
-                .map(PatternOrKeyword::pattern);
-            for name in patterns.flat_map(named::captures) {
+            let resolve = self.resolve();
+            for name in pattern
+                .all_argument_patterns()
+                .flat_map(|pat| resolve.pattern_captures(pat))
+            {
                 test.captures.push(Capture {
                     name,
                     value: (quote!(Value::None), RustType::Value),
@@ -418,32 +383,30 @@ impl Emitter<'_, '_> {
             }
             return Ok(());
         }
-        let classes = self.classes(&pattern.cls)?;
+        let classes = self.classes(cls)?;
         test.conditions
             .push(quote!(#place.is_instance(&[#(#classes),*])));
-        let builtin = self.program.builtin_source(self.module, &pattern.cls);
-        let positional = builtin.is_some_and(|(module, class)| {
-            analysis::builtin_class(&self.program.modules[module].model, class).is_some()
-        });
-        if positional {
+        if self.resolve().class_pattern_is_builtin(cls) {
             // The one positional pattern tests the subject itself.
             return pattern
-                .arguments
-                .iter_positionals()
+                .positionals()
                 .try_for_each(|pattern| self.pattern(pattern, tested, test));
         }
-        let ignored = |pattern: &Pattern| pattern.is_wildcard() && pattern.capture_name().is_none();
-        let (subject, attributes) = if let Some((index, true)) = self.class_of(&pattern.cls)? {
-            let mut attributes = class_patterns::attributes(self.classes, index, pattern)
-                .map_err(|unsupported| anyhow!(unsupported.message()))?;
+        let (subject, attributes) = if let Some((index, true)) = self.class_of(cls.as_ast())? {
+            let mut attributes = self.resolve().class_pattern_attributes(index, pattern)?;
             attributes.retain(|(name, pattern)| {
-                !ignored(pattern) || !class_patterns::plain(self.program, self.classes, index, name)
+                !pattern.is_ignored_wildcard()
+                    || !class_patterns::plain(self.program, self.classes, index, name)
             });
             (self.program.classes.object(index), attributes)
         } else {
-            let attributes = class_patterns::keywords(pattern);
-            let attributes = attributes.filter(|(_, pattern)| !ignored(pattern));
-            (RustType::Exception, attributes.collect())
+            let attributes = self
+                .resolve()
+                .class_pattern_keywords(pattern)
+                .into_iter()
+                .filter(|(_, pattern)| !pattern.is_ignored_wildcard())
+                .collect();
+            (RustType::Exception, attributes)
         };
         if attributes.is_empty() {
             return Ok(());
@@ -455,7 +418,7 @@ impl Emitter<'_, '_> {
         let mut nested = Vec::new();
         for (name, pattern) in attributes {
             let (value, ty) = if let RustType::Object(class) = subject {
-                self.pattern_attribute(pattern, &quote!(#object), class, &name)?
+                self.pattern_attribute(&pattern, &quote!(#object), class, &name)?
             } else {
                 exceptions::inherited(&(quote!(#object), subject), &name)?
             };
@@ -479,14 +442,14 @@ impl Emitter<'_, '_> {
     // passes on its values.
     fn alternatives<'e>(
         &mut self,
-        pattern: &'e PatternMatchOr,
+        pattern: MatchOrNode<'e>,
         tested: &Tested,
         test: &mut Test<'e>,
     ) -> Result<()> {
-        let mut names: Vec<&'e Identifier> = Vec::new();
+        let mut names: Vec<(&'e str, TextRange)> = Vec::new();
         let mut branches = TokenStream::new();
         let mut conditions = Vec::new();
-        for pattern in &pattern.patterns {
+        for pattern in pattern.patterns() {
             let mut alternative = Test::default();
             let tested = Tested {
                 last: false,
@@ -512,7 +475,7 @@ impl Emitter<'_, '_> {
             }
             let mut captures = alternative.captures;
             captures
-                .sort_by_key(|capture| names.iter().position(|name| name.id == capture.name.id));
+                .sort_by_key(|capture| names.iter().position(|(name, _)| *name == capture.name.0));
             let values = captures
                 .into_iter()
                 .map(|capture| expr::boxed(capture.value));

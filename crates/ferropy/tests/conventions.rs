@@ -172,6 +172,32 @@ fn codegen_does_not_import_ty() {
 }
 
 #[test]
+fn codegen_does_not_import_ruff_ast() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut paths = vec![src.join("codegen.rs")];
+    collect(&src.join("codegen"), &mut paths);
+    let mut found = Vec::new();
+    for path in &paths {
+        let relative = path.strip_prefix(&src).unwrap();
+        let source = fs::read_to_string(path).unwrap();
+        for (number, line) in source.lines().enumerate() {
+            let trimmed = line.trim();
+            if ["ruff_python_ast", "ruff_db", "ruff_python_stdlib"]
+                .iter()
+                .any(|crate_name| trimmed.contains(crate_name))
+            {
+                found.push(format!("{}:{}: {trimmed}", relative.display(), number + 1));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "isolate ruff AST, db, and stdlib queries in `hir` instead of importing them in `codegen`:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
 fn license_copies_match_the_repository() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     let repository = package.join("../..");

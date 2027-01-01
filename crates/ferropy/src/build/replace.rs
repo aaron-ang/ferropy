@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::{
     fs::{self, File},
     io,
@@ -20,11 +22,7 @@ pub(super) fn file(output: &Path, write: impl FnOnce(&mut File) -> io::Result<()
     let mut builder = Builder::new();
     // Temporary files are private by default.
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        builder.permissions(fs::Permissions::from_mode(0o666));
-    }
+    builder.permissions(fs::Permissions::from_mode(0o666));
     let mut temporary = builder.tempfile_in(dir)?;
     write(temporary.as_file_mut())?;
     temporary

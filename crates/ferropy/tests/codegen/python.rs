@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix;
 use std::{
     fs,
     path::{MAIN_SEPARATOR, Path},
@@ -1171,8 +1173,6 @@ fn builds_nested_packages(python: &str) {
 #[cfg(unix)]
 #[test]
 fn rejects_packages_linked_under_another_name() {
-    use std::os::unix;
-
     let dir = support::test_dir();
     Program::from(
         [

@@ -69,12 +69,6 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_db::{
-    files::File,
-    system::{SystemPath, SystemPathBuf},
-};
-use ruff_python_ast::{PythonVersion, Stmt};
-use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange};
 
 use self::module::{declare_globals, emit_module, identifiers, reads_functions, runtime_imports};
@@ -83,7 +77,7 @@ use crate::analysis::{classes::Classes, dunder::Dunder, ownership::Operations};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
 use crate::hir::decl::HirProgram;
-use crate::hir::resolve::ModuleName;
+use crate::hir::resolve::{self, File, ModuleName, PythonVersion, SystemPath, SystemPathBuf};
 use crate::program::{self, Module, Program, Root};
 use crate::python_version::Environment;
 use crate::{Release, analysis, cpython, marker, syntax, third_party, units, validation};
@@ -152,7 +146,7 @@ pub fn emit_rust(
             // Code imports a module by its name. `__main__` and `__init__`
             // name a script and a package, not an importable module.
             let name = path.file_stem().unwrap_or_default();
-            if !identifiers::is_identifier(name) || matches!(name, "__main__" | "__init__") {
+            if !resolve::is_identifier(name) || matches!(name, "__main__" | "__init__") {
                 bail!("a library is named after its module, and `{name}` is not a module name");
             }
             name
@@ -553,33 +547,17 @@ fn load<T>(
 
 // Report each import of a package in `missing` that runs as `module` runs.
 fn report_missing(module: &Module, missing: &[&str], report: &mut Report) {
-    for (stmt, _) in program::runtime_imports(module.parsed.suite(), &module.dead) {
-        let names: Vec<(&str, TextRange)> = match stmt {
-            Stmt::Import(import) => import
-                .names
-                .iter()
-                .map(|alias| (alias.name.as_str(), alias.range()))
-                .collect(),
-            Stmt::ImportFrom(import) if import.level == 0 => import
-                .module
-                .iter()
-                .map(|name| (name.as_str(), name.range()))
-                .collect(),
-            _ => Vec::new(),
-        };
-        for (name, range) in names {
-            let package = name.split('.').next().unwrap_or(name);
-            if missing.contains(&package) {
-                let construct = format!(
-                    "importing `{package}` in a program that runs in the embedded interpreter"
-                );
-                report.add(
-                    module.model.file(),
-                    range,
-                    "unsupported-syntax",
-                    syntax::Unsupported::new(construct, false).message(),
-                );
-            }
+    for (name, range) in resolve::runtime_import_names(module) {
+        let package = name.split('.').next().unwrap_or(name);
+        if missing.contains(&package) {
+            let construct =
+                format!("importing `{package}` in a program that runs in the embedded interpreter");
+            report.add(
+                module.model.file(),
+                range,
+                "unsupported-syntax",
+                syntax::Unsupported::new(construct, false).message(),
+            );
         }
     }
 }

@@ -1,8 +1,15 @@
 #[cfg(target_os = "macos")]
 use std::process::Command;
 use std::{ffi::OsStr, fs};
+#[cfg(unix)]
+use std::{
+    io::{BufRead as _, BufReader},
+    process::Stdio,
+};
 
 use indoc::indoc;
+#[cfg(target_os = "linux")]
+use object::{Object as _, ObjectSymbol as _};
 
 use crate::support::{self, per_release};
 
@@ -278,8 +285,6 @@ fn strict_invocations_report_the_same_rejection_as_check() {
 // extension modules link against, and still finds its archive.
 #[cfg(target_os = "linux")]
 fn strips_the_host(python: &str) {
-    use object::{Object as _, ObjectSymbol as _};
-
     let dir = support::test_dir();
     let binary = build(&dir, [("hello.py", HELLO)], python);
     let bytes = fs::read(&binary).unwrap();
@@ -298,11 +303,6 @@ fn strips_the_host(python: &str) {
 // running executable.
 #[cfg(unix)]
 fn rebuilds_a_running_binary(python: &str) {
-    use std::{
-        io::{BufRead as _, BufReader},
-        process::Stdio,
-    };
-
     let dir = support::test_dir();
     let waits: &[(&str, &str)] = &[
         (

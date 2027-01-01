@@ -34,7 +34,10 @@ use std::{
     process::{self, ExitCode},
 };
 #[cfg(unix)]
-use std::{ffi::c_char, os::unix::ffi::OsStrExt as _};
+use std::{
+    ffi::c_char,
+    os::unix::ffi::{OsStrExt as _, OsStringExt as _},
+};
 
 use ferropy_cpython::functions;
 use pyo3::{PyResult, Python, ffi, types::PyAnyMethods as _};
@@ -287,8 +290,6 @@ unsafe fn set(name: &CStr, value: &OsStr) {
 
 #[cfg(unix)]
 fn argv() -> Vec<CString> {
-    use std::os::unix::ffi::OsStringExt as _;
-
     env::args_os()
         .map(|arg| CString::new(arg.into_vec()).unwrap_or_default())
         .collect()

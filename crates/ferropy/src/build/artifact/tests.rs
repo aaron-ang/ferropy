@@ -1,4 +1,6 @@
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 
 use super::Artifact;
 
@@ -40,8 +42,6 @@ fn explicit_outputs_survive_dropping_the_artifact() {
 #[cfg(unix)]
 #[test]
 fn temporary_artifact_preserves_executable_permissions() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let dir = tempfile::tempdir().unwrap();
     let executable = dir.path().join("app");
     fs::write(&executable, b"program").unwrap();

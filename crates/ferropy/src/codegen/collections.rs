@@ -198,7 +198,7 @@ impl Emitter<'_, '_> {
         if ty == Dict {
             return Ok(code);
         }
-        let ast = ctx.ast(mapping);
+        let ast = ctx.expr_node(mapping).as_ast();
         Err(Unsupported::operation(
             ast,
             format!("`**` unpacking a value of type `{}`", self.python_type(ast)),
@@ -214,7 +214,7 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         let has_starred = elements.iter().any(|&id| match ctx {
             ExprContext::Body(_) => matches!(ctx.node(id).kind, HirExpr::Starred { .. }),
-            ExprContext::Shallow(_) => ctx.ast(id).is_starred_expr(),
+            ExprContext::Shallow(_) => ctx.expr_node(id).is_starred(),
         });
         if !has_starred {
             let values = elements
@@ -230,7 +230,7 @@ impl Emitter<'_, '_> {
                     HirExpr::Starred { value, .. } => Some(self.starred_in(ctx, *value)?),
                     _ => None,
                 },
-                ExprContext::Shallow(_) => Operand::Expr(ctx.ast(id))
+                ExprContext::Shallow(_) => Operand::from_node(ctx.expr_node(id))
                     .starred_inner()
                     .map(|inner| self.starred(&inner))
                     .transpose()?,
@@ -257,7 +257,7 @@ impl Emitter<'_, '_> {
 
     fn starred_in(&mut self, ctx: ExprContext, value: ExprId) -> Result<TokenStream> {
         let typed = self.expr_in(ctx, value)?;
-        self.starred_value(typed, &Operand::Expr(ctx.ast(value)))
+        self.starred_value(typed, &Operand::from_node(ctx.expr_node(value)))
     }
 
     // Box the iterable a starred element unpacks.

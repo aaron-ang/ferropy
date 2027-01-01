@@ -1,9 +1,10 @@
-use ruff_db::files::File;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::codegen::{defaults::takes_given, operands::Operand};
 use crate::diagnostics::Report;
 use crate::hir::decl::{HirExport, HirProgram};
+use crate::hir::nodes::ExprNode;
+use crate::hir::resolve::File;
 pub(super) use crate::hir::resolve::c_abi::{AbiType as Type, Scalar};
 use crate::program::Program;
 use crate::syntax;
@@ -117,7 +118,13 @@ fn check_export<'a>(
         .non_variadic_params()
         .zip(&parameters)
         .map(|(parameter, ty)| {
-            takes_given(parameter.default.map(Operand::Expr).as_ref(), ty.optional)
+            takes_given(
+                parameter
+                    .default
+                    .map(|expr| Operand::Expr(ExprNode::from_ast(expr)))
+                    .as_ref(),
+                ty.optional,
+            )
         })
         .collect();
     Some(Function {
