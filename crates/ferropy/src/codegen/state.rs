@@ -360,10 +360,11 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) wide_body: bool,
     pub(super) locals: HashMap<String, Local>,
     pub(super) ownership: Operations,
-    // The parameters of the lambdas whose bodies are being emitted, each
-    // with the number of comprehensions around its lambda. A parameter
-    // shadows every binding of its name except a nearer comprehension's.
-    pub(super) lambda_parameters: Vec<(String, usize)>,
+    // The locals (parameters and assignment-expression targets) of the
+    // lambdas whose bodies are being emitted, each with the number of
+    // comprehensions around its lambda. A lambda local shadows every binding
+    // of its name except a nearer comprehension's.
+    pub(super) lambda_locals: Vec<(String, usize)>,
     pub(super) widened: HashMap<String, RustType>,
     // The variables of the scope that a stored generator reads at their
     // current value. A function keeps them in cells.
@@ -446,7 +447,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             wide_body: false,
             locals: HashMap::new(),
             ownership: Operations::default(),
-            lambda_parameters: Vec::new(),
+            lambda_locals: Vec::new(),
             widened: HashMap::new(),
             cells: HashSet::new(),
             generating: 0,

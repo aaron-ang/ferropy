@@ -11,7 +11,7 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_core::{
     definition::DefinitionKind,
     place::ScopedPlaceId,
-    scope::{NodeWithScopeRef, ScopeKind},
+    scope::{NodeWithScopeKind, NodeWithScopeRef, ScopeKind},
     semantic_index,
 };
 use ty_python_semantic::SemanticModel;
@@ -125,22 +125,85 @@ pub(crate) fn unfixed<'a>(
         .filter_map(|(_, outer)| outer.node().as_function())
         .map(|def| def.node(parsed))
         .collect();
+    let lambdas: Vec<&ExprLambda> = index
+        .ancestor_scopes(scope)
+        .filter_map(|(_, outer)| match outer.node() {
+            NodeWithScopeKind::Lambda(lambda) => Some(lambda.node(parsed)),
+            _ => None,
+        })
+        .collect();
     let mut loads = Loads(Vec::new());
     loads.visit_expr(&lambda.body);
-    reads(model, parsed, lambda.range(), loads.0, functions.is_empty())
-        .into_iter()
-        .find(|free| {
-            let outer = functions
-                .iter()
-                .find(|outer| Some(outer.range()) == free.binder);
-            let parameters = outer.map(|outer| &*outer.parameters);
-            let body = outer.map_or(parsed.suite().as_slice(), |outer| &outer.body);
-            free.rebound
-                || deletes(body, &free.name.id)
-                || !matches!(free.bindings.as_slice(),
-                [binding] if runs_before(parameters, body, lambda.start(), *binding))
-        })
-        .map(|free| free.name)
+    reads(
+        model,
+        parsed,
+        lambda.range(),
+        loads.0,
+        functions.is_empty() && lambdas.is_empty(),
+    )
+    .into_iter()
+    .find(|free| {
+        if let Some(outer) = lambdas
+            .iter()
+            .find(|outer| Some(outer.range()) == free.binder)
+        {
+            return free.rebound
+                || !matches!(free.bindings.as_slice(), [binding] if fixed_in_lambda(outer, lambda.start(), *binding));
+        }
+        let outer = functions
+            .iter()
+            .find(|outer| Some(outer.range()) == free.binder);
+        let parameters = outer.map(|outer| &*outer.parameters);
+        let body = outer.map_or(parsed.suite().as_slice(), |outer| &outer.body);
+        free.rebound
+            || deletes(body, &free.name.id)
+            || !matches!(free.bindings.as_slice(),
+            [binding] if runs_before(parameters, body, lambda.start(), *binding))
+    })
+    .map(|free| free.name)
+}
+
+// Report whether `binding` in `outer` runs once before `at`.
+fn fixed_in_lambda(outer: &ExprLambda, at: TextSize, binding: TextRange) -> bool {
+    struct InComprehension {
+        target: TextRange,
+        depth: usize,
+        inside: bool,
+    }
+    impl<'a> Visitor<'a> for InComprehension {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            if expr.range() == self.target {
+                self.inside |= self.depth > 0;
+                return;
+            }
+            match expr {
+                Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_) | Expr::Generator(_) => {
+                    self.depth += 1;
+                    visitor::walk_expr(self, expr);
+                    self.depth -= 1;
+                }
+                Expr::Lambda(_) => {}
+                _ => visitor::walk_expr(self, expr),
+            }
+        }
+    }
+    if outer
+        .parameters
+        .as_deref()
+        .is_some_and(|parameters| parameters.range().contains_range(binding))
+    {
+        return true;
+    }
+    if binding.end() > at {
+        return false;
+    }
+    let mut check = InComprehension {
+        target: binding,
+        depth: 0,
+        inside: false,
+    };
+    check.visit_expr(&outer.body);
+    !check.inside
 }
 
 /// A variable that a generator reads from the function or module around it,
@@ -499,6 +562,8 @@ fn reads<'a>(
             None
         } else if let Some(function) = index.scope(scope).node().as_function() {
             Some(function.node(parsed).range())
+        } else if let NodeWithScopeKind::Lambda(outer) = index.scope(scope).node() {
+            Some(outer.node(parsed).range())
         } else {
             continue;
         };

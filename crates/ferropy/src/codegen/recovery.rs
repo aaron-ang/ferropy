@@ -244,7 +244,7 @@ impl<'db> Emitter<'_, 'db> {
             wide_body: self.wide_body,
             locals: self.locals.clone(),
             ownership: Operations::default(),
-            lambda_parameters: self.lambda_parameters.clone(),
+            lambda_locals: self.lambda_locals.clone(),
             widened: self.widened.clone(),
             cells: self.cells.clone(),
             generating: self.generating,

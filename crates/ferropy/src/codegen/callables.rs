@@ -461,17 +461,23 @@ impl Emitter<'_, '_> {
         let mut params = Vec::new();
         let mut values = Vec::new();
         for (parameter, arg) in parameters.iter().zip(args) {
-            let (value, ty) = self.fit(arg, self.ty(*parameter)?, lambda)?;
-            params.push((parameter.name().as_str(), ty));
-            values.push(value);
+            let fitted = self.fit(arg, self.ty(*parameter)?, lambda)?;
+            params.push((parameter.name().as_str(), fitted.1));
+            values.push(fitted);
         }
-        let types = params.iter().map(|&(_, ty)| ty).collect::<Vec<_>>();
-        self.lambda_scope(&params, |emitter, ids| {
-            Ok(Body {
-                setup,
-                bindings: quote!(#(let #ids: #types = #values;)*),
-                value: emitter.expr(&lambda.body)?,
-            })
+        let (value, scope) =
+            self.lambda_scope(lambda, &params, |emitter| emitter.expr(&lambda.body))?;
+        let mut bindings = TokenStream::new();
+        for ((id, ty, mutable), arg) in scope.params.into_iter().zip(values) {
+            let qualifier = mutable.then(|| quote!(mut));
+            let value = self.converted(arg, ty, lambda.start())?;
+            bindings.extend(quote!(let #qualifier #id: #ty = #value;));
+        }
+        bindings.extend(scope.locals);
+        Ok(Body {
+            setup,
+            bindings,
+            value,
         })
     }
 

@@ -1,11 +1,15 @@
 //! Assign stable slots and emit declarations for Python function locals.
 
-use std::{collections::HashSet, mem, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+    rc::Rc,
+};
 
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprName, ExprNamed, Identifier};
+use ruff_python_ast::{Expr, ExprLambda, ExprName, ExprNamed, Identifier};
 use ruff_python_stdlib::builtins;
 use ruff_text_size::{Ranged, TextRange};
 
@@ -196,6 +200,13 @@ fn load(
     expr::cast(value, narrowed)
 }
 
+// What a lambda's body needs bound at its start: its parameters and any
+// locals that assignment expressions in its body bind.
+pub(super) struct LambdaScope {
+    pub(super) params: Vec<(Ident, RustType, bool)>,
+    pub(super) locals: TokenStream,
+}
+
 impl Emitter<'_, '_> {
     // Re-emit when local storage widens. Each retry ascends a finite type lattice.
     pub(super) fn scope(
@@ -284,18 +295,126 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // Emit the body of a lambda with its parameters bound to fresh locals,
-    // which shadow any binding of the same names until the body ends.
+    // Emit the body of a lambda with its parameters and assignment-expression
+    // targets bound to fresh locals, shadowing any outer binding of the same
+    // names until the body ends.
     pub(super) fn lambda_scope<T>(
         &mut self,
+        lambda: &ExprLambda,
         params: &[(&str, RustType)],
-        emit: impl FnOnce(&mut Self, Vec<Ident>) -> Result<T>,
-    ) -> Result<T> {
-        let first = self.next_slot();
-        let mut ids = Vec::new();
-        let mut saved = Vec::new();
+        emit: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<(T, LambdaScope)> {
+        let targets = named::targets(&lambda.body);
+        let mut walrus_names = Vec::new();
+        for target in &targets {
+            let name = target.id.as_str();
+            if !params.iter().any(|&(param, _)| param == name) && !walrus_names.contains(&name) {
+                walrus_names.push(name);
+            }
+        }
         let depth = self.comprehensions.len();
-        for (offset, &(name, ty)) in params.iter().enumerate() {
+        let all_names = params
+            .iter()
+            .map(|&(name, _)| name)
+            .chain(walrus_names.iter().copied())
+            .collect::<Vec<_>>();
+
+        let mut saved = Vec::with_capacity(all_names.len());
+        let mut saved_widened = Vec::with_capacity(all_names.len());
+        for &name in &all_names {
+            let shadowed = self.locals.remove(name);
+            let bound = self.bound.remove(name);
+            let poisoned = self.poisoned.remove(name);
+            saved.push((name, shadowed, bound, poisoned));
+            saved_widened.push((name, self.widened.remove(name)));
+            self.lambda_locals.push((name.to_owned(), depth));
+        }
+        let outer_rebinding = mem::replace(
+            &mut self.rebinding,
+            targets.iter().map(|target| target.id.to_string()).collect(),
+        );
+        let rejected = self.rejected.len();
+        let silenced = self.silenced.len();
+
+        let mut param_types: Vec<RustType> = params.iter().map(|&(_, ty)| ty).collect();
+        let mut local_widened: HashMap<String, RustType> = HashMap::new();
+        let result = loop {
+            let ids = self.prepare_lambda_pass(params, &param_types, &walrus_names, &local_widened);
+            let prev_retry = self.retry;
+            self.retry = false;
+            self.rejected.truncate(rejected);
+            self.silenced.truncate(silenced);
+
+            let emitted = emit(self);
+
+            let mut retry_lambda = false;
+            for (index, &(name, _)) in params.iter().enumerate() {
+                if let Some(local) = self.locals.get(name)
+                    && local.ty != param_types[index]
+                {
+                    param_types[index] = local.ty;
+                    retry_lambda = true;
+                }
+            }
+            for &name in &walrus_names {
+                if let Some(&ty) = self.widened.get(name)
+                    && local_widened.get(name) != Some(&ty)
+                {
+                    local_widened.insert(name.to_owned(), ty);
+                    retry_lambda = true;
+                }
+            }
+            if emitted.is_ok() && retry_lambda {
+                self.retry = prev_retry;
+                continue;
+            }
+            self.retry |= prev_retry;
+            let scope = self.finish_lambda_scope(params, &ids, &walrus_names);
+            break emitted.map(|value| (value, scope));
+        };
+
+        self.rebinding = outer_rebinding;
+        for (name, previous) in saved_widened {
+            match previous {
+                Some(ty) => self.widened.insert(name.to_owned(), ty),
+                None => self.widened.remove(name),
+            };
+        }
+        for (name, shadowed, bound, poisoned) in saved.into_iter().rev() {
+            self.lambda_locals.pop();
+            match shadowed {
+                Some(local) => self.locals.insert(name.to_owned(), local),
+                None => self.locals.remove(name),
+            };
+            if bound {
+                self.bound.insert(name.to_owned());
+            } else {
+                self.bound.remove(name);
+            }
+            if poisoned {
+                self.poisoned.insert(name.to_owned());
+            } else {
+                self.poisoned.remove(name);
+            }
+        }
+        result
+    }
+
+    fn prepare_lambda_pass(
+        &mut self,
+        params: &[(&str, RustType)],
+        param_types: &[RustType],
+        walrus_names: &[&str],
+        local_widened: &HashMap<String, RustType>,
+    ) -> Vec<Ident> {
+        for &name in walrus_names {
+            self.locals.remove(name);
+            self.bound.remove(name);
+            self.poisoned.remove(name);
+        }
+        let first = self.next_slot();
+        let mut ids = Vec::with_capacity(params.len());
+        for (offset, (&(name, _), &ty)) in params.iter().zip(param_types).enumerate() {
             let local = Local {
                 slot: first + offset,
                 ty,
@@ -304,27 +423,43 @@ impl Emitter<'_, '_> {
                 storage: Storage::Plain,
             };
             ids.push(local.id());
-            let shadowed = self.locals.insert(name.to_owned(), local);
-            let bound = !self.bound.insert(name.to_owned());
-            let poisoned = self.poisoned.remove(name);
-            self.lambda_parameters.push((name.to_owned(), depth));
-            saved.push((name, shadowed, bound, poisoned));
+            self.locals.insert(name.to_owned(), local);
+            self.bound.insert(name.to_owned());
+            self.poisoned.remove(name);
         }
-        let emitted = emit(self, ids);
-        for (name, shadowed, bound, poisoned) in saved.into_iter().rev() {
-            self.lambda_parameters.pop();
-            match shadowed {
-                Some(local) => self.locals.insert(name.to_owned(), local),
-                None => self.locals.remove(name),
-            };
-            if !bound {
-                self.bound.remove(name);
-            }
-            if poisoned {
-                self.poisoned.insert(name.to_owned());
-            }
+        for (name, &ty) in local_widened {
+            self.widened.insert(name.clone(), ty);
         }
-        emitted
+        ids
+    }
+
+    fn finish_lambda_scope(
+        &self,
+        params: &[(&str, RustType)],
+        ids: &[Ident],
+        walrus_names: &[&str],
+    ) -> LambdaScope {
+        let param_info = params
+            .iter()
+            .zip(ids)
+            .map(|(&(name, _), id)| {
+                let local = &self.locals[name];
+                (id.clone(), local.ty, local.mutable)
+            })
+            .collect();
+        let mut walrus_locals: Vec<&Local> = walrus_names
+            .iter()
+            .filter_map(|&name| self.locals.get(name))
+            .collect();
+        walrus_locals.sort_by_key(|local| local.slot);
+        let declarations = walrus_locals
+            .into_iter()
+            .map(Local::declaration)
+            .collect::<Vec<_>>();
+        LambdaScope {
+            params: param_info,
+            locals: quote!(#(let #declarations;)*),
+        }
     }
 
     fn next_slot(&self) -> usize {
@@ -332,13 +467,13 @@ impl Emitter<'_, '_> {
         slots.max().unwrap_or(0)
     }
 
-    // Report whether `name` is the parameter of a lambda that is nearer than
-    // any comprehension binding the same name.
-    fn lambda_parameter(&self, name: &str) -> bool {
+    // Report whether `name` is a local of a lambda that is nearer than any
+    // comprehension binding the same name.
+    fn lambda_local(&self, name: &str) -> bool {
         let frame = self.frame(name);
-        self.lambda_parameters
+        self.lambda_locals
             .iter()
-            .rfind(|(parameter, _)| parameter == name)
+            .rfind(|(local, _)| local == name)
             .is_some_and(|&(_, depth)| frame.is_none_or(|frame| depth > frame))
     }
 
@@ -346,7 +481,7 @@ impl Emitter<'_, '_> {
     // reads the stored value directly.
     pub(super) fn stored(&self, name: &ExprName) -> Option<Typed> {
         let key = name.id.as_str();
-        if !self.lambda_parameter(key)
+        if !self.lambda_local(key)
             && let Some(variable) = self.comprehension_variable(key)
         {
             return match variable {
@@ -415,7 +550,7 @@ impl Emitter<'_, '_> {
     // local itself when no conversion is needed, so the caller must not move it.
     pub(super) fn read(&mut self, name: &ExprName, owned: bool) -> Result<Typed> {
         let key = name.id.as_str();
-        let parameter = self.lambda_parameter(key);
+        let parameter = self.lambda_local(key);
         if !parameter && let Some(variable) = self.comprehension_variable(key) {
             let Variable::Bound((place, storage)) = variable else {
                 return Err(unbound(name));
@@ -526,6 +661,9 @@ impl Emitter<'_, '_> {
     // Report whether the code being emitted keeps the name it binds as module
     // state.
     fn binds_global(&self, name: &str) -> bool {
+        if self.lambda_local(name) {
+            return false;
+        }
         if self.returns.is_some() {
             self.declared.contains(name)
         } else {
@@ -710,11 +848,11 @@ impl Emitter<'_, '_> {
         if joined == local.ty {
             return Ok(joined);
         }
-        if self.lambda_parameter(key) {
-            bail!(
-                "{}: rebinding lambda parameter `{key}`",
-                self.location(node.start())
-            );
+        if self.lambda_local(key) {
+            self.locals.get_mut(key).expect("local exists").ty = joined;
+            self.widened.insert(key.to_owned(), joined);
+            self.retry = true;
+            return Ok(joined);
         }
         // A method takes `self` as an object of one class, while another object
         // of type `Self` can have any subclass.
@@ -755,7 +893,8 @@ impl Emitter<'_, '_> {
         value: TokenStream,
         ty: RustType,
     ) -> Result<()> {
-        if self.bind_comprehension(key, &value, ty) {
+        let lambda_local = self.lambda_local(key);
+        if !lambda_local && self.bind_comprehension(key, &value, ty) {
             return Ok(());
         }
         if self.binds_global(key) {
@@ -771,7 +910,7 @@ impl Emitter<'_, '_> {
         }
         let reassigned = self.locals.contains_key(key);
         let repeated = self.loop_depth > 0 || !self.comprehensions.is_empty();
-        if self.returns.is_none() && !self.shared.unshared.contains(key) {
+        if !lambda_local && self.returns.is_none() && !self.shared.unshared.contains(key) {
             Rc::make_mut(&mut self.shared.unshared).insert(key.to_owned());
         }
         if !reassigned {
@@ -797,7 +936,7 @@ impl Emitter<'_, '_> {
     // Add a local at the storage an earlier pass widened it to, or else `ty`.
     pub(super) fn add_local(&mut self, key: &str, ty: RustType) {
         let ty = self.widened.get(key).copied().unwrap_or(ty);
-        let cell = self.cells.contains(key);
+        let cell = !self.lambda_local(key) && self.cells.contains(key);
         // A wide copy shares cells with the wide copies of the functions it
         // calls, which take every parameter wide.
         let ty = if cell && self.wide_body {
