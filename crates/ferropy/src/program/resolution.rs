@@ -49,8 +49,38 @@ impl<'db> Program<'db> {
         self.indices(module, alias_chain(&self.modules[module].model, alias))
     }
 
+    /// Return the top-level module that `alias` binds when importing a dotted
+    /// name without `as`, as `lazy import pkg.sub` initializes only `pkg` on
+    /// first read of `pkg`.
+    pub(crate) fn import_top_level(&self, module: usize, alias: &Alias) -> Vec<usize> {
+        let top = super::bound_name(alias, false);
+        let model = &self.modules[module].model;
+        let imports = ModuleName::new(top).map_or_else(Vec::new, |name| chain(model, &name));
+        self.indices(module, imports)
+    }
+
     pub(crate) fn import_from(&self, module: usize, import: &StmtImportFrom) -> Vec<usize> {
         self.indices(module, from_chain(&self.modules[module].model, import))
+    }
+
+    /// Return the modules that one alias of `from ... import` initializes, in
+    /// order, without initializing sibling submodules in the same statement.
+    pub(crate) fn import_from_alias(
+        &self,
+        module: usize,
+        import: &StmtImportFrom,
+        alias: &Alias,
+    ) -> Vec<usize> {
+        let model = &self.modules[module].model;
+        let db = model.db();
+        let Some(base) = model.resolve_module(import.module.as_deref(), import.level) else {
+            return Vec::new();
+        };
+        let mut found = chain(model, base.name(db));
+        if let Some(sub) = submodule(model, base, alias) {
+            found.extend(chain(model, sub.name(db)));
+        }
+        self.indices(module, found)
     }
 
     fn indices(&self, module: usize, imports: Vec<ResolvedModule<'db>>) -> Vec<usize> {

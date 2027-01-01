@@ -14,6 +14,7 @@ use ruff_db::{
     parsed::{self, ParsedModuleRef},
     system::{SystemPath, SystemPathBuf},
 };
+use ruff_python_ast::Stmt;
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{Db as _, SemanticModel};
 
@@ -42,6 +43,10 @@ pub(crate) struct Module<'db> {
     pub(crate) path: SystemPathBuf,
     /// Another import can observe this module before its initializer finishes.
     pub(crate) cyclic: bool,
+    /// Module-level names bound by a reachable `lazy import` or `lazy from`.
+    pub(crate) lazy_names: HashSet<String>,
+    /// Dotted submodule names imported via `lazy import pkg.sub` (without `as`).
+    pub(crate) lazy_submodules: HashSet<String>,
 }
 
 /// A module that a program starts from, rather than reaches through an import.
@@ -138,6 +143,7 @@ impl<'db> Program<'db> {
         let model = SemanticModel::new(db, db.program_file(file));
         let parsed = parsed::parsed_module(db, model.python_file()).load(db);
         let dead = Dead::in_module(&model, parsed.suite());
+        let (lazy_names, lazy_submodules) = lazy_bindings(&model, parsed.suite());
         let index = self.modules.len();
         self.index.insert(file, index);
         self.modules.push(Module {
@@ -147,6 +153,8 @@ impl<'db> Program<'db> {
             name,
             path,
             cyclic: false,
+            lazy_names,
+            lazy_submodules,
         });
         graph.module(index);
         let eager = import_statements(parsed.suite(), Reach::Eager)
@@ -242,4 +250,40 @@ impl<'db> Program<'db> {
             }
         }
     }
+}
+
+fn lazy_bindings(model: &SemanticModel, suite: &[Stmt]) -> (HashSet<String>, HashSet<String>) {
+    let mut names = HashSet::new();
+    let mut submodules = HashSet::new();
+    for stmt in import_statements(suite, Reach::Namespace) {
+        if analysis::unreachable(model, stmt.range()) {
+            continue;
+        }
+        match stmt {
+            Stmt::Import(import) if import.is_lazy => {
+                for alias in &import.names {
+                    names.insert(bound_name(alias, false).to_owned());
+                    if alias.asname.is_none() && alias.name.contains('.') {
+                        let mut dotted = String::new();
+                        for (index, part) in alias.name.split('.').enumerate() {
+                            if index > 0 {
+                                dotted.push('.');
+                            }
+                            dotted.push_str(part);
+                            if index > 0 {
+                                submodules.insert(dotted.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::ImportFrom(import) if import.is_lazy => {
+                for alias in &import.names {
+                    names.insert(bound_name(alias, true).to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    (names, submodules)
 }

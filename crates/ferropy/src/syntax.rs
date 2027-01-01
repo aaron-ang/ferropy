@@ -43,10 +43,6 @@ pub(crate) fn statement(stmt: &Stmt) -> Option<Unsupported> {
         Stmt::ImportFrom(import) if import.names.iter().any(|alias| &alias.name == "*") => {
             unsupported("`import *`", UNPLANNED)
         }
-        Stmt::Import(import) if import.is_lazy => unsupported("`lazy import` statement", PLANNED),
-        Stmt::ImportFrom(import) if import.is_lazy => {
-            unsupported("`lazy from` import statement", PLANNED)
-        }
         Stmt::Expr(s)
             if !matches!(
                 *s.value,
