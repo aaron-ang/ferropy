@@ -14,6 +14,7 @@ use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, enums, iteration};
 use crate::analysis::{dunder::Dunder, iterables::Form};
+use crate::hir::resolve::ordering::OrderItems;
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -307,12 +308,8 @@ impl Emitter<'_, '_> {
             let guard = self.library_guard(function)?;
             let items = (0..iterables.len()).map(|index| quote!(args[#index].clone()));
             let value = if let Some(name) = self.ordering_function(function) {
-                let types = iterables
-                    .iter()
-                    .map(|iterable| self.item_types(iterable))
-                    .collect::<Option<Vec<_>>>()
-                    .map(|types| types.concat());
-                self.ordering_value(function, name, &items.collect::<Vec<_>>(), types)?
+                let types = OrderItems::from_iterables(&self.resolve(), iterables);
+                self.ordering_value(function, name, &items.collect::<Vec<_>>(), &types)?
             } else {
                 let args = items
                     .zip(iterables)

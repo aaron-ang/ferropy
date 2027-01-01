@@ -2,3 +2,101 @@
 //! types so emitters do not depend directly on `ty_*` internals.
 
 pub(crate) mod builtins;
+pub(crate) mod iteration;
+pub(crate) mod ordering;
+pub(crate) mod projection;
+
+use anyhow::{Context as _, Result, anyhow};
+use ruff_db::source;
+use ruff_python_ast::{Expr, ExprRef};
+use ruff_text_size::{Ranged, TextRange, TextSize};
+use ty_python_semantic::{SemanticModel, types::Type};
+
+use crate::analysis::{
+    aliases::InferredType, classes::Classes, dunder::Dunder, enums::Enumeration, managers,
+};
+use crate::diagnostics;
+use crate::program::Program;
+use crate::rust_type::{self, RustType, UnsupportedType};
+
+/// Read-only semantic context for resolving queries within a module.
+pub(crate) struct Context<'a, 'db> {
+    pub(crate) program: &'a Program<'db>,
+    pub(crate) module: usize,
+    pub(crate) model: &'a SemanticModel<'db>,
+    pub(crate) classes: &'a Classes<'a, 'db>,
+    pub(crate) class: Option<usize>,
+    pub(crate) defining: Option<usize>,
+}
+
+impl<'a, 'db> Context<'a, 'db> {
+    pub(crate) fn location(&self, offset: TextSize) -> String {
+        let position = diagnostics::position(self.model.db(), self.model.file(), offset);
+        format!("{}:{position}", self.program.modules[self.module].path)
+    }
+
+    pub(crate) fn python_type<'e>(&self, expr: impl Into<ExprRef<'e>>) -> String {
+        expr.into().inferred_type(self.model).map_or_else(
+            || "unknown".to_owned(),
+            |ty| {
+                ty.display(self.model.db(), &self.model.program_environment())
+                    .to_string()
+            },
+        )
+    }
+
+    pub(crate) fn rust_type(&self, ty: Type<'db>) -> Result<RustType, UnsupportedType> {
+        let classes = self.program.classes.scope(self.defining.or(self.class));
+        let environment = self.model.program_environment();
+        rust_type::to_rust_type(self.model.db(), &environment, classes, ty)
+    }
+
+    pub(crate) fn ty(&self, node: &(impl InferredType + Ranged)) -> Result<RustType> {
+        let ty = node
+            .inferred_type(self.model)
+            .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;
+        if managers::opaque_type(self.model, ty) && self.exit_parameter(node.range()) {
+            return Ok(RustType::Exception.optional());
+        }
+        self.rust_type(ty)
+            .with_context(|| self.location(node.start()))
+    }
+
+    pub(crate) fn enumeration(&self, expr: &Expr) -> Option<&'a Enumeration<'a, 'db>> {
+        let ty = expr.inferred_type(self.model)?;
+        let (class, true) = self.classes.exact(self.model, ty, self.class)? else {
+            return None;
+        };
+        self.classes.entries[class].enumeration.as_ref()
+    }
+
+    // Report whether `range` is a parameter that holds the exception of an
+    // `__exit__` method in place of its class or traceback: its annotation, or a
+    // read of it in the method.
+    fn exit_parameter(&self, range: TextRange) -> bool {
+        let Some(class) = self.defining.or(self.class) else {
+            return false;
+        };
+        let class = &self.classes.entries[class];
+        if class.module != self.module {
+            return false;
+        }
+        let exit = class.statement.body.iter().find_map(|statement| {
+            statement
+                .as_function_def_stmt()
+                .filter(|def| def.name.parse::<Dunder>().is_ok_and(Dunder::exits))
+                .filter(|def| def.range().contains_range(range))
+        });
+        let Some(exit) = exit else {
+            return false;
+        };
+        let source = source::source_text(self.model.db(), self.model.file());
+        exit.parameters
+            .iter_non_variadic_params()
+            .filter_map(|param| Some((param.name(), param.annotation()?)))
+            .filter(|(_, annotation)| managers::opaque_annotation(self.model, annotation))
+            .any(|(name, annotation)| {
+                annotation.range() == range || name.as_str() == &source[range]
+            })
+    }
+}

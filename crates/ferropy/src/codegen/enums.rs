@@ -29,7 +29,7 @@ use crate::{
 pub(super) const HELD_CALL: &str =
     "calling a value that can be an enum with anything but one positional argument";
 
-impl<'a, 'db> Emitter<'a, 'db> {
+impl Emitter<'_, '_> {
     // The enumeration that `expr` gives the class of. No class inherits from an
     // enumeration with members, so a value of the type is that class.
     fn enumeration_class(&self, expr: &Expr) -> Option<usize> {
@@ -39,11 +39,6 @@ impl<'a, 'db> Emitter<'a, 'db> {
         };
         let enumeration = &self.classes.entries[class].enumeration;
         enumeration.is_some().then_some(class)
-    }
-
-    pub(super) fn enumeration(&self, expr: &Expr) -> Option<&'a Enumeration<'a, 'db>> {
-        let class = self.enumeration_class(expr)?;
-        self.classes.entries[class].enumeration.as_ref()
     }
 
     // The type of the members of the class that `expr` gives.
