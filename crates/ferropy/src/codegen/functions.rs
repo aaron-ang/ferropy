@@ -12,7 +12,7 @@ use super::captures::inherited_key;
 use super::{Emitter, Signature, class_values::program_class, classes, expr, scope::Storage};
 use crate::analysis::{self, classes::Role, closure, decorators, dunder::Dunder, flow, rebinding};
 use crate::hir::{
-    decl,
+    decl::{self, HirFunction},
     resolve::{iteration, types as resolve_types},
 };
 use crate::rust_type::RustType;
@@ -40,7 +40,8 @@ pub(super) enum Implicit {
 
 impl Emitter<'_, '_> {
     // Poison unusable parameters so checking can continue after signature failure.
-    pub(super) fn check_body(&mut self, def: &StmtFunctionDef) -> Result<TokenStream> {
+    pub(super) fn check_body(&mut self, hir_fn: &HirFunction) -> Result<TokenStream> {
+        let def = hir_fn.def;
         let parsed = &self.program.modules[self.module].parsed;
         for free in closure::free_names(&self.model, parsed, def) {
             self.poison(&free.name.id);
@@ -73,7 +74,7 @@ impl Emitter<'_, '_> {
         self.returns = Some(body_returns(def, returns.map_or(RustType::Value, boundary)));
         self.produces = def.is_async;
         self.declared = rebinding::declared_globals(def);
-        let body = self.block(&def.body);
+        let body = self.block(&hir_fn.body, hir_fn.body.entry());
         self.declared.clear();
         self.returns = None;
         self.finish_scope(0);
@@ -130,20 +131,16 @@ impl Emitter<'_, '_> {
         resolve_types::returns_none(&self.resolve(), def)
     }
 
-    pub(super) fn function(&mut self, def: &StmtFunctionDef, key: &str) -> Result<TokenStream> {
+    pub(super) fn function(&mut self, hir_fn: &HirFunction, key: &str) -> Result<TokenStream> {
         let sig = self.functions[key].clone();
         self.function = Some(sig.name.clone());
-        let item = self.emit_function(def, &sig, &sig.id(), &sig.params, sig.returns);
+        let item = self.emit_function(hir_fn, &sig, &sig.id(), &sig.params, sig.returns);
         self.function = None;
         item
     }
 
     // Emit a wide copy only when a library boundary admits non-exact arguments.
-    pub(super) fn wide_function(
-        &mut self,
-        def: &StmtFunctionDef,
-        key: &str,
-    ) -> Result<TokenStream> {
+    pub(super) fn wide_function(&mut self, hir_fn: &HirFunction, key: &str) -> Result<TokenStream> {
         let sig = self.functions[key].clone();
         let params = sig.params.iter().copied().map(boundary).collect::<Vec<_>>();
         if params == sig.params {
@@ -151,7 +148,7 @@ impl Emitter<'_, '_> {
         }
         self.wide_body = true;
         self.function = Some(sig.name.clone());
-        let item = self.emit_function(def, &sig, &wide_id(&sig), &params, boundary(sig.returns));
+        let item = self.emit_function(hir_fn, &sig, &wide_id(&sig), &params, boundary(sig.returns));
         self.wide_body = false;
         self.function = None;
         item
@@ -205,12 +202,13 @@ impl Emitter<'_, '_> {
 
     fn emit_function(
         &mut self,
-        def: &StmtFunctionDef,
+        hir_fn: &HirFunction,
         sig: &Signature,
         id: &Ident,
         params: &[RustType],
         returns: RustType,
     ) -> Result<TokenStream> {
+        let def = hir_fn.def;
         self.class_parameter = match (self.implicit_parameter(def), def.parameters.iter().next()) {
             (Implicit::Class, Some(param)) => {
                 self.bound.insert(param.name().to_string());
@@ -230,7 +228,7 @@ impl Emitter<'_, '_> {
         let widened = self.widen_objects(&names);
         let cells = self.share_parameters(&names);
         let class = self.rebound_class(def)?;
-        let mut body = self.block(&def.body)?;
+        let mut body = self.block(&hir_fn.body, hir_fn.body.entry())?;
         let ending = (yields && !def.is_async).then(|| self.ending());
         body = quote!(#(#cells)* #class #ending #body);
         if !flow::always_returns(&self.model, &def.body) {

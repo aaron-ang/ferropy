@@ -15,7 +15,10 @@ use super::{
     unwind,
 };
 use crate::analysis::{self, deletions, dunder::Dunder, flow, ownership::Operations};
-use crate::hir::resolve::builtins;
+use crate::hir::{
+    body::{BlockId, HirBody},
+    resolve::builtins,
+};
 use crate::rust_type::RustType::{self, Int, List};
 
 // The head of a loop whose iterable is evaluated, ready to bind its target.
@@ -146,7 +149,9 @@ impl Emitter<'_, '_> {
     // unbound in later iterations and where the loop ends.
     pub(super) fn loop_body(
         &mut self,
+        hir_body: &HirBody,
         body: &[Stmt],
+        body_id: BlockId,
         exits: &mut Exits,
         prologue: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<TokenStream> {
@@ -156,7 +161,7 @@ impl Emitter<'_, '_> {
         mem::swap(&mut self.exits, exits);
         self.loop_depth += 1;
         let code = self.capture(prologue).and_then(|mut code| {
-            code.extend(self.block(body)?);
+            code.extend(self.block(hir_body, body_id)?);
             Ok(code)
         });
         self.loop_depth -= 1;
@@ -174,12 +179,16 @@ impl Emitter<'_, '_> {
     // loop that never ends has no clause.
     pub(super) fn finish_loop(
         &mut self,
+        hir_body: &HirBody,
         loops: &TokenStream,
         exits: Exits,
-        orelse: Option<&[Stmt]>,
+        orelse: Option<BlockId>,
     ) -> Result<()> {
-        let clause = self.block(orelse.unwrap_or_default())?;
-        let ends = orelse.is_some_and(|orelse| !flow::diverges(&self.model, orelse));
+        let clause = match orelse {
+            Some(orelse_id) => self.block(hir_body, orelse_id)?,
+            None => TokenStream::new(),
+        };
+        let ends = orelse.is_some_and(|orelse_id| !hir_body.block(orelse_id).diverges);
         if let Some(broken) = exits.bound {
             if ends {
                 self.bound.retain(|name| broken.contains(name));
@@ -216,11 +225,17 @@ impl Emitter<'_, '_> {
             .retain(|name| !deleted.repeated.contains(name.as_str()));
     }
 
-    pub(super) fn for_loop(&mut self, stmt: &StmtFor) -> Result<()> {
+    pub(super) fn for_loop(
+        &mut self,
+        hir_body: &HirBody,
+        stmt: &StmtFor,
+        body_id: BlockId,
+        orelse_id: BlockId,
+    ) -> Result<()> {
         let head = match stmt.iter.as_ref() {
             iter if stmt.is_async => self.async_head(iter, &stmt.target)?,
             Expr::Generator(generator) if !self.shared.stop_iteration => {
-                return self.for_generator(stmt, generator);
+                return self.for_generator(hir_body, stmt, generator, body_id, orelse_id);
             }
             // An inlined loop lets a `StopIteration` from the element pass
             // unchanged, where Python makes it a `RuntimeError`. A stored
@@ -238,24 +253,33 @@ impl Emitter<'_, '_> {
         };
         let mut exits = self.exits(&stmt.body, &stmt.orelse, 1);
         self.forget_deleted(&stmt.body);
-        let body = self.loop_body(&stmt.body, &mut exits, |scope| scope.bind_head(&head))?;
+        let body = self.loop_body(hir_body, &stmt.body, body_id, &mut exits, |scope| {
+            scope.bind_head(&head)
+        })?;
         let mut loops = head.evaluate();
         loops.extend(head.repeat(exits.next.as_ref(), &body));
-        self.finish_loop(&loops, exits, Some(&stmt.orelse))
+        self.finish_loop(hir_body, &loops, exits, Some(orelse_id))
     }
 
-    pub(super) fn while_loop(&mut self, stmt: &StmtWhile) -> Result<()> {
+    pub(super) fn while_loop(
+        &mut self,
+        hir_body: &HirBody,
+        stmt: &StmtWhile,
+        body_id: BlockId,
+        orelse_id: BlockId,
+    ) -> Result<()> {
         // The test runs again after each iteration of the body.
         self.forget_deleted(&stmt.body);
         let endless = flow::is_true(&stmt.test);
         let orelse = (!endless).then_some(stmt.orelse.as_slice());
+        let orelse_block = (!endless).then_some(orelse_id);
         let mut exits = self.exits(&stmt.body, orelse.unwrap_or_default(), 1);
         let before = self.bound.clone();
         self.loop_depth += 1;
         let test = self.condition(&stmt.test)?;
         self.loop_depth -= 1;
         self.bind_named(&before, &stmt.test, Some(true));
-        let body = self.loop_body(&stmt.body, &mut exits, |_| Ok(()))?;
+        let body = self.loop_body(hir_body, &stmt.body, body_id, &mut exits, |_| Ok(()))?;
         self.bind_named(&before, &stmt.test, Some(false));
         let label = exits.next.as_ref().map(|label| quote!(#label:));
         let loops = if endless {
@@ -263,7 +287,7 @@ impl Emitter<'_, '_> {
         } else {
             quote!(#label while #test { #body })
         };
-        self.finish_loop(&loops, exits, orelse)
+        self.finish_loop(hir_body, &loops, exits, orelse_block)
     }
 
     // Evaluate the iterable of `for target in iter` and start its pass.

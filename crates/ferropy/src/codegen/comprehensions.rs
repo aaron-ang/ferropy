@@ -23,6 +23,7 @@ use super::{
     unwind,
 };
 use crate::analysis::{self, aliases::InferredType, closure};
+use crate::hir::body::{BlockId, HirBody};
 use crate::rust_type::RustType;
 
 // The names a comprehension's targets bind, which only its own code sees.
@@ -273,8 +274,11 @@ impl Emitter<'_, '_> {
     // resumes the generator and `break` leaves all of its loops.
     pub(super) fn for_generator(
         &mut self,
+        hir_body: &HirBody,
         stmt: &StmtFor,
         generator: &ExprGenerator,
+        body_id: BlockId,
+        orelse_id: BlockId,
     ) -> Result<()> {
         let mut exits = self.exits(&stmt.body, &stmt.orelse, generator.generators.len());
         let label = exits.next.clone();
@@ -283,7 +287,7 @@ impl Emitter<'_, '_> {
             let item = stmt::ungroup(item);
             let frame = scope.comprehensions.pop().expect("the generator's frame");
             scope.forget_deleted(&stmt.body);
-            let body = scope.loop_body(&stmt.body, &mut exits, |scope| {
+            let body = scope.loop_body(hir_body, &stmt.body, body_id, &mut exits, |scope| {
                 if stmt.target.is_name_expr() {
                     scope.push(quote!(let item = #item;));
                     scope.assign_target(&stmt.target, quote!(item), Source::Typed(ty))
@@ -297,7 +301,7 @@ impl Emitter<'_, '_> {
             scope.push(body?);
             Ok(())
         })?;
-        self.finish_loop(&loops, exits, Some(&stmt.orelse))
+        self.finish_loop(hir_body, &loops, exits, Some(orelse_id))
     }
 
     // A generator expression that its consumer iterates where it is

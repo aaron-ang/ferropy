@@ -11,6 +11,7 @@ use ruff_python_ast::{Expr, Number, Parameters, Stmt, StmtClassDef, StmtFunction
 use ruff_python_trivia::textwrap;
 use ruff_text_size::{Ranged, TextRange};
 
+use super::body::HirBody;
 use super::resolve::{
     Context, builtins,
     c_abi::{self, AbiType},
@@ -40,6 +41,8 @@ pub(crate) struct HirModule<'a> {
     pub(crate) cyclic: bool,
     /// Reachable top-level statements in source order.
     pub(crate) reachable: Vec<&'a Stmt>,
+    /// Lowered structured body HIR for top-level module execution.
+    pub(crate) body: HirBody<'a>,
     /// Module-scope functions (top-level and in top-level blocks), in source order.
     pub(crate) functions: Vec<HirFunction<'a>>,
     /// Indices into [`HirProgram::classes`] for module-level classes, in source order.
@@ -135,7 +138,9 @@ pub(crate) struct HirFunction<'a> {
     pub(crate) returns: HirReturn<'a>,
     /// Functions defined directly or in blocks inside this function's body.
     pub(crate) nested: Vec<HirFunction<'a>>,
-    /// Original AST node, retained until Phase 4 (Body HIR) lowers statements.
+    /// Lowered structured body HIR for this function.
+    pub(crate) body: HirBody<'a>,
+    /// Original AST node, retained for signature/diagnostic metadata.
     pub(crate) def: &'a StmtFunctionDef,
 }
 
@@ -398,10 +403,13 @@ fn lower_module<'a>(
         .map(|(index, _)| index)
         .collect();
 
+    let body = HirBody::lower(&ctx, module.parsed.suite());
+
     HirModule {
         name: module.name.clone(),
         cyclic: module.cyclic,
         reachable,
+        body,
         functions,
         classes: module_classes,
         local_classes,
@@ -595,6 +603,8 @@ fn lower_function<'a>(
         })
         .collect();
 
+    let body = HirBody::lower(ctx, &def.body);
+
     HirFunction {
         name: def.name.to_string(),
         key,
@@ -607,6 +617,7 @@ fn lower_function<'a>(
         params,
         returns,
         nested,
+        body,
         def,
     }
 }

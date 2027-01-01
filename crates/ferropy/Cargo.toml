@@ -16,6 +16,7 @@ csv = "1"
 dunce = "1"
 etcetera = { workspace = true }
 hex = "0.4"
+la-arena = { workspace = true }
 lddtree = "0.6"
 libsui = { workspace = true }
 mailparse = "0.18"
