@@ -43,7 +43,7 @@ impl Emitter<'_, '_> {
         }
         if let Receiver::Object(object, value) = receiver {
             let value = self.receiver(&sig, object, value.clone())?;
-            let value = self.hold_operand(&mut statements, "receiver", object, value);
+            let value = statements.hold_operand(self.stable(object), "receiver", value);
             arguments[captured - 1] = Some((object.start(), value));
         }
         let mut reachable = vec![true; sig.params.len()];
@@ -67,7 +67,7 @@ impl Emitter<'_, '_> {
             }
             let (setup, value) = self.argument(&sig, index, arg)?;
             statements.run(setup);
-            let mut value = self.hold_operand(&mut statements, &format!("a{index}"), arg, value);
+            let mut value = statements.hold_operand(self.stable(arg), &format!("a{index}"), value);
             if let &Receiver::New(class) = receiver {
                 passed.extend(self.kept(call, class, arg, &value)?);
             }

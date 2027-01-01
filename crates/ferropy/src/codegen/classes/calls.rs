@@ -324,7 +324,7 @@ impl Emitter<'_, '_> {
         inferred: RustType,
     ) -> Result<Typed> {
         let mut statements = Sequence::default();
-        let object = self.hold_code(&mut statements, "object", object, value);
+        let object = statements.hold_code(self.stable(object), "object", value);
         // Python reads the attribute before it evaluates the arguments, which can
         // store another function in it.
         if let Some(held) = self.read_held(call, &object, selector, name)? {

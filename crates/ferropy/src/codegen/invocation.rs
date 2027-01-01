@@ -189,7 +189,7 @@ impl Emitter<'_, '_> {
                     Some(Kind::Variadic | Kind::Keywords) => format!("v{position}"),
                     _ => format!("a{index}"),
                 };
-                value = self.hold_operand(&mut temporaries, &temporary, arg, value);
+                value = temporaries.hold_operand(self.stable(arg), &temporary, value);
             }
             // A class statement holds its arguments until the class exists, so the
             // hook that takes them cannot drop the last reference.

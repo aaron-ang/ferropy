@@ -111,7 +111,7 @@ impl Emitter<'_, '_> {
             return Ok((quote!(unreachable!()), targets[0].sig.returns));
         };
         let mut statements = Sequence::default();
-        let object = self.hold_code(&mut statements, "object", object, value);
+        let object = statements.hold_code(self.stable(object), "object", value);
         if unpacks(call) {
             let (code, ty) =
                 self.unpack_dispatched(call, (&object, selector), targets, &bindings)?;
@@ -212,7 +212,7 @@ impl Emitter<'_, '_> {
             };
             let (setup, value) = self.argument(&sig, index, arg)?;
             statements.run(setup);
-            let value = self.hold_operand(statements, &format!("a{position}"), arg, value);
+            let value = statements.hold_operand(self.stable(arg), &format!("a{position}"), value);
             values.push((index, arg, true, value));
         }
         Ok(values)

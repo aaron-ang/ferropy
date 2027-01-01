@@ -4,9 +4,8 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::Expr;
 
-use super::{Emitter, expr::Typed, stmt};
+use super::{expr::Typed, stmt};
 
 /// Statements that run in order before the code that reads their results.
 #[derive(Default)]
@@ -18,6 +17,17 @@ impl Sequence {
         let (name, code) = (format_ident!("{name}"), stmt::ungroup(code));
         self.0.extend(quote!(let #name = #code;));
         quote!(#name)
+    }
+
+    /// Evaluate `code` now unless `stable`, in which case reading it in place
+    /// later gives the same value.
+    pub(super) fn hold_code(&mut self, stable: bool, name: &str, code: TokenStream) -> TokenStream {
+        if stable { code } else { self.bind(name, code) }
+    }
+
+    /// Hold an operand with its type unless `stable`.
+    pub(super) fn hold_operand(&mut self, stable: bool, name: &str, (code, ty): Typed) -> Typed {
+        (self.hold_code(stable, name, code), ty)
     }
 
     pub(super) fn run(&mut self, statements: TokenStream) {
@@ -52,34 +62,5 @@ impl Sequence {
             let block = self.block(code);
             quote!((#block))
         }
-    }
-}
-
-impl Emitter<'_, '_> {
-    /// Evaluate `expr`, whose code is `code`, before the operands after it.
-    /// Reading a stable operand in place later gives the same value.
-    pub(super) fn hold_code(
-        &self,
-        sequence: &mut Sequence,
-        name: &str,
-        expr: &Expr,
-        code: TokenStream,
-    ) -> TokenStream {
-        if self.stable(expr) {
-            code
-        } else {
-            sequence.bind(name, code)
-        }
-    }
-
-    /// Hold an operand with its type.
-    pub(super) fn hold_operand(
-        &self,
-        sequence: &mut Sequence,
-        name: &str,
-        expr: &Expr,
-        (code, ty): Typed,
-    ) -> Typed {
-        (self.hold_code(sequence, name, expr, code), ty)
     }
 }
