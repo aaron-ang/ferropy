@@ -47,7 +47,7 @@ use ty_python_semantic::TypeQualifiers;
 use ty_python_semantic::types::{SpecialFormType, Type, ide_support, list_members};
 
 use crate::db::TranspilerDb;
-use crate::hir::ops::HirPythonVersion;
+use crate::hir::{builtins::Builtin, ops::HirPythonVersion};
 use crate::python_version;
 use crate::rust_type;
 
@@ -107,6 +107,17 @@ pub(crate) fn builtin(model: &Model, expr: &Expr, expected: &str) -> bool {
         return false;
     };
     name.id == expected && unbound(model, name)
+}
+
+/// Return the known [`Builtin`] that `expr` names when it is unbound in
+/// `model`, or `None` otherwise.
+pub(crate) fn named_builtin(model: &Model, expr: &Expr) -> Option<Builtin> {
+    let Expr::Name(name) = expr else {
+        return None;
+    };
+    unbound(model, name)
+        .then(|| name.id.as_str().parse().ok())
+        .flatten()
 }
 
 /// Report whether `expr` is `object.__setattr__`, which sets an attribute of

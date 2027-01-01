@@ -14,6 +14,7 @@ use super::{
 use crate::hir::dunder::Dunder;
 use crate::hir::span::Spanned;
 use crate::hir::{
+    builtins::Builtin,
     decl::{self, HirFunction},
     nodes::{ExprNode, FunctionDefNode},
     resolve::{Role, iteration},
@@ -416,7 +417,7 @@ impl Emitter<'_, '_> {
             return Ok(expr::mismatch());
         }
         // The runtime reads `None` as `NotImplemented`.
-        if self.resolve().is_builtin(expr, "NotImplemented") {
+        if self.resolve().named_builtin(expr) == Some(Builtin::NotImplemented) {
             return Ok(quote!(None));
         }
         let value = if target == RustType::Iterable {

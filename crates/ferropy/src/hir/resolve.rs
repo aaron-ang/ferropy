@@ -32,6 +32,7 @@ use ruff_python_stdlib::{builtins as stdlib_builtins, identifiers};
 use ruff_text_size::TextRange;
 use ty_python_semantic::types::Type;
 
+use super::builtins::Builtin;
 use super::nodes::{
     AliasNode, AssertNode, CallNode, ClassDefNode, ComprehensionNode, DecoratorNode, ExprNode,
     FunctionDefNode, GeneratorNode, ImportFromNode, LambdaNode, MatchClassNode, NameNode,
@@ -278,6 +279,10 @@ impl<'a, 'db> Context<'a, 'db> {
 
     pub(crate) fn is_builtin(&self, expr: ExprNode<'_>, name: &str) -> bool {
         analysis::builtin(self.model, expr.0, name)
+    }
+
+    pub(crate) fn named_builtin(&self, expr: ExprNode<'_>) -> Option<Builtin> {
+        analysis::named_builtin(self.model, expr.0)
     }
 
     pub(crate) fn builtin_class(&self, expr: ExprNode<'_>) -> Option<&'static str> {

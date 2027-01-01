@@ -15,6 +15,7 @@ use crate::analysis::ownership::Operations;
 use crate::hir::span::{Span, Spanned};
 use crate::hir::{
     body::{BlockId, ExprId, HirBody, HirElifElse, HirExpr, HirExprStmtKind, HirStmt, StmtId},
+    builtins::Builtin,
     nodes::{
         AssertNode, AssignNode, AttrNode, AugAssignNode, CallNode, ClassDefNode, ExprNode, ForNode,
         FunctionDefNode, ImportStmtNode, NameNode, RaiseNode, StmtNode, SubscriptNode, TryNode,
@@ -196,7 +197,7 @@ impl Emitter<'_, '_> {
     // Emit a statement that calls a function or awaits its coroutine.
     fn call_statement(&mut self, expr: ExprNode<'_>) -> Result<()> {
         let code = if let Some(call) = expr.as_call()
-            && self.resolve().is_builtin(call.func(), "print")
+            && self.resolve().named_builtin(call.func()) == Some(Builtin::Print)
         {
             self.print(call)?
         } else if let Some(call) = expr.as_call()
