@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use ruff_python_ast::{
-    Arguments, Decorator, Expr, ExprCall, ExprName, ExprRef, Stmt, StmtClassDef,
+    Arguments, Decorator, Expr, ExprCall, ExprName, ExprRef, Stmt, StmtAnnAssign, StmtClassDef,
 };
 use ruff_python_stdlib::keyword;
 use ruff_text_size::{Ranged, TextRange};
@@ -18,7 +18,7 @@ use crate::{
     analysis::{
         self,
         aliases::InferredType,
-        classes::{Member, MemberKind, Role, mangle},
+        classes::{Member, MemberKind, mangle},
     },
     library,
     syntax::Unsupported,
@@ -28,10 +28,15 @@ const MODULE: &[&str] = &["dataclasses"];
 
 /// What `@dataclass` does to a class.
 pub(crate) struct Dataclass<'a> {
-    /// The fields, in the order the body declares them.
-    pub(crate) fields: Vec<Field<'a>>,
+    /// The fields that the body declares, in order. [`Classes::fields`] adds
+    /// those of the base classes.
+    ///
+    /// [`Classes::fields`]: super::classes::Classes::fields
+    pub(crate) own: Vec<Field<'a>>,
     /// The annotation `KW_ONLY`, after which each field is keyword-only.
     pub(crate) marker: Option<TextRange>,
+    /// The first `InitVar`, `ClassVar`, `KW_ONLY` or call of `field`.
+    pub(crate) special: Option<TextRange>,
     /// The names from `dataclasses` and `typing` that the class statement reads.
     pub(crate) names: Vec<&'a Expr>,
     /// The code that this does not describe, which the gate reports.
@@ -40,17 +45,36 @@ pub(crate) struct Dataclass<'a> {
     pub(crate) frozen: bool,
     /// Whether the decorator makes a class that holds each field in a slot.
     pub(crate) slots: bool,
+    /// Whether the decorator has `init=False`.
+    pub(crate) no_init: bool,
     // The methods that the decorator adds to the class.
     pub(crate) generated: Vec<Dunder>,
 }
 
 /// A field of a dataclass.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an argument of `field` and independent of the others"
+)]
 pub(crate) struct Field<'a> {
     pub(crate) name: String,
+    /// The class whose body declares the field.
+    pub(crate) owner: usize,
     pub(crate) target: &'a ExprName,
     pub(crate) annotation: &'a Expr,
     pub(crate) default: Default<'a>,
     pub(crate) keyword_only: bool,
+    /// Whether `__init__` takes the field as a parameter.
+    pub(crate) init: bool,
+    /// Whether only `__init__` and `__post_init__` see the field, whose annotation
+    /// is an `InitVar`.
+    pub(crate) init_only: bool,
+    /// Whether `__repr__` shows the field.
+    pub(crate) repr: bool,
+    /// Whether comparisons read the field.
+    pub(crate) compare: bool,
+    /// Whether `__hash__` reads the field.
+    pub(crate) hash: bool,
     /// The function that the class statement calls to describe the field.
     pub(crate) call: Option<&'a ExprCall>,
 }
@@ -89,11 +113,12 @@ impl Options {
 }
 
 impl<'a> Dataclass<'a> {
-    /// Read what `@dataclass` does to `class`, whose body binds `members`, and
-    /// correct the members that `field()` calls give a value. `None` when
-    /// nothing decorates the class with it.
+    /// Read what `@dataclass` does to `class`, which is at `index` and whose
+    /// body binds `members`, and correct the members that `field()` calls give a
+    /// value. `None` when nothing decorates the class with it.
     pub(super) fn read(
         model: &Model,
+        index: usize,
         class: &'a StmtClassDef,
         members: &mut [Member<'a>],
     ) -> Option<Self> {
@@ -102,12 +127,14 @@ impl<'a> Dataclass<'a> {
             .iter()
             .find(|decorator| is_dataclass(model, decorator))?;
         let mut found = Self {
-            fields: Vec::new(),
+            own: Vec::new(),
             marker: None,
+            special: None,
             names: vec![dataclass_function(decorator)],
             problems: Vec::new(),
             frozen: false,
             slots: false,
+            no_init: false,
             generated: Vec::new(),
         };
         let mut options = Options(HashMap::from(OPTIONS));
@@ -116,10 +143,11 @@ impl<'a> Dataclass<'a> {
         }
         found.frozen = options.on("frozen");
         found.slots = options.on("slots");
+        found.no_init = !options.on("init");
         found.generate(&options, decorator, members);
         let keyword_only = options.on("kw_only");
-        found.collect(model, class, keyword_only);
-        for field in &found.fields {
+        found.collect(model, index, class, keyword_only);
+        for field in &found.own {
             let mut bound = members
                 .iter_mut()
                 .filter(|member| member.name == field.name);
@@ -136,7 +164,6 @@ impl<'a> Dataclass<'a> {
                     .push((again.range, Unsupported::new(construct, false)));
             }
         }
-        found.check_post_init(members);
         Some(found)
     }
 
@@ -173,28 +200,9 @@ impl<'a> Dataclass<'a> {
         }
     }
 
-    /// The names of the fields that positional patterns test, in order.
-    pub(crate) fn positional(&self) -> impl Iterator<Item = &Field<'a>> {
-        self.fields.iter().filter(|field| !field.keyword_only)
-    }
-
     fn reject(&mut self, node: impl Ranged, construct: impl Into<String>, planned: bool) {
         self.problems
             .push((node.range(), Unsupported::new(construct, planned)));
-    }
-
-    // The generated `__init__` calls `__post_init__` without arguments.
-    fn check_post_init(&mut self, members: &[Member]) {
-        for member in members {
-            if member.dunder == Some(Dunder::PostInit)
-                && let MemberKind::Function(def, Role::Method) = member.kind
-                && let mut parameters = def.parameters.iter_non_variadic_params().skip(1)
-                && parameters.any(|parameter| parameter.default.is_none())
-            {
-                let construct = "`__post_init__` with a parameter without a default";
-                self.reject(member.range, construct, false);
-            }
-        }
     }
 
     // Read the `arguments` of the decorator.
@@ -225,8 +233,33 @@ impl<'a> Dataclass<'a> {
         }
     }
 
+    // Check an annotation with a `ClassVar`, which makes no field.
+    fn class_variable(&mut self, model: &Model, assign: &'a StmtAnnAssign) {
+        let annotation = assign.annotation.as_ref();
+        if !names_class_var(model, annotation) {
+            let construct = "`ClassVar` in a dataclass, other than around the \
+                             whole annotation,";
+            self.reject(annotation, construct, false);
+        }
+        if let Some(Expr::Call(call)) = assign.value.as_deref()
+            && is_field(model, &call.func)
+        {
+            self.reject(call, "`field` for a `ClassVar`", true);
+        }
+        self.names.push(match annotation {
+            Expr::Subscript(subscript) => &subscript.value,
+            annotation => annotation,
+        });
+    }
+
     // Collect the fields that the body of `class` annotates.
-    fn collect(&mut self, model: &Model, class: &'a StmtClassDef, mut keyword_only: bool) {
+    fn collect(
+        &mut self,
+        model: &Model,
+        index: usize,
+        class: &'a StmtClassDef,
+        mut keyword_only: bool,
+    ) {
         for stmt in &class.body {
             let Stmt::AnnAssign(assign) = stmt else {
                 continue;
@@ -245,30 +278,37 @@ impl<'a> Dataclass<'a> {
             }
             let annotation = assign.annotation.as_ref();
             let qualifiers = model.type_qualifiers(ExprRef::Name(target));
-            if qualifiers.contains(TypeQualifiers::INIT_VAR) {
-                self.reject(annotation, "`InitVar`", true);
-                continue;
-            }
-            if qualifiers.contains(TypeQualifiers::CLASS_VAR) {
-                if !names_class_var(model, annotation) {
-                    let construct = "`ClassVar` in a dataclass, other than around the \
-                                     whole annotation,";
-                    self.reject(annotation, construct, false);
-                }
-                if let Some(Expr::Call(call)) = assign.value.as_deref()
-                    && is_field(model, &call.func)
+            let init_only = qualifiers.contains(TypeQualifiers::INIT_VAR);
+            let annotation = match annotation {
+                Expr::Subscript(subscript)
+                    if init_only && names_init_var(model, &subscript.value) =>
                 {
-                    self.reject(call, "`field` for a `ClassVar`", true);
+                    self.names.push(&subscript.value);
+                    &subscript.slice
                 }
-                self.names.push(match annotation {
-                    Expr::Subscript(subscript) => &subscript.value,
-                    annotation => annotation,
-                });
-                continue;
-            }
+                _ if init_only => {
+                    let construct = "`InitVar` other than around a whole annotation";
+                    self.reject(annotation, construct, false);
+                    continue;
+                }
+                annotation => annotation,
+            };
             let marker = annotation
                 .inferred_type(model)
                 .is_some_and(|ty| analysis::standard_definition(model, ty, MODULE, &["KW_ONLY"]));
+            if init_only || marker || qualifiers.contains(TypeQualifiers::CLASS_VAR) {
+                self.special.get_or_insert(assign.annotation.range());
+            }
+            // Python looks for neither inside an `InitVar`.
+            if init_only && (marker || qualifiers.contains(TypeQualifiers::CLASS_VAR)) {
+                let construct = "`InitVar` around `ClassVar` or `KW_ONLY`";
+                self.reject(annotation, construct, false);
+                continue;
+            }
+            if qualifiers.contains(TypeQualifiers::CLASS_VAR) {
+                self.class_variable(model, assign);
+                continue;
+            }
             if marker {
                 if self.marker.is_some() {
                     self.reject(annotation, "`KW_ONLY` twice in a dataclass", false);
@@ -286,10 +326,16 @@ impl<'a> Dataclass<'a> {
             self.check_name(target, &name);
             let mut field = Field {
                 name,
+                owner: index,
                 target,
                 annotation,
                 default: Default::Required,
                 keyword_only,
+                init: true,
+                init_only,
+                repr: true,
+                compare: true,
+                hash: true,
                 call: None,
             };
             if unsubscripted_final(model, annotation) {
@@ -302,26 +348,14 @@ impl<'a> Dataclass<'a> {
             match assign.value.as_deref() {
                 Some(Expr::Call(call)) if is_field(model, &call.func) => {
                     field.call = Some(call);
+                    self.special.get_or_insert(call.range());
                     self.names.push(&call.func);
                     self.specify(&mut field, &call.arguments);
                 }
                 Some(value) => field.default = Default::Value(value),
                 None => {}
             }
-            self.fields.push(field);
-        }
-        let mut defaults = false;
-        for index in 0..self.fields.len() {
-            let field = &self.fields[index];
-            if field.keyword_only {
-                continue;
-            }
-            let required = matches!(field.default, Default::Required);
-            if required && defaults && self.generated.contains(&Dunder::Init) {
-                let construct = "dataclass field without a default after one with a default";
-                self.reject(field.target, construct, false);
-            }
-            defaults |= !required;
+            self.own.push(field);
         }
     }
 
@@ -341,6 +375,7 @@ impl<'a> Dataclass<'a> {
         for arg in &arguments.args {
             self.reject(arg, "positional argument of `field`", false);
         }
+        let mut hash = None;
         for keyword in &arguments.keywords {
             let name = keyword.arg.as_deref().unwrap_or("**");
             match (name, literal(&keyword.value)) {
@@ -353,9 +388,18 @@ impl<'a> Dataclass<'a> {
                 ("default", _) => field.default = Default::Value(&keyword.value),
                 ("default_factory", _) => field.default = Default::Factory(&keyword.value),
                 ("kw_only", Some(value)) => field.keyword_only = value,
-                ("init" | "repr" | "compare", Some(true)) => {}
+                ("init", Some(value)) => field.init = value,
+                ("repr", Some(value)) => field.repr = value,
+                ("compare", Some(value)) => field.compare = value,
+                ("hash", Some(value)) => hash = Some(value),
+                ("hash", None) if keyword.value.is_none_literal_expr() => {}
                 _ => self.reject(keyword, format!("`field` with `{name}`"), true),
             }
+        }
+        field.hash = hash.unwrap_or(field.compare);
+        if field.init_only && (!field.init || matches!(field.default, Default::Factory(_))) {
+            let construct = "`InitVar` with `init=False` or a `default_factory`";
+            self.reject(field.target, construct, false);
         }
     }
 }
@@ -414,6 +458,14 @@ fn names_class_var(model: &Model, annotation: &Expr) -> bool {
         annotation => annotation,
     };
     qualifier(model, name, "typing.ClassVar") && names_from(model, name, "typing")
+}
+
+// Report whether the decorator finds `InitVar` in `name`.
+fn names_init_var(model: &Model, name: &Expr) -> bool {
+    let named = name
+        .inferred_type(model)
+        .is_some_and(|ty| analysis::standard_definition(model, ty, MODULE, &["InitVar"]));
+    named && names_from(model, name, "dataclasses")
 }
 
 fn unsubscripted_final(model: &Model, annotation: &Expr) -> bool {

@@ -206,6 +206,7 @@ pub static MODULES: &[(&str, &[(&str, Item)])] = &[
     (
         "dataclasses",
         &[
+            ("InitVar", Item::ClassSyntax),
             ("KW_ONLY", Item::ClassSyntax),
             ("dataclass", Item::ClassSyntax),
             ("field", Item::ClassSyntax),

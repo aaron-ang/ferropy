@@ -48,7 +48,7 @@ impl Emitter<'_> {
             .dataclass
             .as_ref()
             .is_some_and(|dataclass| {
-                let mut fields = dataclass.fields.iter();
+                let mut fields = dataclass.own.iter();
                 fields.any(|field| field.name == key && field.call.is_some())
             });
         if described

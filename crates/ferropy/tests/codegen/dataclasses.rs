@@ -21,6 +21,86 @@ fn exhaustive_ordering_and_hashes() {
 }
 
 #[test]
+fn generic_dataclasses_inherit() {
+    differential::compare(indoc! {r#"
+        from dataclasses import InitVar, dataclass, field
+        from typing import Generic, TypeVar
+
+        T = TypeVar("T")
+
+
+        def make() -> int:
+            return 4
+
+
+        @dataclass(order=True)
+        class Box(Generic[T]):
+            x: T
+            n: int = field(default_factory=make)
+
+
+        @dataclass(order=True)
+        class Named(Box[T]):
+            name: str = "a"
+
+
+        @dataclass
+        class Ints(Box[int]):
+            extra: InitVar[int] = 3
+
+            def __post_init__(self, extra: int) -> None:
+                self.x += extra
+
+
+        class Words(Named[str]):
+            pass
+
+
+        @dataclass(frozen=True)
+        class Cell(Generic[T]):
+            x: T
+
+
+        @dataclass(frozen=True)
+        class Pair(Cell[T]):
+            y: T
+
+
+        print(Box(1), Box("a", 2), Box(1) == Box(1), Box(1) < Box(2))
+        print(Named("x"), Named(1.5, name="q"), Named(1) < Named(2), Named(1) == Named(1))
+        print(Ints(1), Ints(1, extra=5), Ints(1) == Box(4))
+        print(Words("w"), Words("w") == Words("w"), Words("w") < Words("z"))
+        print(Cell(1), Pair("a", "b"), hash(Pair(1, 2)) == hash(Pair(1, 2)), Pair(1, 2) == Pair(1, 3))
+        b: Box[int] = Ints(2)
+        print(b.x + 1, b.n)
+    "#});
+}
+
+// Each class in a chain takes the fields of every class before it.
+#[test]
+fn deep_inheritance() {
+    let mut source = "from dataclasses import dataclass\n".to_owned();
+    for index in 0..40 {
+        let base = match index {
+            0 => String::new(),
+            _ => format!("(C{})", index - 1),
+        };
+        write!(
+            source,
+            "\n\n@dataclass\nclass C{index}{base}:\n    x{index}: int = {index}\n"
+        )
+        .unwrap();
+    }
+    source += "\n\nprint(C39(5), C39() == C39(), C20())\n";
+    differential::compare(source.as_str());
+}
+
+#[test]
+fn exhaustive_inheritance() {
+    differential::compare(Program::fixture("exhaustive", "dataclass_inheritance.py"));
+}
+
+#[test]
 fn fields_have_defaults() {
     differential::compare(include_str!("../fixtures/dataclass_defaults.py"));
 }
@@ -569,6 +649,221 @@ fn exhaustive_options_in_small_programs() {
     }
 }
 
+// What a class in a generated program of base classes declares for a field.
+#[derive(Clone, Copy, PartialEq)]
+enum Declared {
+    Required,
+    Value,
+    Factory,
+    InitVar,
+    Hidden,
+    Made,
+}
+
+impl Declared {
+    const ALL: [Self; 6] = [
+        Self::Required,
+        Self::Value,
+        Self::Factory,
+        Self::InitVar,
+        Self::Hidden,
+        Self::Made,
+    ];
+
+    fn initialized(self) -> bool {
+        !matches!(self, Self::Hidden | Self::Made)
+    }
+
+    fn required(self) -> bool {
+        matches!(self, Self::Required | Self::InitVar)
+    }
+
+    fn source(self, name: &str, value: usize) -> String {
+        match self {
+            Self::Required => format!("{name}: int"),
+            Self::Value => format!("{name}: int = {value}"),
+            Self::Factory => format!("{name}: int = field(default_factory=make)"),
+            Self::InitVar => format!("{name}: InitVar[int]"),
+            Self::Hidden => format!("{name}: int = field(init=False, default={value})"),
+            Self::Made => format!("{name}: int = field(init=False, default_factory=make)"),
+        }
+    }
+}
+
+type Declarations = Vec<(&'static str, Declared)>;
+
+// Every way to declare none, one or both of `names`, by the number declared.
+fn declarations(names: [&'static str; 2]) -> [Vec<Declarations>; 3] {
+    let one = |name| Declared::ALL.map(|kind| vec![(name, kind)]);
+    let both = Declared::ALL
+        .iter()
+        .flat_map(|&a| Declared::ALL.map(|b| vec![(names[0], a), (names[1], b)]));
+    [vec![Vec::new()], names.map(one).concat(), both.collect()]
+}
+
+// The fields of a class that declares `own` and inherits `base`. `None` when Python
+// or the strict gate rejects the class.
+fn inherited(base: &Declarations, own: &Declarations) -> Option<Declarations> {
+    let mut fields = base.clone();
+    for &(name, kind) in own {
+        let Some(known) = fields.iter_mut().find(|known| known.0 == name) else {
+            fields.push((name, kind));
+            continue;
+        };
+        let bound = matches!(known.1, Declared::Value | Declared::Hidden);
+        let mixed = (known.1 == Declared::InitVar) != (kind == Declared::InitVar);
+        if bound && kind.required() || mixed {
+            return None;
+        }
+        known.1 = kind;
+    }
+    let parameters = fields.iter().filter(|field| field.1.initialized());
+    let called = fields
+        .iter()
+        .filter(|field| matches!(field.1, Declared::Factory | Declared::Made));
+    (parameters.is_sorted_by_key(|field| !field.1.required())
+        && called.is_sorted_by_key(|field| !field.1.initialized()))
+    .then_some(fields)
+}
+
+// A dataclass with the declarations `own`, whose fields with those that it
+// inherits are `fields`.
+fn declared(name: &str, base: &str, own: &Declarations, fields: &Declarations) -> String {
+    let mut class = format!("@dataclass(order=True)\nclass {name}{base}:\n    \"\"\"Doc.\"\"\"\n");
+    for (index, (name, kind)) in own.iter().enumerate() {
+        writeln!(class, "    {}", kind.source(name, 20 + index)).unwrap();
+    }
+    let (mut parameters, mut values) = (String::new(), String::new());
+    for (name, _) in fields.iter().filter(|field| field.1 == Declared::InitVar) {
+        write!(parameters, ", {name}: int").unwrap();
+        write!(values, ", {name}").unwrap();
+    }
+    write!(
+        class,
+        "\n    def __post_init__(self{parameters}) -> None:\n        print(\"{name}\"{values})\n\n\n"
+    )
+    .unwrap();
+    class
+}
+
+// Calls that give a class with `fields` each number of arguments that it takes.
+fn constructed(name: &str, fields: &Declarations) -> String {
+    let parameters = fields.iter().filter(|field| field.1.initialized());
+    let required = parameters
+        .clone()
+        .filter(|field| field.1.required())
+        .count();
+    let mut body = format!("\n\ndef show_{name}() -> None:\n");
+    for given in required..=parameters.count() {
+        let values: Vec<_> = (1..=given).map(|value| value.to_string()).collect();
+        writeln!(body, "    show({name}({}))", values.join(", ")).unwrap();
+    }
+    write!(body, "\n\nshow_{name}()\n").unwrap();
+    body
+}
+
+// Modules that each have one of `bases` and some of the classes `deriveds`.
+fn inheriting(bases: &[Declarations], deriveds: &[Declarations]) -> Vec<String> {
+    let mut modules = Vec::new();
+    for base in bases {
+        let Some(fields) = inherited(&Vec::new(), base) else {
+            continue;
+        };
+        let classes: Vec<_> = deriveds
+            .iter()
+            .filter_map(|own| Some((own, inherited(base, own)?)))
+            .collect();
+        for classes in classes.chunks(10) {
+            let mut module = format!(
+                "from dataclasses import InitVar, dataclass, field\n\nfrom values import make\n\n\n{}\
+                 def show(a: Base) -> None:\n    print(a, a == first, first == a, a == a)\n    \
+                 try:\n        print(a < first, a >= first)\n    except TypeError:\n        \
+                 print(\"TypeError\")\n\n\nfirst = Base({})\n",
+                declared("Base", "", base, &fields),
+                fields
+                    .iter()
+                    .filter(|field| field.1.required())
+                    .map(|_| "1")
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            module += &constructed("Base", &fields);
+            for (index, (own, fields)) in classes.iter().enumerate() {
+                let name = format!("D{index}");
+                module += "\n\n";
+                module += declared(&name, "(Base)", own, fields).trim_end();
+                module += "\n";
+                module += &constructed(&name, fields);
+                // A class without a decorator keeps the methods of its base.
+                if index % 4 == 0 {
+                    write!(module, "\n\nclass P{index}({name}):\n    pass\n").unwrap();
+                    module += &constructed(&format!("P{index}"), fields);
+                }
+            }
+            modules.push(module);
+        }
+    }
+    modules
+}
+
+fn compare_inheriting(modules: &[String]) {
+    let make = "def make() -> int:\n    print(\"make\")\n    return 10\n";
+    for modules in modules.chunks(8) {
+        let mut entry = String::new();
+        let mut files = vec![("values.py".to_owned(), make.to_owned())];
+        for (index, module) in modules.iter().enumerate() {
+            writeln!(entry, "import part{index}").unwrap();
+            files.push((format!("part{index}.py"), module.clone()));
+        }
+        files.insert(0, ("input.py".to_owned(), entry));
+        let files: Vec<_> = files
+            .iter()
+            .map(|(path, source)| (path.as_str(), source.as_str()))
+            .collect();
+        differential::compare(files.as_slice());
+    }
+}
+
+#[test]
+fn exhaustive_derived_classes() {
+    let [none, one, _] = declarations(["a", "b"]);
+    let bases = [none, one[..Declared::ALL.len()].to_vec()].concat();
+    compare_inheriting(&inheriting(&bases, &declarations(["a", "c"]).concat()));
+}
+
+#[test]
+fn exhaustive_base_classes() {
+    let [_, _, bases] = declarations(["a", "b"]);
+    let [none, one, _] = declarations(["a", "c"]);
+    compare_inheriting(&inheriting(&bases, &[none, one].concat()));
+}
+
+// A base class and its defaults come from another module, in a program that is
+// emitted once.
+#[test]
+fn exhaustive_inheritance_in_small_programs() {
+    for kind in Declared::ALL {
+        let base = vec![("a", kind)];
+        let fields = inherited(&Vec::new(), &base).unwrap();
+        let class = declared("Base", "", &base, &fields);
+        let argument = if kind.required() { "1" } else { "" };
+        for derived in [
+            "@dataclass\nclass Item(Base):\n    \"\"\"Doc.\"\"\"\n",
+            "class Item(Base):\n    pass\n",
+        ] {
+            let entry = format!(
+                "from dataclasses import dataclass\n\nfrom base import Base\n\n\n{derived}\n\n\
+                 print(Item({argument}))\n"
+            );
+            let base = format!(
+                "from dataclasses import InitVar, dataclass, field\n\n\n\
+                 def make() -> int:\n    return 10\n\n\n{class}"
+            );
+            differential::compare([("input.py", entry.as_str()), ("base.py", base.as_str())]);
+        }
+    }
+}
+
 // Python 3.14 defers annotations, but `dataclass` evaluates those of its fields.
 #[test]
 fn dataclass_annotations_that_run_code() {
@@ -599,4 +894,78 @@ fn dataclass_annotations_that_run_code() {
     ");
     let postponed = format!("from __future__ import annotations\n{source}");
     differential::compare(&postponed);
+}
+
+#[test]
+fn dataclass_inheritance_with_descriptors() {
+    differential::compare(indoc! {r"
+        from dataclasses import dataclass, field
+
+
+        class Ten:
+            def __get__(self, instance: object, owner: type | None = None) -> int:
+                return 10
+
+
+        class Plain:
+            ten = Ten()
+
+
+        @dataclass
+        class Base(Plain):
+            a: int = 1
+
+
+        @dataclass
+        class Derived(Base):
+            other = Ten()
+            b: list[int] = field(default_factory=list)
+
+
+        item = Derived(3, [4])
+        print(Base(2), item, Derived(), item == Derived(3, [4]), item == Base(3))
+        print(item.ten, item.other)
+    "});
+}
+
+#[test]
+fn mixins_forward_arguments_to_generated_init() {
+    differential::compare(indoc! {r#"
+        from dataclasses import InitVar, dataclass, field
+
+
+        class Tagged:
+            def __init__(self, tag: str, *args: object, **kwargs: object) -> None:
+                super().__init__(*args, **kwargs)
+                self.tag = tag
+
+
+        @dataclass
+        class Point:
+            a: int
+            b: str = "b"
+            c: list[int] = field(default_factory=list)
+            scale: InitVar[int] = 2
+
+            def __post_init__(self, scale: int) -> None:
+                self.a *= scale
+
+
+        class Item(Tagged, Point):
+            pass
+
+
+        first = Item("t", 1)
+        second = Item("u", 1, b="q", c=[3], scale=5)
+        print(first.tag, first, first.c, second.tag, second)
+        print(first == Item("other", 1), first == second)
+        try:
+            Item("t")
+        except TypeError:
+            print("missing")
+        try:
+            Item("t", 1, nope=3)
+        except TypeError:
+            print("unexpected")
+    "#});
 }

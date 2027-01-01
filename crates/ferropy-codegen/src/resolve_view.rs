@@ -439,10 +439,6 @@ impl<'a> ResolveView<'a> {
             .is_plain_class_attribute(self.ctx, class, name)
     }
 
-    pub(super) fn dataclass_container(self, expr: ExprNode<'_>) -> Option<&'static str> {
-        self.frontend.dataclass_container(self.ctx, expr.handle())
-    }
-
     pub(super) fn pattern_capture_type(self, name: &str, range: Span) -> RustType {
         self.frontend.pattern_capture_type(self.ctx, name, range)
     }

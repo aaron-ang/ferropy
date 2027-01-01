@@ -2,6 +2,7 @@
 //! [`ferropy_hir::metadata::ProgramMeta`] and [`ClassTable`].
 
 use std::collections::{HashMap, HashSet};
+use std::ptr;
 
 use ferropy_hir::dunder::Dunder;
 use ferropy_hir::metadata::{
@@ -94,11 +95,12 @@ fn build_classes<'a>(
                 .collect();
 
             let dataclass = class.dataclass.as_ref().map(|dc| ClassDataclass {
-                fields: dc
-                    .fields
+                own: dc
+                    .own
                     .iter()
                     .map(|field| DataclassField {
                         name: field.name.clone(),
+                        owner: field.owner,
                         target: arena.intern_name(field.target),
                         annotation: arena.intern_expr(field.annotation),
                         default: match field.default {
@@ -111,6 +113,11 @@ fn build_classes<'a>(
                             }
                         },
                         keyword_only: field.keyword_only,
+                        init: field.init,
+                        init_only: field.init_only,
+                        repr: field.repr,
+                        compare: field.compare,
+                        hash: field.hash,
                         call: field.call.map(|c| arena.intern_call(c)),
                     })
                     .collect(),
@@ -119,6 +126,16 @@ fn build_classes<'a>(
                 generated: dc.generated.clone(),
                 names: dc.names.iter().map(|e| arena.intern_expr(e)).collect(),
             });
+
+            let fields = classes
+                .described_fields(index)
+                .into_iter()
+                .filter_map(|field| {
+                    let own = &classes.entries[field.owner].dataclass.as_ref()?.own;
+                    let position = own.iter().position(|other| ptr::eq(other, field))?;
+                    Some((field.owner, position))
+                })
+                .collect();
 
             let enumeration = class.enumeration.as_ref().map(|en| ClassEnum {
                 variants: en
@@ -172,6 +189,7 @@ fn build_classes<'a>(
                     .map(|order| order.iter().copied().map(lower_base).collect()),
                 members,
                 dataclass,
+                fields,
                 enumeration,
                 family: program.classes.family(index).collect(),
                 object_type: program.classes.object(index),

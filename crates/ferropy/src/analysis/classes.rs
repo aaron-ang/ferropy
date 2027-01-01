@@ -24,7 +24,7 @@ use crate::{
     analysis::{
         self,
         aliases::{self, InferredType},
-        dataclasses::{Dataclass, Field},
+        dataclasses::{Dataclass, Default, Field},
         enums::{self, Enumeration},
         exceptions::{self, Builtin},
     },
@@ -838,13 +838,72 @@ impl<'a, 'db> Classes<'a, 'db> {
         })
     }
 
+    /// Report whether attribute lookup on `class` visits `first` no later than
+    /// `second`.
+    pub(crate) fn precedes(&self, class: usize, first: usize, second: usize) -> bool {
+        let line = self.line(class);
+        let position = |class| line.iter().position(|&other| other == class);
+        position(first) <= position(second)
+    }
+
+    /// The fields that the objects of the dataclass `class` hold, in order.
+    pub(crate) fn fields(&self, class: usize) -> Vec<&Field<'a>> {
+        let mut fields = self.described_fields(class);
+        fields.retain(|field| !field.init_only);
+        fields
+    }
+
+    /// The fields of `class`, also those that only `__init__` takes: those that its
+    /// base classes give it and then its own. A field that a body declares again
+    /// keeps its first position. A class without a decorator has the fields of the
+    /// first dataclass it inherits from.
+    pub(crate) fn described_fields(&self, class: usize) -> Vec<&Field<'a>> {
+        // Each class comes before its bases in the order, so this finds their fields
+        // first.
+        let mut known: HashMap<usize, Vec<&Field<'a>>> = HashMap::new();
+        for class in self.line(class).into_iter().rev() {
+            let bases = &self.line(class)[1..];
+            let mut fields: Vec<&Field<'a>> = Vec::new();
+            if let Some(dataclass) = &self.entries[class].dataclass {
+                let inherited = bases.iter().rev().flat_map(|base| &known[base]).copied();
+                for field in inherited.chain(&dataclass.own) {
+                    match fields.iter_mut().find(|known| known.name == field.name) {
+                        Some(known) => *known = field,
+                        None => fields.push(field),
+                    }
+                }
+            } else if let Some(base) = self.dataclass_base(class) {
+                fields.clone_from(&known[&base]);
+            }
+            known.insert(class, fields);
+        }
+        known.remove(&class).unwrap_or_default()
+    }
+
+    /// The first dataclass that `class` inherits from.
+    pub(crate) fn dataclass_base(&self, class: usize) -> Option<usize> {
+        let mut bases = self.line(class).into_iter().skip(1);
+        bases.find(|&base| self.entries[base].dataclass.is_some())
+    }
+
+    /// The fields of `class` that its `__init__` takes, in the order of the
+    /// parameters.
+    pub(crate) fn field_parameters(&self, class: usize) -> Vec<&Field<'a>> {
+        let mut fields = self.described_fields(class);
+        fields.retain(|field| field.init);
+        fields.sort_by_key(|field| field.keyword_only);
+        fields
+    }
+
     /// The field `name` of the dataclass `class`, if its generated `__init__`
     /// sets it.
     pub(crate) fn initialized_field(&self, class: usize, name: &str) -> Option<&Field<'a>> {
-        let dataclass = self.entries[class].dataclass.as_ref()?;
-        let mut fields = dataclass.fields.iter();
+        if !self.generates(class, "__init__") {
+            return None;
+        }
+        let mut fields = self.fields(class).into_iter();
         let field = fields.find(|field| field.name == name)?;
-        self.generates(class, "__init__").then_some(field)
+        (field.init || matches!(field.default, Default::Factory(_))).then_some(field)
     }
 
     // Report whether code assigns the attribute `name` of an instance of `class`.
@@ -880,7 +939,7 @@ impl<'a, 'db> Classes<'a, 'db> {
         if let Some(dataclass) = &self.entries[class].dataclass
             && dataclass.slots
         {
-            let fields = dataclass.fields.iter();
+            let fields = dataclass.own.iter().filter(|field| !field.init_only);
             return Some(fields.map(|field| field.name.clone()).collect());
         }
         let value = self.entries[class]
@@ -908,9 +967,10 @@ impl<'a, 'db> Classes<'a, 'db> {
 
     /// The field `name` of `class`, if `dataclass` makes a slot for it.
     pub(crate) fn slot_field(&self, class: usize, name: &str) -> Option<&Field<'a>> {
-        let dataclass = self.entries[class].dataclass.as_ref()?;
-        let mut fields = dataclass.fields.iter().filter(|_| dataclass.slots);
-        fields.find(|field| field.name == name)
+        let mut fields = self.fields(class).into_iter();
+        let field = fields.find(|field| field.name == name)?;
+        let dataclass = self.entries[field.owner].dataclass.as_ref()?;
+        dataclass.slots.then_some(field)
     }
 
     /// Report whether instances of `class` can hold an attribute `name`.
@@ -1453,7 +1513,7 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
                 };
                 body.visit_body(&class.body);
                 let mut members = body.members;
-                let dataclass = Dataclass::read(self.model, class, &mut members);
+                let dataclass = Dataclass::read(self.model, position, class, &mut members);
                 let enumeration = Enumeration::read(self.model, class, &members);
                 if enumeration.is_some() {
                     bases.clear();

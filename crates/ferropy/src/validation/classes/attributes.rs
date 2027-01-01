@@ -581,6 +581,11 @@ impl<'a> Validator<'a, '_> {
                 format!("using the result of an `{name}` that can return `NotImplemented`");
             return unsupported(construct, false);
         }
+        if dunder == Some(Dunder::Init)
+            && let Some(construct) = self.super_init_error(class, method)
+        {
+            return Some(construct);
+        }
         match found {
             Lookup::Function { role, .. }
                 if called && !(on_class && matches!(role, Role::Method | Role::Decorated)) =>

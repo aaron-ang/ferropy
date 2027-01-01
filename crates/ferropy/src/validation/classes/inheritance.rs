@@ -322,6 +322,12 @@ impl<'db> Validator<'_, 'db> {
             return None;
         }
         let model = &self.program.modules[entry.module].model;
+        // For a field in a slot, ty gives the type of the class's own attribute.
+        if let Some(field) = self.classes.slot_field(class, name)
+            && field.owner == class
+        {
+            return field.annotation.inferred_type(model);
+        }
         let members = entry.statement.inferred_type(model)?;
         list_members::all_members(self.model.db(), &self.environment, members)
             .into_iter()

@@ -15,7 +15,6 @@ use crate::{
         self,
         aliases::InferredType,
         classes::{Action, Classes, Lookup, MemberKind, Role},
-        dataclasses::Dataclass,
     },
     program::Program,
     syntax::Unsupported,
@@ -66,11 +65,23 @@ fn names(classes: &Classes, class: usize) -> Result<Vec<String>, Unsupported> {
         Unsupported::new(construct, false)
     };
     let owner = match classes.lookup(class, SpecialAttr::MatchArgs.as_str()) {
-        Lookup::Instance => {
-            let dataclass = classes.entries[class].dataclass.as_ref();
-            let fields = dataclass.into_iter().flat_map(Dataclass::positional);
-            return Ok(fields.map(|field| field.name.clone()).collect());
+        // `dataclass` adds the names unless the class's own body binds them.
+        lookup
+            if let Some(base) = classes
+                .line(class)
+                .into_iter()
+                .find(|&base| classes.entries[base].dataclass.is_some())
+                && !matches!(lookup, Lookup::Value { owner, .. }
+                    if classes.precedes(class, owner, base)) =>
+        {
+            if !matches!(lookup, Lookup::Instance | Lookup::Value { .. }) {
+                return Err(unknown());
+            }
+            let fields = classes.field_parameters(base).into_iter();
+            let positional = fields.filter(|field| !field.keyword_only);
+            return Ok(positional.map(|field| field.name.clone()).collect());
         }
+        Lookup::Instance => return Ok(Vec::new()),
         Lookup::Value { owner, .. } => owner,
         _ => return Err(unknown()),
     };
@@ -136,7 +147,7 @@ pub(crate) fn attribute_type<'db>(
             owners.sort_unstable();
             owners.into_iter().find_map(|owner| {
                 if let Some(field) = classes.initialized_field(owner, name) {
-                    let module = classes.entries[owner].module;
+                    let module = classes.entries[field.owner].module;
                     return field.annotation.inferred_type(model(module));
                 }
                 let mut assignments = classes.entries[owner].assignments.iter();
@@ -339,7 +350,7 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
     fn member_type(self, class: usize, name: &str) -> Option<Type<'db>> {
         // For a field in a slot, ty gives the type of the class's own attribute.
         if let Some(field) = self.classes.slot_field(class, name) {
-            return field.annotation.inferred_type(self.model(class));
+            return field.annotation.inferred_type(self.model(field.owner));
         }
         if !matches!(self.classes.lookup(class, name), Lookup::Value { .. })
             && let Some(ty) = attribute_type(self.program, self.classes, class, name)

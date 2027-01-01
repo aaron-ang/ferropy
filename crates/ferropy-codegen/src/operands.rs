@@ -751,12 +751,6 @@ impl<'a> Emitter<'a> {
 
     // Report the field that `annotation` declares if it holds objects whose
     // methods may not accept each other.
-    pub(super) fn check_ordered_field(&self, op: HirCmpOp, annotation: ExprNode<'_>) -> Result<()> {
-        self.frontend
-            .order_check_field(self.ctx(), op, annotation.handle())
-            .map_err(ordering::reject)
-    }
-
     pub(super) fn ordering_function(&self, function: ExprNode<'_>) -> Option<&'static str> {
         self.frontend
             .ordering_function(self.ctx(), function.handle())
@@ -1148,13 +1142,6 @@ impl<'a> Emitter<'a> {
 
     pub(super) fn python_type<'e>(&self, expr: impl Into<ExprNode<'e>>) -> String {
         self.resolve().python_type_node(expr.into())
-    }
-
-    pub(super) fn dataclass_container_operand(&self, operand: &Operand) -> Option<&'static str> {
-        let Operand::Expr(expr) = operand else {
-            return None;
-        };
-        self.resolve().dataclass_container(*expr)
     }
 
     pub(super) fn check_item_site(&self, sub: SubscriptSite<'_>) -> Result<()> {

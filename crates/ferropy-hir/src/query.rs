@@ -315,12 +315,28 @@ pub enum DataclassDefault {
 
 /// A field of a dataclass.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an argument of `field` and independent of the others"
+)]
 pub struct DataclassField {
     pub name: String,
+    /// The class whose body declares the field.
+    pub owner: usize,
     pub target: NameHandle,
     pub annotation: ExprHandle,
     pub default: DataclassDefault,
     pub keyword_only: bool,
+    /// Whether `__init__` takes the field as a parameter.
+    pub init: bool,
+    /// Whether only `__init__` and `__post_init__` see the field.
+    pub init_only: bool,
+    /// Whether `__repr__` shows the field.
+    pub repr: bool,
+    /// Whether comparisons read the field.
+    pub compare: bool,
+    /// Whether `__hash__` reads the field.
+    pub hash: bool,
     pub call: Option<CallHandle>,
 }
 
