@@ -1192,13 +1192,14 @@ fn unpacking_in_a_call_of_several_methods() {
 
 
         class Derived(Base):
-            pass
+            def go(self, size: int) -> int:
+                return size + 1
 
 
         def run(base: Base, options: dict[str, int]) -> int:
             return Base.go(base, **options)
     "});
-    insta::assert_snapshot!(errors, @"input.py:11:12: error[unsupported-operation] argument unpacking after an explicit object in a call that can run several methods is not supported");
+    insta::assert_snapshot!(errors, @"input.py:12:12: error[unsupported-operation] argument unpacking after an explicit object in a call that can run several methods is not supported");
 }
 
 #[test]
