@@ -116,3 +116,66 @@ pub enum Reads {
     Names,
     Annotation,
 }
+
+/// What a call does to an asynchronous iterator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsyncKind {
+    Next,
+    Send,
+    Throw,
+    Close,
+}
+
+/// An attribute of every exception, or of every one of a built-in class, that
+/// the emitter translates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExceptionAttribute {
+    Args,
+    Cause,
+    Code,
+    /// The `value` of a `StopIteration`.
+    Value,
+    /// Only groups have these, and they can only be read.
+    Message,
+    Exceptions,
+}
+
+impl ExceptionAttribute {
+    /// Look up an exception attribute by its Python name.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "args" => Some(Self::Args),
+            "__cause__" => Some(Self::Cause),
+            "code" => Some(Self::Code),
+            "value" => Some(Self::Value),
+            "message" => Some(Self::Message),
+            "exceptions" => Some(Self::Exceptions),
+            _ => None,
+        }
+    }
+}
+
+/// Where a class statement runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassScope {
+    /// A statement of the module itself.
+    Module,
+    /// A block of the module, such as an `if`, which may not run.
+    Block,
+    Class,
+    Function,
+}
+
+/// What reading a function in a class body as an attribute returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Method,
+    Static,
+    Class,
+    Getter,
+    Setter,
+    Deleter,
+    /// The value that the function's decorators return.
+    Decorated,
+}
