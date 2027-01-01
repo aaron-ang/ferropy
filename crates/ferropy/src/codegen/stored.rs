@@ -705,19 +705,24 @@ impl Emitter<'_, '_> {
             .zip(&values)
             .map(|(parameter, &(_, ty))| (parameter.name.as_str(), ty))
             .collect::<Vec<_>>();
-        let values = values.iter().map(|(code, _)| code);
         self.generating += 1;
-        let body = self.lambda_scope(&params, |emitter, ids| {
+        let emitted = self.lambda_scope(lambda, &params, |emitter| {
             let result = emitter.expr(&lambda.body)?;
             if result.1 == RustType::Iterable {
                 return Err(unstorable(lambda.body.as_ref()));
             }
-            let result = expr::boxed(result);
-            Ok(quote!(#(let #ids = #values;)* Ok(#result)))
+            Ok(expr::boxed(result))
         });
         self.generating -= 1;
-        let body = body?;
-        let body = quote!(#bindings #body);
+        let (result, scope) = emitted?;
+        let mut param_bindings = TokenStream::new();
+        for ((id, ty, mutable), value) in scope.params.into_iter().zip(values) {
+            let qualifier = mutable.then(|| quote!(mut));
+            let value = self.converted(value, ty, lambda.start())?;
+            param_bindings.extend(quote!(let #qualifier #id: #ty = #value;));
+        }
+        let locals = scope.locals;
+        let body = quote!(#bindings #param_bindings #locals Ok(#result));
         let holds = self.lambda_captures(lambda, &body)?;
         let code = quote!({
             #setup

@@ -42,3 +42,39 @@ fn emits_exceptions() {
     the top level of `__main__`: proven, a module's top level
     ");
 }
+
+#[test]
+fn emits_with_statements() {
+    let source = indoc! {"
+        from typing import ContextManager
+
+        def single(cm: ContextManager[int]) -> int:
+            with cm as value:
+                return value
+
+        def multiple(
+            first: ContextManager[int],
+            second: ContextManager[int],
+            items: list[int],
+        ) -> int:
+            total = 0
+            for item in items:
+                with first as a, second as b:
+                    if item < 0:
+                        continue
+                    if item > 10:
+                        break
+                    total += a + b + item
+            return total
+
+        def untyped(x):
+            return x
+    "};
+    let mixed = mixed(source, PythonVersion::PY314).unwrap();
+    insta::assert_snapshot!(modes(&mixed), @"
+    __main__.single: native
+    __main__.multiple: native
+    __main__.untyped: unproven, ty cannot prove its types
+    the top level of `__main__`: proven, a module's top level
+    ");
+}

@@ -4,9 +4,13 @@
 use std::ptr;
 
 use pyo3::{
-    Bound, PyAny, PyResult, Python, ffi,
-    types::{PyAnyMethods as _, PyInt, PyString, PyTuple},
+    Bound, PyAny, PyErr, PyResult, Python,
+    exceptions::PyTypeError,
+    ffi, intern,
+    types::{PyAnyMethods as _, PyInt, PyString, PyTuple, PyTypeMethods as _},
 };
+
+use crate::errors;
 
 pub use crate::number::{
     inplace_add, inplace_and, inplace_floor_div, inplace_lshift, inplace_mul, inplace_or,
@@ -131,4 +135,108 @@ pub fn int<'py>(py: Python<'py>, literal: &str) -> PyResult<Bound<'py, PyAny>> {
 pub fn ascii<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     // SAFETY: the pointer is a live reference and the GIL is held.
     unsafe { Bound::from_owned_ptr_or_err(value.py(), ffi::PyObject_ASCII(value.as_ptr())) }
+}
+
+/// Look up `name` as a special method on `object`'s type, binding a
+/// descriptor if it has `tp_descr_get`, as `CPython`'s `LOAD_SPECIAL` does.
+fn special<'py>(
+    object: &Bound<'py, PyAny>,
+    name: &Bound<'py, PyString>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let py = object.py();
+    // SAFETY: attached to the interpreter and `object` is live.
+    let ty = unsafe { ffi::Py_TYPE(object.as_ptr()) };
+    // SAFETY: `ty` is a live type object whose `tp_mro` is a tuple of types.
+    let mro = unsafe { (*ty).tp_mro };
+    if mro.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: `mro` is a live `PyTupleObject`.
+    let len = unsafe { ffi::PyTuple_Size(mro) };
+    let mut attr = None;
+    for index in 0..len {
+        // SAFETY: `0 <= index < len` and `mro` is a tuple of `PyTypeObject`s.
+        let base = unsafe { ffi::PyTuple_GetItem(mro, index).cast::<ffi::PyTypeObject>() };
+        // SAFETY: `base` is a live `PyTypeObject`.
+        let dict = unsafe { (*base).tp_dict };
+        if dict.is_null() {
+            continue;
+        }
+        // SAFETY: `dict` is a dict and `name` is a live `PyString`.
+        let found = unsafe { ffi::PyDict_GetItemWithError(dict, name.as_ptr()) };
+        if !found.is_null() {
+            // SAFETY: `found` is a live borrowed reference from `dict`.
+            attr = Some(unsafe { Bound::from_borrowed_ptr(py, found) });
+            break;
+        }
+        if PyErr::occurred(py) {
+            return Err(PyErr::fetch(py));
+        }
+    }
+    let Some(attr) = attr else {
+        return Ok(None);
+    };
+    // SAFETY: `attr` is a live reference, so its type is live.
+    let descr_get = unsafe { (*ffi::Py_TYPE(attr.as_ptr())).tp_descr_get };
+    match descr_get {
+        Some(get) => {
+            // SAFETY: attached to the interpreter and all pointers are live.
+            unsafe {
+                Bound::from_owned_ptr_or_err(py, get(attr.as_ptr(), object.as_ptr(), ty.cast()))
+                    .map(Some)
+            }
+        }
+        None => Ok(Some(attr)),
+    }
+}
+
+/// Enter `manager` for a `with` statement: look up `__exit__` and `__enter__`
+/// on its type, call `__enter__()`, and return `(exit, entered)`.
+///
+/// # Errors
+///
+/// Raises `TypeError` if `__exit__` or `__enter__` is missing on `manager`'s
+/// type, or returns the error that looking up or calling `__enter__` raises.
+pub fn enter<'py>(manager: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let py = manager.py();
+    let missing = |method: &str| {
+        let name = manager
+            .get_type()
+            .name()
+            .map_or_else(|_| String::from("object"), |name| name.to_string());
+        errors::new::<PyTypeError>(
+            py,
+            &format!(
+                "'{name}' object does not support the context manager protocol \
+                 (missed {method} method)"
+            ),
+        )
+    };
+    let exit = special(manager, intern!(py, "__exit__"))?.ok_or_else(|| missing("__exit__"))?;
+    let enter = special(manager, intern!(py, "__enter__"))?.ok_or_else(|| missing("__enter__"))?;
+    let entered = enter.call0()?;
+    Ok((exit, entered))
+}
+
+/// Leave a `with` statement normally by calling `exit(None, None, None)`.
+///
+/// # Errors
+///
+/// Returns the error that `exit` raises.
+pub fn exit_normal(exit: &Bound<'_, PyAny>) -> PyResult<()> {
+    let py = exit.py();
+    exit.call1((py.None(), py.None(), py.None()))?;
+    Ok(())
+}
+
+/// Leave a `with` statement with an active exception by calling
+/// `exit(type, value, traceback)` and testing whether its result is truthy.
+///
+/// # Errors
+///
+/// Returns the error that calling `exit` or testing its result's truth raises.
+pub fn exit_error(exit: &Bound<'_, PyAny>, err: &PyErr) -> PyResult<bool> {
+    let py = exit.py();
+    let result = exit.call1((err.get_type(py), err.value(py), err.traceback(py)))?;
+    result.is_truthy()
 }

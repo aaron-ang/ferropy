@@ -9,9 +9,8 @@ use ty_python_semantic::SemanticModel;
 
 use crate::{analysis, diagnostics::Report, syntax::Unsupported};
 
-/// Report every assignment expression in a lambda, whose code the emitter
-/// inlines where it is called, or in a generator expression, whose code runs
-/// after its scope goes on.
+/// Report every assignment expression in a generator expression, whose code
+/// runs after its scope goes on.
 pub(super) fn check(model: &SemanticModel, suite: &[Stmt], report: &mut Report) {
     let mut assignments = Assignments {
         model,
@@ -40,7 +39,16 @@ impl<'e> Visitor<'e> for Assignments<'_, '_> {
         }
         let outer = self.within;
         match expr {
-            Expr::Lambda(_) => self.within = Some("a lambda"),
+            // Defaults evaluate in the enclosing scope; the body has its own.
+            Expr::Lambda(lambda) => {
+                if let Some(parameters) = lambda.parameters.as_deref() {
+                    self.visit_parameters(parameters);
+                }
+                self.within = None;
+                self.visit_expr(&lambda.body);
+                self.within = outer;
+                return;
+            }
             Expr::Generator(_) => self.within = Some("a generator expression"),
             Expr::Named(_) if let Some(within) = self.within => {
                 let construct = format!("assignment expression in {within}");

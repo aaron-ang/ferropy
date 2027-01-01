@@ -3072,7 +3072,7 @@ impl Emitter<'_, '_> {
             });
         if described
             || !matches!(member.kind, MemberKind::Value(value) if value.end() <= name.start())
-            || !self.lambda_parameters.is_empty()
+            || !self.lambda_locals.is_empty()
             || !self.comprehensions.is_empty()
         {
             return Err(Unsupported::operation(

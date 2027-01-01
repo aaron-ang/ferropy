@@ -74,11 +74,17 @@ fn outcomes(expr: &Expr) -> Outcomes<'_> {
             .collect(),
         // A comprehension may evaluate its element and conditions no times,
         // and its iterables cannot hold assignment expressions.
-        Expr::ListComp(_)
-        | Expr::SetComp(_)
-        | Expr::DictComp(_)
-        | Expr::Generator(_)
-        | Expr::Lambda(_) => Names::new(),
+        Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_) | Expr::Generator(_) => {
+            Names::new()
+        }
+        // A lambda's defaults evaluate in the enclosing scope; its body has its own.
+        Expr::Lambda(lambda) => {
+            let mut children = Children(Names::new());
+            if let Some(parameters) = lambda.parameters.as_deref() {
+                children.visit_parameters(parameters);
+            }
+            children.0
+        }
         _ => {
             let mut children = Children(Names::new());
             visitor::walk_expr(&mut children, expr);
@@ -161,7 +167,11 @@ impl<'e> Visitor<'e> for Targets<'e> {
 
     fn visit_expr(&mut self, expr: &'e Expr) {
         match expr {
-            Expr::Lambda(_) => {}
+            Expr::Lambda(lambda) => {
+                if let Some(parameters) = lambda.parameters.as_deref() {
+                    self.visit_parameters(parameters);
+                }
+            }
             Expr::Named(named) => {
                 self.0.extend(named.target.as_name_expr());
                 self.visit_expr(&named.value);

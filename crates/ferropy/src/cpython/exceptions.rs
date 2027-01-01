@@ -12,7 +12,10 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{ExceptHandler, ExceptHandlerExceptHandler, PythonVersion, Stmt, StmtTry};
+use ruff_python_ast::{
+    ExceptHandler, ExceptHandlerExceptHandler, PythonVersion, Stmt, StmtTry, StmtWith, WithItem,
+};
+use ruff_text_size::Ranged as _;
 
 use super::function::{Emitter, local_ident};
 use super::sites;
@@ -115,6 +118,76 @@ impl Emitter<'_, '_> {
                 #dispatch
             }
         })
+    }
+
+    pub(super) fn with_stmt(&mut self, stmt: &StmtWith) -> Result<TokenStream> {
+        if stmt.is_async {
+            return Err(Self::block(stmt.range, "an `async with` statement"));
+        }
+        self.with_items(&stmt.items, &stmt.body)
+    }
+
+    fn with_items(&mut self, items: &[WithItem], body: &[Stmt]) -> Result<TokenStream> {
+        let Some((item, rest)) = items.split_first() else {
+            return self.suite(body);
+        };
+        let manager = self.expr(&item.context_expr)?.into_object();
+        let enter_site = self.site(item.context_expr.range(), sites::ENTER);
+        let enter = enter_site.on(&quote!(object::enter(&(#manager))));
+        let exit_normal_site = self.site(item.context_expr.range(), sites::EXIT_NORMAL);
+        let exit_normal = exit_normal_site.on(&quote!(object::exit_normal(&exit)));
+        let exit_error_site = self.site(item.context_expr.range(), sites::EXIT_ERROR);
+        let exit_error = exit_error_site.on(&quote!(object::exit_error(&exit, &err)));
+
+        self.depth += 1;
+        let store = if let Some(target) = &item.optional_vars {
+            self.store(target, Value::object(quote!(entered)))?
+        } else {
+            quote!(let _ = entered;)
+        };
+        let inner = self.with_items(rest, body)?;
+        self.depth -= 1;
+
+        let mut save = self.save();
+        let mut release = TokenStream::new();
+        if !save.is_empty() {
+            save = quote!(if pending.is_err() { #save });
+            release = quote!(frame.release(););
+        }
+        let dispatch = self.dispatch();
+        Ok(quote! {{
+            let (exit, entered) = #enter;
+            let pending: PyResult<Flow<'py>> = (|| -> PyResult<Flow<'py>> {
+                #store
+                #inner
+                #[allow(unreachable_code)]
+                Ok(Flow::Next)
+            })();
+            #save
+            let flow = match pending {
+                Ok(flow) => {
+                    #exit_normal;
+                    flow
+                }
+                Err(err) => {
+                    let err = errors::normalize(py, err);
+                    let suppressed = errors::handling(py, &err, || {
+                        (|| -> PyResult<bool> { Ok(#exit_error) })()
+                            .map_err(|err| errors::normalize(py, err))
+                    })?;
+                    if suppressed {
+                        #release
+                        Flow::Next
+                    } else {
+                        return Err(err);
+                    }
+                }
+            };
+            match flow {
+                Flow::Next => {}
+                #dispatch
+            }
+        }})
     }
 
     /// The `except` clause `handler`, which returns how the clause ended

@@ -291,9 +291,74 @@ fn assignment_expressions_in_captured_names() {
 }
 
 #[test]
+fn assignment_expressions_in_lambdas() {
+    differential::compare(indoc! {"
+        from typing import Callable
+
+        # Inlined lambdas (key, map, Callable parameter)
+        print(sorted([3, 1, 2], key=lambda n: (m := n * 2) - m // 3))
+        print(list(map(lambda n: (m := n + 1) * m, [1, 2, 3])))
+
+        def apply(fn: Callable[[int], int], x: int) -> int:
+            return fn(x)
+
+        print(apply(lambda n: (k := n + 2) + k, 5))
+
+        # Stored lambdas & scoping (does not leak to enclosing module scope)
+        y = 100
+        inc: Callable[[int], int] = lambda x: (y := x + 1) + y
+        print(inc(5), inc(10), y)
+
+        # Scoping inside a function (does not leak or overwrite outer local / global)
+        g = 50
+        def scoped(a: int) -> tuple[int, int, int]:
+            global g
+            y = 10
+            f: Callable[[int], int] = lambda x: (y := x * 2) + (g := y + 1) + y + g
+            return (f(a), y, g)
+
+        print(scoped(3), g)
+
+        # Rebinding a lambda parameter, including reading before rebinding & widening
+        rebind_int: Callable[[int], int] = lambda x: (x := x + 1) + x
+        print(rebind_int(4))
+        rebind_str: Callable[[str], tuple[str, str]] = lambda s: (s, s := s + '!')
+        print(rebind_str('hi'))
+        widen_param: Callable[[int], int | str] = lambda x: (x := 'pos') if x > 0 else x
+        print(widen_param(1), widen_param(0))
+
+        # Conditional binding & widening of a walrus local inside a lambda
+        abs_double: Callable[[int], int] = lambda x: ((v := x) if x > 0 else (v := -x)) + v
+        print(abs_double(-4), abs_double(3))
+        widen_local: Callable[[int], int | str] = lambda x: (v := 1) if x > 0 else (v := 'zero')
+        print(widen_local(1), widen_local(0))
+
+        # Nested lambdas (outer walrus captured by inner lambda, inner walrus local to inner)
+        nested: Callable[[int], tuple[int, int]] = lambda x: (
+            (a := x + 1),
+            apply(lambda z: (b := z + a) + b, a),
+        )
+        print(nested(3))
+
+        # Comprehension inside lambda (PEP 572: binds in lambda's scope, not enclosing scope)
+        last = -1
+        comp_in_lambda: Callable[[list[int]], tuple[int, list[int], int]] = (
+            lambda xs: (last := 0, [last := x * 2 for x in xs], last)
+        )
+        print(comp_in_lambda([1, 2, 3]), comp_in_lambda([]), last)
+
+        # Lambda inside comprehension (lambda walrus shadows comprehension variable)
+        print([apply(lambda y: (x := y * 2) + x, x) for x in [1, 2, 3]])
+
+        # Default expression evaluates in enclosing scope
+        with_default: Callable[[int], int] = lambda x=(d := 7): x + d
+        print(d, with_default(3))
+    "});
+}
+
+#[test]
 fn rejects_unsupported_assignment_expressions() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
-        print(sorted([2, 1], key=lambda n: (m := n) + m))
         print(sorted((last := n) for n in range(3)))
         def maybe(a: bool) -> int:
             if a and (n := 1) > 0:
@@ -302,11 +367,20 @@ fn rejects_unsupported_assignment_expressions() {
         def skipped() -> int:
             print([(k := i) for i in range(0)])
             return k
+        from typing import Callable
+        bad_gen: Callable[[list[int]], int] = lambda xs: sum((t := x) for x in xs)
+        bad_comp: Callable[[list[int]], tuple[list[int], int]] = lambda xs: ([u := x for x in xs], u)
+        def bad_nested() -> int:
+            outer: Callable[[], int] = lambda: ((c := 1), (inner := lambda: c), (c := 2), inner())[3]
+            return outer()
     "}), @"
-    input.py:1:37: error[unsupported-syntax] assignment expression in a lambda is not supported
-    input.py:2:15: error[unsupported-syntax] assignment expression in a generator expression is not supported
-    input.py:6:12: error[possibly-unbound] reading `n` before every path assigns it is not supported
-    input.py:9:12: error[possibly-unbound] reading `k` before every path assigns it is not supported
+    input.py:1:15: error[unsupported-syntax] assignment expression in a generator expression is not supported
+    input.py:5:12: error[possibly-unbound] reading `n` before every path assigns it is not supported
+    input.py:8:12: error[possibly-unbound] reading `k` before every path assigns it is not supported
+    input.py:10:55: error[unsupported-syntax] assignment expression in a generator expression is not supported
+    input.py:11:92: error[possibly-unbound] reading `u` before every path assigns it is not supported
+    input.py:13:69: error[unsupported-operation] a lambda that a variable or a container holds and that reads `c`, which may change before the lambda runs is not supported yet
+    input.py:13:83: error[possibly-unbound] reading `inner` before every path assigns it is not supported
     ");
 }
 
