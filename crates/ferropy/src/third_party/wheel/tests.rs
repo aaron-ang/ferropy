@@ -17,6 +17,7 @@ fn sources(root: &Path) -> Sources {
         native: None,
         units: 1,
         marked: 0,
+        warnings: Vec::new(),
     }
 }
 

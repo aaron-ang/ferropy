@@ -514,6 +514,9 @@ fn fall_back(program: &Program, options: &Options) -> Result<(PathBuf, Vec<PathB
          CPython interpreter; run \
          `ferropy check{release}{includes} {argument}` for the reasons. Pass `--strict` to fail instead"
     );
+    for warning in &sources.warnings {
+        eprintln!("warning: {warning}");
+    }
     if let Some(reason) = cpython::source_only_target(sources.python)
         && sources.marked > 0
     {

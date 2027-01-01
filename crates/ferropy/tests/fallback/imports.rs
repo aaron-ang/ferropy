@@ -15,6 +15,8 @@ per_release!(free_threaded:
     keeps_the_working_directory_off_a_safe_path,
     imports_an_entry_by_any_name,
     includes_named_modules,
+    bundles_modules_that_calls_load,
+    warns_of_modules_that_computed_names_load,
     bundles_doctest_imports,
     ignores_doctests_the_program_never_runs,
     skips_doctest_imports_of_absent_modules,
@@ -153,6 +155,174 @@ fn includes_named_modules(python: &str) {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(program[0].0));
     assert_same(python, &native, &expected);
+}
+
+// `pkgutil` lists the submodules of the program's own package and of an
+// installed one, which import what nothing else does, and `__import__` loads
+// what a literal names. A submodule with invalid syntax fails as it loads.
+fn bundles_modules_that_calls_load(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    fs::create_dir_all(site.join("hub")).unwrap();
+    fs::create_dir_all(site.join("ns/inner")).unwrap();
+    for (name, source) in [
+        (
+            "hub/__init__.py",
+            indoc! {"
+                import importlib, pkgutil
+
+                def load():
+                    for module in pkgutil.iter_modules(__path__):
+                        importlib.import_module(f'{__name__}.{module.name}')
+                    __import__('supplied')
+            "},
+        ),
+        ("ns/inner/__init__.py", ""),
+        ("ns/inner/two.py", "from tinyns.b import VALUE as NAME\n"),
+        ("hub/one.py", "import tinydep\nprint(tinydep.double(4))\n"),
+    ] {
+        fs::write(site.join(name), source).unwrap();
+    }
+    let program: &[(&str, &str)] = &[
+        (
+            "loader.py",
+            indoc! {"
+                import pkgutil
+
+                import hub
+                import ns.inner
+                import plugins
+
+
+                def untyped(x):
+                    return x
+
+
+                def load() -> None:
+                    path = plugins.__path__
+                    for _, name, _ in pkgutil.walk_packages(path, f'{plugins.__name__}.'):
+                        try:
+                            print(name, __import__(name, fromlist=['_']).NAME)
+                        except SyntaxError as error:
+                            print(name, type(error).__name__)
+
+
+                load()
+                hub.load()
+                print([module.name for module in pkgutil.iter_modules(ns.inner.__path__)])
+                print(pkgutil.resolve_name('ns.inner.two').NAME)
+                print(untyped(__import__('named').NAME))
+                __import__('unused', level=0)
+                print(__import__('plain', fromlist=['part', '']).part.NAME)
+                print(__import__('starred', fromlist=['*']).part.NAME)
+                part = untyped('part')
+                print(__import__('asked', fromlist=[part]).part.NAME)
+                print(__import__(f'started.{part}').part.NAME)
+                import siblings.loader
+                print(__import__('formatted.%s' % part).part.NAME)
+            "},
+        ),
+        ("starred/__init__.py", "__all__ = ['part']\n"),
+        ("starred/part.py", "NAME = 'starred'\n"),
+        ("asked/__init__.py", ""),
+        ("asked/part.py", "NAME = 'asked'\n"),
+        ("siblings/__init__.py", ""),
+        (
+            "siblings/loader.py",
+            "for name in ['part']:\n    print(__import__(f'{__package__}.{name}').part.NAME)\n",
+        ),
+        ("siblings/part.py", "NAME = 'sibling'\n"),
+        ("started/__init__.py", ""),
+        ("started/part.py", "NAME = 'started'\n"),
+        ("formatted/__init__.py", ""),
+        ("formatted/part.py", "NAME = 'formatted'\n"),
+        ("plain/__init__.py", ""),
+        ("plain/part.py", "NAME = 'part'\n"),
+        ("supplied.py", "print('supplied')\n"),
+        ("plugins/__init__.py", ""),
+        ("plugins/broken.py", "print 'python 2'\n"),
+        ("plugins/first.py", "from helper import NAME\n"),
+        ("plugins/deep/__init__.py", "NAME = 'deep'\n"),
+        ("plugins/deep/second.py", "NAME = 'second'\n"),
+        ("helper.py", "NAME = 'helper'\n"),
+        ("named.py", "NAME = 'named'\n"),
+    ];
+    let expected = run(support::cpython(python)
+        .current_dir({
+            Program::from(program).write(&dir);
+            &dir
+        })
+        .env("PYTHONPATH", &site)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg(program[0].0));
+    for backend in ["source", "auto"] {
+        let (binary, warning) = try_build_with(&dir, program, python, &["--backend", backend], &[])
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(!warning.contains("cannot tell"), "{warning}");
+        assert_same(python, &run(&mut native(&binary)), &expected);
+    }
+}
+
+fn warns_of_modules_that_computed_names_load(python: &str) {
+    let dir = support::test_dir();
+    let program: &[(&str, &str)] = &[
+        (
+            "computed.py",
+            indoc! {"
+                import pkgutil
+                import plugins
+                import searches
+
+                prefix = 'other.'
+
+                def load(name):
+                    return __import__(name)
+
+                for module in pkgutil.iter_modules(plugins.__path__):
+                    __import__(f'plugins.{module.name}')
+                    __import__(f'other.{module.name}')
+                    __import__(prefix + module.name)
+                    __import__(plugins.__name__ + '.' + module.name)
+                for module in pkgutil.iter_modules(plugins.__path__, prefix):
+                    __import__(module.name)
+                for module in pkgutil.iter_modules(plugins.__path__):
+                    __import__(module.name)
+            "},
+        ),
+        ("plugins/__init__.py", ""),
+        ("plugins/first.py", ""),
+        (
+            "searches.py",
+            indoc! {"
+                from pkgutil import iter_modules as modules
+
+                def search(package):
+                    return modules(package.__path__)
+            "},
+        ),
+    ];
+    let (_, warning) = try_build_with(&dir, program, python, &["--backend", "source"], &[])
+        .unwrap_or_else(|error| panic!("{error}"));
+    for expected in [
+        "warning: computed.py:8:12: cannot tell which module `__import__` loads, so the binary \
+         may lack modules; name them with `--include`\n",
+        "warning: computed.py:12:5: cannot tell which module `__import__` loads, so the binary \
+         may lack modules; name them with `--include`\n",
+        "warning: computed.py:13:5: cannot tell which module `__import__` loads, so the binary \
+         may lack modules; name them with `--include`\n",
+        "warning: computed.py:16:5: cannot tell which module `__import__` loads, so the binary \
+         may lack modules; name them with `--include`\n",
+        "warning: computed.py:18:5: cannot tell which module `__import__` loads, so the binary \
+         may lack modules; name them with `--include`\n",
+        "warning: searches.py:4:12: cannot tell which package `pkgutil.iter_modules` searches, \
+         so the binary may lack modules; name them with `--include`\n",
+    ] {
+        assert!(
+            warning.replace("\r\n", "\n").contains(expected),
+            "{warning}"
+        );
+    }
+    assert_eq!(warning.matches("cannot tell").count(), 6, "{warning}");
 }
 
 // The examples in docstrings import modules when `doctest` runs them: an

@@ -123,6 +123,7 @@ fn distribution_files_preserve_search_path_precedence() {
         standard_library: BTreeSet::new(),
         rejected: Vec::new(),
         unknown: Vec::new(),
+        warnings: Vec::new(),
     };
     let files = search.files(&index).unwrap();
     assert!(!files.contains_key("mod.so"));

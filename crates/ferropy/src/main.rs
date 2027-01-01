@@ -110,9 +110,9 @@ struct Includes {
     /// Bundle this module in a fallback binary, with the modules it imports
     ///
     /// For modules the program imports in ways the build cannot follow,
-    /// such as through `importlib.import_module` or `__import__`. Repeat the
-    /// flag for each module. `check` reports on the modules that a build with
-    /// the same flags covers.
+    /// such as through `importlib.import_module` or a computed name that
+    /// `__import__` takes. Repeat the flag for each module. `check` reports
+    /// on the modules that a build with the same flags covers.
     #[arg(long, value_name = "MODULE", value_parser = parse_module)]
     include: Vec<String>,
 }

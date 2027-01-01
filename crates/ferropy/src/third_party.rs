@@ -28,14 +28,20 @@ mod wheel;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     path::PathBuf,
+    slice,
 };
 
+use anyhow::Result;
 use ruff_db::{
     files::File,
     system::{SystemPath, SystemPathBuf},
 };
-use ty_module_resolver::{Db, ImportingFile, Module, ModuleName, ResolverEnvironment, SearchPath};
+use ty_module_resolver::{
+    Db, ImportingFile, Module, ModuleName, ModuleResolveMode, ResolverEnvironment, SearchPath,
+};
 use ty_python_semantic::SemanticModel;
+
+use crate::program;
 
 pub(crate) use self::{native::Target, search::installed};
 pub(crate) use wheel::{check as check_wheel, resources as wheel_resources};
@@ -49,6 +55,8 @@ pub(crate) struct Installed {
     pub(crate) files: Vec<(PathBuf, String)>,
     /// The top-level names of the standard library modules they reach.
     pub(crate) standard_library: BTreeSet<String>,
+    /// What the archive may lack, as messages.
+    pub(crate) warnings: Vec<String>,
 }
 
 /// Modules available in a specific build of `CPython`.
@@ -72,6 +80,46 @@ pub(crate) fn local<'db>(
             .search_path(db)
             .is_some_and(SearchPath::is_first_party)
     })
+}
+
+/// Return the program's own modules that a call in `file` that loads `load`
+/// can load, as [`local`] resolves them.
+///
+/// # Errors
+///
+/// Returns an error if a directory cannot be read.
+pub(crate) fn local_loads(
+    db: &dyn ty_python_semantic::Db,
+    root: &SystemPath,
+    file: File,
+    load: &program::Load,
+) -> Result<Vec<(ModuleName, File)>> {
+    let (loaded, searched) = match load {
+        program::Load::Modules(names) => (names.as_slice(), None),
+        program::Load::Submodules(name) | program::Load::Submodule(name) => {
+            (slice::from_ref(name), Some(name))
+        }
+        program::Load::UnknownPackage(_) | program::Load::UnknownModule => return Ok(Vec::new()),
+    };
+    let mut names: Vec<_> = loaded.iter().flat_map(ModuleName::ancestors).collect();
+    names.reverse();
+    if let Some(name) = searched
+        && let Some(package) = local(db, root, file, name)
+    {
+        for directory in package
+            .package_directories(db, ModuleResolveMode::Runtime)
+            .unwrap_or_default()
+        {
+            names.extend(disk::submodules(directory.as_std_path(), name)?);
+        }
+    }
+    Ok(names
+        .into_iter()
+        .filter_map(|name| {
+            let file = local(db, root, file, &name)?.file(db)?;
+            Some((name, file))
+        })
+        .collect())
 }
 
 /// Report whether a file of the program shadows the module `name` that an
