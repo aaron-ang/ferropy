@@ -364,7 +364,8 @@ literal or starts with that of a package, as in `f"plugins.{name}"`, and calls
 to `pkgutil.iter_modules` and `pkgutil.walk_packages` on the `__path__` of a
 package, which add all of the submodules that `pkgutil` lists for the package.
 It warns where it cannot tell which package `pkgutil` searches, and where the
-program itself passes `__import__` any other name. Modules that the program or a
+program itself passes `__import__` any other name, but not for modules that come
+only with a package that has compiled modules. Modules that the program or a
 package loads with `importlib.import_module` or entry points from another
 distribution are left out without a warning. Name missing modules with
 `--include`, once per module, as in `ferropy build --include plugins.loaders
