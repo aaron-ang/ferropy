@@ -10,15 +10,20 @@ mod classes {
         bases: &[],
         construct: None,
         members: None,
+        ..rt::Description::PLAIN
     };
     /// `__main__.Base`
     #[derive(Default)]
     pub(crate) struct C0 {
         /// size
         pub(crate) a0: rt::Attribute<PyInt>,
+        weakrefs: rt::WeakRefs,
     }
     impl rt::Instance for C0 {
         const CLASS: &'static rt::Description = &D0;
+        fn weakrefs(&self) -> Option<&rt::WeakRefs> {
+            Some(&self.weakrefs)
+        }
     }
     #[derive(Clone, Debug, PartialEq)]
     pub(crate) enum E0 {
@@ -85,15 +90,20 @@ mod classes {
         bases: &[&D0],
         construct: None,
         members: None,
+        ..rt::Description::PLAIN
     };
     /// `__main__.Leaf`
     #[derive(Default)]
     pub(crate) struct C1 {
         /// size
         pub(crate) a0: rt::Attribute<PyInt>,
+        weakrefs: rt::WeakRefs,
     }
     impl rt::Instance for C1 {
         const CLASS: &'static rt::Description = &D1;
+        fn weakrefs(&self) -> Option<&rt::WeakRefs> {
+            Some(&self.weakrefs)
+        }
     }
 }
 fn f1(v0: &rt::Object<crate::classes::C0>) -> rt::Result<()> {

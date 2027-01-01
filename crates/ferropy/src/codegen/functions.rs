@@ -128,6 +128,7 @@ impl Emitter<'_, '_> {
             Role::Static => Implicit::None,
             Role::Decorated if decorators::descriptor(&self.model, def).is_some() => Implicit::None,
             Role::Class => Implicit::Class,
+            _ if self.classes.is_metaclass(class) => Implicit::Object(RustType::Class),
             _ => Implicit::Object(self.program.classes.exact(class)),
         }
     }

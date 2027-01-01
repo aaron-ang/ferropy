@@ -364,6 +364,26 @@ impl Emitter<'_, '_> {
         let object = expr::boxed((quote!(object), self.program.classes.exact(class)));
         let id = constructor_id(class);
         let visibility = self.shared.visibility(self.module);
+        if let Some(meta) = self.classes.metaclass(class)
+            && let Lookup::Function { owner, role, .. } =
+                self.classes.lookup(meta, Dunder::Call.into())
+        {
+            let Some(sig) = self.method_signature(owner, meta, Dunder::Call.into(), role) else {
+                return Ok(TokenStream::new());
+            };
+            let plain_id = type_constructor_id(class);
+            let (bindings, call) = self.meta_call_tagged(sig, name, class, at)?;
+            return Ok(quote! {
+                #visibility fn #plain_id(arguments: rt::function::Passed<'_>) -> rt::Result<Value> {
+                    #body
+                    Ok(#object)
+                }
+                #visibility fn #id(arguments: rt::function::Passed<'_>) -> rt::Result<Value> {
+                    #bindings
+                    Ok(#call)
+                }
+            });
+        }
         Ok(quote! {
             #visibility fn #id(arguments: rt::function::Passed<'_>) -> rt::Result<Value> {
                 #body
@@ -421,4 +441,29 @@ pub(super) fn constructor_path(shared: &Shared, module: usize, class: usize) -> 
 // The name of the function that makes an object of `class`.
 pub(super) fn constructor_id(class: usize) -> Ident {
     format_ident!("construct{class}")
+}
+
+// The function that makes an object of `class` bypassing a metaclass's
+// `__call__`, if `class`'s metaclass defines `__call__`.
+pub(super) fn type_constructor_path(
+    shared: &Shared,
+    classes: &analysis::classes::Classes,
+    module: usize,
+    class: usize,
+) -> TokenStream {
+    let has_meta_call = classes.metaclass(class).is_some_and(|meta| {
+        matches!(
+            classes.lookup(meta, Dunder::Call.into()),
+            Lookup::Function { .. }
+        )
+    });
+    if !shared.constructed.contains(&class) || !has_meta_call {
+        return quote!(None);
+    }
+    let path = shared.path(module, &type_constructor_id(class));
+    quote!(Some(#path))
+}
+
+pub(super) fn type_constructor_id(class: usize) -> Ident {
+    format_ident!("type_construct{class}")
 }

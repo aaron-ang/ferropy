@@ -192,6 +192,14 @@ impl Emitter<'_, '_> {
         }
     }
 
+    fn implicit_object_type(&self, class: usize) -> RustType {
+        if self.classes.is_metaclass(class) {
+            RustType::Class
+        } else {
+            self.program.classes.exact(class)
+        }
+    }
+
     // Declare a function under `key`. A nested function has captures, and
     // keeps the defaults its def evaluates in locals that it captures too. A
     // function in a class body has a role, which says what its first
@@ -231,7 +239,7 @@ impl Emitter<'_, '_> {
                     class_parameter = name;
                 } else {
                     let class = self.class.expect("a class holds its methods");
-                    let ty = self.program.classes.exact(class);
+                    let ty = self.implicit_object_type(class);
                     params.push(ty);
                     annotated.push((ty, None));
                     names.push(name);

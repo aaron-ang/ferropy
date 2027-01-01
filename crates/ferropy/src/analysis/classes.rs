@@ -11,7 +11,7 @@ use ruff_python_ast::{
     Alias, Decorator, ExceptHandler, Expr, ExprAttribute, ExprContext, Identifier, Pattern, Stmt,
     StmtClassDef, StmtFunctionDef,
     helpers::{self, ReturnStatementVisitor},
-    statement_visitor::StatementVisitor,
+    statement_visitor::{self, StatementVisitor},
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -32,6 +32,7 @@ use crate::{
     },
     program::Program,
     rust_type::{self, ClassTable, Declared},
+    syntax,
 };
 
 /// Report whether `def`, a method in the body of `owner` that can defer, can
@@ -134,6 +135,12 @@ pub(crate) struct Classes<'a, 'db> {
     descriptors: HashMap<(usize, String), usize>,
     // Methods replaced at runtime via class attribute assignment.
     replaced_methods: HashSet<(usize, String)>,
+    // Whether each class inherits from `type` (is a metaclass).
+    is_metaclass: Vec<bool>,
+    // Each class's resolved program metaclass, if other than `type`.
+    metaclasses: Vec<Option<usize>>,
+    // Classes whose explicit metaclass conflicts with a base's metaclass.
+    metaclass_conflicts: HashSet<usize>,
     // Whether dropping a generator or a coroutine can run code of the program.
     drops_suspended: bool,
 }
@@ -223,6 +230,7 @@ pub(crate) enum MemberKind<'a> {
 
 /// A user-defined descriptor bound as a class attribute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Descriptor {
     /// The class whose body binds the descriptor.
     pub(crate) owner: usize,
@@ -318,6 +326,7 @@ impl<'a, 'db> Classes<'a, 'db> {
                 name: class.statement.name.to_string(),
                 bases: found.line(index)[1..].to_vec(),
                 exception: !found.exceptions(index).is_empty(),
+                metaclass: found.is_metaclass(index),
             })
             .collect();
         ClassTable::new(&declared)
@@ -332,6 +341,9 @@ impl<'a, 'db> Classes<'a, 'db> {
             homes: HashMap::new(),
             descriptors: HashMap::new(),
             replaced_methods: HashSet::new(),
+            is_metaclass: Vec::new(),
+            metaclasses: Vec::new(),
+            metaclass_conflicts: HashSet::new(),
             drops_suspended: analysis::drops_suspended(
                 program
                     .modules
@@ -372,26 +384,8 @@ impl<'a, 'db> Classes<'a, 'db> {
         found.orders = (0..found.entries.len())
             .map(|class| found.linearized(class))
             .collect();
-        for owner in 0..found.entries.len() {
-            let module = found.entries[owner].module;
-            let model = &program.modules[module].model;
-            let values: Vec<_> = found.entries[owner]
-                .members
-                .iter()
-                .filter_map(|member| match member.kind {
-                    MemberKind::Value(expr) => Some((member.name.clone(), expr)),
-                    _ => None,
-                })
-                .collect();
-            for (name, expr) in values {
-                if let Some(ty) = expr.inferred_type(model)
-                    && let Some((desc_class, false)) = found.exact(model, ty, Some(owner))
-                    && found.is_descriptor(desc_class)
-                {
-                    found.descriptors.insert((owner, name), desc_class);
-                }
-            }
-        }
+        found.resolve_metaclasses(program);
+        found.resolve_descriptors(program);
         for assigned in assigned {
             let model = &program.modules[assigned.assignment.module].model;
             for (class, on_class) in found.assigned(model, assigned.object, assigned.enclosing) {
@@ -401,26 +395,7 @@ impl<'a, 'db> Classes<'a, 'db> {
                 });
             }
         }
-        for class in 0..found.entries.len() {
-            let class_writes: Vec<String> = found.entries[class]
-                .assignments
-                .iter()
-                .filter(|assignment| assignment.on_class)
-                .map(|assignment| assignment.name.clone())
-                .collect();
-            for name in class_writes {
-                if !crate::syntax::special_name(&name)
-                    && let Lookup::Function {
-                        owner,
-                        role: Role::Method | Role::Decorated,
-                        ..
-                    } = found.lookup(class, &name)
-                    && owner == class
-                {
-                    found.replaced_methods.insert((owner, name));
-                }
-            }
-        }
+        found.resolve_replaced_methods();
         for (module, object, enclosing, reflection) in reflected {
             let model = &program.modules[module].model;
             for (general, _) in found.assigned(model, object, enclosing) {
@@ -435,6 +410,109 @@ impl<'a, 'db> Classes<'a, 'db> {
         }
         found.share_storage();
         found
+    }
+
+    fn resolve_metaclasses(&mut self, program: &'a Program<'db>) {
+        let direct_type: HashSet<usize> = (0..self.entries.len())
+            .filter(|&class| {
+                let entry = &self.entries[class];
+                let model = &program.modules[entry.module].model;
+                entry
+                    .statement
+                    .bases()
+                    .iter()
+                    .any(|base| analysis::builtin(model, base, "type"))
+            })
+            .collect();
+        self.is_metaclass = (0..self.entries.len())
+            .map(|class| {
+                self.line(class)
+                    .iter()
+                    .any(|base| direct_type.contains(base))
+            })
+            .collect();
+        self.metaclasses = vec![None; self.entries.len()];
+        let mut by_depth: Vec<usize> = (0..self.entries.len()).collect();
+        by_depth.sort_by_key(|&class| self.line(class).len());
+        for class in by_depth {
+            let entry = &self.entries[class];
+            let model = &program.modules[entry.module].model;
+            let mut winner: Option<usize> = None;
+            if let Some(keyword) = entry
+                .statement
+                .keywords()
+                .iter()
+                .find(|kw| kw.arg.as_deref() == Some("metaclass"))
+                && !analysis::builtin(model, &keyword.value, "type")
+                && let Some(ty) = keyword.value.inferred_type(model)
+                && let Some((meta, true)) = self.exact(model, ty, None)
+                && self.is_metaclass(meta)
+            {
+                winner = Some(meta);
+            }
+            for &base in self.line(class).iter().skip(1) {
+                let Some(base_meta) = self.metaclasses[base] else {
+                    continue;
+                };
+                match winner {
+                    None => winner = Some(base_meta),
+                    Some(current) if self.line(current).contains(&base_meta) => {}
+                    Some(current) if self.line(base_meta).contains(&current) => {
+                        winner = Some(base_meta);
+                    }
+                    Some(_) => {
+                        self.metaclass_conflicts.insert(class);
+                    }
+                }
+            }
+            self.metaclasses[class] = winner;
+        }
+    }
+
+    fn resolve_descriptors(&mut self, program: &'a Program<'db>) {
+        for owner in 0..self.entries.len() {
+            let module = self.entries[owner].module;
+            let model = &program.modules[module].model;
+            let values: Vec<_> = self.entries[owner]
+                .members
+                .iter()
+                .filter_map(|member| match member.kind {
+                    MemberKind::Value(expr) => Some((member.name.clone(), expr)),
+                    _ => None,
+                })
+                .collect();
+            for (name, expr) in values {
+                if let Some(ty) = expr.inferred_type(model)
+                    && let Some((desc_class, false)) = self.exact(model, ty, Some(owner))
+                    && self.is_descriptor(desc_class)
+                {
+                    self.descriptors.insert((owner, name), desc_class);
+                }
+            }
+        }
+    }
+
+    fn resolve_replaced_methods(&mut self) {
+        for class in 0..self.entries.len() {
+            let class_writes: Vec<String> = self.entries[class]
+                .assignments
+                .iter()
+                .filter(|assignment| assignment.on_class)
+                .map(|assignment| assignment.name.clone())
+                .collect();
+            for name in class_writes {
+                if !syntax::special_name(&name)
+                    && let Lookup::Function {
+                        owner,
+                        role: Role::Method | Role::Decorated,
+                        ..
+                    } = self.lookup(class, &name)
+                    && owner == class
+                {
+                    self.replaced_methods.insert((owner, name));
+                }
+            }
+        }
     }
 
     // A class stores an attribute as its bases do, so that code reads it the
@@ -682,8 +760,7 @@ impl<'a, 'db> Classes<'a, 'db> {
                     let has_set = self.defined(desc_class, Dunder::Set).is_some();
                     let has_delete = self.defined(desc_class, Dunder::Delete).is_some();
                     let is_data = has_set || has_delete;
-                    let instance =
-                        (!is_data || !has_get) && self.stored_on_instances(class, name);
+                    let instance = (!is_data || !has_get) && self.stored_on_instances(class, name);
                     Lookup::Descriptor(Descriptor {
                         owner,
                         class: desc_class,
@@ -903,6 +980,30 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// `Global<rt::Function>` slot (either decorated or replaced at runtime).
     pub(crate) fn is_dynamic_method(&self, owner: usize, role: Role, name: &str) -> bool {
         role == Role::Decorated || self.is_replaced_method(owner, name)
+    }
+
+    /// Report whether `class` inherits from `type` (is a metaclass).
+    pub(crate) fn is_metaclass(&self, class: usize) -> bool {
+        self.is_metaclass.get(class).copied().unwrap_or(false)
+    }
+
+    /// The resolved program metaclass of `class`, or `None` when its metaclass
+    /// is `type`.
+    pub(crate) fn metaclass(&self, class: usize) -> Option<usize> {
+        self.metaclasses.get(class).copied().flatten()
+    }
+
+    /// Report whether `class` has a metaclass conflict with its bases.
+    pub(crate) fn metaclass_conflict(&self, class: usize) -> bool {
+        self.metaclass_conflicts.contains(&class)
+    }
+
+    /// Look up `name` on `class`'s metaclass (when `class` itself does not
+    /// define it). Returns `Some((meta, lookup))` if found on the metaclass.
+    pub(crate) fn lookup_metaclass(&self, class: usize, name: &str) -> Option<(usize, Lookup<'a>)> {
+        let meta = self.metaclass(class)?;
+        let lookup = self.lookup(meta, name);
+        (!matches!(lookup, Lookup::Instance)).then_some((meta, lookup))
     }
 
     /// Report whether objects of the class at `class` have no hash, since the
@@ -1590,7 +1691,10 @@ fn uses_weakref(program: &Program) -> bool {
             }
             match stmt {
                 Stmt::Import(import)
-                    if import.names.iter().any(|alias| alias.name.as_str() == "weakref") =>
+                    if import
+                        .names
+                        .iter()
+                        .any(|alias| alias.name.as_str() == "weakref") =>
                 {
                     self.0 = true;
                 }
@@ -1599,7 +1703,7 @@ fn uses_weakref(program: &Program) -> bool {
                 {
                     self.0 = true;
                 }
-                _ => ruff_python_ast::statement_visitor::walk_stmt(self, stmt),
+                _ => statement_visitor::walk_stmt(self, stmt),
             }
         }
     }

@@ -80,6 +80,8 @@ mod library;
 mod matching;
 #[path = "codegen/math.rs"]
 mod math;
+#[path = "codegen/metaclasses.rs"]
+mod metaclasses;
 #[path = "codegen/method_replacement.rs"]
 mod method_replacement;
 #[path = "codegen/method_values.rs"]

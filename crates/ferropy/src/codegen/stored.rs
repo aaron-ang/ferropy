@@ -92,6 +92,27 @@ impl Passing {
         }
     }
 
+    // Call `type.__call__` on `callee` (a `rt::Class`), bypassing any
+    // metaclass `__call__`.
+    pub(super) fn evaluated_type(&self, callee: &TokenStream) -> TokenStream {
+        match self {
+            Self::Values { values, names } => {
+                let names = names.iter().map(String::as_str);
+                if names.len() == 0 {
+                    quote!(#callee.call_type(&mut [#(#values),*])?)
+                } else {
+                    quote!(#callee.call_type_named(&mut [#(#values),*], &[#(#names),*])?)
+                }
+            }
+            Self::Merged(statements) => quote! {{
+                let callee = #callee;
+                let mut rest = rt::arguments::Arguments::new(callee.name());
+                #(#statements)*
+                callee.call_type_unpacked(rest)?
+            }},
+        }
+    }
+
     // The call of `callee` with these arguments, after `object` when the
     // function is a method. The values, and `rest` when they are merged, are
     // in scope.
@@ -365,6 +386,22 @@ impl Emitter<'_, '_> {
         let name = classes::original(&own.name).to_owned();
         let mut setup = TokenStream::new();
         let mut parameters = self.parameters(own, &mut setup, at)?;
+        if class.metaclass {
+            parameters[0].ty = RustType::Class;
+            let (bindings, mut values) = self.received(&name, None, &parameters, at)?;
+            let (object, _) = values.remove(0);
+            let sig = copies[0].1.clone();
+            let result = self.call_method(sig, quote!(object), class.index, values, at)?;
+            let result = expr::boxed(result);
+            return Ok(quote!({
+                #setup
+                rt::Function::new(#name, move |arguments| {
+                    #bindings
+                    let object = #object;
+                    Ok(#result)
+                })
+            }));
+        }
         parameters[0].ty = RustType::Object(class);
         let (bindings, mut values) = self.received(&name, None, &parameters, at)?;
         let (object, _) = values.remove(0);
@@ -409,6 +446,30 @@ impl Emitter<'_, '_> {
         Ok((quote!(#setup #bindings), call))
     }
 
+    // Bind tagged arguments and call a metaclass's `__call__` for `class`,
+    // passing `class` as its first (`cls`) argument.
+    pub(super) fn meta_call_tagged(
+        &mut self,
+        mut sig: Signature,
+        label: &str,
+        class: usize,
+        at: TextSize,
+    ) -> Result<(TokenStream, TokenStream)> {
+        self.hold_functions(&mut sig);
+        let mut setup = TokenStream::new();
+        let mut parameters = self.parameters(&sig, &mut setup, at)?;
+        let object = parameters.remove(0);
+        let receiver = Some((object.name, object.kind));
+        let (bindings, values) = self.received(label, receiver.as_ref(), &parameters, at)?;
+        let cls = (super::class_values::program_class(class), RustType::Class);
+        let arguments = iter::once(cls).chain(values);
+        let arguments: Vec<_> = arguments.map(|value| Some((at, value))).collect();
+        let reachable = vec![true; arguments.len()];
+        let result = self.unawaited(|scope| scope.call_copy(sig, arguments, &reachable, &[]))?;
+        let call = expr::boxed(result);
+        Ok((quote!(#setup #bindings), call))
+    }
+
     // Call the method `sig` for `object`, whose class is `class`, and tag its
     // result.
     fn call_method(
@@ -424,7 +485,12 @@ impl Emitter<'_, '_> {
         } else {
             quote!(#object.clone())
         };
-        let object = (object, self.program.classes.exact(class));
+        let object_ty = if self.classes.is_metaclass(class) {
+            RustType::Class
+        } else {
+            self.program.classes.exact(class)
+        };
+        let object = (object, object_ty);
         let arguments = iter::once(object).chain(values);
         let arguments: Vec<_> = arguments.map(|value| Some((at, value))).collect();
         let reachable = vec![true; arguments.len()];

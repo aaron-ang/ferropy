@@ -7,6 +7,7 @@ fn class(index: usize, bases: Vec<&'static Class>) -> &'static Class {
         bases,
         extended: false,
         exception: false,
+        metaclass: false,
     }))
 }
 

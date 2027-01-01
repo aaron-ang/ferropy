@@ -5,6 +5,8 @@ use strum::{Display, EnumIter, EnumString, IntoStaticStr};
 /// A special method that the program can define.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Display, EnumString, EnumIter, IntoStaticStr)]
 pub(crate) enum Dunder {
+    #[strum(serialize = "__new__")]
+    New,
     #[strum(serialize = "__init__")]
     Init,
     #[strum(serialize = "__post_init__")]
@@ -302,7 +304,7 @@ impl Dunder {
             | Self::AIter
             | Self::ANext
             | Self::Await => Kind::Context,
-            Self::InitSubclass | Self::SetName => Kind::Definition,
+            Self::New | Self::InitSubclass | Self::SetName => Kind::Definition,
             Self::Get | Self::Set | Self::Delete => Kind::Descriptor,
         }
     }

@@ -150,9 +150,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let name = class.statement.name.as_str();
         let module = &program.modules[class.module].name;
         let doc = format!(" `{module}.{name}`");
-        let bases = bases(classes, index);
-        let construct = class_values::constructor_path(shared, class.module, index);
-        let members = enums::members_path(shared, classes, index);
+        let description_item = description_item(program, classes, shared, index);
         let state = raisable.as_ref().map(|_| {
             quote! {
                 fn raisable(&self) -> Option<&rt::Raisable> {
@@ -161,13 +159,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
             }
         });
         items.extend(quote! {
-            pub(crate) static #description: rt::Description = rt::Description {
-                name: #name,
-                module: #module,
-                bases: &[#(#bases),*],
-                construct: #construct,
-                members: #members,
-            };
+            #description_item
             #[doc = #doc]
             #[derive(Default)]
             pub(crate) struct #id { #(#fields,)* #extra #raisable #finalizer #weakrefs }
@@ -222,6 +214,44 @@ fn release(
             }
         }
     })
+}
+
+fn description_item(
+    program: &Program,
+    classes: &Classes,
+    shared: &Shared,
+    index: usize,
+) -> TokenStream {
+    let class = &classes.entries[index];
+    let description = format_ident!("D{index}");
+    let name = class.statement.name.as_str();
+    let module = &program.modules[class.module].name;
+    let bases = bases(classes, index);
+    let construct = class_values::constructor_path(shared, class.module, index);
+    let members = enums::members_path(shared, classes, index);
+    let metaclass = classes.metaclass(index).map(|meta| {
+        let desc = format_ident!("D{meta}");
+        quote!(metaclass: Some(&#desc),)
+    });
+    let is_metaclass = classes
+        .is_metaclass(index)
+        .then(|| quote!(is_metaclass: true,));
+    let type_construct = class_values::type_constructor_path(shared, classes, class.module, index);
+    let type_construct =
+        (type_construct.to_string() != "None").then(|| quote!(type_construct: #type_construct,));
+    quote! {
+        pub(crate) static #description: rt::Description = rt::Description {
+            name: #name,
+            module: #module,
+            bases: &[#(#bases),*],
+            construct: #construct,
+            members: #members,
+            #metaclass
+            #is_metaclass
+            #type_construct
+            ..rt::Description::PLAIN
+        };
+    }
 }
 
 // The descriptions of the classes after `class` in its resolution order.
@@ -1204,6 +1234,21 @@ impl Emitter<'_, '_> {
         let Some(role) = role else {
             return self.undeclared_class(call, inferred).map(Some);
         };
+        if self.classes.is_metaclass(class) {
+            let (value, _) = self.borrowed(&attr.value)?;
+            let Lookup::Function { owner, role, .. } = self.classes.lookup(class, &name) else {
+                return self.undeclared_class(call, inferred).map(Some);
+            };
+            let Some(sig) = self.method_signature(owner, class, &name, role) else {
+                return self.undeclared_class(call, inferred).map(Some);
+            };
+            let label = original(&sig.name).to_owned();
+            if role == Role::Method {
+                let receiver = Receiver::This((value, RustType::Class));
+                return self.invoke_on(call, sig, &label, &receiver).map(Some);
+            }
+            return self.invoke(call, sig, &label).map(Some);
+        }
         let (value, class) = self.object(&attr.value)?;
         if self.decorated(class, &name) {
             let selector = Selector::Object(Receivers::Class(class));
@@ -1447,6 +1492,36 @@ impl Emitter<'_, '_> {
         Ok((statements.value(code), ty))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn metaclass_method_call(
+        &mut self,
+        call: &ExprCall,
+        class: usize,
+        meta: usize,
+        owner: usize,
+        role: Role,
+        name: &str,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        if self.classes.is_dynamic_method(owner, role, name) {
+            let passing = self.passing(call)?;
+            let (function, _) = self.class_value(owner, name, RustType::Function);
+            let cls = expr::boxed((class_values::program_class(class), RustType::Class));
+            let code = passing.bound_in_place(&quote!(rt::Global::get(&#function)), cls, name);
+            return expr::checked(code, inferred);
+        }
+        let Some(sig) = self.method_signature(owner, meta, name, role) else {
+            return self.undeclared_class(call, inferred);
+        };
+        let receiver = if role == Role::Method {
+            Receiver::This((class_values::program_class(class), RustType::Class))
+        } else {
+            Receiver::None
+        };
+        let label = original(&sig.name).to_owned();
+        self.invoke_on(call, sig, &label, &receiver)
+    }
+
     // Call a function that a class names, such as `Class.method(object)`,
     // after `guard`.
     pub(super) fn unbound_call(
@@ -1531,6 +1606,12 @@ impl Emitter<'_, '_> {
                 }
                 _ => return Err(without_object(call)),
             },
+            Lookup::Instance
+                if let Some((meta, Lookup::Function { owner, role, .. })) =
+                    self.classes.lookup_metaclass(class, name) =>
+            {
+                self.metaclass_method_call(call, class, meta, owner, role, name, inferred)?
+            }
             Lookup::Instance | Lookup::Exception(_)
                 if let Some(text) = dunder.filter(|dunder| dunder.converts_to_text()) =>
             {
@@ -1585,7 +1666,11 @@ impl Emitter<'_, '_> {
     // reads from the first parameter.
     fn this(&mut self, node: &impl Ranged, owned: bool) -> Result<Typed> {
         let class = self.class.expect("a method has a class");
-        let object = self.program.classes.exact(class);
+        let object = if self.classes.is_metaclass(class) {
+            RustType::Class
+        } else {
+            self.program.classes.exact(class)
+        };
         self.first_parameter(node.range(), owned)
             .filter(|(_, ty)| *ty == object)
             .ok_or_else(|| {
@@ -1653,6 +1738,41 @@ impl Emitter<'_, '_> {
             Lookup::Exception(builtin) if dunder == Some(Dunder::Init) => {
                 let object = self.this(attr, false)?;
                 self.initialize(&object, builtin, &call.arguments.args)
+            }
+            Lookup::Instance
+                if self.classes.is_metaclass(class) && dunder == Some(Dunder::Call) =>
+            {
+                let (cls, _) = self.this(attr, false)?;
+                let passing = self.passing(call)?;
+                expr::checked(passing.evaluated_type(&cls), inferred)
+            }
+            Lookup::Instance if self.classes.is_metaclass(class) && dunder == Some(Dunder::New) => {
+                let mut effects = TokenStream::new();
+                for arg in &call.arguments.args {
+                    let (val, _) = self.expr(arg)?;
+                    effects.extend(quote!(let _ = #val;));
+                }
+                for kw in &call.arguments.keywords {
+                    let (val, _) = self.expr(&kw.value)?;
+                    effects.extend(quote!(let _ = #val;));
+                }
+                let created = (quote!({ #effects rt::Class::creating()? }), RustType::Class);
+                let code = self.converted(created, inferred, call.start())?;
+                Ok((code, inferred))
+            }
+            Lookup::Instance
+                if self.classes.is_metaclass(class) && dunder == Some(Dunder::Init) =>
+            {
+                let mut effects = TokenStream::new();
+                for arg in &call.arguments.args {
+                    let (val, _) = self.expr(arg)?;
+                    effects.extend(quote!(let _ = #val;));
+                }
+                for kw in &call.arguments.keywords {
+                    let (val, _) = self.expr(&kw.value)?;
+                    effects.extend(quote!(let _ = #val;));
+                }
+                Ok((quote!({ #effects }), RustType::None))
             }
             Lookup::Instance if dunder == Some(Dunder::Init) => {
                 self.initialize_object(call, 0, inferred)
@@ -1755,6 +1875,23 @@ impl Emitter<'_, '_> {
         class: usize,
         inferred: RustType,
     ) -> Result<Typed> {
+        if let Some(meta) = self.classes.metaclass(class)
+            && let Lookup::Function { owner, role, .. } =
+                self.classes.lookup(meta, Dunder::Call.into())
+        {
+            self.call_later([class], call);
+            let Some(sig) = self.method_signature(owner, meta, Dunder::Call.into(), role) else {
+                return self.undeclared_class(call, inferred);
+            };
+            let label = self.classes.entries[class].statement.name.to_string();
+            let receiver = Receiver::This((class_values::program_class(class), RustType::Class));
+            let called = self.invoke_on(call, sig, &label, &receiver)?;
+            return if called.1 == inferred {
+                Ok(called)
+            } else {
+                expr::checked(expr::boxed(called), inferred)
+            };
+        }
         if self.classes.entries[class].enumeration.is_some() {
             return self.member_by_value(call, class);
         }
@@ -2062,6 +2199,31 @@ impl Emitter<'_, '_> {
                     return self.undeclared_class(node, narrowed);
                 };
                 narrow((item, RustType::Function), narrowed, consumption)
+            }
+            Lookup::Instance
+                if let Some((meta, meta_lookup)) = self.classes.lookup_metaclass(class, name) =>
+            {
+                match meta_lookup {
+                    Lookup::Value { owner, .. } => {
+                        self.read_class_value(owner, name, narrowed, consumption)
+                    }
+                    Lookup::Descriptor(desc) => {
+                        self.read_descriptor_class(node, meta, name, desc, narrowed, consumption)
+                    }
+                    Lookup::Function { owner, role, .. } if reads_as_value(role) => {
+                        let Some(item) = self.method_item(node, owner, meta, name, role)? else {
+                            return self.undeclared_class(node, narrowed);
+                        };
+                        let value = if matches!(role, Role::Method | Role::Decorated) {
+                            let cls = class_values::program_class(class);
+                            quote!(#item.bind(rt::Value::Class(#cls)))
+                        } else {
+                            item
+                        };
+                        narrow((value, RustType::Function), narrowed, consumption)
+                    }
+                    _ => self.undeclared_class(node, narrowed),
+                }
             }
             _ => self.undeclared_class(node, narrowed),
         }
@@ -2832,9 +2994,9 @@ impl Emitter<'_, '_> {
         }
         let outer = self.class_body.replace(index);
         let inherits = self.inherits_init_subclass(index);
+        let mut bound = Vec::new();
         let body = self.capture(|scope| {
             scope.in_class(index, index, |scope| {
-                let mut bound = Vec::new();
                 for stmt in &class.body {
                     match scope.class_statement(index, stmt) {
                         Ok(value) => bound.extend(value),
@@ -2852,6 +3014,7 @@ impl Emitter<'_, '_> {
         });
         self.class_body = outer;
         self.init_subclass(class, body?)?;
+        self.metaclass_hooks(class, index, &bound)?;
         self.store_field_defaults(index)?;
         if self.returns.is_some() {
             self.bound.insert(class.name.to_string());

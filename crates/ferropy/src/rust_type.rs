@@ -100,6 +100,8 @@ pub struct Class {
     pub extended: bool,
     /// Whether the class inherits from a built-in exception.
     pub exception: bool,
+    /// Whether the class inherits from `type` (is a metaclass).
+    pub metaclass: bool,
 }
 
 impl Class {
@@ -193,6 +195,8 @@ pub(crate) struct Declared {
     pub(crate) bases: Vec<usize>,
     /// Whether it inherits from a built-in exception.
     pub(crate) exception: bool,
+    /// Whether it inherits from `type` (is a metaclass).
+    pub(crate) metaclass: bool,
 }
 
 /// The program's classes.
@@ -226,6 +230,7 @@ impl ClassTable {
                     bases: bases.clone(),
                     extended,
                     exception: class.exception,
+                    metaclass: class.metaclass,
                 },
             );
             open[index] = Some(whole);
@@ -238,6 +243,7 @@ impl ClassTable {
                     bases,
                     extended: false,
                     exception: class.exception,
+                    metaclass: class.metaclass,
                 };
                 exact[index] = Some(intern(&CLASSES, own));
             }
@@ -835,6 +841,38 @@ pub fn to_rust_type<'db>(
         return Ok(RustType::Iterable);
     }
 
+    if let Some(known) = known_rust_type(db, environment, ty)? {
+        return Ok(known);
+    }
+
+    // Any value, which a test can narrow only by what it is not.
+    if anything(db, environment, ty) {
+        return Ok(RustType::Value);
+    }
+
+    if is_type_variable(db, ty) {
+        let instance = |known_class: KnownClass| known_class.to_instance(db, environment);
+        let bounded = |classes: &[KnownClass]| {
+            let classes = classes.iter().map(|&class| instance(class));
+            let bound = UnionType::from_elements(db, environment, classes);
+            ty.is_assignable_to(db, environment, bound)
+        };
+        let numbers = [KnownClass::Int, KnownClass::Float, KnownClass::Complex];
+        return Ok(if bounded(&numbers) {
+            RustType::Number
+        } else {
+            RustType::Value
+        });
+    }
+
+    Err(not_mapped())
+}
+
+fn known_rust_type<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> Result<Option<RustType>, UnsupportedType> {
     let instance = |known_class: KnownClass| known_class.to_instance(db, environment);
     // A type variable bounded by `Any` is assignable to every type.
     if is_type_variable(db, ty)
@@ -864,30 +902,10 @@ pub fn to_rust_type<'db>(
     ];
     for (target, rust_type) in targets {
         if ty.is_assignable_to(db, environment, target) {
-            return Ok(rust_type);
+            return Ok(Some(rust_type));
         }
     }
-
-    // Any value, which a test can narrow only by what it is not.
-    if anything(db, environment, ty) {
-        return Ok(RustType::Value);
-    }
-
-    if is_type_variable(db, ty) {
-        let bounded = |classes: &[KnownClass]| {
-            let classes = classes.iter().map(|&class| instance(class));
-            let bound = UnionType::from_elements(db, environment, classes);
-            ty.is_assignable_to(db, environment, bound)
-        };
-        let numbers = [KnownClass::Int, KnownClass::Float, KnownClass::Complex];
-        return Ok(if bounded(&numbers) {
-            RustType::Number
-        } else {
-            RustType::Value
-        });
-    }
-
-    Err(not_mapped())
+    Ok(None)
 }
 
 /// The representation of a value whose type is a coroutine, a future or an
@@ -1100,7 +1118,12 @@ pub(crate) fn is_class<'db>(
     }
     match ty {
         Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_) => {}
-        _ => return ty == KnownClass::Type.to_instance(db, environment),
+        _ => {
+            return ty == KnownClass::Type.to_instance(db, environment)
+                || classes
+                    .instance(db, environment, ty)
+                    .is_some_and(|class| class.metaclass);
+        }
     }
     classes.defined(db, environment, ty).is_some()
         || (classes.enclosing.is_some() && self_class(db, environment, ty))

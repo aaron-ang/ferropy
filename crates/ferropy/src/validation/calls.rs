@@ -344,6 +344,14 @@ impl<'a> Validator<'a, '_> {
             let construct = Unsupported::new("creating a class with `type`", false);
             self.unsupported(call.range(), &construct);
         }
+        if let Some(ty) = call.func.inferred_type(self.model)
+            && let Some((class, true)) = self.classes.exact(self.model, ty, self.class)
+            && self.classes.is_metaclass(class)
+        {
+            let construct =
+                Unsupported::new("creating a class dynamically by calling a metaclass", false);
+            self.unsupported(call.range(), &construct);
+        }
     }
 
     // Report whether `callee` is a class that the emitter cannot name statically,
