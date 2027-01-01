@@ -6,6 +6,7 @@
 
 pub mod builtins;
 pub mod dunder;
+pub mod library;
 pub mod ops;
 pub mod rust_type;
 pub mod span;

@@ -292,3 +292,49 @@ impl HirPythonVersion {
         minor: 14,
     };
 }
+
+/// The operand whose method a binary/comparison attempt calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// Left-hand operand (`self`).
+    Left,
+    /// Right-hand operand (reflected / swapped `self`).
+    Right,
+}
+
+/// An operation that `CPython` performs on values of built-in types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltinOp {
+    /// Built-in arithmetic (`+`, `-`, `*`, `/`, `//`, `%`, `**`).
+    Arithmetic(HirOperator),
+    /// Built-in bitwise (`<<`, `>>`, `&`, `^`, `|`).
+    Bitwise(HirOperator),
+    /// Sequence concatenation (`+`).
+    Concatenate,
+    /// Repeat a sequence into a new one, where the operand on this side counts.
+    Repeat(Side),
+    /// Set algebra (`|`, `&`, `-`, `^`).
+    CombineSets(HirOperator),
+    /// Dict view set algebra with the dict view on this side.
+    CombineDictView(HirOperator, Side),
+    /// Dict merge (`|`).
+    MergeDicts,
+    /// Update the left set operand in place (`|=`, `&=`, `-=`, `^=`).
+    UpdateSet(HirOperator),
+    /// Update the left dict operand in place (`|=`).
+    UpdateDict,
+    /// Extend a list in place (`+=`).
+    ExtendList,
+    /// Repeat a list in place (`*=`).
+    RepeatList,
+}
+
+impl BuiltinOp {
+    /// Report whether the operation comes before the reflected method of the
+    /// right operand: `dict` defines `__ior__`, while `list` extends and repeats
+    /// itself as a sequence, which `CPython` tries after every number method.
+    #[must_use]
+    pub fn precedes(self) -> bool {
+        self == Self::UpdateDict
+    }
+}

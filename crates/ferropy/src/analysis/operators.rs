@@ -18,12 +18,7 @@ use crate::{
     rust_type::RustType,
 };
 
-/// The operand whose method an attempt calls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Side {
-    Left,
-    Right,
-}
+pub(crate) use ferropy_hir::ops::{BuiltinOp as Builtin, Side};
 
 /// One method that a binary operator calls on an operand.
 #[derive(Debug)]
@@ -161,33 +156,6 @@ impl Operation {
             }
             _ => return None,
         })
-    }
-}
-
-/// An operation that `CPython` performs on values of built-in types.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Builtin {
-    Arithmetic(HirOperator),
-    Bitwise(HirOperator),
-    Concatenate,
-    /// Repeat a sequence into a new one, where the operand on this side counts.
-    Repeat(Side),
-    CombineSets(HirOperator),
-    CombineDictView(HirOperator, Side),
-    MergeDicts,
-    /// Update the left operand in place, as only an augmented assignment does.
-    UpdateSet(HirOperator),
-    UpdateDict,
-    ExtendList,
-    RepeatList,
-}
-
-impl Builtin {
-    /// Report whether the operation comes before the reflected method of the
-    /// right operand: `dict` defines `__ior__`, while `list` extends and repeats
-    /// itself as a sequence, which `CPython` tries after every number method.
-    pub(crate) fn precedes(self) -> bool {
-        self == Self::UpdateDict
     }
 }
 
