@@ -1,9 +1,10 @@
-use crate::hir::resolve::File;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::codegen::{defaults::takes_given, operands::Operand};
 use crate::diagnostics::Report;
 use crate::hir::decl::{HirExport, HirProgram};
+use crate::hir::nodes::ExprNode;
+use crate::hir::resolve::File;
 pub(super) use crate::hir::resolve::c_abi::{AbiType as Type, Scalar};
 use crate::program::Program;
 use crate::syntax;
@@ -120,7 +121,7 @@ fn check_export<'a>(
             takes_given(
                 parameter
                     .default
-                    .map(|expr| Operand::Expr(crate::hir::nodes::ExprNode::from_ast(expr)))
+                    .map(|expr| Operand::Expr(ExprNode::from_ast(expr)))
                     .as_ref(),
                 ty.optional,
             )

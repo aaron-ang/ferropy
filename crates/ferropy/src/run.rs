@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt as _;
 use std::{
     ffi::OsString,
     process::{self, ExitCode},
@@ -24,12 +26,8 @@ pub(super) fn run(artifact: Artifact, args: &[OsString]) -> Result<ExitCode> {
     drop(artifact);
 
     #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt as _;
-
-        if let Some(signal) = status.signal() {
-            low_level::emulate_default_handler(signal)?;
-        }
+    if let Some(signal) = status.signal() {
+        low_level::emulate_default_handler(signal)?;
     }
     process::exit(status.code().unwrap_or(1))
 }

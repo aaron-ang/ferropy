@@ -2,9 +2,12 @@
 #[path = "../../host/src/unpack/staging.rs"]
 mod staging;
 
+#[cfg(unix)]
+use std::os::unix::fs::{self as unix_fs, MetadataExt as _, PermissionsExt as _};
 use std::{
     env,
     fs::{self, File},
+    io::{BufRead as _, BufReader},
     path::{Path, PathBuf},
     process::Stdio,
     thread,
@@ -266,9 +269,6 @@ fn shares_the_standard_library(python: &str) {
 // An older host may still be running without holding a shared lock.
 #[test]
 fn clean_preserves_unmanaged_entries() {
-    #[cfg(unix)]
-    use std::os::unix::fs as unix_fs;
-
     let dir = support::test_dir();
     let legacy = dir.join("run").join("a".repeat(64));
     fs::create_dir_all(&legacy).unwrap();
@@ -328,8 +328,6 @@ fn clean_removes_abandoned_temporary_executables() {
 // An active binary still needs its program and its shared interpreter for
 // late imports. Another program using that interpreter can be cleaned.
 fn cleans_only_inactive_entries(python: &str) {
-    use std::io::{BufRead as _, BufReader};
-
     let dir = support::test_dir();
     let cache = dir.join("cache");
     let clean = || {
@@ -602,8 +600,6 @@ fn reuses_prelinked_interpreter(python: &str) {
 
 #[cfg(unix)]
 fn validates_cache_permissions(python: &str) {
-    use std::os::unix::fs::{self as unix_fs, MetadataExt as _, PermissionsExt as _};
-
     let dir = support::test_dir();
     let binary = build(&dir, [("hello.py", HELLO)], python);
     let private = tempfile::Builder::new()

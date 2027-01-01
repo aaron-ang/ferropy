@@ -1,13 +1,16 @@
+use std::ffi::OsStr;
+#[cfg(unix)]
+use std::io;
+
 use super::crt_errno;
+#[cfg(unix)]
+use super::os_error;
+#[cfg(unix)]
+use crate::{Exception, ExceptionKind};
 
 #[cfg(unix)]
 #[test]
 fn closed_pipe_reports_broken_pipe_error() {
-    use std::io;
-
-    use super::os_error;
-    use crate::{Exception, ExceptionKind};
-
     let error = io::Error::from_raw_os_error(32);
     assert_eq!(
         os_error(&error, "stdout"),
@@ -24,8 +27,6 @@ fn windows_write_errors_map_as_the_c_runtime_does() {
 
 #[test]
 fn unbuffered_environment_parses_cpython_flags() {
-    use std::ffi::OsStr;
-
     for (value, expected) in [
         ("", false),
         ("0", false),

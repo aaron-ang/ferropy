@@ -25,6 +25,8 @@ mod tk;
 
 pub(super) use self::{bundle::MISSING, libraries::copy_all};
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::{
     ffi::OsStr,
     fs::{self, File},
@@ -99,11 +101,7 @@ pub(super) fn build(
     super::replace::file(output, |temporary| {
         section::write(&host, &stdlib, &archive, temporary).map_err(io::Error::other)?;
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-
-            temporary.set_permissions(fs::Permissions::from_mode(0o755))?;
-        }
+        temporary.set_permissions(fs::Permissions::from_mode(0o755))?;
         Ok(())
     })
     .with_context(|| format!("cannot write {}", output.display()))?;

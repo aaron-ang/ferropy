@@ -55,10 +55,7 @@ impl Emitter<'_, '_> {
         if let Some(called) = self.initialize_exception(call)? {
             return Ok(Some(called));
         }
-        if self.union_of(func).is_some() {
-            return self.called_object(call, inferred).map(Some);
-        }
-        if let Some((_, false)) = self.class_of(func)? {
+        if self.union_of(func).is_some() || matches!(self.class_of(func)?, Some((_, false))) {
             return self.called_object(call, inferred).map(Some);
         }
         if let Some((class, true)) = self.class_of(func)? {
@@ -130,20 +127,19 @@ impl Emitter<'_, '_> {
             return self.undeclared_class(&call, inferred).map(Some);
         };
         let label = original(&targets[0].sig.name).to_owned();
-        let value_node = attr.value();
         if class.extended {
             if let Some(sig) = shared_target(&targets, class) {
-                let receiver = Receiver::Object(value_node, (value, RustType::Object(class)));
+                let receiver = Receiver::Object(attr.value(), (value, RustType::Object(class)));
                 return self.invoke_on(call, sig, &label, &receiver).map(Some);
             }
             let selector = Selector::Object(Receivers::Class(class));
             return self
-                .invoke_dispatched(call, &label, (value_node, (value, selector)), &targets)
+                .invoke_dispatched(call, &label, (attr.value(), (value, selector)), &targets)
                 .map(Some);
         }
         let sig = targets.remove(0).sig;
         if role == Role::Method {
-            let receiver = Receiver::Object(value_node, (value, RustType::Object(class)));
+            let receiver = Receiver::Object(attr.value(), (value, RustType::Object(class)));
             return self.invoke_on(call, sig, &label, &receiver).map(Some);
         }
         let effects = (!self.stable(attr.value())).then(|| quote!(#value;));

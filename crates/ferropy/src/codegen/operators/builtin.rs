@@ -19,7 +19,7 @@ use crate::{
         operators::{Builtin, Side},
         ownership::Operations,
     },
-    hir::ops::HirOperator,
+    hir::ops::HirOperator::{self, Add, Div, FloorDiv, Mod, Mult, Pow, Sub},
     rust_type::RustType::{self, Bool, Complex, Dict, F64, List},
 };
 
@@ -65,7 +65,7 @@ impl Emitter<'_, '_> {
                 let method = match op {
                     HirOperator::BitOr => format_ident!("union"),
                     HirOperator::BitAnd => format_ident!("intersection"),
-                    HirOperator::Sub => format_ident!("difference"),
+                    Sub => format_ident!("difference"),
                     HirOperator::BitXor => format_ident!("symmetric_difference"),
                     _ => unreachable!("only set operators combine dict views"),
                 };
@@ -80,7 +80,7 @@ impl Emitter<'_, '_> {
                 let method = match op {
                     HirOperator::BitOr => format_ident!("union"),
                     HirOperator::BitAnd => format_ident!("intersection"),
-                    HirOperator::Sub => format_ident!("rdifference"),
+                    Sub => format_ident!("rdifference"),
                     HirOperator::BitXor => format_ident!("symmetric_difference"),
                     _ => unreachable!("only set operators combine dict views"),
                 };
@@ -146,7 +146,6 @@ fn repeat((sequence, ty): (&TokenStream, RustType), count: &TokenStream) -> Toke
 // Emit an arithmetic operation on two numbers. `exponent` is the right operand
 // when it is an integer literal.
 fn arithmetic((a, l): Typed, op: HirOperator, (b, r): Typed, exponent: Option<i64>) -> Typed {
-    use HirOperator::{Add, Div, FloorDiv, Mod, Mult, Pow, Sub};
     match (op, l, r) {
         (Mult, Complex, Complex) => {
             return (quote!(rt::complex::multiply(#a, #b, PYTHON)), Complex);
@@ -214,9 +213,9 @@ fn bitwise((a, l): Typed, op: HirOperator, (b, r): Typed) -> Typed {
 
 fn operator(op: HirOperator) -> TokenStream {
     match op {
-        HirOperator::Add => quote!(+),
-        HirOperator::Sub => quote!(-),
-        HirOperator::Mult => quote!(*),
+        Add => quote!(+),
+        Sub => quote!(-),
+        Mult => quote!(*),
         HirOperator::BitAnd => quote!(&),
         HirOperator::BitOr => quote!(|),
         HirOperator::BitXor => quote!(^),

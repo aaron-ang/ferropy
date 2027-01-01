@@ -2,7 +2,14 @@ use anyhow::Result;
 use proc_macro2::{Literal, TokenStream};
 use quote::{ToTokens as _, format_ident, quote};
 use ruff_db::source;
-use ruff_python_ast::{BoolOp, Expr, ExprBinOp, Number, Operator, UnaryOp};
+use ruff_python_ast::{
+    BoolOp, Expr, ExprBinOp, Number,
+    Operator::{
+        self, Add, BitAnd, BitOr, BitXor, Div, FloorDiv, LShift, MatMult, Mod, Mult, Pow, RShift,
+        Sub,
+    },
+    UnaryOp,
+};
 use ruff_text_size::{Ranged as _, TextRange};
 
 use super::callees;
@@ -326,9 +333,6 @@ impl Emitter<'_, '_> {
 
     // The methods of `Int` for `op` and its in-place form.
     fn int_method(op: Operator) -> Option<(&'static str, &'static str)> {
-        use Operator::{
-            Add, BitAnd, BitOr, BitXor, Div, FloorDiv, LShift, MatMult, Mod, Mult, Pow, RShift, Sub,
-        };
         match op {
             Add => Some(("add", "iadd")),
             Sub => Some(("sub", "isub")),
@@ -347,7 +351,6 @@ impl Emitter<'_, '_> {
 
     // The methods of `Float` for `op` and its in-place form.
     fn float_method(op: Operator) -> Option<(&'static str, &'static str)> {
-        use Operator::{Add, Div, FloorDiv, Mod, Mult, Sub};
         match op {
             Add => Some(("add", "iadd")),
             Sub => Some(("sub", "isub")),
@@ -364,9 +367,7 @@ impl Emitter<'_, '_> {
     /// holding is.
     pub(super) fn native_binary((left, right): (Shape, Shape), op: Operator) -> bool {
         let numeric = |shape: Shape| matches!(shape, Shape::Int | Shape::Float);
-        (left.integral()
-            && right.integral()
-            && (Self::int_method(op).is_some() || op == Operator::Div))
+        (left.integral() && right.integral() && (Self::int_method(op).is_some() || op == Div))
             || ((left == Shape::Float || right == Shape::Float)
                 && numeric(left)
                 && numeric(right)
@@ -403,7 +404,7 @@ impl Emitter<'_, '_> {
             }
             // `int / int` makes a float in place too, since `int` has no
             // `__itruediv__`, though a subclass may.
-            if op == Operator::Div {
+            if op == Div {
                 let method = pick(("true_div", "itrue_div"));
                 let code = values::native_op(
                     left,
@@ -463,9 +464,6 @@ impl Emitter<'_, '_> {
         inplace: bool,
         site: Check,
     ) -> Value {
-        use Operator::{
-            Add, BitAnd, BitOr, BitXor, Div, FloorDiv, LShift, MatMult, Mod, Mult, Pow, RShift, Sub,
-        };
         let code = match (op, inplace) {
             (Pow, false) => quote!(object::pow(&#a, &#b)),
             (MatMult, false) => quote!(object::matmul(&#a, &#b)),

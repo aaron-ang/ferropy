@@ -14,8 +14,12 @@ use std::ffi::c_int;
 use std::ffi::{c_long, c_void};
 #[cfg(not(Py_GIL_DISABLED))]
 use std::ptr;
+#[cfg(all(Py_3_12, not(Py_3_13)))]
+use std::sync::atomic::AtomicI32;
 #[cfg(Py_3_13)]
 use std::sync::atomic::AtomicUsize;
+#[cfg(Py_3_12)]
+use std::sync::atomic::Ordering;
 
 use pyo3::{Bound, PyAny, ffi};
 
@@ -265,7 +269,6 @@ const GIL_DROP_REQUEST: usize = 1 << 0;
 #[cfg(Py_3_12)]
 #[inline]
 pub(crate) fn breaker() -> Breaker {
-    use std::sync::atomic::Ordering;
     #[cfg(Py_3_13)]
     {
         // SAFETY: the running thread is attached, so its state is live, and
@@ -275,7 +278,6 @@ pub(crate) fn breaker() -> Breaker {
     }
     #[cfg(not(Py_3_13))]
     {
-        use std::sync::atomic::AtomicI32;
         // SAFETY: the running thread holds the GIL, so its interpreter is
         // live, and other threads set the breaker atomically.
         let set = unsafe {
@@ -298,7 +300,6 @@ pub(crate) fn gil_drop_requested(breaker: Breaker) -> bool {
     }
     #[cfg(not(Py_3_13))]
     {
-        use std::sync::atomic::{AtomicI32, Ordering};
         let _ = breaker;
         // SAFETY: as in `breaker`.
         unsafe {

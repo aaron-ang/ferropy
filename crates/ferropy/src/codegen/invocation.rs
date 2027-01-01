@@ -17,7 +17,7 @@ use super::{
     state::Kind,
 };
 use crate::analysis;
-use crate::hir::nodes::{CallNode, ExprNode};
+use crate::hir::nodes::{CallNode, ExprNode, KeywordNode};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -451,7 +451,7 @@ pub(super) fn created(class: usize) -> TokenStream {
 fn keyword_name<'c>(call: CallNode<'c>, arg: ExprNode<'_>) -> &'c str {
     call.keywords()
         .find(|keyword| keyword.value().range() == arg.range())
-        .and_then(crate::hir::nodes::KeywordNode::arg)
+        .and_then(KeywordNode::arg)
         .expect("a named keyword passes the argument")
 }
 

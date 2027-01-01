@@ -15,6 +15,7 @@ use super::{
     stmt,
 };
 use crate::hir::decl::HirProgram;
+use crate::hir::nodes::ExprNode;
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -102,12 +103,7 @@ impl Emitter<'_, '_> {
                     continue;
                 };
                 let optional = matches!(sig.annotated[index].0, RustType::Optional(_));
-                if !takes_given(
-                    Some(&Operand::Expr(crate::hir::nodes::ExprNode::from_ast(
-                        default,
-                    ))),
-                    optional,
-                ) {
+                if !takes_given(Some(&Operand::Expr(ExprNode::from_ast(default))), optional) {
                     continue;
                 }
                 let at = default.range().start();

@@ -18,7 +18,7 @@ use super::state::{Capture, Fallback, Kind};
 use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
 use crate::analysis::{self, decorators};
-use crate::hir::nodes::{CallNode, ExprNode, FunctionDefNode, LambdaNode};
+use crate::hir::nodes::{CallNode, ExprNode, FunctionDefNode, LambdaNode, NameNode};
 use crate::hir::resolve::{builtin_methods as resolve_methods, types as resolve_types};
 use crate::program::FunctionRead;
 use crate::rust_type::{Class, Receivers, RustType};
@@ -667,7 +667,7 @@ impl Emitter<'_, '_> {
         }
         let name = function
             .as_name()
-            .map(crate::hir::nodes::NameNode::id)
+            .map(NameNode::id)
             .filter(|name| BUILTINS.contains(name));
         let Some(name) = name else {
             return Err(Unsupported::planned(

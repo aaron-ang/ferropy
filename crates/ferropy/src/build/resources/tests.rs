@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::{
     collections::BTreeSet,
     fs,
@@ -131,8 +133,6 @@ fn rejects_data_that_replaces_bundled_code_or_other_data() {
 #[cfg(unix)]
 #[test]
 fn rejects_symbolic_links_in_data_directories() {
-    use std::os::unix::fs::symlink;
-
     let root = tempfile::tempdir().unwrap();
     let sources = sources(root.path());
     fs::create_dir(root.path().join("data")).unwrap();

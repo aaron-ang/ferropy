@@ -1,7 +1,7 @@
 use std::fs;
 
 use object::{
-    macho,
+    SymbolFlags, SymbolKind, SymbolScope, macho,
     write::{StandardSection, Symbol, SymbolSection},
 };
 
@@ -176,9 +176,6 @@ fn finds_the_libraries_every_system_has() {
 
 #[test]
 fn finds_the_c_api_a_module_needs() {
-    use object::write::{Symbol, SymbolSection};
-    use object::{SymbolFlags, SymbolKind, SymbolScope};
-
     let mut target = target(false);
     target.format = BinaryFormat::MachO;
     target.architecture = Architecture::Aarch64;
@@ -250,11 +247,11 @@ fn tells_extension_modules_by_the_function_that_initializes_them() {
                 name: symbol.into(),
                 value: 0,
                 size: 0,
-                kind: object::SymbolKind::Text,
-                scope: object::SymbolScope::Dynamic,
+                kind: SymbolKind::Text,
+                scope: SymbolScope::Dynamic,
                 weak: false,
                 section: SymbolSection::Section(section),
-                flags: object::SymbolFlags::None,
+                flags: SymbolFlags::None,
             });
             (cpu, object.write().unwrap())
         })

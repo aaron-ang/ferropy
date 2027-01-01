@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs as unix_fs;
 use std::{
     collections::BTreeSet,
     fs,
@@ -174,8 +176,6 @@ fn standard_library_packages_keep_regular_resources() {
 #[cfg(unix)]
 #[test]
 fn standard_library_resources_do_not_follow_symbolic_links() {
-    use std::os::unix::fs as unix_fs;
-
     let dir = tempfile::tempdir().unwrap();
     let package = dir.path().join("package");
     fs::create_dir(&package).unwrap();

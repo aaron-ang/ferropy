@@ -15,7 +15,7 @@ use crate::hir::{
     expr::{self as hir_expr, HirExpr, HirExprNode},
     nodes::{
         AttrNode, BoolOpNode, CallNode, DictCompNode, ExprNode, GeneratorNode, HirNumber,
-        ListCompNode, NameNode, NamedExprNode, SetCompNode,
+        ListCompNode, NameNode, NamedExprNode, SetCompNode, SubscriptNode,
     },
     ops::{HirBoolOp, HirCmpOp, HirUnaryOp},
     resolve::{
@@ -906,7 +906,7 @@ impl Emitter<'_, '_> {
             HirExpr::Named { raw, .. } => return self.named(NamedExprNode::from_ast(raw)),
             HirExpr::Subscript { raw, .. } => {
                 return self.item(
-                    super::operands::SubscriptSite(crate::hir::nodes::SubscriptNode::from_ast(raw)),
+                    super::operands::SubscriptSite(SubscriptNode::from_ast(raw)),
                     inferred,
                     consumption,
                 );

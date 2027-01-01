@@ -14,6 +14,7 @@ use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, enums, iteration};
 use crate::analysis::{dunder::Dunder, iterables::Form};
+use crate::hir::nodes::{CallNode, ExprNode};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -201,9 +202,8 @@ impl Emitter<'_, '_> {
     fn reversed(&mut self, iterable: &Operand) -> Result<Typed> {
         match self.operand_form(iterable) {
             Form::Range(call) => {
-                let (sequence, start, end, step) = self.range_parts(super::operands::CallSite(
-                    crate::hir::nodes::CallNode::from_ast(call),
-                ))?;
+                let (sequence, start, end, step) =
+                    self.range_parts(super::operands::CallSite(CallNode::from_ast(call)))?;
                 let code = sequence.block(quote!(rt::lazy::reversed_range(#start, #end, #step)));
                 return Ok((code, RustType::Generator));
             }
@@ -217,7 +217,7 @@ impl Emitter<'_, '_> {
         }
         let (code, ty) = match self.operand_form(iterable) {
             Form::Members(class) => (
-                self.enum_members(&Operand::Expr(crate::hir::nodes::ExprNode::from_ast(class)))?,
+                self.enum_members(&Operand::Expr(ExprNode::from_ast(class)))?,
                 RustType::Tuple,
             ),
             _ => self.value_operand(iterable)?,

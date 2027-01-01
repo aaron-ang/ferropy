@@ -10,7 +10,11 @@ use crate::{
         classes::{self, Classes},
         dunder::Dunder,
     },
-    hir::ops::{HirCmpOp, HirOperator, HirUnaryOp},
+    hir::ops::{
+        HirCmpOp,
+        HirOperator::{self, Add, BitAnd, BitOr, BitXor, LShift, Mult, RShift, Sub},
+        HirUnaryOp,
+    },
     program::Program,
     rust_type::RustType,
 };
@@ -137,8 +141,6 @@ impl Operation {
         left: RustType,
         right: RustType,
     ) -> Option<Builtin> {
-        use HirOperator::{Add, BitAnd, BitOr, BitXor, LShift, Mult, RShift, Sub};
-
         let (op, in_place) = match self {
             Self::Binary(op) => (op, false),
             Self::Augmented(op) => (op, true),

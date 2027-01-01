@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs as unix_fs;
 use std::{
     ffi::OsStr,
     fs::{self, File},
@@ -82,8 +84,6 @@ fn sweep_ignores_executable_names_outside_the_directory() {
 #[cfg(unix)]
 #[test]
 fn sweep_never_follows_a_link_out_of_the_parent() {
-    use std::os::unix::fs as unix_fs;
-
     let root = tempfile::tempdir().unwrap();
     let parent = root.path().join("tmp");
     let outside = abandoned(root.path(), "outside", "app");
