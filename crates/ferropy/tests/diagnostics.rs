@@ -105,12 +105,12 @@ fn mixed_reports_each_error_once() {
     let full = concise(files);
     assert!(full.contains(" info[fallback] "), "{full}");
     assert_eq!(full, concise(files), "reports differ between runs");
-    insta::assert_snapshot!(support::errors(&full), @r#"
+    insta::assert_snapshot!(support::errors(&full), @"
     input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
     input.py:4:25: error[unsupported-type] `bytearray` has type bytearray
     input.py:11:5: error[missing-annotation] unannotated return for `untyped`
     input.py:11:13: error[missing-annotation] unannotated parameter `x`
-    "#);
+    ");
 }
 
 #[test]
@@ -492,9 +492,7 @@ fn union_operands_need_narrowing() {
         print(size('ab'), has('a'), isinstance(1, type(None)))
         show('a')
     "});
-    insta::assert_snapshot!(errors, @"
-    input.py:5:11: error[unsupported-union] `x` has union type str | list[str] where it needs one type
-    ");
+    insta::assert_snapshot!(errors, @"input.py:5:11: error[unsupported-union] `x` has union type str | list[str] where it needs one type");
 }
 
 #[test]
@@ -1149,9 +1147,7 @@ fn fallback_records_names_that_decorators_bind() {
                 print(d)
         "},
     )]);
-    insta::assert_snapshot!(notes, @"
-    input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level
-    ");
+    insta::assert_snapshot!(notes, @"input.py:1:1: the top level of `__main__` needs the interpreter: a module's top level");
 }
 
 #[test]
@@ -1382,9 +1378,7 @@ fn int_of_a_value_that_is_not_text_or_a_number_is_rejected() {
         def convert(value: int | str) -> None:
             print(int(value))
     "});
-    insta::assert_snapshot!(errors, @r#"
-    input.py:2:11: error[unsupported-operation] `int` of a value that is not known to be a number, `str` or `bytes` is not supported
-    "#);
+    insta::assert_snapshot!(errors, @"input.py:2:11: error[unsupported-operation] `int` of a value that is not known to be a number, `str` or `bytes` is not supported");
 }
 
 #[test]
@@ -1393,7 +1387,5 @@ fn float_of_a_value_that_is_not_text_or_a_number_is_rejected() {
         def convert(value: int | str) -> None:
             print(float(value))
     "});
-    insta::assert_snapshot!(errors, @r#"
-    input.py:2:11: error[unsupported-operation] `float` of a value that is not known to be a number, `str` or `bytes` is not supported
-    "#);
+    insta::assert_snapshot!(errors, @"input.py:2:11: error[unsupported-operation] `float` of a value that is not known to be a number, `str` or `bytes` is not supported");
 }

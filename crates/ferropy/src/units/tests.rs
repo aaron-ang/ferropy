@@ -1373,10 +1373,10 @@ fn rejects_unsupported_shadow_module_initializers() {
         .lines()
         .filter_map(|line| line.split_once("error[").map(|(_, error)| error))
         .collect::<Vec<_>>();
-    insta::assert_snapshot!(errors.join("\n"), @r#"
+    insta::assert_snapshot!(errors.join("\n"), @"
     unsupported-syntax] importing `typing_extensions` from outside the source root is not supported yet
     unsupported-operation] builtin `eval` is not supported yet
-    "#);
+    ");
 }
 
 #[test]

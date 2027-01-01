@@ -1654,12 +1654,12 @@ fn unary_methods() {
 
         print(negate(Child()), size(Child()))
     "});
-    insta::assert_snapshot!(errors, @r#"
+    insta::assert_snapshot!(errors, @"
     input.py:10:9: error[incompatible-method-override] Invalid override of method `__neg__`: Definition is incompatible with `Base.__neg__`
     input.py:13:9: error[incompatible-method-override] Invalid override of method `__abs__`: Definition is incompatible with `Base.__abs__`
     input.py:18:12: error[unsupported-syntax] a `-` that can call `Child.__neg__` and get a type that the expression does not have is not supported
     input.py:22:12: error[unsupported-syntax] the `abs()` call that can call `Child.__abs__` and get a type that the expression does not have is not supported
-    "#);
+    ");
 }
 
 #[test]
@@ -1718,7 +1718,7 @@ fn protocol_methods() {
 
         check(Narrow(), Empty(), Calls())
     "});
-    insta::assert_snapshot!(errors, @r#"
+    insta::assert_snapshot!(errors, @"
     input.py:2:26: error[unsupported-syntax] `__len__` that returns a type other than `int` is not supported
     input.py:7:9: error[unsupported-syntax] `__contains__` with parameters other than the 2 that Python passes by position is not supported
     input.py:18:9: error[unsupported-syntax] `__bool__` with parameters other than the 1 that Python passes by position is not supported
@@ -1731,7 +1731,7 @@ fn protocol_methods() {
     input.py:32:53: error[unsupported-syntax] attribute `__len__` is not supported yet
     input.py:33:11: error[unsupported-operator] Operator `in` is not supported between objects of type `Literal[2]` and `Calls`
     input.py:33:11: error[unsupported-syntax] `in` on an object of `Calls`, which has no `__contains__` or `__iter__` is not supported
-    "#);
+    ");
 }
 
 #[test]
@@ -1824,7 +1824,7 @@ fn item_iteration_and_unpacking() {
         check(Box())
         either([1])
     "});
-    insta::assert_snapshot!(errors, @r#"
+    insta::assert_snapshot!(errors, @"
     input.py:10:16: error[not-iterable] Object of type `Box` is not iterable
     input.py:10:16: error[unsupported-syntax] iterating over an object is not supported
     input.py:14:17: error[not-iterable] Object of type `Box` is not iterable
@@ -1846,7 +1846,7 @@ fn item_iteration_and_unpacking() {
     input.py:26:17: error[unsupported-syntax] iterating over an object is not supported
     input.py:28:13: error[not-iterable] Object of type `Box | list[int]` may not be iterable
     input.py:28:13: error[unsupported-syntax] iterating over an object is not supported
-    "#);
+    ");
 }
 
 #[test]
@@ -2064,14 +2064,14 @@ fn index_methods() {
 
         check([1, 2], Plain(), Fraction(), Named())
     "});
-    insta::assert_snapshot!(errors, @r#"
+    insta::assert_snapshot!(errors, @"
     input.py:6:28: error[unsupported-syntax] `__index__` that returns a type other than `int` is not supported
     input.py:16:11: error[invalid-argument-type] Method `__getitem__` of type `Overload[(i: SupportsIndex, /) -> int, (s: slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None], /) -> list[int]]` cannot be called with key of type `Plain` on object of type `list[int]`
     input.py:16:11: error[dynamic-type] `xs[plain]` has type Unknown
     input.py:16:22: error[invalid-argument-type] Method `__getitem__` of type `Overload[(i: SupportsIndex, /) -> int, (s: slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None], /) -> list[int]]` cannot be called with key of type `Fraction` on object of type `list[int]`
     input.py:16:22: error[dynamic-type] `xs[fraction]` has type Unknown
     input.py:16:39: error[unsupported-syntax] attribute `__index__` is not supported yet
-    "#);
+    ");
 }
 
 #[test]
