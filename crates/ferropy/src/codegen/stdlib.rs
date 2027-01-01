@@ -15,6 +15,7 @@ use super::{
     unpacking,
 };
 use crate::analysis::{self, dunder::Dunder};
+use crate::hir::ops::HirPythonVersion;
 use crate::library::{self, Conversion, Function, Item, Kind, Parameter};
 use crate::rust_type::RustType;
 
@@ -327,7 +328,7 @@ impl Emitter<'_, '_> {
         let guard = self.library_guard(callee)?;
         let (module, name) = (function.module, function.name);
         let python = self.python();
-        let available = |parameter: &&Parameter| parameter.since <= python;
+        let available = |parameter: &&Parameter| HirPythonVersion::from(parameter.since) <= python;
         let count = function.parameters.iter().filter(available).count();
         let declared = function
             .parameters

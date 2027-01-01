@@ -13,7 +13,7 @@ use std::{
 
 use la_arena::ArenaMap;
 use ruff_python_ast::{
-    BoolOp, Pattern,
+    Pattern,
     visitor::{self, Visitor},
 };
 use ruff_text_size::TextRange;
@@ -21,6 +21,7 @@ use ruff_text_size::TextRange;
 use super::{
     body::{BlockId, ExprId, HirBody, HirExpr, HirExprStmtKind, HirStmt, StmtId},
     expr::HirFStringPart,
+    ops::HirBoolOp,
 };
 use crate::analysis::ownership::{Access, Action, Body, Event, UNKNOWN_OBJECT};
 
@@ -555,7 +556,7 @@ impl<'a> Lower<'_, 'a> {
                     self.expr(first);
                     let mut skipped = Vec::new();
                     for operand in iter {
-                        if matches!(op, BoolOp::And | BoolOp::Or) {
+                        if matches!(op, HirBoolOp::And | HirBoolOp::Or) {
                             skipped.extend(self.cursor.iter().copied());
                         }
                         self.expr(operand);

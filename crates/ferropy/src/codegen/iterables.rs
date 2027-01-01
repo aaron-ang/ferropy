@@ -4,7 +4,7 @@
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, Operator};
+use ruff_python_ast::{Expr, ExprCall};
 use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
@@ -13,27 +13,27 @@ use super::operators::{self, Operation};
 use super::{Emitter, Unsupported};
 use crate::{
     analysis::{self, dunder::Dunder},
-    hir::resolve::types as resolve_types,
+    hir::{ops::HirOperator, resolve::types as resolve_types},
     rust_type::{self, Class, RustType},
 };
 
 // A function that folds the items of an iterable into a start with an operator.
 pub(super) struct Fold {
     name: &'static str,
-    operator: Operator,
+    operator: HirOperator,
     // The start of a call that gives none.
     start: u8,
 }
 
 pub(super) const SUM: Fold = Fold {
     name: "sum",
-    operator: Operator::Add,
+    operator: HirOperator::Add,
     start: 0,
 };
 
 pub(super) const PROD: Fold = Fold {
     name: "math.prod",
-    operator: Operator::Mult,
+    operator: HirOperator::Mult,
     start: 1,
 };
 
@@ -41,7 +41,7 @@ impl Fold {
     // The call of the runtime that folds `source`, whose items are not objects
     // of the program, into the boxed `start`.
     fn call(&self, source: &TokenStream, start: &TokenStream) -> TokenStream {
-        if self.operator == Operator::Mult {
+        if self.operator == HirOperator::Mult {
             quote!(rt::math::prod(#source, Some(#start), PYTHON)?)
         } else {
             quote!(#source.sum(#start, PYTHON)?)
@@ -180,7 +180,7 @@ impl Emitter<'_, '_> {
                 RustType::Number
             }
             // A product of a sequence is a repeat of it, or the start.
-            _ if fold.operator == Operator::Mult => RustType::Value,
+            _ if fold.operator == HirOperator::Mult => RustType::Value,
             _ => return Err(unsupported()),
         };
         let (start_code, start_ty) = self.fold_start(fold, start)?;

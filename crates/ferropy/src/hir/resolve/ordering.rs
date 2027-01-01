@@ -1,7 +1,7 @@
 //! Semantic queries for ordering builtins (`min`, `max`, `sorted`, `list.sort`)
 //! and sequence comparisons.
 
-use ruff_python_ast::{CmpOp, Expr, ExprCall};
+use ruff_python_ast::{Expr, ExprCall};
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType};
@@ -15,6 +15,7 @@ use crate::analysis::{
     classes::{Classes, Lookup},
     operators,
 };
+use crate::hir::ops::HirCmpOp;
 use crate::program::{Module, Program};
 use crate::rust_type::{self, RustType};
 
@@ -146,7 +147,7 @@ impl<'db> OrderItems<'db> {
             });
         };
         // `max` asks `>`, which checks the same two methods as `<`.
-        let op = CmpOp::Lt;
+        let op = HirCmpOp::Lt;
         let Some(&ty) = types.iter().find(|&&ty| !orderable(ctx, op, ty)) else {
             return Ok(());
         };
@@ -232,7 +233,7 @@ impl<'db> OrderItems<'db> {
 /// methods may not accept each other.
 pub(crate) fn check_ordered_pair(
     ctx: &Context<'_, '_>,
-    op: CmpOp,
+    op: HirCmpOp,
     left: &Expr,
     right: &Expr,
 ) -> Result<(), OrderRejection> {
@@ -267,7 +268,7 @@ pub(crate) fn check_ordered_pair(
 /// methods may not accept each other.
 pub(crate) fn check_ordered_field(
     ctx: &Context<'_, '_>,
-    op: CmpOp,
+    op: HirCmpOp,
     annotation: &Expr,
 ) -> Result<(), OrderRejection> {
     let ty = annotation.inferred_type(ctx.model);
@@ -291,7 +292,10 @@ pub(crate) fn check_key_return(
         range: key.range(),
         construct: "a `key` function whose return type is not known".to_owned(),
     })?;
-    if let Some(ty) = types.into_iter().find(|&ty| !orderable(ctx, CmpOp::Lt, ty)) {
+    if let Some(ty) = types
+        .into_iter()
+        .find(|&ty| !orderable(ctx, HirCmpOp::Lt, ty))
+    {
         return Err(OrderRejection::Operation {
             range: call.range(),
             construct: format!(
@@ -356,13 +360,13 @@ pub(crate) fn returned_types<'db>(
 // and lists compare without regard to their elements. A union holds at most
 // one class, and the elements of a tuple count as a union.
 // TODO: Check a tuple's elements by position once ty exposes their types.
-fn orderable<'db>(ctx: &Context<'_, 'db>, op: CmpOp, ty: Type<'db>) -> bool {
+fn orderable<'db>(ctx: &Context<'_, 'db>, op: HirCmpOp, ty: Type<'db>) -> bool {
     orderable_within(ctx, op, ty, &mut Vec::new())
 }
 
 fn orderable_within<'db>(
     ctx: &Context<'_, 'db>,
-    op: CmpOp,
+    op: HirCmpOp,
     ty: Type<'db>,
     enclosing: &mut Vec<Type<'db>>,
 ) -> bool {
@@ -415,7 +419,7 @@ fn orderable_within<'db>(
 // `classes` accept a value of each type in `others`.
 fn accept<'db>(
     ctx: &Context<'_, 'db>,
-    op: CmpOp,
+    op: HirCmpOp,
     mut classes: impl Iterator<Item = usize>,
     others: &[Type<'db>],
 ) -> bool {
@@ -498,7 +502,7 @@ fn sequence_items<'db>(ctx: &Context<'_, 'db>, ty: Type<'db>) -> Option<Vec<Type
 // compares.
 fn check_ordered_items<'db>(
     ctx: &Context<'_, 'db>,
-    op: CmpOp,
+    op: HirCmpOp,
     node: &Expr,
     both: Type<'db>,
 ) -> Result<(), OrderRejection> {
@@ -549,7 +553,7 @@ fn unordered<'db>(ctx: &Context<'_, 'db>, types: &[Type<'db>]) -> Option<Type<'d
         .iter()
         .copied()
         .reduce(|a, b| UnionType::from_two_elements(db, &environment, a, b))
-        .filter(|&ty| !orderable(ctx, CmpOp::Lt, ty))
+        .filter(|&ty| !orderable(ctx, HirCmpOp::Lt, ty))
 }
 
 // The types of the keys a `key` function's body returns, element by element

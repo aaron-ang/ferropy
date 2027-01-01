@@ -4,6 +4,7 @@
 pub(crate) mod body;
 pub(crate) mod decl;
 pub(crate) mod expr;
+pub(crate) mod ops;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod ownership;
 pub(crate) mod resolve;

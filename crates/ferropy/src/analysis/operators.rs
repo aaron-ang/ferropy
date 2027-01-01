@@ -3,22 +3,22 @@
 
 use std::ptr;
 
-use ruff_python_ast::{CmpOp, Operator, StmtFunctionDef, UnaryOp};
+use ruff_python_ast::StmtFunctionDef;
 
 use crate::{
     analysis::{
         classes::{self, Classes},
         dunder::Dunder,
     },
+    hir::ops::{HirCmpOp, HirOperator, HirUnaryOp},
     program::Program,
     rust_type::RustType,
-    syntax,
 };
 
 /// Report whether `op` with a left operand of type `left` formats text, which
 /// the emitter does not translate, even when the right operand is an object.
-pub(crate) fn formats_text(op: Operator, left: RustType) -> bool {
-    op == Operator::Mod && matches!(left, RustType::String | RustType::Bytes)
+pub(crate) fn formats_text(op: HirOperator, left: RustType) -> bool {
+    op == HirOperator::Mod && matches!(left, RustType::String | RustType::Bytes)
 }
 
 /// Report whether a parameter of type `param` takes an argument of type
@@ -56,7 +56,7 @@ pub(crate) struct Attempt<'a> {
 
 /// The name of the method that `op` calls on its left operand, or on its right
 /// operand when `reflected`.
-pub(crate) fn method(op: Operator, reflected: bool) -> Option<Dunder> {
+pub(crate) fn method(op: HirOperator, reflected: bool) -> Option<Dunder> {
     let name = if reflected {
         op.reflected_dunder()
     } else {
@@ -69,9 +69,9 @@ pub(crate) fn method(op: Operator, reflected: bool) -> Option<Dunder> {
 /// validation check the same way.
 #[derive(Clone, Copy)]
 pub(crate) enum Operation {
-    Binary(Operator),
-    Augmented(Operator),
-    Ordering(CmpOp),
+    Binary(HirOperator),
+    Augmented(HirOperator),
+    Ordering(HirCmpOp),
 }
 
 impl Operation {
@@ -136,7 +136,7 @@ impl Operation {
         left: RustType,
         right: RustType,
     ) -> Option<Builtin> {
-        use Operator::{Add, BitAnd, BitOr, BitXor, LShift, Mult, RShift, Sub};
+        use HirOperator::{Add, BitAnd, BitOr, BitXor, LShift, Mult, RShift, Sub};
 
         let (op, in_place) = match self {
             Self::Binary(op) => (op, false),
@@ -177,7 +177,7 @@ impl Operation {
             (BitOr | BitAnd | BitXor | LShift | RShift, _, _) if number(left) && number(right) => {
                 Builtin::Bitwise(op)
             }
-            _ if syntax::arithmetic(op) && left.is_numeric() && right.is_numeric() => {
+            _ if op.is_arithmetic() && left.is_numeric() && right.is_numeric() => {
                 Builtin::Arithmetic(op)
             }
             _ => return None,
@@ -188,16 +188,16 @@ impl Operation {
 /// An operation that `CPython` performs on values of built-in types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Builtin {
-    Arithmetic(Operator),
-    Bitwise(Operator),
+    Arithmetic(HirOperator),
+    Bitwise(HirOperator),
     Concatenate,
     /// Repeat a sequence into a new one, where the operand on this side counts.
     Repeat(Side),
-    CombineSets(Operator),
-    CombineDictView(Operator, Side),
+    CombineSets(HirOperator),
+    CombineDictView(HirOperator, Side),
     MergeDicts,
     /// Update the left operand in place, as only an augmented assignment does.
-    UpdateSet(Operator),
+    UpdateSet(HirOperator),
     UpdateDict,
     ExtendList,
     RepeatList,
@@ -218,7 +218,7 @@ impl Builtin {
 fn binary_attempts<'a, 'db>(
     program: &Program<'db>,
     classes: &Classes<'a, 'db>,
-    op: Operator,
+    op: HirOperator,
     left: Option<usize>,
     right: Option<usize>,
 ) -> Vec<Attempt<'a>> {
@@ -243,7 +243,7 @@ fn binary_attempts<'a, 'db>(
 fn ordering_attempts<'a, 'db>(
     program: &Program<'db>,
     classes: &Classes<'a, 'db>,
-    op: CmpOp,
+    op: HirCmpOp,
     left: Option<usize>,
     right: Option<usize>,
 ) -> Vec<Attempt<'a>> {
@@ -271,7 +271,7 @@ fn ordering_attempts<'a, 'db>(
 fn augmented_attempts<'a, 'db>(
     program: &Program<'db>,
     classes: &Classes<'a, 'db>,
-    op: Operator,
+    op: HirOperator,
     left: Option<usize>,
     right: Option<usize>,
 ) -> Vec<Attempt<'a>> {
@@ -336,13 +336,18 @@ fn sequence<'a, 'db>(
 
 /// The method of the ordering comparison `op`, and the one that the other
 /// operand receives for the swapped comparison.
-pub(crate) fn ordering_methods(op: CmpOp) -> Option<(Dunder, Dunder)> {
+pub(crate) fn ordering_methods(op: HirCmpOp) -> Option<(Dunder, Dunder)> {
     Some(match op {
-        CmpOp::Lt => (Dunder::Lt, Dunder::Gt),
-        CmpOp::LtE => (Dunder::Le, Dunder::Ge),
-        CmpOp::Gt => (Dunder::Gt, Dunder::Lt),
-        CmpOp::GtE => (Dunder::Ge, Dunder::Le),
-        CmpOp::Eq | CmpOp::NotEq | CmpOp::Is | CmpOp::IsNot | CmpOp::In | CmpOp::NotIn => {
+        HirCmpOp::Lt => (Dunder::Lt, Dunder::Gt),
+        HirCmpOp::LtE => (Dunder::Le, Dunder::Ge),
+        HirCmpOp::Gt => (Dunder::Gt, Dunder::Lt),
+        HirCmpOp::GtE => (Dunder::Ge, Dunder::Le),
+        HirCmpOp::Eq
+        | HirCmpOp::NotEq
+        | HirCmpOp::Is
+        | HirCmpOp::IsNot
+        | HirCmpOp::In
+        | HirCmpOp::NotIn => {
             return None;
         }
     })
@@ -350,12 +355,12 @@ pub(crate) fn ordering_methods(op: CmpOp) -> Option<(Dunder, Dunder)> {
 
 /// The method that the unary operator `op` calls on its operand, or `None`
 /// for `not`, which tests the truth of the operand instead.
-pub(crate) fn unary_method(op: UnaryOp) -> Option<Dunder> {
+pub(crate) fn unary_method(op: HirUnaryOp) -> Option<Dunder> {
     match op {
-        UnaryOp::USub => Some(Dunder::Neg),
-        UnaryOp::UAdd => Some(Dunder::Pos),
-        UnaryOp::Invert => Some(Dunder::Invert),
-        UnaryOp::Not => None,
+        HirUnaryOp::USub => Some(Dunder::Neg),
+        HirUnaryOp::UAdd => Some(Dunder::Pos),
+        HirUnaryOp::Invert => Some(Dunder::Invert),
+        HirUnaryOp::Not => None,
     }
 }
 

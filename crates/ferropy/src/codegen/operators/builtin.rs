@@ -4,7 +4,6 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::Operator;
 use ruff_text_size::Ranged;
 
 use super::{
@@ -21,7 +20,7 @@ use crate::{
         operators::{Builtin, Side},
         ownership::Operations,
     },
-    hir::resolve::builtins,
+    hir::{ops::HirOperator, resolve::builtins},
     rust_type::RustType::{self, Bool, Complex, Dict, F64, List},
 };
 
@@ -68,10 +67,10 @@ impl Emitter<'_, '_> {
                 let range = right.expr.map_or(operation.range, Ranged::range);
                 let source = self.source_of((b, r), range, Some(right.name))?;
                 let method = match op {
-                    Operator::BitOr => format_ident!("union"),
-                    Operator::BitAnd => format_ident!("intersection"),
-                    Operator::Sub => format_ident!("difference"),
-                    Operator::BitXor => format_ident!("symmetric_difference"),
+                    HirOperator::BitOr => format_ident!("union"),
+                    HirOperator::BitAnd => format_ident!("intersection"),
+                    HirOperator::Sub => format_ident!("difference"),
+                    HirOperator::BitXor => format_ident!("symmetric_difference"),
                     _ => unreachable!("only set operators combine dict views"),
                 };
                 (quote!(#a.#method(#source)?), RustType::Set)
@@ -83,10 +82,10 @@ impl Emitter<'_, '_> {
                 let view = sequence.bind("view", b);
                 let source = self.source_of((other, l), range, Some(left.name))?;
                 let method = match op {
-                    Operator::BitOr => format_ident!("union"),
-                    Operator::BitAnd => format_ident!("intersection"),
-                    Operator::Sub => format_ident!("rdifference"),
-                    Operator::BitXor => format_ident!("symmetric_difference"),
+                    HirOperator::BitOr => format_ident!("union"),
+                    HirOperator::BitAnd => format_ident!("intersection"),
+                    HirOperator::Sub => format_ident!("rdifference"),
+                    HirOperator::BitXor => format_ident!("symmetric_difference"),
                     _ => unreachable!("only set operators combine dict views"),
                 };
                 (
@@ -150,8 +149,8 @@ fn repeat((sequence, ty): (&TokenStream, RustType), count: &TokenStream) -> Toke
 
 // Emit an arithmetic operation on two numbers. `exponent` is the right operand
 // when it is an integer literal.
-fn arithmetic((a, l): Typed, op: Operator, (b, r): Typed, exponent: Option<i64>) -> Typed {
-    use Operator::{Add, Div, FloorDiv, Mod, Mult, Pow, Sub};
+fn arithmetic((a, l): Typed, op: HirOperator, (b, r): Typed, exponent: Option<i64>) -> Typed {
+    use HirOperator::{Add, Div, FloorDiv, Mod, Mult, Pow, Sub};
     match (op, l, r) {
         (Mult, Complex, Complex) => {
             return (quote!(rt::complex::multiply(#a, #b, PYTHON)), Complex);
@@ -192,14 +191,14 @@ fn arithmetic((a, l): Typed, op: Operator, (b, r): Typed, exponent: Option<i64>)
 // Emit a bitwise operation or a shift between two integers. Two booleans
 // give a boolean, except from a shift, so an operand that may be one keeps the
 // result tagged.
-fn bitwise((a, l): Typed, op: Operator, (b, r): Typed) -> Typed {
+fn bitwise((a, l): Typed, op: HirOperator, (b, r): Typed) -> Typed {
     let int = |value| convert(value, RustType::Int).expect("an operand converts to int");
     match op {
-        Operator::LShift => {
+        HirOperator::LShift => {
             let (a, b) = (int((a, l)), int((b, r)));
             return (quote!(#a.shift_left(&#b, PYTHON)?), RustType::Int);
         }
-        Operator::RShift => {
+        HirOperator::RShift => {
             let (a, b) = (int((a, l)), int((b, r)));
             return (quote!(#a.shift_right(&#b)?), RustType::Int);
         }
@@ -217,14 +216,14 @@ fn bitwise((a, l): Typed, op: Operator, (b, r): Typed) -> Typed {
     (quote!((#a #op #b)), RustType::Int)
 }
 
-fn operator(op: Operator) -> TokenStream {
+fn operator(op: HirOperator) -> TokenStream {
     match op {
-        Operator::Add => quote!(+),
-        Operator::Sub => quote!(-),
-        Operator::Mult => quote!(*),
-        Operator::BitAnd => quote!(&),
-        Operator::BitOr => quote!(|),
-        Operator::BitXor => quote!(^),
+        HirOperator::Add => quote!(+),
+        HirOperator::Sub => quote!(-),
+        HirOperator::Mult => quote!(*),
+        HirOperator::BitAnd => quote!(&),
+        HirOperator::BitOr => quote!(|),
+        HirOperator::BitXor => quote!(^),
         _ => unreachable!("no other Python operator maps to a Rust one"),
     }
 }

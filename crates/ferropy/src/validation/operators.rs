@@ -118,7 +118,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             return;
         };
         let operands = (binary.left.as_ref(), binary.right.as_ref());
-        let operation = Operation::Binary(binary.op);
+        let operation = Operation::Binary(binary.op.into());
         self.check_pairs(binary.range(), operation, Some(binary), operands, result);
     }
 
@@ -133,7 +133,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             let range = operands.0.range().cover(operands.1.range());
             self.check_pairs(
                 range,
-                Operation::Ordering(op),
+                Operation::Ordering(op.into()),
                 None,
                 operands,
                 RustType::Bool,
@@ -232,7 +232,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             return;
         }
         let operands = (assign.target.as_ref(), assign.value.as_ref());
-        let operation = Operation::Augmented(assign.op);
+        let operation = Operation::Augmented(assign.op.into());
         self.check_pairs(assign.range(), operation, None, operands, target);
     }
 
@@ -243,7 +243,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         if !matches!(assign.op, Operator::Add | Operator::Mult) {
             return None;
         }
-        let dunder = operators::method(assign.op, true)?;
+        let dunder = operators::method(assign.op.into(), true)?;
         let value = self.operand_type(&assign.value)?;
         let classes = Self::object_classes(Some(value));
         // The representation of an iterable only gives its items, but an object of the
@@ -313,7 +313,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Check the method that a unary operator calls for each class of its
     // operand, against the type of the expression.
     pub(super) fn check_unary(&mut self, expr: &Expr, unary: &ExprUnaryOp) {
-        let Some(dunder) = operators::unary_method(unary.op) else {
+        let Some(dunder) = operators::unary_method(unary.op.into()) else {
             return;
         };
         let subject = format!("a `{unary}`", unary = unary.op);
@@ -420,7 +420,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.operand_type(operand)
                 .is_some_and(|ty| ty.receivers().is_some())
         };
-        let operation = Operation::Augmented(assign.op);
+        let operation = Operation::Augmented(assign.op.into());
         let builtin = if named(&assign.target) {
             // An object whose methods all give up can count the repetitions of
             // a sequence.
@@ -483,7 +483,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         };
         match (self.rust_type(member), assign.op) {
             (Err(_) | Ok(RustType::Value | RustType::Optional(_) | RustType::Iterable), _) => true,
-            (Ok(ty), Operator::Mod) => operators::formats_text(assign.op, ty),
+            (Ok(ty), Operator::Mod) => operators::formats_text(assign.op.into(), ty),
             (Ok(ty), Operator::Mult) => ty.is_sequence() && defines(Dunder::Index),
             (Ok(RustType::List), Operator::Add) => {
                 defines(Dunder::Iter) || defines(Dunder::GetItem)
@@ -507,7 +507,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             return false;
         }
         let (db, environment) = (self.model.db(), self.model.program_environment());
-        let operation = Operation::Augmented(assign.op);
+        let operation = Operation::Augmented(assign.op.into());
         self.possible(&assign.value).into_iter().all(|class| {
             let attempts = operation.attempts(self.program, self.classes, None, class);
             let [attempt] = attempts.as_slice() else {

@@ -8,14 +8,14 @@
 
 use la_arena::{Arena, Idx};
 use ruff_python_ast::{
-    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprName, ExprYield, ExprYieldFrom, Operator,
-    Pattern, Stmt, StmtAnnAssign, StmtAssert, StmtAssign, StmtAugAssign, StmtClassDef, StmtFor,
+    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprName, ExprYield, ExprYieldFrom, Pattern,
+    Stmt, StmtAnnAssign, StmtAssert, StmtAssign, StmtAugAssign, StmtClassDef, StmtFor,
     StmtFunctionDef, StmtIf, StmtMatch, StmtRaise, StmtTry, StmtWhile, StmtWith,
 };
 use ruff_text_size::{Ranged, TextRange};
 
 pub(crate) use super::expr::{ExprId, HirExpr, HirExprNode};
-use super::{expr, resolve::Context, unwind::HirUnwind};
+use super::{expr, ops::HirOperator, resolve::Context, unwind::HirUnwind};
 use crate::analysis::{
     self,
     aliases::{self, TypeName},
@@ -180,7 +180,7 @@ pub(crate) enum HirStmt<'a> {
     },
     AugAssign {
         target: ExprId<'a>,
-        op: Operator,
+        op: HirOperator,
         value: ExprId<'a>,
         raw: &'a StmtAugAssign,
     },
@@ -337,7 +337,7 @@ impl<'a> Builder<'a, '_, '_> {
                 let value = self.alloc_expr(&assign.value);
                 HirStmt::AugAssign {
                     target,
-                    op: assign.op,
+                    op: assign.op.into(),
                     value,
                     raw: assign,
                 }

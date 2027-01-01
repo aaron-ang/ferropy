@@ -48,6 +48,7 @@ use ty_python_semantic::TypeQualifiers;
 use ty_python_semantic::types::{SpecialFormType, Type, ide_support, list_members};
 
 use crate::db::TranspilerDb;
+use crate::hir::ops::HirPythonVersion;
 use crate::python_version;
 use crate::rust_type;
 
@@ -128,7 +129,7 @@ pub(crate) enum Annotations {
 }
 
 /// When Python `version` evaluates the annotations in the module `suite`.
-pub(crate) fn annotations(suite: &[Stmt], version: PythonVersion) -> Annotations {
+pub(crate) fn annotations(suite: &[Stmt], version: impl Into<HirPythonVersion>) -> Annotations {
     let postponed = suite.iter().any(|stmt| {
         matches!(stmt, Stmt::ImportFrom(import)
             if import.module.as_deref() == Some("__future__")
@@ -136,7 +137,7 @@ pub(crate) fn annotations(suite: &[Stmt], version: PythonVersion) -> Annotations
     });
     if postponed {
         Annotations::Postponed
-    } else if version < PythonVersion::PY314 {
+    } else if version.into() < HirPythonVersion::PY314 {
         Annotations::Evaluated
     } else {
         Annotations::Deferred
