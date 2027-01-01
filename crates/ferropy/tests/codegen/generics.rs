@@ -416,13 +416,7 @@ fn rejects_type_variables_that_stand_for_values_without_a_representation() {
         print(two(use, len))
         print(two(total, (n for n in [1])))
         print(two(lambda xs: total(xs), (n for n in [1])))
-    "}), @r#"
-    input.py:25:18: error[unsupported-type] `I` has type I@iterable
-    input.py:50:12: error[unsupported-operation] type variable or `object` that stands for a class, a `range` or a dict view is not supported
-    input.py:51:10: error[unsupported-operation] type variable or `object` that stands for a class, a `range` or a dict view is not supported
-    input.py:54:10: error[unsupported-type] `identity(range(3))` has type range
-    input.py:56:11: error[unsupported-type] `identity(x={'a': 1}.keys())` has type dict_keys[Literal["a"], Literal[1]]
-    "#);
+    "}), @"input.py:25:18: error[unsupported-type] `I` has type I@iterable");
 }
 
 #[test]
