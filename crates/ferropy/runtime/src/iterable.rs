@@ -3,8 +3,8 @@
 use std::{iter, rc::Rc};
 
 use crate::{
-    Generator, PyBytes, PyDict, PyFrozenSet, PyList, PySet, PyTuple, Range, Result, Source, Value,
-    View, object::iterate, strings,
+    Generator, PyBytes, PyDict, PyDictView, PyFrozenSet, PyList, PyRange, PySet, PyTuple, Range,
+    Result, Source, Value, View, object::iterate, strings,
 };
 
 /// An iterable that a function receives. Each pass over a container starts
@@ -46,6 +46,7 @@ impl Iterable {
             Value::Set(set) => set.into(),
             Value::FrozenSet(set) => set.into(),
             Value::Dict(dict) => dict.into(),
+            Value::DictView(view) => view.into(),
             value => Self::fallible(move || iterate(value.clone())),
         }
     }
@@ -140,9 +141,23 @@ impl From<Range> for Iterable {
     }
 }
 
+impl From<PyRange> for Iterable {
+    fn from(range: PyRange) -> Self {
+        Self::new(move || {
+            Generator::new(&"range_iterator", range.iter().map(|item| Ok(item.into())))
+        })
+    }
+}
+
 impl From<PyDict> for Iterable {
     fn from(dict: PyDict) -> Self {
         Self(Kind::Dict(dict))
+    }
+}
+
+impl From<PyDictView> for Iterable {
+    fn from(view: PyDictView) -> Self {
+        Self::view(view.dict().clone(), view.kind())
     }
 }
 

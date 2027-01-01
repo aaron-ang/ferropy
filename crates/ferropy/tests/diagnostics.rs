@@ -94,7 +94,7 @@ fn full_format_shows_code_frames() {
 // The filter drops notes by their severity and code, not by their text.
 #[test]
 fn errors_keep_messages_that_quote_fallback_notes() {
-    insta::assert_snapshot!(report("print(range(len(' info[fallback] ')))\n"), @"input.py:1:7: error[unsupported-type] `range(len(' info[fallback] '))` has type range");
+    insta::assert_snapshot!(report("print(bytearray(len(' info[fallback] ')))\n"), @"input.py:1:7: error[unsupported-type] `bytearray(len(' info[fallback] '))` has type bytearray");
 }
 
 const MIXED: &str = include_str!("fixtures/mixed.py");
@@ -107,7 +107,7 @@ fn mixed_reports_each_error_once() {
     assert_eq!(full, concise(files), "reports differ between runs");
     insta::assert_snapshot!(support::errors(&full), @r#"
     input.py:1:8: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
-    input.py:4:25: error[unsupported-type] `range` has type range
+    input.py:4:25: error[unsupported-type] `bytearray` has type bytearray
     input.py:11:5: error[missing-annotation] unannotated return for `untyped`
     input.py:11:13: error[missing-annotation] unannotated parameter `x`
     "#);
@@ -162,7 +162,7 @@ fn emitter_rejections_report_in_one_run() {
         xs = [1, 2]
         print('1'.format())
         xs.__setitem__(0, 1)
-        y = divmod(7, 2)
+        y = format(7, 'd')
         while len(xs) < 1:
             m = 1
             break
@@ -171,7 +171,7 @@ fn emitter_rejections_report_in_one_run() {
     insta::assert_snapshot!(errors, @r#"
     input.py:6:7: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     input.py:7:1: error[unsupported-operation] method `__setitem__` of `list[int]` is not supported
-    input.py:8:5: error[unsupported-operation] builtin `divmod` is not supported yet
+    input.py:8:5: error[unsupported-operation] builtin `format` is not supported yet
     input.py:12:7: error[possibly-unbound] reading `m` before every path assigns it is not supported
     "#);
 }
@@ -322,15 +322,15 @@ fn combines_ty_and_mapping_errors() {
         print(missing)
         def f(x):
             return x
-        values: range = range(0)
+        values: bytearray = bytearray(0)
     "});
     // ty's unresolved name is not also reported as dynamic.
     insta::assert_snapshot!(errors, @"
     input.py:1:7: error[unresolved-reference] Name `missing` used when not defined
     input.py:2:5: error[missing-annotation] unannotated return for `f`
     input.py:2:7: error[missing-annotation] unannotated parameter `x`
-    input.py:4:9: error[unsupported-type] `range` has type range
-    input.py:4:17: error[unsupported-type] `range(0)` has type range
+    input.py:4:9: error[unsupported-type] `bytearray` has type bytearray
+    input.py:4:21: error[unsupported-type] `bytearray(0)` has type bytearray
     ");
 }
 
@@ -339,11 +339,11 @@ fn unicode_columns_and_multiline_expressions() {
     let errors = report("é = 1; print(missing)\n");
     insta::assert_snapshot!(errors, @"input.py:1:14: error[unresolved-reference] Name `missing` used when not defined");
     let errors = report(indoc! {"
-        x = range(
+        x = bytearray(
          2
         )
     "});
-    insta::assert_snapshot!(errors, @r"input.py:1:5: error[unsupported-type] `range(\n 2\n)` has type range");
+    insta::assert_snapshot!(errors, @r"input.py:1:5: error[unsupported-type] `bytearray(\n 2\n)` has type bytearray");
 }
 
 #[test]
@@ -385,14 +385,14 @@ fn checks_builtin_value_contexts() {
             for i in range(x):
                 print(x)
         y = abs(len(range(2)))
-        z = range(2)
+        z = bytearray(2)
     "});
     // Reads of the unannotated parameter repeat its missing annotation.
     // `for` and `len` take a range without a value type.
     insta::assert_snapshot!(errors, @"
     input.py:1:5: error[missing-annotation] unannotated return for `f`
     input.py:1:7: error[missing-annotation] unannotated parameter `x`
-    input.py:5:5: error[unsupported-type] `range(2)` has type range
+    input.py:5:5: error[unsupported-type] `bytearray(2)` has type bytearray
     ");
 }
 
@@ -501,11 +501,11 @@ fn union_operands_need_narrowing() {
 fn cascades_report_their_cause_once() {
     // An unsupported annotation covers reads of its target.
     insta::assert_snapshot!(report(indoc! {"
-        x: range = range(3)
+        x: bytearray = bytearray(3)
         print(x)
     "}), @"
-    input.py:1:4: error[unsupported-type] `range` has type range
-    input.py:1:12: error[unsupported-type] `range(3)` has type range
+    input.py:1:4: error[unsupported-type] `bytearray` has type bytearray
+    input.py:1:16: error[unsupported-type] `bytearray(3)` has type bytearray
     ");
     // One report covers an attribute chain.
     insta::assert_snapshot!(report(indoc! {"
@@ -689,13 +689,13 @@ fn emitter_rejections_report_with_type_errors() {
             return '1'.format()
 
 
-        values = range(1)
+        values = bytearray(1)
         print("a%d" % len([1]))
     "#});
     insta::assert_snapshot!(errors, @r#"
     input.py:2:12: error[invalid-explicit-return] Return type does not match returned value: expected `int`, found `Literal["a"]`
     input.py:6:12: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
-    input.py:9:10: error[unsupported-type] `range(1)` has type range
+    input.py:9:10: error[unsupported-type] `bytearray(1)` has type bytearray
     input.py:10:7: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
     "#);
 }
@@ -703,12 +703,12 @@ fn emitter_rejections_report_with_type_errors() {
 #[test]
 fn rejected_statements_report_once() {
     let errors = report(indoc! {"
-        pair = range(2)
+        pair = bytearray(2)
         a, b = pair
         print(a, b, '1'.format())
     "});
     insta::assert_snapshot!(errors, @r#"
-    input.py:1:8: error[unsupported-type] `range(2)` has type range
+    input.py:1:8: error[unsupported-type] `bytearray(2)` has type bytearray
     input.py:3:13: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
     "#);
 }
@@ -728,14 +728,14 @@ fn emitter_rejections_report_across_modules() {
         (
             "util.py",
             indoc! {"
-                ITEMS = range(1)
+                ITEMS = bytearray(1)
                 print('a%d' % len([1]))
             "},
         ),
     ]);
     insta::assert_snapshot!(errors, @r#"
     input.py:4:7: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
-    util.py:1:9: error[unsupported-type] `range(1)` has type range
+    util.py:1:9: error[unsupported-type] `bytearray(1)` has type bytearray
     util.py:2:7: error[unsupported-operation] `%` between `Literal["a%d"]` and `int` is not supported
     "#);
 }
@@ -794,11 +794,11 @@ fn rejected_signatures_keep_rejections_in_their_bodies() {
 fn compound_headers_report_with_their_bodies() {
     let errors = report(indoc! {"
         if '1'.format():
-            items = range(1)
+            items = bytearray(1)
     "});
     insta::assert_snapshot!(errors, @r#"
     input.py:1:4: error[unsupported-operation] method `format` of `Literal["1"]` is not supported
-    input.py:2:13: error[unsupported-type] `range(1)` has type range
+    input.py:2:13: error[unsupported-type] `bytearray(1)` has type bytearray
     "#);
 }
 
@@ -894,7 +894,7 @@ fn fallback_spreads_across_modules() {
             "util.py",
             indoc! {"
                 def helper() -> int:
-                    items = range(1)
+                    items = bytearray(1)
                     return 1
 
 
@@ -995,7 +995,7 @@ fn fallback_keeps_errors_on_native_calls() {
 
 
             def user() -> None:
-                s = range(len(items()))
+                s = bytearray(len(items()))
 
 
             user()
@@ -1010,7 +1010,7 @@ fn fallback_spreads_to_readers_of_fallen_top_levels() {
         "input.py",
         indoc! {"
             def rejected() -> int:
-                items = range(1)
+                items = bytearray(1)
                 return 1
 
 
@@ -1289,9 +1289,9 @@ fn fallback_spells_names_as_written_on_one_line() {
         (
             "util.py",
             indoc! {"
-                def h() -> int:
-                    items = range(1)
-                    return 1
+            def h() -> int:
+                items = bytearray(1)
+                return 1
             "},
         ),
     ]);
@@ -1313,11 +1313,11 @@ fn mixed_placement_notes_include_methods() {
 #[test]
 fn rejected_operand_keeps_independent_emitter_rejections() {
     let errors = report(indoc! {"
-        rejected = range(1)
+        rejected = bytearray(1)
         print(rejected, format(1), 'a'.format())
     "});
     insta::assert_snapshot!(errors, @r#"
-    input.py:1:12: error[unsupported-type] `range(1)` has type range
+    input.py:1:12: error[unsupported-type] `bytearray(1)` has type bytearray
     input.py:2:17: error[unsupported-operation] builtin `format` is not supported yet
     input.py:2:28: error[unsupported-operation] method `format` of `Literal["a"]` is not supported
     "#);
@@ -1357,7 +1357,7 @@ fn rejected_module_value_reports_at_source() {
     helper.py:1:5: error[missing-annotation] unannotated return for `unknown`
     helper.py:1:13: error[missing-annotation] unannotated parameter `value`
     helper.py:5:9: error[dynamic-type] `unknown(3)` has type Unknown
-    helper.py:6:10: error[unsupported-type] `range(1)` has type range
+    helper.py:6:10: error[unsupported-type] `bytearray(1)` has type bytearray
     ");
 }
 

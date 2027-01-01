@@ -4,11 +4,374 @@ use std::{
     iter::{Rev, StepBy},
     mem,
     ops::{self, RangeInclusive},
+    rc::Rc,
 };
 
 use num_traits::Zero;
 
-use crate::{PyInt, Result, Value, compare, object};
+use crate::{PyInt, PyTuple, Result, Truth, Value, compare, hash, object, raise};
+
+/// A Python `range` object as a first-class immutable sequence.
+#[derive(Debug, Clone)]
+pub struct PyRange(Rc<RangeData>);
+
+#[derive(Debug)]
+struct RangeData {
+    start: PyInt,
+    stop: PyInt,
+    step: PyInt,
+}
+
+impl PyRange {
+    /// Construct `range(start, stop, step)`.
+    ///
+    /// # Errors
+    /// Raises `ValueError` when `step` is zero.
+    pub fn new(start: PyInt, end: PyInt, step: PyInt) -> Result<Self> {
+        if step.is_zero() {
+            return Err(raise!(ValueError, "range() arg 3 must not be zero"));
+        }
+        Ok(Self(Rc::new(RangeData {
+            start,
+            stop: end,
+            step,
+        })))
+    }
+
+    /// Construct `range(stop)`.
+    #[must_use]
+    pub fn from_stop(stop: PyInt) -> Self {
+        Self(Rc::new(RangeData {
+            start: PyInt::from(0),
+            stop,
+            step: PyInt::from(1),
+        }))
+    }
+
+    /// Construct `range(start, stop)`.
+    #[must_use]
+    pub fn from_bounds(start: PyInt, stop: PyInt) -> Self {
+        Self(Rc::new(RangeData {
+            start,
+            stop,
+            step: PyInt::from(1),
+        }))
+    }
+
+    /// The `start` attribute.
+    #[must_use]
+    pub fn start(&self) -> PyInt {
+        self.0.start.clone()
+    }
+
+    /// The `stop` attribute.
+    #[must_use]
+    pub fn stop(&self) -> PyInt {
+        self.0.stop.clone()
+    }
+
+    /// The `step` attribute.
+    #[must_use]
+    pub fn step(&self) -> PyInt {
+        self.0.step.clone()
+    }
+
+    /// Exact number of elements in the range.
+    #[must_use]
+    pub fn count_len(&self) -> PyInt {
+        if !self.truth() {
+            return PyInt::from(0);
+        }
+        let (span, width) = if self.0.step > PyInt::from(0) {
+            (
+                self.0.stop.clone() - self.0.start.clone(),
+                self.0.step.clone(),
+            )
+        } else {
+            (
+                self.0.start.clone() - self.0.stop.clone(),
+                -self.0.step.clone(),
+            )
+        };
+        let Ok((steps, _)) = (span - PyInt::from(1)).divmod(width) else {
+            unreachable!("the width of a range step is not zero")
+        };
+        steps + PyInt::from(1)
+    }
+
+    /// Length as `len(r)` returns it.
+    ///
+    /// # Errors
+    /// Raises `OverflowError` when the length does not fit a signed 64-bit integer.
+    pub fn len(&self) -> Result<PyInt> {
+        let count = self.count_len();
+        if count.small().is_none() {
+            return Err(object::unindexable());
+        }
+        Ok(count)
+    }
+
+    /// Truthiness of the range (false iff empty).
+    #[must_use]
+    pub fn truth(&self) -> bool {
+        if self.0.step > PyInt::from(0) {
+            self.0.start < self.0.stop
+        } else {
+            self.0.start > self.0.stop
+        }
+    }
+
+    /// Iterate forward over the range.
+    #[must_use]
+    pub fn iter(&self) -> Range {
+        if let Some(step) = self.0.step.small() {
+            return range(self.0.start.clone(), self.0.stop.clone(), step);
+        }
+        Range(Steps::Big {
+            cursor: self.0.start.clone(),
+            end: self.0.stop.clone(),
+            step: self.0.step.clone(),
+        })
+    }
+
+    /// Iterate in reverse over the range.
+    #[must_use]
+    pub fn reversed(&self) -> Range {
+        let count = self.count_len();
+        if count.is_zero() {
+            return range(self.0.start.clone(), self.0.start.clone(), 1);
+        }
+        let last = self.0.start.clone() + (count - PyInt::from(1)) * self.0.step.clone();
+        let end = self.0.start.clone() - self.0.step.clone();
+        let rev_step = -self.0.step.clone();
+        if let Some(step) = rev_step.small() {
+            return range(last, end, step);
+        }
+        Range(Steps::Big {
+            cursor: last,
+            end,
+            step: rev_step,
+        })
+    }
+
+    /// Index into the range, as `r[i]` does.
+    ///
+    /// # Errors
+    /// Raises `IndexError` when `index` is out of range.
+    pub fn get(&self, index: &PyInt) -> Result<PyInt> {
+        let len = self.count_len();
+        let idx = if *index < PyInt::from(0) {
+            index.clone() + len.clone()
+        } else {
+            index.clone()
+        };
+        if idx < PyInt::from(0) || idx >= len {
+            return Err(raise!(IndexError, "range object index out of range"));
+        }
+        Ok(self.0.start.clone() + idx * self.0.step.clone())
+    }
+
+    /// Slice the range, as `r[lower:upper:step]` does.
+    ///
+    /// # Errors
+    /// Raises `ValueError` when `step` is zero.
+    pub fn slice(
+        &self,
+        lower: Option<&PyInt>,
+        upper: Option<&PyInt>,
+        step: Option<&PyInt>,
+    ) -> Result<Self> {
+        let r_step = step.cloned().unwrap_or_else(|| PyInt::from(1));
+        if r_step.is_zero() {
+            return Err(raise!(ValueError, "slice step cannot be zero"));
+        }
+        let len = self.count_len();
+        let zero = PyInt::from(0);
+        let neg_one = PyInt::from(-1);
+        let clamp_bound = |bound: Option<&PyInt>, default: PyInt, min: &PyInt, max: &PyInt| {
+            let Some(n) = bound else {
+                return default;
+            };
+            let n = if *n < zero {
+                n.clone() + len.clone()
+            } else {
+                n.clone()
+            };
+            if n < *min {
+                min.clone()
+            } else if n > *max {
+                max.clone()
+            } else {
+                n
+            }
+        };
+        let (start_idx, stop_idx) = if r_step > zero {
+            (
+                clamp_bound(lower, zero.clone(), &zero, &len),
+                clamp_bound(upper, len.clone(), &zero, &len),
+            )
+        } else {
+            let last = len.clone() - PyInt::from(1);
+            (
+                clamp_bound(lower, last.clone(), &neg_one, &last),
+                clamp_bound(upper, neg_one.clone(), &neg_one, &last),
+            )
+        };
+        let new_step = self.0.step.clone() * r_step;
+        let new_start = self.0.start.clone() + start_idx * self.0.step.clone();
+        let new_end = self.0.start.clone() + stop_idx * self.0.step.clone();
+        Ok(Self(Rc::new(RangeData {
+            start: new_start,
+            stop: new_end,
+            step: new_step,
+        })))
+    }
+
+    /// Report whether `needle` is in the range, as `needle in r` does.
+    ///
+    /// # Errors
+    /// Raises what an `__eq__` of `needle` raises.
+    pub fn contains(&self, needle: &Value) -> Result<bool> {
+        if let Value::Object(_) = needle {
+            return object::search(self.iter().map(|n| Ok(n.into())), needle);
+        }
+        let Some(Ok(item)) = needle.as_number().map(|number| number.real().truncate()) else {
+            return Ok(false);
+        };
+        let within = if self.0.step > PyInt::from(0) {
+            self.0.start <= item && item < self.0.stop
+        } else {
+            self.0.stop < item && item <= self.0.start
+        };
+        Ok(within
+            && compare::equal(&item.clone().into(), needle)?
+            && (item - self.0.start.clone()).modulo(self.0.step.clone())? == PyInt::from(0))
+    }
+
+    /// Count occurrences of `value` in the range, as `r.count(value)` does.
+    ///
+    /// # Errors
+    /// Raises what an `__eq__` of `value` raises.
+    pub fn count(&self, value: &Value) -> Result<PyInt> {
+        if let Value::Object(_) = value {
+            let mut total = PyInt::from(0);
+            for item in self {
+                if compare::equal(&item.into(), value)? {
+                    total = total + PyInt::from(1);
+                }
+            }
+            return Ok(total);
+        }
+        Ok(PyInt::from(i64::from(self.contains(value)?)))
+    }
+
+    /// Return the index of `value` in the range, as `r.index(value)` does.
+    ///
+    /// # Errors
+    /// Raises `ValueError` when `value` is not in the range, or what `__eq__` raises.
+    pub fn index(&self, value: &Value) -> Result<PyInt> {
+        if let Value::Object(_) = value {
+            let mut idx = PyInt::from(0);
+            for item in self {
+                if compare::equal(&item.into(), value)? {
+                    return Ok(idx);
+                }
+                idx = idx + PyInt::from(1);
+            }
+            return Err(raise!(ValueError, "value is not in range"));
+        }
+        if !self.contains(value)? {
+            return Err(raise!(ValueError, "value is not in range"));
+        }
+        let Some(Ok(item)) = value.as_number().map(|number| number.real().truncate()) else {
+            unreachable!("contains returned true for a non-number");
+        };
+        let (quotient, _) = (item - self.0.start.clone()).divmod(self.0.step.clone())?;
+        Ok(quotient)
+    }
+
+    /// Format as Python's `repr(r)`.
+    ///
+    /// # Errors
+    /// Raises `ValueError` if any bound exceeds Python's integer digit limit.
+    pub fn repr(&self) -> Result<String> {
+        let start = self.0.start.to_str()?;
+        let end = self.0.stop.to_str()?;
+        if self.0.step == PyInt::from(1) {
+            Ok(format!("range({start}, {end})"))
+        } else {
+            let step = self.0.step.to_str()?;
+            Ok(format!("range({start}, {end}, {step})"))
+        }
+    }
+
+    /// Hash the range consistently with equality.
+    #[must_use]
+    pub fn hash(&self) -> i64 {
+        let len = self.count_len();
+        let tuple = if len.is_zero() {
+            PyTuple::new(vec![Value::Int(len), Value::None, Value::None])
+        } else if len == PyInt::from(1) {
+            PyTuple::new(vec![
+                Value::Int(len),
+                Value::Int(self.0.start.clone()),
+                Value::None,
+            ])
+        } else {
+            PyTuple::new(vec![
+                Value::Int(len),
+                Value::Int(self.0.start.clone()),
+                Value::Int(self.0.step.clone()),
+            ])
+        };
+        hash::hash(&Value::Tuple(tuple)).unwrap_or(0)
+    }
+}
+
+impl PartialEq for PyRange {
+    fn eq(&self, other: &Self) -> bool {
+        let len = self.count_len();
+        if len != other.count_len() {
+            return false;
+        }
+        if len.is_zero() {
+            return true;
+        }
+        if self.0.start != other.0.start {
+            return false;
+        }
+        if len == PyInt::from(1) {
+            return true;
+        }
+        self.0.step == other.0.step
+    }
+}
+
+impl Eq for PyRange {}
+
+impl Truth for PyRange {
+    fn truth(&self) -> bool {
+        self.truth()
+    }
+}
+
+impl IntoIterator for PyRange {
+    type Item = PyInt;
+    type IntoIter = Range;
+
+    fn into_iter(self) -> Range {
+        self.iter()
+    }
+}
+
+impl IntoIterator for &PyRange {
+    type Item = PyInt;
+    type IntoIter = Range;
+
+    fn into_iter(self) -> Range {
+        self.iter()
+    }
+}
 
 /// The integers of a Python `range`, in order.
 ///

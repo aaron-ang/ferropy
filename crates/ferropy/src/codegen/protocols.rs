@@ -214,7 +214,9 @@ impl Emitter<'_, '_> {
             | RustType::Dict
             | RustType::Tuple
             | RustType::Set
-            | RustType::FrozenSet => quote!(#value.length()),
+            | RustType::FrozenSet
+            | RustType::DictView => quote!(#value.length()),
+            RustType::Range => quote!(#value.len()?),
             RustType::Value | RustType::Union(_) => quote!(#value.length()?),
             _ => {
                 return Err(Unsupported::operation(
@@ -295,7 +297,13 @@ impl Emitter<'_, '_> {
         }
         if !matches!(
             ty,
-            RustType::Bytes | RustType::List | RustType::Dict | RustType::Tuple | RustType::Value
+            RustType::Bytes
+                | RustType::List
+                | RustType::Dict
+                | RustType::Tuple
+                | RustType::Range
+                | RustType::DictView
+                | RustType::Value
         ) && !ty.is_set()
         {
             return Err(Unsupported::operation(

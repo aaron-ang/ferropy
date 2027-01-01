@@ -51,6 +51,10 @@ pub enum RustType {
     FrozenSet,
     /// A Python `slice` object.
     Slice,
+    /// An immutable Python `range` sequence.
+    Range,
+    /// A live Python dict view (`dict_keys`, `dict_values`, or `dict_items`).
+    DictView,
     /// Python `None`.
     None,
     /// `X | None`, stored as an `Option` of the inner representation.
@@ -525,6 +529,8 @@ impl RustType {
             RustType::Set => &RustType::Set,
             RustType::FrozenSet => &RustType::FrozenSet,
             RustType::Slice => &RustType::Slice,
+            RustType::Range => &RustType::Range,
+            RustType::DictView => &RustType::DictView,
             RustType::Exception => &RustType::Exception,
             RustType::Object(_) => intern(&OBJECTS, self),
             RustType::Function => &RustType::Function,
@@ -609,6 +615,8 @@ impl fmt::Display for RustType {
             RustType::Set => f.write_str("PySet"),
             RustType::FrozenSet => f.write_str("PyFrozenSet"),
             RustType::Slice => f.write_str("PySlice"),
+            RustType::Range => f.write_str("PyRange"),
+            RustType::DictView => f.write_str("PyDictView"),
             RustType::None => f.write_str("()"),
             RustType::Optional(inner) => write!(f, "Option<{inner}>"),
             RustType::Value | RustType::Union(_) => f.write_str("Value"),
@@ -651,6 +659,8 @@ impl ToTokens for RustType {
             RustType::Set => quote!(PySet),
             RustType::FrozenSet => quote!(PyFrozenSet),
             RustType::Slice => quote!(PySlice),
+            RustType::Range => quote!(rt::PyRange),
+            RustType::DictView => quote!(rt::PyDictView),
             RustType::None => quote!(()),
             RustType::Optional(inner) => quote!(Option<#inner>),
             RustType::Value | RustType::Union(_) => quote!(Value),
@@ -849,6 +859,9 @@ pub fn to_rust_type<'db>(
     if let Some(known) = known_rust_type(db, environment, ty)? {
         return Ok(known);
     }
+    if is_dict_view(db, environment, part) {
+        return Ok(RustType::DictView);
+    }
 
     // Any value, which a test can narrow only by what it is not.
     if anything(db, environment, ty) {
@@ -901,6 +914,7 @@ fn known_rust_type<'db>(
         (instance(KnownClass::Set), RustType::Set),
         (instance(KnownClass::FrozenSet), RustType::FrozenSet),
         (instance(KnownClass::Slice), RustType::Slice),
+        (instance(KnownClass::Range), RustType::Range),
         (tuple, RustType::Tuple),
         (instance(KnownClass::BaseException), RustType::Exception),
     ];
@@ -1060,7 +1074,9 @@ fn impossible<'db>(
                 | RustType::Tuple
                 | RustType::Set
                 | RustType::FrozenSet
-                | RustType::Slice)
+                | RustType::Slice
+                | RustType::Range
+                | RustType::DictView)
         )
     });
     program && builtin
@@ -1182,6 +1198,7 @@ const BUILTIN_CLASSES: &[(&str, &str)] = &[
     ("set", "builtins"),
     ("frozenset", "builtins"),
     ("slice", "builtins"),
+    ("range", "builtins"),
     ("object", "builtins"),
     ("type", "builtins"),
     ("NoneType", "types"),
@@ -1189,6 +1206,31 @@ const BUILTIN_CLASSES: &[(&str, &str)] = &[
     ("ReferenceType", "weakref"),
     ("ref", "weakref"),
 ];
+
+// Report whether `ty` is an instance of a dict view or collections.abc view.
+fn is_dict_view<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> bool {
+    matches!(aliases::expand(db, ty), Type::NominalInstance(_))
+        && builtin_class(
+            db,
+            environment,
+            ty,
+            &[
+                ("dict_keys", "_collections_abc"),
+                ("dict_values", "_collections_abc"),
+                ("dict_items", "_collections_abc"),
+                ("KeysView", "_collections_abc"),
+                ("ValuesView", "_collections_abc"),
+                ("ItemsView", "_collections_abc"),
+                ("KeysView", "typing"),
+                ("ValuesView", "typing"),
+                ("ItemsView", "typing"),
+            ],
+        )
+}
 
 // Report whether `ty` is a class that the typeshed module `module` defines under
 // one of the names in `names`.
@@ -1226,7 +1268,13 @@ pub(crate) fn builtin_method(
         || receiver.is_set()
         || matches!(
             receiver,
-            RustType::String | RustType::Bytes | RustType::List | RustType::Dict | RustType::Tuple
+            RustType::String
+                | RustType::Bytes
+                | RustType::List
+                | RustType::Dict
+                | RustType::Tuple
+                | RustType::Range
+                | RustType::DictView
         );
     let bound = |ty: &Type| matches!(ty, Type::BoundMethod(_) | Type::KnownBoundMethod(_));
     builtin
@@ -1526,6 +1574,7 @@ fn hashed<'db>(
         KnownClass::Str,
         KnownClass::Bytes,
         KnownClass::FrozenSet,
+        KnownClass::Range,
         KnownClass::BaseException,
     ]
     .map(|class| class.to_instance(db, environment));

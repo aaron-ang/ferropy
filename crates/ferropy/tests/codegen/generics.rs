@@ -154,13 +154,9 @@ fn variadic_parameters_of_type_variables() {
         each(*(1,), range(3))
         count(*range(3))
     "}), @"
-    input.py:27:7: error[unsupported-operation] passing an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:30:13: error[unsupported-operation] passing an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:31:9: error[unsupported-operation] passing an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:33:15: error[unsupported-operation] passing an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:35:13: error[unsupported-operation] passing an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument is not supported yet
-    input.py:36:7: error[unsupported-type] `*range(3)` has type range
-    input.py:36:8: error[unsupported-type] `range(3)` has type range
+    input.py:33:1: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    input.py:35:1: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
+    input.py:36:8: error[unsupported-operation] unpacking a value of type `range` is not supported
     ");
 }
 
@@ -416,13 +412,7 @@ fn rejects_type_variables_that_stand_for_values_without_a_representation() {
         print(two(use, len))
         print(two(total, (n for n in [1])))
         print(two(lambda xs: total(xs), (n for n in [1])))
-    "}), @r#"
-    input.py:25:18: error[unsupported-type] `I` has type I@iterable
-    input.py:50:12: error[unsupported-operation] type variable or `object` that stands for a class, a `range` or a dict view is not supported
-    input.py:51:10: error[unsupported-operation] type variable or `object` that stands for a class, a `range` or a dict view is not supported
-    input.py:54:10: error[unsupported-type] `identity(range(3))` has type range
-    input.py:56:11: error[unsupported-type] `identity(x={'a': 1}.keys())` has type dict_keys[Literal["a"], Literal[1]]
-    "#);
+    "}), @"input.py:25:18: error[unsupported-type] `I` has type I@iterable");
 }
 
 #[test]
@@ -510,17 +500,19 @@ fn object_annotations_accept_any_value() {
 #[test]
 fn objects_that_no_tagged_value_holds() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
+        from collections.abc import Iterable
+
+
         def show(value: object) -> str:
             return str(value)
 
 
-        def one() -> int:
-            return 1
+        def show_iterable(xs: Iterable[int]) -> str:
+            return show(xs)
 
 
-        print(show(one), show(i for i in range(3)), show(range(3)))
-        print({show: 1})
-    "}), @"input.py:9:50: error[unsupported-operation] type variable or `object` that stands for a class, a `range` or a dict view is not supported");
+        print(show_iterable([1, 2]))
+    "}), @"input.py:9:17: error[unsupported-operation] type variable or `object` that stands for an `Iterable` is not supported");
 }
 
 #[test]

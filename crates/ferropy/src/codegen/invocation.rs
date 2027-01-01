@@ -316,8 +316,7 @@ impl Emitter<'_, '_> {
             RustType::Function if self.builtin_function(arg) => {
                 (TokenStream::new(), self.expr(arg)?)
             }
-            // `range` objects and dict views have no representation,
-            // and ty passes one only to a type variable.
+            // A value without a native representation cannot be passed to a type variable.
             _ if self.ty(arg).is_err() => return Err(unrepresented(arg)),
             _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
             _ => (TokenStream::new(), self.expr(arg)?),
@@ -331,7 +330,7 @@ impl Emitter<'_, '_> {
         {
             return Err(Unsupported::planned(
                 arg,
-                "passing an `Iterable`, a `range` or a dict view to `*args`, to `**kwargs` or after a starred argument",
+                "passing an `Iterable` to `*args`, to `**kwargs` or after a starred argument",
             ));
         }
         self.boxed(arg)
@@ -476,8 +475,5 @@ pub(super) type Binding<'c> = (Bound<'c>, Vec<bool>);
 
 // Reject the value that `at` passes for a type variable.
 pub(super) fn unrepresented(at: &impl Ranged) -> anyhow::Error {
-    Unsupported::operation(
-        at,
-        "type variable or `object` that stands for a class, a `range` or a dict view",
-    )
+    Unsupported::operation(at, "type variable or `object` that stands for a class")
 }

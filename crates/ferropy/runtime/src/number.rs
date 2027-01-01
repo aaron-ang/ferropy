@@ -5,8 +5,8 @@ use std::{
 };
 
 use crate::{
-    Complex64, Exception, PyInt, Python, Result, Truth, complex, float, format, identity, power,
-    raise,
+    Complex64, Exception, PyInt, PyTuple, Python, Result, Truth, Value, complex, float, format,
+    identity, power, raise,
 };
 
 /// A numeric value whose Python kind is only known at runtime.
@@ -249,6 +249,55 @@ impl PyNumber {
             Self::Float(n) => float::round(n, digits).map(identity::fresh),
             other => Ok(float::round_integer(other.integer()?, digits).into()),
         }
+    }
+
+    /// Return `(quotient, remainder)` as Python's `divmod` does.
+    ///
+    /// # Errors
+    /// Raises `TypeError` for complex operands and `ZeroDivisionError` for a
+    /// zero divisor.
+    pub fn divmod(self, other: Self) -> Result<PyTuple> {
+        if matches!(self, Self::Complex(_)) || matches!(other, Self::Complex(_)) {
+            return Err(raise!(
+                TypeError,
+                "unsupported operand type(s) for divmod()"
+            ));
+        }
+        if matches!(self, Self::Float(_)) || matches!(other, Self::Float(_)) {
+            let (a, b) = (self.float()?, other.float()?);
+            if b == 0.0 {
+                return Err(Exception::ZERO);
+            }
+            let (q, r) = float::divmod(a, b);
+            return Ok(PyTuple::new(vec![
+                Value::Float(identity::fresh(q)),
+                Value::Float(identity::fresh(r)),
+            ]));
+        }
+        let (q, r) = self.integer()?.divmod(other.integer()?)?;
+        Ok(PyTuple::new(vec![Value::Int(q), Value::Int(r)]))
+    }
+
+    /// Raise `self` to `exponent`, optionally modulo `modulus`, as Python's
+    /// `pow` does.
+    ///
+    /// # Errors
+    /// Raises `TypeError` when `modulus` is provided with non-integer operands,
+    /// `ValueError` for a zero modulus or uninvertible base, or what `**` raises.
+    pub fn pow_mod(self, exponent: Self, modulus: Option<Self>, python: Python) -> Result<Self> {
+        let Some(modulus) = modulus else {
+            return self.binary(Op::Pow, exponent, python);
+        };
+        if !matches!(self, Self::Bool(_) | Self::Int(_))
+            || !matches!(exponent, Self::Bool(_) | Self::Int(_))
+            || !matches!(modulus, Self::Bool(_) | Self::Int(_))
+        {
+            return Err(raise!(
+                TypeError,
+                "pow() 3rd argument not allowed unless all arguments are integers"
+            ));
+        }
+        Ok(power::int_mod(self.integer()?, exponent.integer()?, modulus.integer()?)?.into())
     }
 
     /// Apply `op` after both operands are evaluated, with `python`'s promotion

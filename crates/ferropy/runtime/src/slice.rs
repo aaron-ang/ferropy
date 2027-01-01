@@ -62,6 +62,18 @@ impl PySlice {
         }
     }
 
+    /// Convert the slice's bounds to integer indices for slicing a `range`,
+    /// converting `step`, `start`, and `stop` in `CPython`'s order.
+    ///
+    /// # Errors
+    /// Raises `TypeError` if a non-`None` bound is not an integer or index.
+    pub fn int_bounds(&self) -> Result<(Option<PyInt>, Option<PyInt>, Option<PyInt>)> {
+        let step = slice_index(&self.0[2])?;
+        let lower = slice_index(&self.0[0])?;
+        let upper = slice_index(&self.0[1])?;
+        Ok((lower, upper, step))
+    }
+
     /// Convert the slice's bounds to a clamped [`Slice`] for a built-in
     /// sequence, converting `step`, `start`, and `stop` in `CPython`'s order.
     ///

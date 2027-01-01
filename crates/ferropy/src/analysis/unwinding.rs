@@ -360,9 +360,11 @@ impl<'db> Scope<'_, 'db> {
     fn converts_object(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Call(call) => {
-                let converts = ["int", "float", "round", "format"]
-                    .iter()
-                    .any(|name| analysis::builtin(self.model, &call.func, name))
+                let converts = [
+                    "int", "float", "round", "format", "chr", "bin", "oct", "hex", "ascii",
+                ]
+                .iter()
+                .any(|name| analysis::builtin(self.model, &call.func, name))
                     && call
                         .arguments
                         .args

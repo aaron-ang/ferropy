@@ -220,6 +220,8 @@ impl Truth for Value {
             Self::Set(value) => value.truth(),
             Self::FrozenSet(value) => value.truth(),
             Self::Slice(value) => value.truth(),
+            Self::Range(value) => value.truth(),
+            Self::DictView(value) => value.truth(),
             Self::Object(_)
             | Self::Class(_)
             | Self::Coroutine(_)

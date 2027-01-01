@@ -185,6 +185,33 @@ impl Neg for PyInt {
 }
 
 impl PyInt {
+    /// Format as binary with a `0b` prefix, as Python's `bin` does.
+    #[must_use]
+    pub fn bin(&self) -> String {
+        self.format_radix(2, "0b")
+    }
+
+    /// Format as octal with a `0o` prefix, as Python's `oct` does.
+    #[must_use]
+    pub fn oct(&self) -> String {
+        self.format_radix(8, "0o")
+    }
+
+    /// Format as lowercase hexadecimal with a `0x` prefix, as Python's `hex` does.
+    #[must_use]
+    pub fn hex(&self) -> String {
+        self.format_radix(16, "0x")
+    }
+
+    fn format_radix(&self, radix: u32, prefix: &str) -> String {
+        let digits = self.magnitude_radix(radix);
+        if *self < Self::from(0) {
+            format!("-{prefix}{digits}")
+        } else {
+            format!("{prefix}{digits}")
+        }
+    }
+
     /// Convert to an index as `PyNumber_AsSsize_t` does.
     pub(crate) fn index(&self) -> Result<isize> {
         self.small()

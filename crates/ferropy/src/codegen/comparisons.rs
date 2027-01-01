@@ -70,7 +70,8 @@ impl Emitter<'_, '_> {
                         | RustType::F64
                         | RustType::Complex
                         | RustType::String
-                        | RustType::Bytes)
+                        | RustType::Bytes
+                        | RustType::Range)
                 );
             }
         };
@@ -142,6 +143,11 @@ impl Emitter<'_, '_> {
         }
         if self.operand_type(left)?.is_set() && self.operand_type(right)?.is_set() {
             return self.set_comparison(*op, left, right);
+        }
+        let (l, r) = (self.operand_type(left)?, self.operand_type(right)?);
+        let set_like = |ty: RustType| ty.is_set() || ty == RustType::DictView;
+        if (l == RustType::DictView || r == RustType::DictView) && set_like(l) && set_like(r) {
+            return self.dict_view_comparison(*op, left, right);
         }
         let ordering = !matches!(op, CmpOp::Eq | CmpOp::NotEq);
         // Objects of different classes have different Rust types, and an iterator
@@ -248,6 +254,24 @@ impl Emitter<'_, '_> {
             if [Dunder::Eq, Dunder::Ne]
                 .into_iter()
                 .any(|name| self.classes.method_owner(class.index, name).is_some()))
+    }
+
+    fn dict_view_comparison(
+        &mut self,
+        op: CmpOp,
+        left: &Operand,
+        right: &Operand,
+    ) -> Result<TokenStream> {
+        let a = self.tagged_operand(left)?;
+        let b = self.tagged_operand(right)?;
+        Ok(match op {
+            CmpOp::Eq => quote!(#a.equals(&#b)?),
+            CmpOp::NotEq => quote!(!#a.equals(&#b)?),
+            _ => {
+                let order = order(op);
+                quote!(#a.compare(&#b, #order)?)
+            }
+        })
     }
 
     pub(super) fn is_none(

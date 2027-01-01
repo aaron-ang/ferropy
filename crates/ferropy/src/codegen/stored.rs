@@ -24,7 +24,7 @@ use crate::program::FunctionRead;
 use crate::rust_type::{Class, Receivers, RustType};
 
 // The builtin functions that take one argument of any type and can be stored.
-const BUILTINS: [&str; 4] = ["abs", "hash", "len", "repr"];
+const BUILTINS: [&str; 5] = ["abs", "ascii", "hash", "len", "repr"];
 
 // A parameter of a stored function, which receives a tagged value.
 struct Parameter {
@@ -837,7 +837,7 @@ impl Emitter<'_, '_> {
         if !represented {
             return Err(Unsupported::planned(
                 arg,
-                "passing an `Iterable`, a `range` or a dict view to a function that a variable or a container holds",
+                "passing an `Iterable` to a function that a variable or a container holds",
             ));
         }
         self.boxed(arg)

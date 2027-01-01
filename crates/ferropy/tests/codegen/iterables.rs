@@ -332,14 +332,14 @@ fn rejects_misplaced_iterables() {
 
 
         misplaced([1])
-        stored: Iterable[int] = range(3)
+        stored: Iterable[int] = bytearray(3)
         print(apply(repr, [1]))
     "}), @"
     input.py:5:11: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:7:5: error[unsupported-syntax] variable `held` that holds an `Iterable` value and another value is not supported
     input.py:11:22: error[unsupported-type] `Iterable[int] | None` has type Iterable[int] | None
     input.py:15:20: error[unsupported-type] `list[Iterable[int]]` has type list[Iterable[int]]
-    input.py:24:25: error[unsupported-type] `range(3)` has type range
+    input.py:24:25: error[unsupported-type] `bytearray(3)` has type bytearray
     input.py:25:13: error[unsupported-operation] builtin function value that takes an `Iterable` is not supported
     ");
 }
@@ -461,4 +461,183 @@ fn rejects_membership_that_loses_contains() {
     input.py:16:16: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:16:23: error[unsupported-syntax] `in` on an iterator that can be a `Odd` object with a `__contains__` is not supported
     ");
+}
+
+#[test]
+fn first_class_range_values() {
+    differential::compare(indoc! {"
+        class Box:
+            def __init__(self, r: range) -> None:
+                self.r = r
+
+        def make(start: int, stop: int, step: int) -> range:
+            return range(start, stop, step)
+
+        def describe(r: range) -> tuple[int, int, int, int, bool, str]:
+            return (r.start, r.stop, r.step, len(r), bool(r), repr(r))
+
+        r1 = range(5)
+        r2 = range(2, 10, 2)
+        r3 = make(10, 0, -3)
+        empty1 = range(5, 2)
+        empty2 = range(0, 0, 5)
+        box = Box(r2)
+
+        print(describe(r1))
+        print(describe(r2))
+        print(describe(r3))
+        print(describe(empty1))
+        print(describe(box.r))
+
+        ranges: list[range] = [r1, r2, r3, empty1]
+        for r in ranges:
+            print(list(r), list(reversed(r)))
+
+        a, b, c, d = r2
+        print(a, b, c, d)
+
+        print(r2[0], r2[-1], r2[2], r3[1], r3[-2])
+        print(repr(r2[1:3]), list(r2[1:3]))
+        print(repr(r2[::-1]), list(r2[::-1]))
+        print(repr(r1[1:10:2]), list(r1[1:10:2]))
+        print(repr(r3[1:10:2]), list(r3[1:10:2]))
+        print(repr(empty1[1:3]), list(empty1[1:3]))
+
+        big = range(0, 10**30, 3)
+        print(big[10**25], repr(big[10**25 : 10**25 + 4 : 2]))
+
+        print(4 in r2, 5 in r2, 4.0 in r2, 4.5 in r2, True in r1, 'a' in r1)
+        print(r2.count(4), r2.count(5), r1.count(True))
+        print(r2.index(6), r3.index(4), r1.index(True))
+
+        print(empty1 == empty2, range(0, 1, 2) == range(0, 1, 5), range(0, 4, 2) == range(0, 3, 2))
+        def eq_obj(r: range, x: object) -> bool:
+            return r == x
+
+        print(range(0, 4, 2) == range(0, 5, 2), eq_obj(r1, [0, 1, 2, 3, 4]), eq_obj(r1, range(5)))
+
+        seen: dict[range, str] = {empty1: 'empty', range(0, 1, 2): 'one', r2: 'evens'}
+        print(seen[empty2], seen[range(0, 1, 9)], seen[range(2, 9, 2)])
+        print(len({empty1, empty2, range(0, 1, 2), range(0, 1, 5)}))
+        print(isinstance(r1, range), type(r1) is range)
+    "});
+}
+
+#[test]
+fn first_class_range_errors() {
+    differential::compare(indoc! {"
+        r = range(2, 10, 2)
+        for idx in [4, -5]:
+            try:
+                print(r[idx])
+            except IndexError:
+                print('index error', idx)
+        try:
+            print(r[::0])
+        except ValueError:
+            print('slice zero step')
+        try:
+            print(range(1, 5, 0))
+        except ValueError:
+            print('range zero step')
+        for missing in [3, 10, -2]:
+            try:
+                print(r.index(missing))
+            except ValueError:
+                print('not in range', missing)
+    "});
+}
+
+#[test]
+fn first_class_dict_views() {
+    differential::compare(indoc! {"
+        from collections.abc import ItemsView, KeysView, ValuesView
+
+        class Holder:
+            def __init__(self, d: dict[str, int]) -> None:
+                self.k = d.keys()
+                self.v = d.values()
+                self.i = d.items()
+
+        def get_keys(d: dict[str, int]) -> KeysView[str]:
+            return d.keys()
+
+        def eq_obj(a: object, b: object) -> bool:
+            return a == b
+
+        d: dict[str, int] = {'a': 1, 'b': 2}
+        ks = d.keys()
+        vs = d.values()
+        its = d.items()
+        h = Holder(d)
+
+        print(len(ks), len(vs), len(its), bool(ks), bool(vs), bool(its))
+        print(repr(ks), repr(vs), repr(its))
+        print(list(ks), list(vs), list(its))
+        print(list(reversed(ks)), list(reversed(vs)), list(reversed(its)))
+        print('a' in ks, 'z' in ks, 2 in vs, 9 in vs, ('a', 1) in its, ('a', 2) in its)
+
+        # Live mutations reflected through stored views
+        d['c'] = 3
+        d['a'] = 10
+        del d['b']
+        print(len(ks), list(ks), list(vs), list(its))
+        print(list(h.k), list(h.v), list(h.i))
+
+        # Empty dict views
+        empty: dict[str, int] = {}
+        ek = get_keys(empty)
+        ev = empty.values()
+        ei = empty.items()
+        print(len(ek), bool(ek), repr(ek), repr(ev), repr(ei))
+
+        # Equality: keys/items are set-like, values compare by identity
+        d2: dict[str, int] = {'c': 3, 'a': 10}
+        print(ks == d2.keys(), ks == {'a', 'c'}, {'a', 'c'} == ks, ks == frozenset(['a', 'c']))
+        print(ks != {'a'}, its == d2.items(), its == {('a', 10), ('c', 3)})
+        print(eq_obj(ks, ['a', 'c']), eq_obj(vs, vs), eq_obj(d.values(), d.values()))
+
+        # Set operations on keys and items (both directions, various iterables)
+        print(sorted(ks | {'d', 'a'}), sorted({'d'} | ks))
+        print(sorted(ks & {'a', 'z'}), sorted(['c', 'z'] & ks))
+        print(sorted(ks - {'a'}), sorted({'a', 'z'} - ks))
+        print(sorted(ks ^ {'a', 'z'}), sorted(['a', 'z'] ^ ks))
+        print(sorted(its & {('a', 10), ('x', 0)}))
+        print(sorted(its | {('z', 99)}))
+        print(sorted(its - {('a', 10)}))
+        print(sorted(its ^ {('a', 10), ('z', 99)}))
+
+        # Set ordering on keys and items
+        print(ks <= {'a', 'c'}, ks < {'a', 'c'}, ks < {'a', 'c', 'd'})
+        print(ks >= {'a'}, ks > {'a'}, {'a'} < ks, {'a', 'c'} <= ks)
+        print(its <= {('a', 10), ('c', 3)}, its < {('a', 10), ('c', 3), ('d', 4)})
+        print(ks.isdisjoint(['x', 'y']), ks.isdisjoint(['c', 'y']))
+        print(its.isdisjoint([('x', 1)]), its.isdisjoint([('c', 3)]))
+    "});
+}
+
+#[test]
+fn first_class_dict_view_errors_and_cycles() {
+    differential::compare(indoc! {"
+        d: dict[str, int] = {'a': 1, 'b': 2}
+        ks = d.keys()
+        try:
+            for k in ks:
+                d['c'] = 3
+        except RuntimeError:
+            print('mutated keys')
+
+        d2: dict[str, int] = {'a': 1, 'b': 2}
+        vs = d2.values()
+        try:
+            for _ in vs:
+                del d2['b']
+        except RuntimeError:
+            print('mutated values')
+
+        cyc: dict[str, object] = {}
+        cyc['self'] = cyc
+        print(repr(cyc.values()))
+        print(repr(cyc.items()))
+    "});
 }

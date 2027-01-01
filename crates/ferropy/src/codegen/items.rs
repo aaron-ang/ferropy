@@ -177,22 +177,42 @@ impl Emitter<'_, '_> {
             return self.held_place(sub);
         }
         let (container, ty) = self.borrowed(&sub.value)?;
+        let mut sequence = Sequence::default();
+        let mut container = container;
         let (kind, key) = if ty == RustType::Dict {
             (Kind::Builtin(ty), self.boxed(&sub.slice)?)
         } else if let Some(slice) = sub.slice.as_slice_expr() {
-            (Kind::Slice(ty), self.slice(slice)?)
+            if ty == RustType::Range {
+                let bounds =
+                    [&slice.lower, &slice.upper, &slice.step].map(|bound| bound.as_deref());
+                let (operands, values) = self.integer_operands(&bounds, true, &[2, 0, 1])?;
+                if !operands.is_empty() {
+                    container = sequence.bind("target", quote!(&#container));
+                    sequence.append(operands);
+                }
+                (Kind::Slice(ty), quote!((#(#values),*)))
+            } else {
+                (Kind::Slice(ty), self.slice(slice)?)
+            }
         } else if matches!(
             ty,
-            RustType::String | RustType::Bytes | RustType::List | RustType::Tuple
+            RustType::String | RustType::Bytes | RustType::List | RustType::Tuple | RustType::Range
         ) && self.ty(sub.slice.as_ref())? == RustType::Slice
         {
             let (slice, _) = self.borrowed(&sub.slice)?;
-            (Kind::Slice(ty), quote!(#slice.to_slice()?))
+            let key = if ty == RustType::Range {
+                quote!(#slice.int_bounds()?)
+            } else {
+                quote!(#slice.to_slice()?)
+            };
+            (Kind::Slice(ty), key)
         } else {
             let key = match ty {
-                RustType::String | RustType::Bytes | RustType::List | RustType::Tuple => {
-                    self.index(&sub.slice)?
-                }
+                RustType::String
+                | RustType::Bytes
+                | RustType::List
+                | RustType::Tuple
+                | RustType::Range => self.index(&sub.slice)?,
                 _ => bail!(
                     "{}: unsupported subscript of {}",
                     self.location(sub.start()),
@@ -202,7 +222,7 @@ impl Emitter<'_, '_> {
             (Kind::Builtin(ty), key)
         };
         Ok(Place {
-            sequence: Sequence::default(),
+            sequence,
             container,
             kind,
             key: (key, RustType::Value),
@@ -334,6 +354,13 @@ impl Emitter<'_, '_> {
             Kind::Slice(RustType::Bytes | RustType::List | RustType::Tuple) => {
                 Ok((quote!(#container.slice(#key)), inferred))
             }
+            Kind::Slice(RustType::Range) => Ok((
+                quote!({
+                    let (start, stop, step) = #key;
+                    #container.slice(start.as_ref(), stop.as_ref(), step.as_ref())?
+                }),
+                RustType::Range,
+            )),
             Kind::Slice(ty) => bail!(
                 "{}: unsupported slice of {}",
                 self.location(sub.start()),
@@ -343,7 +370,9 @@ impl Emitter<'_, '_> {
                 quote!(rt::strings::index(&#container, #key)?),
                 RustType::String,
             )),
-            Kind::Builtin(RustType::Bytes) => Ok((quote!(#container.get(#key)?), RustType::Int)),
+            Kind::Builtin(RustType::Bytes | RustType::Range) => {
+                Ok((quote!(#container.get(#key)?), RustType::Int))
+            }
             Kind::Builtin(ty @ (RustType::List | RustType::Dict)) => {
                 let available = self.mutable_item_type(&sub.value, ty)?;
                 consumption.project(sub, quote!(#container.get(#key)?), inferred, available)

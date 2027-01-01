@@ -237,6 +237,8 @@ impl Emitter<'_, '_> {
             | RustType::String
             | RustType::Bytes
             | RustType::Dict
+            | RustType::Range
+            | RustType::DictView
             | RustType::Value
             | RustType::Object(_)
             | RustType::Union(_) => {

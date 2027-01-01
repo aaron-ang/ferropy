@@ -153,11 +153,11 @@ fn wide_range() {
 }
 
 #[test]
-fn rejects_a_zero_range_step() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
+fn zero_range_step_raises_value_error() {
+    differential::compare_error(indoc! {"
         for i in range(0, 3, 0):
             print(i)
-    "}), @"input.py:1:22: error[unsupported-operation] `range` step of zero is not supported");
+    "});
 }
 
 #[test]

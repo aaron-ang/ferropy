@@ -240,6 +240,8 @@ impl<'db> Validator<'_, 'db> {
                         | RustType::String
                         | RustType::Bytes
                         | RustType::Slice
+                        | RustType::Range
+                        | RustType::DictView
                         | RustType::Function
                         | RustType::Coroutine
                         | RustType::AsyncGenerator

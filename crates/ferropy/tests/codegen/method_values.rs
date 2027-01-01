@@ -277,7 +277,6 @@ fn rejects_methods_of_built_in_types_that_a_held_value_cannot_call() {
         encode = s.encode
         sort = xs.sort
         update = d.update
-        keys = d.keys
         item = d.__getitem__
         formatted = s.format
         translate = s.translate
@@ -287,12 +286,11 @@ fn rejects_methods_of_built_in_types_that_a_held_value_cannot_call() {
     input.py:4:10: error[unsupported-operation] method `encode` of `Literal["a b"]` as a value that a variable or a container holds is not supported
     input.py:5:8: error[unsupported-operation] method `sort` of `list[int]` as a value that a variable or a container holds is not supported
     input.py:6:10: error[unsupported-operation] method `update` of `dict[str, int]` as a value that a variable or a container holds is not supported
-    input.py:7:8: error[unsupported-operation] `dict.keys()` outside a `for` loop iterable is not supported
-    input.py:8:8: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
-    input.py:9:13: error[unsupported-operation] method `format` of `Literal["a b"]` as a value that a variable or a container holds is not supported
-    input.py:10:13: error[unsupported-operation] method `translate` of `Literal["a b"]` with these arguments is not supported
-    input.py:11:10: error[unsupported-operation] method `hex` of `Literal[b"a"]` as a value that a variable or a container holds is not supported
-    input.py:12:21: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
+    input.py:7:8: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
+    input.py:8:13: error[unsupported-operation] method `format` of `Literal["a b"]` as a value that a variable or a container holds is not supported
+    input.py:9:13: error[unsupported-operation] method `translate` of `Literal["a b"]` with these arguments is not supported
+    input.py:10:10: error[unsupported-operation] method `hex` of `Literal[b"a"]` as a value that a variable or a container holds is not supported
+    input.py:11:21: error[unsupported-operation] method `__getitem__` of `dict[str, int]` is not supported
     "#);
 }
 
