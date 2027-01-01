@@ -3,18 +3,17 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, StmtImportFrom};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{
     Emitter, Unsupported,
+    arguments::KeywordArg,
     calls::specialized,
     expr::{self, Typed},
     imports, iterables,
     operands::Operand,
-    unpacking,
 };
-use crate::analysis::{self, dunder::Dunder};
+use crate::analysis::{aliases::InferredType, dunder::Dunder};
 use crate::hir::ops::HirPythonVersion;
 use crate::library::{self, Conversion, Function, Item, Kind, Parameter};
 use crate::rust_type::RustType;
@@ -92,7 +91,7 @@ fn is_prod(function: &Function) -> bool {
 }
 
 // Reject `callee`, which reads a function that is not a value.
-fn unread(callee: &Expr, function: &Function) -> anyhow::Error {
+fn unread(callee: &impl Ranged, function: &Function) -> anyhow::Error {
     Unsupported::operation(callee, format!("`{}` as a value", function.name))
 }
 
@@ -110,54 +109,38 @@ impl Emitter<'_, '_> {
     // Emit a call of a function that the runtime provides, guarded by the
     // module that the call reads through. A call that unpacks its arguments
     // binds them as a function value does.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn library_function_call(
         &mut self,
-        call: &ExprCall,
+        node: &(impl Ranged + InferredType),
+        target: &Operand,
+        args: Vec<Operand<'_>>,
+        keywords: Vec<KeywordArg<'_>>,
+        passing: Option<super::stored::Passing>,
+        fold_kinds: Option<Vec<RustType>>,
+        python: &str,
         function: &Function,
         inferred: RustType,
     ) -> Result<Typed> {
         if let Some(operation) = function.operation {
-            let guard = self.library_guard(&call.func)?;
-            let called = self.asyncio_call(call, operation, inferred)?;
+            let guard = self.library_guard_operand(target)?;
+            let called = self.asyncio_call(node, &args, &keywords, operation, inferred)?;
             return Ok(imports::guarded(guard, called));
         }
-        if unpacking::unpacks(call) {
-            let (stored, _) = self.stored_library(&call.func, function)?;
-            let passing = self.passing(call)?;
+        if let Some(passing) = passing {
+            let (stored, _) = self.stored_library(target, function)?;
             let called = expr::unbox(passing.evaluated(&stored), function.returns)?;
             return returned(called, inferred);
         }
-        let guard = self.library_guard(&call.func)?;
+        let guard = self.library_guard_operand(target)?;
         let called = if is_prod(function) {
-            self.fold(call, &iterables::PROD)?
+            self.fold(node, &args, &keywords, fold_kinds, python, &iterables::PROD)?
         } else {
-            let givens = self.matched(call, function)?;
+            let givens = self.matched(node, args, keywords, function)?;
             self.library_invoke(function, &givens)?
         };
         let called = returned(called, inferred)?;
         Ok(imports::guarded(guard, called))
-    }
-
-    // Return the checks that a read of `function` runs first if the runtime
-    // provides it: that the imports it goes through have bound their names.
-    pub(super) fn library_guard(&mut self, function: &Expr) -> Result<Option<TokenStream>> {
-        if self
-            .program
-            .library_function(self.module, function)
-            .is_none()
-        {
-            return Ok(None);
-        }
-        match function {
-            Expr::Name(name) if !analysis::builtin(&self.model, function, &name.id) => {
-                self.guard(name)
-            }
-            Expr::Attribute(attr) => {
-                let checks = self.attribute_checks(attr)?;
-                Ok((!checks.is_empty()).then_some(checks))
-            }
-            _ => Ok(None),
-        }
     }
 
     // Reject a function value that multiplies its items, in a program that
@@ -179,22 +162,24 @@ impl Emitter<'_, '_> {
 
     // Match the arguments of a call to the parameters of `function`, in the
     // order the call writes them.
-    fn matched<'e>(&self, call: &'e ExprCall, function: &Function) -> Result<Vec<Given<'e>>> {
-        let at = call.start();
+    fn matched<'e>(
+        &self,
+        node: &impl Ranged,
+        args: Vec<Operand<'e>>,
+        keywords: Vec<KeywordArg<'e>>,
+        function: &Function,
+    ) -> Result<Vec<Given<'e>>> {
+        let at = node.start();
         let mut givens = Vec::new();
-        for (index, arg) in call.arguments.args.iter().enumerate() {
+        for (index, operand) in args.into_iter().enumerate() {
             let Some(param) = function.position(index) else {
                 bail!("{}: `{}` arguments", self.location(at), function.name)
             };
-            givens.push(Given {
-                param,
-                operand: Operand::Expr(arg),
-            });
+            givens.push(Given { param, operand });
         }
-        for keyword in &call.arguments.keywords {
-            let name = keyword.arg.as_deref();
+        for keyword in keywords {
             let param = function.parameters.iter().position(|parameter| {
-                Some(parameter.name) == name
+                Some(parameter.name) == keyword.name
                     && matches!(parameter.kind, Kind::Positional | Kind::KeywordOnly)
             });
             let Some(param) =
@@ -208,7 +193,7 @@ impl Emitter<'_, '_> {
             };
             givens.push(Given {
                 param,
-                operand: Operand::Expr(&keyword.value),
+                operand: keyword.value,
             });
         }
         Ok(givens)
@@ -218,7 +203,7 @@ impl Emitter<'_, '_> {
     // are already evaluated. Each argument is converted by its parameter.
     pub(super) fn library_call(
         &mut self,
-        callee: &Expr,
+        callee: &impl Ranged,
         function: &Function,
         args: Vec<Operand>,
     ) -> Result<Typed> {
@@ -262,8 +247,8 @@ impl Emitter<'_, '_> {
             let iterable = function.parameters[given.param].conversion == Conversion::Iterable;
             let name = temporary(index);
             let arg = match (&given.operand, iterable, temporaries) {
-                (Operand::Expr(expr), true, true) => {
-                    let (value, source) = self.iterable_source(expr, &name, false)?;
+                (operand, true, true) if matches!(operand, Operand::Expr(_)) => {
+                    let (value, source) = self.iterable_source_operand(operand, &name, false)?;
                     statements.push(quote!(let #name = #value;));
                     Arg::Source(source)
                 }
@@ -320,12 +305,16 @@ impl Emitter<'_, '_> {
 
     // Make a function that the runtime provides a value, which takes tagged
     // arguments, as a function value of the program does.
-    pub(super) fn stored_library(&mut self, callee: &Expr, function: &Function) -> Result<Typed> {
+    pub(super) fn stored_library(
+        &mut self,
+        callee: &Operand,
+        function: &Function,
+    ) -> Result<Typed> {
         if function.operation.is_some() {
-            return Err(unread(callee, function));
+            return Err(unread(&callee.range(), function));
         }
         self.check_multiplies(function, callee.range())?;
-        let guard = self.library_guard(callee)?;
+        let guard = self.library_guard_operand(callee)?;
         let (module, name) = (function.module, function.name);
         let python = self.python();
         let available = |parameter: &&Parameter| HirPythonVersion::from(parameter.since) <= python;
@@ -394,16 +383,19 @@ impl Emitter<'_, '_> {
     // Bind the names that `from module import` takes from the runtime. A
     // constant is a value of the module; a function has no runtime value, and
     // calls reach it by path. A name the runtime lacks is rejected already.
-    pub(super) fn library_import(&mut self, import: &StmtImportFrom, module: &str) -> Result<()> {
-        for alias in &import.names {
-            let name = alias.asname.as_ref().unwrap_or(&alias.name);
-            match library::item(module, &alias.name) {
+    pub(super) fn library_import(
+        &mut self,
+        aliases: &[(&str, &str, TextRange)],
+        module: &str,
+    ) -> Result<()> {
+        for &(original, bound, range) in aliases {
+            match library::item(module, original) {
                 Some(Item::Constant { ty, path, call }) => {
                     let (value, ty) = constant(*ty, path, *call);
-                    self.bind(name.as_str(), name.range(), value, ty)?;
+                    self.bind(bound, range, value, ty)?;
                 }
                 Some(Item::Function(_) | Item::Module | Item::Annotation | Item::ClassSyntax) => {
-                    self.bind_import(name.as_str());
+                    self.bind_import(bound);
                 }
                 None => {}
             }

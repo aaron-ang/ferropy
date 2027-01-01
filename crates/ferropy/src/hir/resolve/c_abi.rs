@@ -1,9 +1,10 @@
 //! C ABI annotation classification isolated from `codegen/`.
 
-use ruff_python_ast::{Expr, Operator};
+use ruff_python_ast::Expr;
 use ty_python_semantic::types::{SpecialFormType, Type as InferredKind};
 
 use crate::analysis::{self, Model, aliases::InferredType};
+use crate::hir::ops::HirOperator;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scalar {
@@ -53,7 +54,7 @@ fn scalar(model: &Model, annotation: &Expr) -> Option<Scalar> {
 /// quoted annotations have no member here.
 fn optional_member<'a>(model: &Model, annotation: &'a Expr) -> Option<&'a Expr> {
     match annotation {
-        Expr::BinOp(binary) if binary.op == Operator::BitOr => {
+        Expr::BinOp(binary) if HirOperator::from(binary.op) == HirOperator::BitOr => {
             with_none(&binary.left, &binary.right)
         }
         Expr::Subscript(subscript) => match special_form(model, &subscript.value)? {

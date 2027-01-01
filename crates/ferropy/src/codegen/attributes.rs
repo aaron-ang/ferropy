@@ -7,7 +7,6 @@
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use ruff_python_ast::{Expr, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
 
 use super::{
@@ -92,10 +91,7 @@ impl Emitter<'_, '_> {
         [object, name]: [&Operand; 2],
         value: Option<&Operand>,
     ) -> Result<Typed> {
-        let literal = match name {
-            Operand::Expr(Expr::StringLiteral(name)) => Some(name.value.to_str()),
-            _ => None,
-        };
+        let literal = name.string_literal();
         if access == Access::Get && literal.is_some() {
             return Err(Unsupported::planned(node, "`getattr` with a literal name"));
         }
@@ -103,7 +99,7 @@ impl Emitter<'_, '_> {
         let block = self.capture(|scope| {
             let (target, receivers) = scope.reflected(object, access)?;
             // The arguments that follow can bind the name again.
-            let held = !matches!(object, Operand::Expr(object) if !scope.stable(object));
+            let held = scope.stable_operand(object);
             let target = if held {
                 quote!(#target.clone())
             } else {
@@ -164,9 +160,10 @@ impl Emitter<'_, '_> {
         object: &Operand,
         access: Access,
     ) -> Result<(TokenStream, Option<Receivers>)> {
-        let (code, receivers) = match object {
-            Operand::Expr(expr) if self.union_of(expr).is_some() => self.object_receivers(expr)?,
-            _ => match self.borrowed_operand(object)? {
+        let (code, receivers) = if self.is_union_operand(object) {
+            self.object_receivers_operand(object)?
+        } else {
+            match self.borrowed_operand(object)? {
                 (code, RustType::Object(class)) => (code, Receivers::Class(class)),
                 (code, RustType::Union(union)) => (code, Receivers::Union(union)),
                 (code, ty) if matches!(access, Access::Set | Access::Delete) && fixed(ty) => {
@@ -179,7 +176,7 @@ impl Emitter<'_, '_> {
                     );
                     return Err(Unsupported::planned(&object.range(), construct));
                 }
-            },
+            }
         };
         let mut concrete = self.program.classes.concrete(receivers).into_iter();
         if concrete.any(|class| !self.classes.exceptions(class).is_empty()) {
@@ -382,7 +379,7 @@ impl Emitter<'_, '_> {
             return Ok(self.undeclared_class(node, access.result())?.0);
         };
         let values = if access == Access::Set {
-            let admitted = value_annotation(def).and_then(|annotation| self.admitted(annotation));
+            let admitted = self.setter_admitted(def);
             vec![expr::conforming(
                 quote!(value),
                 sig.params[1],
@@ -456,15 +453,6 @@ impl Emitter<'_, '_> {
         };
         (code, RustType::Value)
     }
-}
-
-// The annotation of the value that a setter takes.
-fn value_annotation(setter: &StmtFunctionDef) -> Option<&Expr> {
-    setter
-        .parameters
-        .iter_non_variadic_params()
-        .nth(1)?
-        .annotation()
 }
 
 // Report whether nothing can set an attribute of the values of a built-in type.

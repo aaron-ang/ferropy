@@ -4,7 +4,6 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::{
     super::{
@@ -20,7 +19,7 @@ use crate::{
         operators::{Builtin, Side},
         ownership::Operations,
     },
-    hir::{ops::HirOperator, resolve::builtins},
+    hir::ops::HirOperator,
     rust_type::RustType::{self, Bool, Complex, Dict, F64, List},
 };
 
@@ -38,10 +37,7 @@ impl Emitter<'_, '_> {
         let (l, r) = (left.ty, right.ty);
         let (a, b) = (left.code, right.code);
         Ok(match builtin {
-            Builtin::Arithmetic(op) => {
-                let exponent = right.expr.and_then(builtins::signed_literal);
-                arithmetic((a, l), op, (b, r), exponent)
-            }
+            Builtin::Arithmetic(op) => arithmetic((a, l), op, (b, r), right.signed_literal),
             Builtin::Bitwise(op) => bitwise((a, l), op, (b, r)),
             Builtin::Concatenate => {
                 let code = match l {
@@ -64,7 +60,7 @@ impl Emitter<'_, '_> {
             }
             Builtin::CombineSets(op) => (sets::binary(&a, op, &b), l),
             Builtin::CombineDictView(op, Side::Left) => {
-                let range = right.expr.map_or(operation.range, Ranged::range);
+                let range = right.range.unwrap_or(operation.range);
                 let source = self.source_of((b, r), range, Some(right.name))?;
                 let method = match op {
                     HirOperator::BitOr => format_ident!("union"),
@@ -76,7 +72,7 @@ impl Emitter<'_, '_> {
                 (quote!(#a.#method(#source)?), RustType::Set)
             }
             Builtin::CombineDictView(op, Side::Right) => {
-                let range = left.expr.map_or(operation.range, Ranged::range);
+                let range = left.range.unwrap_or(operation.range);
                 let mut sequence = Sequence::default();
                 let other = sequence.bind("other", a);
                 let view = sequence.bind("view", b);
@@ -104,11 +100,11 @@ impl Emitter<'_, '_> {
             }
             Builtin::UpdateSet(op) => (sets::augmented(&a, op, &b), l),
             Builtin::UpdateDict => {
-                let range = right.expr.map_or(operation.range, Ranged::range);
+                let range = right.range.unwrap_or(operation.range);
                 self.dict_augmented_union(range, right.name, a, (b, r))?
             }
             Builtin::ExtendList => {
-                let range = right.expr.map_or(operation.range, Ranged::range);
+                let range = right.range.unwrap_or(operation.range);
                 let source = self.source_of((b, r), range, Some(right.name))?;
                 (updated_list(a, &quote!(list.extend(#source)?;)), List)
             }

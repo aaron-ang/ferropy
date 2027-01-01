@@ -16,7 +16,10 @@ use super::{
     scope::Access, strings,
 };
 use crate::analysis::{self, dunder::Dunder, exceptions, operators as analysis_operators};
-use crate::hir::{ops::HirOperator, resolve::builtins};
+use crate::hir::{
+    ops::HirOperator,
+    resolve::{builtins, types as resolve_types},
+};
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
@@ -48,7 +51,26 @@ impl Emitter<'_, '_> {
             return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
         if let Some(function) = self.program.library_function(self.module, &call.func) {
-            return self.library_function_call(call, function, inferred);
+            let pos = super::operands::positional_args(&call.arguments.args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let passing = if super::unpacking::unpacks(call) {
+                Some(self.passing(call)?)
+            } else {
+                None
+            };
+            let kinds = resolve_types::fold_kinds(&self.resolve(), call);
+            let python = self.python_type(call);
+            return self.library_function_call(
+                call,
+                &Operand::Expr(&call.func),
+                pos,
+                kw,
+                passing,
+                kinds,
+                &python,
+                function,
+                inferred,
+            );
         }
         let variable = match call.func.as_ref() {
             Expr::Name(name) => !analysis::builtin(&self.model, &call.func, &name.id),
@@ -68,41 +90,7 @@ impl Emitter<'_, '_> {
             }
         }
         if let Expr::Attribute(attr) = call.func.as_ref() {
-            if matches!(self.ty(attr.value.as_ref()), Ok(RustType::Future)) {
-                return self.future_method(call, attr, inferred);
-            }
-            if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {
-                let called = self.invoke(call, sig, &attr.attr)?;
-                let called = specialized(called, self.result_type(inferred))?;
-                return Ok(imports::guarded(guard, called));
-            }
-            if builtins::dict_class_method(&self.model, &call.func) {
-                self.check_no_keywords(call)?;
-                let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
-                return self.dict_from_keys(call, &args);
-            }
-            if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
-                return self.sort(call, attr);
-            }
-            if builtins::bytes_class_method(&self.model, &call.func) {
-                return self.bytes_class_method(attr, args);
-            }
-            if builtins::str_class_method(&self.model, &call.func) {
-                self.check_no_keywords(call)?;
-                let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
-                return self.str_maketrans(call, &args);
-            }
-            if bytes::method(self.ty(attr.value.as_ref())?, &attr.attr) {
-                return self.bytes_method(call, attr);
-            }
-            if strings::method(self.ty(attr.value.as_ref())?, &attr.attr) {
-                return self.str_method(call, attr);
-            }
-            if attr.attr.as_str() == "update" && self.ty(attr.value.as_ref())? == Dict {
-                return self.dict_update(call, attr);
-            }
-            self.check_no_keywords(call)?;
-            return self.method(attr, args, inferred, consumption);
+            return self.emit_attribute_call(call, attr, args, inferred, consumption);
         }
         let Expr::Name(name) = call.func.as_ref() else {
             bail!("{}: expected direct call", self.location(call.start()))
@@ -116,6 +104,68 @@ impl Emitter<'_, '_> {
         let called = self.invoke(call, sig, &name.id)?;
         let called = specialized(called, self.result_type(inferred))?;
         Ok(imports::guarded(guard, called))
+    }
+
+    fn emit_attribute_call(
+        &mut self,
+        call: &ExprCall,
+        attr: &ExprAttribute,
+        args: &[Expr],
+        inferred: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
+        if matches!(self.ty(attr.value.as_ref()), Ok(RustType::Future)) {
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.future_method(
+                call,
+                attr,
+                &Operand::Expr(&attr.value),
+                &attr.attr,
+                &pos,
+                &kw,
+                inferred,
+            );
+        }
+        if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {
+            let called = self.invoke(call, sig, &attr.attr)?;
+            let called = specialized(called, self.result_type(inferred))?;
+            return Ok(imports::guarded(guard, called));
+        }
+        if builtins::dict_class_method(&self.model, &call.func) {
+            self.check_no_keywords(call)?;
+            let args = super::operands::positional_args(args);
+            return self.dict_from_keys(call, &args);
+        }
+        if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
+            return self.sort(call, attr);
+        }
+        if builtins::bytes_class_method(&self.model, &call.func) {
+            let args = super::operands::positional_args(args);
+            return self.bytes_class_method(attr, &attr.attr, &args);
+        }
+        if builtins::str_class_method(&self.model, &call.func) {
+            self.check_no_keywords(call)?;
+            let args = super::operands::positional_args(args);
+            return self.str_maketrans(call, &args);
+        }
+        if bytes::method(self.ty(attr.value.as_ref())?, &attr.attr) {
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.bytes_method(attr, &Operand::Expr(&attr.value), &attr.attr, pos, kw);
+        }
+        if strings::method(self.ty(attr.value.as_ref())?, &attr.attr) {
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.str_method(call, attr, &Operand::Expr(&attr.value), &attr.attr, pos, kw);
+        }
+        if attr.attr.as_str() == "update" && self.ty(attr.value.as_ref())? == Dict {
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.dict_update(call, &Operand::Expr(&attr.value), &pos, &kw);
+        }
+        self.check_no_keywords(call)?;
+        self.method(attr, args, inferred, consumption)
     }
 
     // Call the builtin that `name` names.
@@ -145,8 +195,9 @@ impl Emitter<'_, '_> {
             return Ok((quote!({ #print }), RustType::None));
         }
         if name.id.as_str() == "bytes" {
-            let args = args.iter().map(Operand::Expr).collect();
-            return self.bytes_constructor(call, args, &call.arguments.keywords);
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.bytes_constructor(call, pos, kw);
         }
         if name.id.as_str() == "pow" && !call.arguments.keywords.is_empty() {
             return self.pow_keyword_call(call, inferred);
@@ -155,19 +206,29 @@ impl Emitter<'_, '_> {
             return self.round_keyword_call(call, inferred);
         }
         if name.id.as_str() == "sum" {
-            return self.fold(call, &iterables::SUM);
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let kinds = resolve_types::fold_kinds(&self.resolve(), call);
+            let python = self.python_type(call);
+            return self.fold(call, &pos, &kw, kinds, &python, &iterables::SUM);
         }
         if name.id.as_str() == "dict" {
-            return self.dict_constructor(call);
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.dict_constructor(call, &pos, &kw);
         }
         if matches!(
             name.id.as_str(),
             "enumerate" | "zip" | "map" | "filter" | "reversed"
         ) {
-            return self.lazy_builtin(call, name.id.as_str());
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.lazy_builtin(call, &pos, &kw, name.id.as_str());
         }
         if name.id.as_str() == "iter" && args.len() == 2 {
-            return self.lazy_builtin(call, "iter");
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.lazy_builtin(call, &pos, &kw, "iter");
         }
         self.check_no_keywords(call)?;
         let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
@@ -434,7 +495,7 @@ impl Emitter<'_, '_> {
                     && self.converts_index(self.ty(*start)?)
                 {
                     // Both bounds are evaluated before `__index__` runs.
-                    let bounds = [Some(*start), Some(*stop)];
+                    let bounds = [Some(Operand::Expr(start)), Some(Operand::Expr(stop))];
                     let (operands, bounds) = self.integer_operands(&bounds, false, &[0, 1])?;
                     let mut sequence = Sequence::default();
                     let list = sequence.bind("receiver", quote!(&#value));
@@ -705,18 +766,16 @@ impl Emitter<'_, '_> {
         ))
     }
 
-    fn pow_operand<'e>(&self, operand: &Operand<'e>, (code, ty): Typed) -> operators::Operand<'e> {
-        let (expr, name) = match operand {
-            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
-                (Some(*expr), self.python_type(*expr))
-            }
-            Operand::Value(..) => (None, "object".to_owned()),
-        };
+    fn pow_operand(&self, operand: &Operand<'_>, (code, ty): Typed) -> operators::Operand {
+        let described = self.operand_python_type(operand);
+        let name = described.clone().unwrap_or_else(|| "object".to_owned());
         operators::Operand {
             code,
             ty,
             name,
-            expr,
+            described,
+            range: operand.source_range(),
+            signed_literal: operand.signed_literal(),
         }
     }
 
@@ -1071,8 +1130,11 @@ impl Emitter<'_, '_> {
                 quote!(rt::PyRange::from_stop((#end).clone()))
             }
             [Operand::Expr(start), Operand::Expr(end)] => {
-                let (sequence, values) =
-                    self.integer_operands(&[Some(start), Some(end)], false, &[0, 1])?;
+                let (sequence, values) = self.integer_operands(
+                    &[Some(Operand::Expr(start)), Some(Operand::Expr(end))],
+                    false,
+                    &[0, 1],
+                )?;
                 sequence.block(quote!(rt::PyRange::from_bounds(#(#values),*)))
             }
             [start, end] => {
@@ -1086,7 +1148,11 @@ impl Emitter<'_, '_> {
                 Operand::Expr(step),
             ] => {
                 let (sequence, values) = self.integer_operands(
-                    &[Some(start), Some(end), Some(step)],
+                    &[
+                        Some(Operand::Expr(start)),
+                        Some(Operand::Expr(end)),
+                        Some(Operand::Expr(step)),
+                    ],
                     false,
                     &[0, 1, 2],
                 )?;

@@ -3,7 +3,7 @@
 
 use ruff_python_ast::{Expr, ExprCall, ExprGenerator};
 
-use crate::analysis::Model;
+use crate::{analysis::Model, hir::resolve::builtins};
 
 /// How an expression gives an iterable.
 #[derive(Clone, Copy)]
@@ -56,30 +56,7 @@ fn is_fast_range(call: &ExprCall) -> bool {
     }
     match args {
         [_] | [_, _] => true,
-        [_, _, step] => {
-            let (literal, negative) = match step {
-                Expr::UnaryOp(u)
-                    if matches!(
-                        u.op,
-                        ruff_python_ast::UnaryOp::USub | ruff_python_ast::UnaryOp::UAdd
-                    ) =>
-                {
-                    (u.operand.as_ref(), u.op == ruff_python_ast::UnaryOp::USub)
-                }
-                _ => (step, false),
-            };
-            let Expr::NumberLiteral(n) = literal else {
-                return false;
-            };
-            let ruff_python_ast::Number::Int(i) = &n.value else {
-                return false;
-            };
-            let value = i.as_i64().map_or_else(
-                || (negative && i.as_u64() == Some(i64::MIN.unsigned_abs())).then_some(i64::MIN),
-                |v| Some(if negative { -v } else { v }),
-            );
-            matches!(value, Some(v) if v != 0)
-        }
+        [_, _, step] => builtins::signed_literal(step).is_some_and(|v| v != 0),
         _ => false,
     }
 }

@@ -3,9 +3,9 @@
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::{Ranged, TextRange};
 
+use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, classes, state::Shared};
@@ -141,24 +141,35 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `dict.update` with its positional and keyword arguments.
-    pub(super) fn dict_update(&mut self, call: &ExprCall, attr: &ExprAttribute) -> Result<Typed> {
-        let (value, _) = self.borrowed(&attr.value)?;
-        let positional = Self::positional_argument(call)?;
-        if positional.is_none() && call.arguments.keywords.is_empty() {
+    pub(super) fn dict_update(
+        &mut self,
+        node: &impl Ranged,
+        receiver: &Operand,
+        args: &[Operand],
+        keywords: &[KeywordArg<'_>],
+    ) -> Result<Typed> {
+        let (value, _) = self.borrowed_operand(receiver)?;
+        let positional = Self::positional_argument(node, args)?;
+        if positional.is_none() && keywords.is_empty() {
             return Ok((quote!({ let _ = &#value; }), RustType::None));
         }
-        let code = self.dict_block(&quote!(&#value), positional, &call.arguments.keywords)?;
+        let code = self.dict_block(&quote!(&#value), positional, keywords)?;
         Ok((quote!({ #code }), RustType::None))
     }
 
     // Emit the `dict` constructor, which takes at most one positional argument
     // and any keyword arguments.
-    pub(super) fn dict_constructor(&mut self, call: &ExprCall) -> Result<Typed> {
-        let positional = Self::positional_argument(call)?;
-        if positional.is_none() && call.arguments.keywords.is_empty() {
+    pub(super) fn dict_constructor(
+        &mut self,
+        node: &impl Ranged,
+        args: &[Operand],
+        keywords: &[KeywordArg<'_>],
+    ) -> Result<Typed> {
+        let positional = Self::positional_argument(node, args)?;
+        if positional.is_none() && keywords.is_empty() {
             return Ok((quote!(PyDict::new()), Dict));
         }
-        let code = self.dict_block(&quote!(PyDict::new()), positional, &call.arguments.keywords)?;
+        let code = self.dict_block(&quote!(PyDict::new()), positional, keywords)?;
         Ok((quote!({ #code receiver }), Dict))
     }
 
@@ -276,15 +287,15 @@ impl Emitter<'_, '_> {
     // Emit `dict.fromkeys` with its iterable of keys and its value, which is
     // `None` when the call gives none.
     // Python evaluates the value before it calls `iter` on the keys.
-    pub(super) fn dict_from_keys(&mut self, call: &ExprCall, args: &[Operand]) -> Result<Typed> {
+    pub(super) fn dict_from_keys(&mut self, node: &impl Ranged, args: &[Operand]) -> Result<Typed> {
         let code = match args {
             [keys] => {
                 let keys = self.source_operand(keys)?;
                 quote!(PyDict::from_keys(#keys, &Value::None)?)
             }
-            [Operand::Expr(keys), value] => {
+            [keys, value] if matches!(keys, Operand::Expr(_)) => {
                 let (keys_value, keys) =
-                    self.iterable_source(keys, &format_ident!("keys"), false)?;
+                    self.iterable_source_operand(keys, &format_ident!("keys"), false)?;
                 let value = self.boxed_operand(value)?;
                 quote!({
                     let keys = #keys_value;
@@ -302,7 +313,7 @@ impl Emitter<'_, '_> {
             }
             _ => {
                 return Err(Unsupported::operation(
-                    call,
+                    node,
                     "`dict.fromkeys` with other arguments",
                 ));
             }
@@ -311,12 +322,15 @@ impl Emitter<'_, '_> {
     }
 
     // The one positional argument of a `dict` call or `dict.update`, if any.
-    fn positional_argument(call: &ExprCall) -> Result<Option<&Expr>> {
-        match call.arguments.args.as_ref() {
+    fn positional_argument<'a>(
+        node: &impl Ranged,
+        args: &'a [Operand<'a>],
+    ) -> Result<Option<&'a Operand<'a>>> {
+        match args {
             [] => Ok(None),
-            [arg] if !arg.is_starred_expr() => Ok(Some(arg)),
+            [arg] if !arg.is_starred() => Ok(Some(arg)),
             _ => Err(Unsupported::operation(
-                call,
+                node,
                 "a dict call with other positional arguments",
             )),
         }
@@ -328,25 +342,25 @@ impl Emitter<'_, '_> {
     fn dict_block(
         &mut self,
         target: &TokenStream,
-        positional: Option<&Expr>,
-        keywords: &[Keyword],
+        positional: Option<&Operand>,
+        keywords: &[KeywordArg<'_>],
     ) -> Result<TokenStream> {
         let mut code = quote!(let receiver = #target;);
         let mut apply = TokenStream::new();
         if let Some(arg) = positional {
-            let ty = self.ty(arg)?;
+            let ty = self.operand_type(arg)?;
             if ty == Dict {
-                let (other, _) = self.expr(arg)?;
+                let (other, _) = self.value_operand(arg)?;
                 code.extend(quote!(let other = #other;));
                 apply.extend(quote!(receiver.update(&other)?;));
             } else if self.mapping_receivers(ty).is_some() {
-                let (object, receivers) = self.object_receivers(arg)?;
+                let (object, receivers) = self.object_receivers_operand(arg)?;
                 code.extend(quote!(let target = #object.clone();));
                 let (keys, item) = self.mapping_entries(arg.range(), receivers)?;
                 apply.extend(quote!(receiver.update_mapping(#keys, #item)?;));
             } else {
                 let (value, source) =
-                    self.iterable_source(arg, &format_ident!("iterable"), false)?;
+                    self.iterable_source_operand(arg, &format_ident!("iterable"), false)?;
                 code.extend(quote!(let iterable = #value;));
                 apply.extend(quote!(receiver.update_pairs(#source)?;));
             }
@@ -361,12 +375,16 @@ impl Emitter<'_, '_> {
 
     // The names and values of keyword arguments, or `None` when one of them is a
     // `**` argument.
-    fn named_values(&mut self, keywords: &[Keyword]) -> Result<Option<Vec<(String, TokenStream)>>> {
+    fn named_values(
+        &mut self,
+        keywords: &[KeywordArg<'_>],
+    ) -> Result<Option<Vec<(String, TokenStream)>>> {
         keywords
             .iter()
             .map(|keyword| {
-                let name = keyword.arg.as_ref().map(ToString::to_string);
-                name.map(|name| Ok((name, self.boxed(&keyword.value)?)))
+                keyword
+                    .name
+                    .map(|name| Ok((name.to_owned(), self.boxed_operand(&keyword.value)?)))
                     .transpose()
             })
             .collect()
@@ -374,13 +392,13 @@ impl Emitter<'_, '_> {
 
     // Emit the `(name, value)` pairs of keyword arguments. The names that a call
     // writes out differ, so only a `**` argument can repeat one.
-    fn keyword_pairs(&mut self, keywords: &[Keyword]) -> Result<TokenStream> {
+    fn keyword_pairs(&mut self, keywords: &[KeywordArg<'_>]) -> Result<TokenStream> {
         if let Some(named) = self.named_values(keywords)? {
             let (names, values): (Vec<_>, Vec<_>) = named.into_iter().unzip();
             return Ok(quote!([#((Value::Str(#names.to_owned()), #values)),*]));
         }
         let mut merges = TokenStream::new();
-        for run in keywords.chunk_by(|a, b| a.arg.is_some() && b.arg.is_some()) {
+        for run in keywords.chunk_by(|a, b| a.name.is_some() && b.name.is_some()) {
             if let Some(named) = self.named_values(run)? {
                 let (names, values): (Vec<_>, Vec<_>) = named.into_iter().unzip();
                 merges.extend(quote!(
@@ -400,10 +418,10 @@ impl Emitter<'_, '_> {
     }
 
     // Merge the entries of a `**` argument into `rest`.
-    pub(super) fn merge_mapping(&mut self, mapping: &Expr) -> Result<TokenStream> {
-        let ty = self.ty(mapping)?;
+    pub(super) fn merge_mapping(&mut self, mapping: &Operand) -> Result<TokenStream> {
+        let ty = self.operand_type(mapping)?;
         if self.mapping_receivers(ty).is_some() {
-            let (object, receivers) = self.object_receivers(mapping)?;
+            let (object, receivers) = self.object_receivers_operand(mapping)?;
             let (keys, item) = self.mapping_entries(mapping.range(), receivers)?;
             return Ok(quote!({
                 let target = #object.clone();
@@ -412,11 +430,11 @@ impl Emitter<'_, '_> {
         }
         if ty != Dict {
             return Err(Unsupported::operation(
-                mapping,
+                &mapping.range(),
                 "`**` of a value that is not a dict or an object with `keys`",
             ));
         }
-        let (dict, _) = self.borrowed(mapping)?;
+        let (dict, _) = self.borrowed_operand(mapping)?;
         Ok(quote!(rest.unpack(&#dict)?;))
     }
 }

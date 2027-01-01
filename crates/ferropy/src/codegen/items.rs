@@ -141,7 +141,12 @@ impl Emitter<'_, '_> {
         if matches!(place.kind, Kind::Slice(_)) {
             left.0 = Operations::allocate(left.0);
         }
-        let mut value = self.augmented(assign, left)?;
+        let mut value = self.augmented(
+            assign.op.into(),
+            &super::operands::Operand::Expr(&assign.target),
+            &super::operands::Operand::Expr(&assign.value),
+            left,
+        )?;
         if !matches!(place.kind, Kind::Object(_) | Kind::Tagged(_)) {
             value = (expr::boxed(value), RustType::Value);
         }
@@ -183,8 +188,7 @@ impl Emitter<'_, '_> {
             (Kind::Builtin(ty), self.boxed(&sub.slice)?)
         } else if let Some(slice) = sub.slice.as_slice_expr() {
             if ty == RustType::Range {
-                let bounds =
-                    [&slice.lower, &slice.upper, &slice.step].map(|bound| bound.as_deref());
+                let bounds = super::operands::slice_bounds(slice);
                 let (operands, values) = self.integer_operands(&bounds, true, &[2, 0, 1])?;
                 if !operands.is_empty() {
                     container = sequence.bind("target", quote!(&#container));
@@ -192,7 +196,8 @@ impl Emitter<'_, '_> {
                 }
                 (Kind::Slice(ty), quote!((#(#values),*)))
             } else {
-                (Kind::Slice(ty), self.slice(slice)?)
+                let bounds = super::operands::slice_bounds(slice);
+                (Kind::Slice(ty), self.slice(&bounds)?)
             }
         } else if matches!(
             ty,
@@ -212,7 +217,7 @@ impl Emitter<'_, '_> {
                 | RustType::Bytes
                 | RustType::List
                 | RustType::Tuple
-                | RustType::Range => self.index(&sub.slice)?,
+                | RustType::Range => self.index(&super::operands::Operand::Expr(&sub.slice))?,
                 _ => bail!(
                     "{}: unsupported subscript of {}",
                     self.location(sub.start()),
@@ -235,7 +240,7 @@ impl Emitter<'_, '_> {
             let (container, receivers) = self.object_receivers(&sub.value)?;
             (quote!(#container.clone()), Kind::Object(receivers))
         } else {
-            let objects = self.member_objects(&sub.value);
+            let objects = self.member_objects_operand(&super::operands::Operand::Expr(&sub.value));
             (self.boxed(&sub.value)?, Kind::Tagged(objects))
         };
         let (key, ty) = self.expr(&sub.slice)?;
@@ -267,7 +272,8 @@ impl Emitter<'_, '_> {
             (Kind::Builtin(ty), quote!(#key.clone()), key)
         } else if let Expr::Slice(slice) = sub.slice.as_ref() {
             self.check_slice_target(sub, ty, "assigning to")?;
-            let slice = self.augmented_slice(&mut sequence, slice)?;
+            let bounds = super::operands::slice_bounds(slice);
+            let slice = self.augmented_slice(&mut sequence, &bounds)?;
             (Kind::Slice(ty), slice.clone(), slice)
         } else if ty == RustType::List && self.ty(sub.slice.as_ref())? == RustType::Slice {
             let (slice, _) = self.expr(&sub.slice)?;

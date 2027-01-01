@@ -253,9 +253,23 @@ impl Emitter<'_, '_> {
                 .clone()
         };
         if decorators::decorated(self.program, self.module, def) {
-            return self.decorated_definition(def, &key);
+            let decs: Vec<_> = decorators::running(self.program, self.module, def)
+                .into_iter()
+                .map(|d| (d.range(), super::operands::Operand::Expr(&d.expression)))
+                .collect();
+            let ty = self.ty(def)?;
+            let defaults = self.def_default_operands(def);
+            return self.decorated_definition(
+                def.name.as_str(),
+                def.name.range(),
+                &key,
+                ty,
+                &decs,
+                |scope| scope.store_defaults(&key, &defaults, |scope| scope.check_signature(def)),
+            );
         }
-        self.store_defaults(def, &key)?;
+        let defaults = self.def_default_operands(def);
+        self.store_defaults(&key, &defaults, |scope| scope.check_signature(def))?;
         self.define(def, &key)
     }
 
@@ -406,7 +420,12 @@ impl Emitter<'_, '_> {
             }
             HirExpr::Name(name) => {
                 let left = self.expr_id(hir_body, target)?;
-                let (value, ty) = self.augmented(assign, left)?;
+                let (value, ty) = self.augmented(
+                    assign.op.into(),
+                    &super::operands::Operand::Expr(&assign.target),
+                    &super::operands::Operand::Expr(&assign.value),
+                    left,
+                )?;
                 self.assign(name, value, ty)
             }
             HirExpr::Subscript { raw: sub, .. } => self.augment_item(assign, sub),
@@ -683,11 +702,20 @@ impl Emitter<'_, '_> {
         Ok(match args {
             _ if !args.iter().any(Expr::is_starred_expr) => None,
             [Expr::Starred(starred)] if evaluated > 0 => {
-                let iterable = temporaries.bind("p0", self.starred(starred)?);
+                let iterable = temporaries.bind(
+                    "p0",
+                    self.starred(&super::operands::Operand::Expr(&starred.value))?,
+                );
                 Some(quote!(#iterable.starred()?))
             }
-            _ if evaluated == 0 => Some(self.elements(args)?),
-            _ => Some(temporaries.bind("p0", self.elements(args)?)),
+            _ if evaluated == 0 => {
+                let args = super::operands::positional_args(args);
+                Some(self.elements(&args)?)
+            }
+            _ => {
+                let args = super::operands::positional_args(args);
+                Some(temporaries.bind("p0", self.elements(&args)?))
+            }
         })
     }
 

@@ -5,7 +5,7 @@ use std::{collections::HashSet, mem, rc::Rc};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprAwait, ExprCall};
+use ruff_python_ast::{Expr, ExprAwait, ExprCall};
 use ruff_text_size::Ranged;
 
 use super::{
@@ -66,9 +66,19 @@ impl Emitter<'_, '_> {
             return Ok(Awaited::Value(value));
         }
         if let Expr::Call(call) = operand
-            && let Some(value) = self.asyncio_awaited(call, result)?
+            && let Some(operation) = self
+                .program
+                .library_function(self.module, &call.func)
+                .and_then(|function| function.operation)
         {
-            return Ok(Awaited::Value(value));
+            let guard = self.library_guard(&call.func)?;
+            let pos = super::operands::positional_args(&call.arguments.args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            if let Some(value) =
+                self.asyncio_awaited(call, operation, guard.as_ref(), &pos, &kw, result)?
+            {
+                return Ok(Awaited::Value(value));
+            }
         }
         let ty = self.ty(operand)?;
         let (value, ty) = match operand {
@@ -284,11 +294,8 @@ impl Emitter<'_, '_> {
 }
 
 /// Reject a call of a method of a generator or a coroutine.
-pub(super) fn unknown_method(attr: &ExprAttribute, kind: &str) -> anyhow::Error {
-    Unsupported::operation(
-        attr,
-        format!("this call of method `{}` of a {kind}", attr.attr),
-    )
+pub(super) fn unknown_method(node: &impl Ranged, name: &str, kind: &str) -> anyhow::Error {
+    Unsupported::operation(node, format!("this call of method `{name}` of a {kind}"))
 }
 
 /// The argument that passes `value` to a parameter.

@@ -1,12 +1,11 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprSlice, ExprStarred};
-use ruff_text_size::Ranged;
 
 use super::{
     Emitter, Unsupported,
     expr::{self, ExprContext, Typed},
+    operands::Operand,
     sequence::Sequence,
 };
 use crate::hir::expr::{ExprId, HirExpr};
@@ -14,19 +13,16 @@ use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
     // An index borrows an int local instead of cloning it.
-    pub(super) fn index(&mut self, expr: &Expr) -> Result<TokenStream> {
-        if let Expr::Name(name) = expr {
-            let (value, ty) = self.read(name, false)?;
-            if ty == RustType::Int {
-                return Ok(quote!(&#value));
-            }
+    pub(super) fn index(&mut self, operand: &Operand) -> Result<TokenStream> {
+        if let Some(value) = self.read_int_name_operand(operand)? {
+            return Ok(quote!(&#value));
         }
-        if self.converts_index(self.ty(expr)?) {
-            let object = self.expr(expr)?;
-            let index = self.object_index(expr.range(), object)?;
+        if self.converts_index(self.operand_type(operand)?) {
+            let object = self.value_operand(operand)?;
+            let index = self.object_index(operand.range(), object)?;
             return Ok(quote!(&{ #index }));
         }
-        let value = self.expected(expr, RustType::Int)?;
+        let value = self.expected_operand(operand, RustType::Int)?;
         Ok(quote!(&#value))
     }
 
@@ -37,16 +33,16 @@ impl Emitter<'_, '_> {
     // which are empty unless an operand can be an object.
     pub(super) fn integer_operands(
         &mut self,
-        operands: &[Option<&Expr>],
+        operands: &[Option<Operand<'_>>],
         optional: bool,
         conversions: &[usize],
     ) -> Result<(Sequence, Vec<TokenStream>)> {
         if !self.any_converts_index(operands)? {
             let target = integer(optional);
             let mut values = Vec::new();
-            for operand in operands.iter().copied() {
+            for operand in operands {
                 values.push(if let Some(operand) = operand {
-                    self.expected(operand, target)?
+                    self.expected_operand(operand, target)?
                 } else {
                     quote!(None)
                 });
@@ -60,9 +56,9 @@ impl Emitter<'_, '_> {
 
     // Report whether an operand can be an object, which converts with
     // `__index__`.
-    fn any_converts_index(&self, operands: &[Option<&Expr>]) -> Result<bool> {
-        for operand in operands.iter().copied().flatten() {
-            if self.converts_index(self.ty(operand)?) {
+    fn any_converts_index(&self, operands: &[Option<Operand<'_>>]) -> Result<bool> {
+        for operand in operands.iter().flatten() {
+            if self.converts_index(self.operand_type(operand)?) {
                 return Ok(true);
             }
         }
@@ -72,18 +68,20 @@ impl Emitter<'_, '_> {
     // Evaluate the operands of `integer_operands` left to right.
     fn held_operands(
         &mut self,
-        operands: &[Option<&Expr>],
+        operands: &[Option<Operand<'_>>],
         optional: bool,
     ) -> Result<(Sequence, Vec<Typed>)> {
         let target = integer(optional);
         let mut sequence = Sequence::default();
         let mut held = Vec::new();
-        for (index, operand) in operands.iter().copied().enumerate() {
+        for (index, operand) in operands.iter().enumerate() {
             let (value, ty) = match operand {
                 None => (quote!(None::<PyInt>), target),
                 // The code can have a narrower class than ty gives.
-                Some(operand) if self.converts_index(self.ty(operand)?) => self.expr(operand)?,
-                Some(operand) => (self.expected(operand, target)?, target),
+                Some(operand) if self.converts_index(self.operand_type(operand)?) => {
+                    self.value_operand(operand)?
+                }
+                Some(operand) => (self.expected_operand(operand, target)?, target),
             };
             held.push((sequence.bind(&operand_name(index), value), ty));
         }
@@ -95,13 +93,13 @@ impl Emitter<'_, '_> {
     fn convert_operands(
         &mut self,
         sequence: &mut Sequence,
-        operands: &[Option<&Expr>],
+        operands: &[Option<Operand<'_>>],
         held: &[Typed],
         optional: bool,
         conversions: &[usize],
     ) -> Result<()> {
         for &index in conversions {
-            let Some(operand) = operands[index] else {
+            let Some(operand) = &operands[index] else {
                 continue;
             };
             let (value, ty) = &held[index];
@@ -128,20 +126,19 @@ impl Emitter<'_, '_> {
     pub(super) fn augmented_slice(
         &mut self,
         sequence: &mut Sequence,
-        slice: &ExprSlice,
+        bounds: &[Option<Operand<'_>>; 3],
     ) -> Result<TokenStream> {
-        let bounds = [&slice.lower, &slice.upper, &slice.step].map(|bound| bound.as_deref());
-        if !self.any_converts_index(&bounds)? {
-            let slice = self.slice(slice)?;
+        if !self.any_converts_index(bounds)? {
+            let slice = self.slice(bounds)?;
             return Ok(sequence.bind("slice", slice));
         }
-        let (evaluated, held) = self.held_operands(&bounds, true)?;
+        let (evaluated, held) = self.held_operands(bounds, true)?;
         sequence.append(evaluated);
         let mut conversion = Sequence::default();
         for (index, (value, _)) in held.iter().enumerate() {
             conversion.bind(&operand_name(index), quote!(#value.clone()));
         }
-        self.convert_operands(&mut conversion, &bounds, &held, true, &[2, 0, 1])?;
+        self.convert_operands(&mut conversion, bounds, &held, true, &[2, 0, 1])?;
         let values = held.iter().map(|(value, _)| value);
         Ok(conversion.block(quote!(rt::Slice::new(#(#values),*)?)))
     }
@@ -149,9 +146,8 @@ impl Emitter<'_, '_> {
     // Evaluate the bounds left to right, then convert the step, the lower
     // bound and the upper bound with `__index__`, in that order, as CPython
     // does. Then build a runtime slice.
-    pub(super) fn slice(&mut self, slice: &ExprSlice) -> Result<TokenStream> {
-        let bounds = [&slice.lower, &slice.upper, &slice.step].map(|bound| bound.as_deref());
-        let (sequence, values) = self.integer_operands(&bounds, true, &[2, 0, 1])?;
+    pub(super) fn slice(&mut self, bounds: &[Option<Operand<'_>>; 3]) -> Result<TokenStream> {
+        let (sequence, values) = self.integer_operands(bounds, true, &[2, 0, 1])?;
         Ok(sequence.block(quote!(rt::Slice::new(#(#values),*)?)))
     }
 
@@ -234,10 +230,10 @@ impl Emitter<'_, '_> {
                     HirExpr::Starred { value, .. } => Some(self.starred_in(ctx, *value)?),
                     _ => None,
                 },
-                ExprContext::Shallow(_) => match ctx.ast(id) {
-                    Expr::Starred(starred) => Some(self.starred(starred)?),
-                    _ => None,
-                },
+                ExprContext::Shallow(_) => Operand::Expr(ctx.ast(id))
+                    .starred_inner()
+                    .map(|inner| self.starred(&inner))
+                    .transpose()?,
             };
             if let Some(iterable) = starred {
                 steps.push(quote!(values.extend(#iterable.starred()?);));
@@ -255,43 +251,22 @@ impl Emitter<'_, '_> {
 
     // Python extends the display with a starred element's items before it
     // evaluates the next element.
-    pub(super) fn elements(&mut self, elements: &[Expr]) -> Result<TokenStream> {
-        if !elements.iter().any(Expr::is_starred_expr) {
-            let values = elements
-                .iter()
-                .map(|element| self.boxed(element))
-                .collect::<Result<Vec<_>>>()?;
-            return Ok(quote!(vec![#(#values),*]));
-        }
-        let mut steps = Vec::new();
-        for element in elements {
-            if let Expr::Starred(starred) = element {
-                let iterable = self.starred(starred)?;
-                steps.push(quote!(values.extend(#iterable.starred()?);));
-            } else {
-                let value = self.boxed(element)?;
-                steps.push(quote!(values.push(#value);));
-            }
-        }
-        Ok(quote!({
-            let mut values = Vec::new();
-            #(#steps)*
-            values
-        }))
+    pub(super) fn elements(&mut self, elements: &[Operand]) -> Result<TokenStream> {
+        self.operand_elements(elements)
     }
 
     fn starred_in(&mut self, ctx: ExprContext, value: ExprId) -> Result<TokenStream> {
         let typed = self.expr_in(ctx, value)?;
-        self.starred_value(typed, ctx.ast(value))
+        self.starred_value(typed, &Operand::Expr(ctx.ast(value)))
     }
 
     // Box the iterable a starred element unpacks.
-    pub(super) fn starred(&mut self, starred: &ExprStarred) -> Result<TokenStream> {
-        let typed = self.expr(&starred.value)?;
-        self.starred_value(typed, starred.value.as_ref())
+    pub(super) fn starred(&mut self, value: &Operand) -> Result<TokenStream> {
+        let typed = self.value_operand(value)?;
+        self.starred_value(typed, value)
     }
 
-    fn starred_value(&self, (code, ty): Typed, value: &Expr) -> Result<TokenStream> {
+    fn starred_value(&self, (code, ty): Typed, value: &Operand) -> Result<TokenStream> {
         if !matches!(
             ty,
             RustType::String
@@ -307,9 +282,12 @@ impl Emitter<'_, '_> {
                 | RustType::Value
                 | RustType::Union(_)
         ) {
+            let python = self
+                .operand_python_type(value)
+                .unwrap_or_else(|| "object".to_owned());
             return Err(Unsupported::operation(
-                value,
-                format!("unpacking a value of type `{}`", self.python_type(value)),
+                &value.range(),
+                format!("unpacking a value of type `{python}`"),
             ));
         }
         Ok(expr::boxed((code, ty)))

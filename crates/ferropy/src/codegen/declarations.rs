@@ -13,6 +13,7 @@ use super::expr::{Admitted, render_admitted};
 use super::{
     Emitter, Signature, classes,
     functions::held,
+    operands::Operand,
     state::{Capture, Coroutine},
 };
 use crate::analysis::{
@@ -296,7 +297,7 @@ impl Emitter<'_, '_> {
                 Some(default) => {
                     let captures = nested.then_some(&mut captures);
                     let local = default_key(classes::original(&key), &param.name);
-                    Some(self.declare_default(default, &mut ty, local, captures)?)
+                    Some(self.declare_default(&Operand::Expr(default), &mut ty, local, captures)?)
                 }
                 None => None,
             };

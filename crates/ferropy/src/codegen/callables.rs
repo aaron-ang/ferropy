@@ -219,7 +219,7 @@ impl Emitter<'_, '_> {
         match function {
             Expr::Name(name) if name.id.as_str() == "bytes" => {
                 let args = args.map(|arg| Operand::Value(arg, at)).collect();
-                self.bytes_constructor(function, args, &[])
+                self.bytes_constructor(function, args, Vec::new())
             }
             Expr::Name(name) => {
                 let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
@@ -320,7 +320,7 @@ impl Emitter<'_, '_> {
             });
         }
         if let Some(attr) = self.builtin_method_read(function) {
-            let (setup, receiver) = self.held_receiver(attr)?;
+            let (setup, receiver) = self.held_receiver(attr, &Operand::Expr(&attr.value))?;
             let python = self.python_type(&attr.value);
             let value =
                 self.builtin_method(function, receiver, &python, &attr.attr, args, returns)?;

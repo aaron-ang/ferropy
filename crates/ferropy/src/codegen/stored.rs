@@ -19,7 +19,7 @@ use super::state::{Capture, Fallback, Kind};
 use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
 use crate::analysis::{self, closure, decorators};
-use crate::hir::resolve::types as resolve_types;
+use crate::hir::resolve::{builtin_methods as resolve_methods, types as resolve_types};
 use crate::program::FunctionRead;
 use crate::rust_type::{Class, Receivers, RustType};
 
@@ -153,7 +153,10 @@ impl Emitter<'_, '_> {
             _ => return Ok(None),
         };
         if let Some(attr) = self.builtin_method_read(expr) {
-            return self.stored_builtin_method(attr).map(Some);
+            let taken = resolve_methods::argument_types(&self.resolve(), attr);
+            return self
+                .stored_builtin_method(attr, &Operand::Expr(&attr.value), &attr.attr, taken)
+                .map(Some);
         }
         if self.builtin_function(expr) {
             return if is_function_literal {
@@ -656,7 +659,7 @@ impl Emitter<'_, '_> {
     // same function.
     fn stored_builtin(&mut self, function: &Expr) -> Result<Typed> {
         if let Some(runtime) = self.program.library_function(self.module, function) {
-            return self.stored_library(function, runtime);
+            return self.stored_library(&Operand::Expr(function), runtime);
         }
         let name = function
             .as_name_expr()
@@ -880,7 +883,7 @@ impl Emitter<'_, '_> {
         let mut statements = Vec::new();
         for arg in &call.arguments.args {
             statements.push(if let Expr::Starred(starred) = arg {
-                let iterable = self.starred(starred)?;
+                let iterable = self.starred(&Operand::Expr(&starred.value))?;
                 if delayed.is_some() {
                     quote!(let starred = #iterable;)
                 } else {

@@ -2,15 +2,22 @@
 //! from expressions and a function value receives already evaluated.
 
 use anyhow::{Result, bail};
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use ruff_python_ast::{Expr, Keyword};
+use ruff_python_ast::{Expr, ExprAttribute, ExprSlice, Keyword, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::arguments::KeywordArg;
-use super::expr::{self, Typed};
+use super::expr::{self, Admitted, Typed};
+use super::functions::Implicit;
+use super::iteration::{Iterated, Kind as IterKind};
 use super::{Emitter, Unsupported, sequence::Sequence};
-use crate::{analysis::dunder::Dunder, rust_type::RustType};
+use crate::{
+    analysis::{self, dunder::Dunder, iterables::Form},
+    hir::resolve::{builtins, ordering::OrderItems, types as resolve_types},
+    rust_type::{self, Receivers, RustType},
+    syntax,
+};
 
 /// An argument of a builtin function or method.
 pub(super) enum Operand<'e> {
@@ -24,7 +31,7 @@ pub(super) enum Operand<'e> {
     Held(Typed, &'e Expr),
 }
 
-impl Operand<'_> {
+impl<'e> Operand<'e> {
     pub(super) fn start(&self) -> TextSize {
         match self {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => expr.start(),
@@ -50,6 +57,52 @@ impl Operand<'_> {
     pub(super) fn is_attribute(&self) -> bool {
         matches!(self, Operand::Expr(expr) if expr.is_attribute_expr())
     }
+
+    pub(super) fn is_starred(&self) -> bool {
+        matches!(self, Operand::Expr(expr) if expr.is_starred_expr())
+    }
+
+    pub(super) fn string_literal(&self) -> Option<&'e str> {
+        let Operand::Expr(Expr::StringLiteral(literal)) = self else {
+            return None;
+        };
+        Some(literal.value.to_str())
+    }
+
+    pub(super) fn starred_inner(&self) -> Option<Operand<'e>> {
+        let Operand::Expr(Expr::Starred(starred)) = self else {
+            return None;
+        };
+        Some(Operand::Expr(starred.value.as_ref()))
+    }
+
+    pub(super) fn signed_literal(&self) -> Option<i64> {
+        let (Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr)) = self else {
+            return None;
+        };
+        builtins::signed_literal(expr)
+    }
+
+    pub(super) fn is_constant(&self) -> bool {
+        matches!(self, Operand::Expr(expr) if syntax::constant(expr))
+    }
+
+    pub(super) fn source_range(&self) -> Option<TextRange> {
+        match self {
+            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
+                Some(expr.range())
+            }
+            Operand::Value(..) => None,
+        }
+    }
+}
+
+pub(super) fn slice_bounds(slice: &ExprSlice) -> [Option<Operand<'_>>; 3] {
+    [&slice.lower, &slice.upper, &slice.step].map(|bound| bound.as_deref().map(Operand::Expr))
+}
+
+pub(super) fn positional_args(args: &[Expr]) -> Vec<Operand<'_>> {
+    args.iter().map(Operand::Expr).collect()
 }
 
 pub(super) fn keyword_args(keywords: &[Keyword]) -> Vec<KeywordArg<'_>> {
@@ -63,7 +116,7 @@ pub(super) fn keyword_args(keywords: &[Keyword]) -> Vec<KeywordArg<'_>> {
         .collect()
 }
 
-impl Emitter<'_, '_> {
+impl<'db> Emitter<'_, 'db> {
     pub(super) fn operand_type(&self, operand: &Operand) -> Result<RustType> {
         match operand {
             Operand::Expr(expr) => self.ty(*expr),
@@ -157,8 +210,8 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn index_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
-        if let Operand::Expr(expr) = operand {
-            self.index(expr)
+        if matches!(operand, Operand::Expr(_)) {
+            self.index(operand)
         } else {
             let value = self.integer_operand(operand)?;
             Ok(quote!(&{ #value }))
@@ -231,5 +284,287 @@ impl Emitter<'_, '_> {
             *operand = Operand::Held((held, ty), expr);
         }
         Ok(())
+    }
+
+    pub(super) fn operand_python_type(&self, operand: &Operand) -> Option<String> {
+        match operand {
+            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
+                Some(self.python_type(*expr))
+            }
+            Operand::Value(..) => None,
+        }
+    }
+
+    pub(super) fn iterable_source_operand(
+        &mut self,
+        operand: &Operand,
+        name: &Ident,
+        stored: bool,
+    ) -> Result<(TokenStream, TokenStream)> {
+        if let Operand::Expr(expr) = operand {
+            return self.iterable_source(expr, name, stored);
+        }
+        let value = self.value_operand(operand)?;
+        let python = self.operand_python_type(operand);
+        let source = self.source_of((quote!(#name), value.1), operand.range(), python)?;
+        Ok((value.0, source))
+    }
+
+    pub(super) fn object_receivers_operand(
+        &mut self,
+        operand: &Operand,
+    ) -> Result<(TokenStream, Receivers)> {
+        if let Operand::Expr(expr) = operand {
+            return self.object_receivers(expr);
+        }
+        let (code, ty) = self.borrowed_operand(operand)?;
+        let Some(receivers) = ty.receivers() else {
+            bail!("{}: expected object", self.location(operand.start()));
+        };
+        Ok((code, receivers))
+    }
+
+    pub(super) fn operand_elements(&mut self, operands: &[Operand]) -> Result<TokenStream> {
+        if !operands.iter().any(Operand::is_starred) {
+            let values = operands
+                .iter()
+                .map(|operand| self.boxed_operand(operand))
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(quote!(vec![#(#values),*]));
+        }
+        let mut steps = Vec::new();
+        for operand in operands {
+            if let Some(inner) = operand.starred_inner() {
+                let iterable = self.starred(&inner)?;
+                steps.push(quote!(values.extend(#iterable.starred()?);));
+            } else {
+                let value = self.boxed_operand(operand)?;
+                steps.push(quote!(values.push(#value);));
+            }
+        }
+        Ok(quote!({
+            let mut values = Vec::new();
+            #(#steps)*
+            values
+        }))
+    }
+
+    pub(super) fn read_int_name_operand(
+        &mut self,
+        operand: &Operand,
+    ) -> Result<Option<TokenStream>> {
+        let Operand::Expr(Expr::Name(name)) = operand else {
+            return Ok(None);
+        };
+        let (value, ty) = self.read(name, false)?;
+        Ok((ty == RustType::Int).then_some(value))
+    }
+
+    pub(super) fn iterable_operand(&mut self, operand: &Operand) -> Result<Typed> {
+        if let Operand::Expr(expr) = operand {
+            self.iterable(expr)
+        } else {
+            self.value_operand(operand)
+        }
+    }
+
+    pub(super) fn item_type_operand(&self, operand: &Operand) -> RustType {
+        match operand {
+            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
+                self.item_type(expr)
+            }
+            Operand::Value(..) => RustType::Value,
+        }
+    }
+
+    pub(super) fn operand_form<'e>(&self, operand: &Operand<'e>) -> Form<'e> {
+        match operand {
+            Operand::Expr(expr) => self.form(expr),
+            _ => Form::Value,
+        }
+    }
+
+    pub(super) fn iterated_operand<'e>(&mut self, operand: &Operand<'e>) -> Result<Iterated<'e>> {
+        if let Operand::Expr(expr) = operand {
+            return self.iterated(expr);
+        }
+        let (value, ty) = self.value_operand(operand)?;
+        Ok(Iterated {
+            value,
+            kind: IterKind::Typed(ty, operand.range()),
+        })
+    }
+
+    pub(super) fn read_stored_name_operand(
+        &mut self,
+        operand: &Operand,
+    ) -> Result<Option<TokenStream>> {
+        let Operand::Expr(Expr::Name(name)) = operand else {
+            return Ok(None);
+        };
+        let (haystack, _) = self.read(name, false)?;
+        if self
+            .stored(name)
+            .is_some_and(|(place, _)| self.ownership.same_place(&place, &haystack))
+        {
+            return Ok(Some(haystack));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn member_objects_operand(&self, operand: &Operand) -> Option<Receivers> {
+        let (Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr)) = operand
+        else {
+            return None;
+        };
+        resolve_types::member_objects(&self.resolve(), expr)
+    }
+
+    /// Return the attribute that `function` is if it reads a method of a value
+    /// of a built-in type.
+    pub(super) fn builtin_method_read<'e>(&self, function: &'e Expr) -> Option<&'e ExprAttribute> {
+        let attr = function.as_attribute_expr()?;
+        let receiver = self.ty(attr.value.as_ref()).ok()?;
+        rust_type::builtin_method(&self.model, receiver, attr).then_some(attr)
+    }
+
+    pub(super) fn builtin_method_target<'e>(
+        &self,
+        operand: &Operand<'e>,
+    ) -> Option<(TextRange, Operand<'e>, &'e str)> {
+        let Operand::Expr(expr) = operand else {
+            return None;
+        };
+        let attr = self.builtin_method_read(expr)?;
+        Some((attr.range(), Operand::Expr(&attr.value), attr.attr.as_str()))
+    }
+
+    pub(super) fn may_hold_enum_operand(&self, operand: &Operand) -> bool {
+        matches!(operand, Operand::Expr(expr) if self.may_hold_enum(expr))
+    }
+
+    pub(super) fn builtin_function_operand(&self, operand: &Operand) -> bool {
+        matches!(operand, Operand::Expr(expr) if self.builtin_function(expr))
+    }
+
+    pub(super) fn calls_as_class_operand(&self, operand: &Operand) -> bool {
+        matches!(operand, Operand::Expr(expr) if self.calls_as_class(expr))
+    }
+
+    pub(super) fn library_guard_operand(
+        &mut self,
+        operand: &Operand,
+    ) -> Result<Option<TokenStream>> {
+        if let Operand::Expr(expr) = operand {
+            self.library_guard(expr)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(super) fn ordering_function_operand(&self, operand: &Operand) -> Option<&'static str> {
+        let Operand::Expr(expr) = operand else {
+            return None;
+        };
+        self.ordering_function(expr)
+    }
+
+    pub(super) fn ordering_value_operand(
+        &self,
+        operand: &Operand,
+        name: &str,
+        args: &[TokenStream],
+        types: &OrderItems<'db>,
+    ) -> Result<Typed> {
+        let Operand::Expr(expr) = operand else {
+            bail!(
+                "{}: expected ordering function",
+                self.location(operand.start())
+            );
+        };
+        self.ordering_value(expr, name, args, types)
+    }
+
+    pub(super) fn order_items_from_operands(&self, iterables: &[Operand]) -> OrderItems<'db> {
+        let exprs: Vec<_> = iterables
+            .iter()
+            .filter_map(|operand| match operand {
+                Operand::Expr(expr) => Some((*expr).clone()),
+                _ => None,
+            })
+            .collect();
+        OrderItems::from_iterables(&self.resolve(), &exprs)
+    }
+
+    pub(super) fn builtin_value_operand(
+        &mut self,
+        operand: &Operand,
+        args: Vec<Typed>,
+        returns: RustType,
+    ) -> Result<Typed> {
+        let Operand::Expr(expr) = operand else {
+            bail!(
+                "{}: expected builtin function",
+                self.location(operand.start())
+            );
+        };
+        self.builtin_value(expr, args, returns)
+    }
+
+    pub(super) fn function_value_operand(&mut self, operand: &Operand) -> Result<Option<Typed>> {
+        let Operand::Expr(expr) = operand else {
+            return Ok(None);
+        };
+        self.function_value(expr)
+    }
+
+    pub(super) fn stable_operand(&self, operand: &Operand) -> bool {
+        !matches!(operand, Operand::Expr(expr) if !self.stable(expr))
+    }
+
+    pub(super) fn is_union_operand(&self, operand: &Operand) -> bool {
+        matches!(operand, Operand::Expr(expr) if self.union_of(expr).is_some())
+    }
+
+    pub(super) fn setter_admitted(&self, setter: &StmtFunctionDef) -> Option<Admitted> {
+        let annotation = setter
+            .parameters
+            .iter_non_variadic_params()
+            .nth(1)?
+            .annotation()?;
+        self.admitted(annotation)
+    }
+
+    pub(super) fn def_default_operands<'d>(
+        &self,
+        def: &'d StmtFunctionDef,
+    ) -> Vec<Option<Operand<'d>>> {
+        def.parameters
+            .iter_non_variadic_params()
+            .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
+            .map(|param| param.default.as_deref().map(Operand::Expr))
+            .collect()
+    }
+
+    // Return the checks that a read of `function` runs first if the runtime
+    // provides it: that the imports it goes through have bound their names.
+    pub(super) fn library_guard(&mut self, function: &Expr) -> Result<Option<TokenStream>> {
+        if self
+            .program
+            .library_function(self.module, function)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        match function {
+            Expr::Name(name) if !analysis::builtin(&self.model, function, &name.id) => {
+                self.guard(name)
+            }
+            Expr::Attribute(attr) => {
+                let checks = self.attribute_checks(attr)?;
+                Ok((!checks.is_empty()).then_some(checks))
+            }
+            _ => Ok(None),
+        }
     }
 }

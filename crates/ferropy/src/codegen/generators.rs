@@ -133,7 +133,7 @@ impl Emitter<'_, '_> {
                 quote!(#setup resumed.#throw(#exception)?)
             }
             ("close", []) => quote!(resumed.close()?),
-            _ => return Err(coroutines::unknown_method(attr, kind)),
+            _ => return Err(coroutines::unknown_method(attr, &attr.attr, kind)),
         };
         Ok(quote!(({
             let resumed = &#resumed;

@@ -56,13 +56,12 @@ pub(crate) struct Attempt<'a> {
 
 /// The name of the method that `op` calls on its left operand, or on its right
 /// operand when `reflected`.
-pub(crate) fn method(op: HirOperator, reflected: bool) -> Option<Dunder> {
-    let name = if reflected {
+pub(crate) const fn method(op: HirOperator, reflected: bool) -> Dunder {
+    if reflected {
         op.reflected_dunder()
     } else {
         op.dunder()
-    };
-    name.parse().ok()
+    }
 }
 
 /// An operation that calls methods of its operands, which the emitter and the
@@ -104,11 +103,13 @@ impl Operation {
         right: Option<usize>,
     ) -> impl Iterator<Item = (Side, usize, Dunder)> {
         let (forward, reflected) = match self {
-            Self::Binary(op) | Self::Augmented(op) => (method(op, false), method(op, true)),
+            Self::Binary(op) | Self::Augmented(op) => {
+                (Some(op.dunder()), Some(op.reflected_dunder()))
+            }
             Self::Ordering(op) => ordering_methods(op).unzip(),
         };
         let in_place = match self {
-            Self::Augmented(op) => op.in_place_dunder().parse().ok(),
+            Self::Augmented(op) => Some(op.in_place_dunder()),
             Self::Binary(_) | Self::Ordering(_) => None,
         };
         [
@@ -222,9 +223,7 @@ fn binary_attempts<'a, 'db>(
     left: Option<usize>,
     right: Option<usize>,
 ) -> Vec<Attempt<'a>> {
-    let (Some(forward), Some(reflected)) = (method(op, false), method(op, true)) else {
-        return Vec::new();
-    };
+    let (forward, reflected) = (op.dunder(), op.reflected_dunder());
     let order = match (left, right) {
         (Some(a), Some(b)) if overrides(classes, a, b, reflected) => {
             vec![(Side::Right, b, reflected), (Side::Left, a, forward)]
@@ -276,9 +275,8 @@ fn augmented_attempts<'a, 'db>(
     right: Option<usize>,
 ) -> Vec<Attempt<'a>> {
     let mut list = Vec::new();
-    let in_place = op.in_place_dunder().parse::<Dunder>().ok();
-    if let Some(dunder) = in_place
-        && let Some(concrete) = left
+    let dunder = op.in_place_dunder();
+    if let Some(concrete) = left
         && let Some((owner, def)) = classes.defined(concrete, dunder)
     {
         let defers = classes::defers(program, classes, concrete, owner, def);
@@ -336,32 +334,14 @@ fn sequence<'a, 'db>(
 
 /// The method of the ordering comparison `op`, and the one that the other
 /// operand receives for the swapped comparison.
-pub(crate) fn ordering_methods(op: HirCmpOp) -> Option<(Dunder, Dunder)> {
-    Some(match op {
-        HirCmpOp::Lt => (Dunder::Lt, Dunder::Gt),
-        HirCmpOp::LtE => (Dunder::Le, Dunder::Ge),
-        HirCmpOp::Gt => (Dunder::Gt, Dunder::Lt),
-        HirCmpOp::GtE => (Dunder::Ge, Dunder::Le),
-        HirCmpOp::Eq
-        | HirCmpOp::NotEq
-        | HirCmpOp::Is
-        | HirCmpOp::IsNot
-        | HirCmpOp::In
-        | HirCmpOp::NotIn => {
-            return None;
-        }
-    })
+pub(crate) const fn ordering_methods(op: HirCmpOp) -> Option<(Dunder, Dunder)> {
+    op.ordering_dunders()
 }
 
 /// The method that the unary operator `op` calls on its operand, or `None`
 /// for `not`, which tests the truth of the operand instead.
-pub(crate) fn unary_method(op: HirUnaryOp) -> Option<Dunder> {
-    match op {
-        HirUnaryOp::USub => Some(Dunder::Neg),
-        HirUnaryOp::UAdd => Some(Dunder::Pos),
-        HirUnaryOp::Invert => Some(Dunder::Invert),
-        HirUnaryOp::Not => None,
-    }
+pub(crate) const fn unary_method(op: HirUnaryOp) -> Option<Dunder> {
+    op.dunder()
 }
 
 /// The method that `dunder` calls on an object of the class `concrete`, which

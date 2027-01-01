@@ -176,14 +176,14 @@ impl Emitter<'_, '_> {
                 if let Some(item) = self.starred_item(&starred.value)? {
                     items.positional(item);
                 }
-                let iterable = self.starred(starred)?;
+                let iterable = self.starred(&super::operands::Operand::Expr(&starred.value))?;
                 quote!(rest.extend(#iterable)?;)
             }
             Step::Iterate(starred) => {
                 if let Some(item) = self.starred_item(&starred.value)? {
                     items.positional(item);
                 }
-                let iterable = self.starred(starred)?;
+                let iterable = self.starred(&super::operands::Operand::Expr(&starred.value))?;
                 quote!(let starred = #iterable;)
             }
             Step::Expand => quote!(rest.extend(starred)?;),
@@ -229,7 +229,7 @@ impl Emitter<'_, '_> {
                 "`**` unpacking a mapping whose keys are not proven to be `str`",
             ));
         }
-        self.merge_mapping(mapping)
+        self.merge_mapping(&super::operands::Operand::Expr(mapping))
     }
 
     // The type of the items that a starred argument passes, or `None` for a

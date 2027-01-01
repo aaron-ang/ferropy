@@ -22,6 +22,7 @@ use crate::{
         dataclasses::Given,
         expr::{self, Typed},
         module,
+        operands::Operand,
         projection::Consumption,
         stored,
     },
@@ -150,7 +151,8 @@ impl Emitter<'_, '_> {
                         .decorated_method(class, def, &name, &key)
                         .map(|()| None);
                 }
-                self.store_defaults(def, &key)?;
+                let defaults = self.def_default_operands(def);
+                self.store_defaults(&key, &defaults, |scope| scope.check_signature(def))?;
                 return self
                     .store_method_value(class, def, &name, role)
                     .map(|()| None);
@@ -210,9 +212,16 @@ impl Emitter<'_, '_> {
             unreachable!("a class has objects");
         };
         self.check_unnamed(&def.name, RustType::Function)?;
-        let value = self.decorate(def, key, |scope| {
-            scope.stored_method(object, copies, def.name.start())
-        })?;
+        let decs: Vec<_> = decorators::running(self.program, self.module, def)
+            .into_iter()
+            .map(|d| (d.range(), Operand::Expr(&d.expression)))
+            .collect();
+        let defaults = self.def_default_operands(def);
+        let value = self.decorate(
+            &decs,
+            |scope| scope.store_defaults(key, &defaults, |scope| scope.check_signature(def)),
+            |scope| scope.stored_method(object, copies, def.name.start()),
+        )?;
         let (value, _) = expr::checked(value, RustType::Function)?;
         let (path, _) = self.class_value(class, name, RustType::Function);
         self.push(quote!(rt::Global::store(&#path, #value);));
