@@ -124,11 +124,15 @@ impl Emitter<'_, '_> {
         let (Some(class), Some(defining)) = (self.class, self.defining) else {
             return Implicit::None;
         };
-        match self.classes.role_of(defining, def).1 {
+        let (name, role) = self.classes.role_of(defining, def);
+        match role {
             Role::Static => Implicit::None,
             Role::Decorated if decorators::descriptor(&self.model, def).is_some() => Implicit::None,
             Role::Class => Implicit::Class,
             _ if self.classes.is_metaclass(class) => Implicit::Object(RustType::Class),
+            Role::Method if class == defining && self.is_shared_method(defining, &name, role) => {
+                Implicit::Object(self.program.classes.object(class))
+            }
             _ => Implicit::Object(self.program.classes.exact(class)),
         }
     }

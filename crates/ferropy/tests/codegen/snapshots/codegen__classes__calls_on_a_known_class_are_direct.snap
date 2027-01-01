@@ -114,31 +114,31 @@ fn f3(v0: &rt::Object<crate::classes::C1>) -> rt::Result<()> {
     (*v0).a0.set(PyInt::from(1i64));
     Ok(())
 }
-fn f2(v0: &rt::Object<crate::classes::C0>) -> rt::Result<PyInt> {
+fn f2(v0: &crate::classes::E0) -> rt::Result<PyInt> {
     {
         let target = (*v0).clone();
-        let value = target.a0.get(&crate::classes::D0, "size")? + PyInt::from(1i64);
-        target.a0.set(value);
+        let value = ({
+            let object = &target;
+            object.a0().get(object.class(), "size")?
+        }) + PyInt::from(1i64);
+        target.a0().set(value);
     }
-    return Ok((*v0).a0.get(&crate::classes::D0, "size")?);
-}
-fn f4(v0: &rt::Object<crate::classes::C1>) -> rt::Result<PyInt> {
-    {
-        let target = (*v0).clone();
-        let value = target.a0.get(&crate::classes::D1, "size")? + PyInt::from(1i64);
-        target.a0.set(value);
-    }
-    return Ok((*v0).a0.get(&crate::classes::D1, "size")?);
-}
-fn f6(v0: &rt::Object<crate::classes::C1>) -> rt::Result<PyInt> {
-    return Ok((f4(&(*v0))? + (*v0).a0.get(&crate::classes::D1, "size")?));
-}
-fn f7(v0: &crate::classes::E0) -> rt::Result<PyInt> {
     return Ok(
-        ((match &(*v0) {
-            crate::classes::E0::V0(object) => f2(&object)?,
-            crate::classes::E0::V1(object) => f4(&object)?,
-        })
+        ({
+            let object = &(*v0);
+            object.a0().get(object.class(), "size")?
+        }),
+    );
+}
+fn f5(v0: &rt::Object<crate::classes::C1>) -> rt::Result<PyInt> {
+    return Ok(
+        (f2(&crate::classes::E0::from((*v0).clone()))?
+            + (*v0).a0.get(&crate::classes::D1, "size")?),
+    );
+}
+fn f6(v0: &crate::classes::E0) -> rt::Result<PyInt> {
+    return Ok(
+        (f2(&(*v0))?
             + ({
                 let object = &(*v0);
                 object.a0().get(object.class(), "size")?
@@ -146,14 +146,14 @@ fn f7(v0: &crate::classes::E0) -> rt::Result<PyInt> {
     );
 }
 fn run() -> rt::Result<()> {
-    f6(
+    f5(
         &({
             let object = rt::Object::new(crate::classes::C1::default());
             f3(&object)?;
             object
         }),
     )?;
-    f7(
+    f6(
         &crate::classes::E0::from({
             let object = rt::Object::new(crate::classes::C1::default());
             f3(&object)?;

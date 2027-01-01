@@ -405,16 +405,39 @@ impl Emitter<'_, '_> {
         parameters[0].ty = RustType::Object(class);
         let (bindings, mut values) = self.received(&name, None, &parameters, at)?;
         let (object, _) = values.remove(0);
-        let result = self.dispatch(
-            at,
-            &quote!(object),
-            Receivers::Class(class),
-            |scope, concrete, object| {
-                let sig = copies.iter().find(|(copy, _)| *copy == concrete);
-                let sig = sig.expect("every subclass has a copy").1.clone();
-                scope.call_method(sig, object, concrete, values.clone(), at)
-            },
-        )?;
+        let shared = copies.first().and_then(|(_, first)| {
+            (first.params.first() == Some(&RustType::Object(class))
+                && copies
+                    .iter()
+                    .all(|(_, sig)| sig.module == first.module && sig.name == first.name))
+            .then(|| first.clone())
+        });
+        let result = if let Some(sig) = shared {
+            let passed = if sig.borrowed[0] {
+                quote!(object)
+            } else {
+                quote!(object.clone())
+            };
+            let arguments: Vec<_> = iter::once((passed, RustType::Object(class)))
+                .chain(values)
+                .map(|value| Some((at, value)))
+                .collect();
+            let reachable = vec![true; arguments.len()];
+            let result =
+                self.unawaited(|scope| scope.call_copy(sig, arguments, &reachable, &[]))?;
+            (expr::boxed(result), RustType::Value)
+        } else {
+            self.dispatch(
+                at,
+                &quote!(object),
+                Receivers::Class(class),
+                |scope, concrete, object| {
+                    let sig = copies.iter().find(|(copy, _)| *copy == concrete);
+                    let sig = sig.expect("every subclass has a copy").1.clone();
+                    scope.call_method(sig, object, concrete, values.clone(), at)
+                },
+            )?
+        };
         let result = expr::boxed(result);
         Ok(quote!({
             #setup
@@ -480,15 +503,15 @@ impl Emitter<'_, '_> {
         values: Vec<Typed>,
         at: TextSize,
     ) -> Result<Typed> {
-        let object = if sig.borrowed[0] {
-            object
-        } else {
-            quote!(#object.clone())
-        };
         let object_ty = if self.classes.is_metaclass(class) {
             RustType::Class
         } else {
             self.program.classes.exact(class)
+        };
+        let object = if sig.borrowed[0] && sig.params[0] == object_ty {
+            object
+        } else {
+            quote!(#object.clone())
         };
         let object = (object, object_ty);
         let arguments = iter::once(object).chain(values);

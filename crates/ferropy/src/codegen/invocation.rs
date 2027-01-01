@@ -243,7 +243,15 @@ impl Emitter<'_, '_> {
         object: &Expr,
         value: Typed,
     ) -> Result<Typed> {
-        if sig.borrowed[sig.captures.len()] || !object.is_name_expr() {
+        let first = sig.captures.len();
+        if sig.borrowed[first] {
+            if sig.params[first] == value.1 || !object.is_name_expr() {
+                Ok(value)
+            } else {
+                let (code, ty) = value;
+                Ok((quote!(#code.clone()), ty))
+            }
+        } else if !object.is_name_expr() {
             Ok(value)
         } else {
             self.expr(object)

@@ -3558,3 +3558,71 @@ fn cooperative_mixins_consume_typed_init_parameters_in_mro_order() {
         print(c.value, c.label, c.seen)
     "#});
 }
+
+#[test]
+fn shared_family_methods_across_hierarchy() {
+    differential::compare(indoc! {r#"
+        from typing import Self
+
+
+        class Base:
+            TAG: str = "base"
+
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+            def bump(self, delta: int) -> int:
+                self.x += delta
+                return self.x
+
+            def total(self, bonus: int) -> int:
+                return self.bump(1) + bonus
+
+            def same(self) -> Self:
+                return self
+
+            def tag(self) -> str:
+                return self.TAG
+
+
+        class Mid(Base):
+            TAG: str = "mid"
+
+            def via_super(self, delta: int) -> int:
+                return super().bump(delta)
+
+
+        class LeafA(Mid):
+            def __init__(self, x: int, extra: int) -> None:
+                super().__init__(x)
+                self.extra = extra
+
+
+        class LeafB(Mid):
+            pass
+
+
+        class Direct(Base):
+            pass
+
+
+        def use_base(obj: Base, n: int) -> int:
+            return obj.total(n) + Base.bump(obj, 2)
+
+
+        def use_mid(obj: Mid, n: int) -> int:
+            return obj.total(n) + obj.via_super(3)
+
+
+        a = LeafA(10, 99)
+        b = LeafB(20)
+        d = Direct(30)
+        print(use_base(a, 5), use_base(b, 6), use_base(d, 7))
+        print(use_mid(a, 1), use_mid(b, 2))
+        print(a.total(4), Base.bump(b, 5), d.bump(6))
+        bound = a.total
+        unbound = Base.total
+        print(bound(2), unbound(d, 3))
+        print(a.same().extra, a.tag(), d.tag())
+    "#});
+}
