@@ -41,7 +41,7 @@ pub(crate) struct Dataclass<'a> {
     /// Whether the decorator makes a class that holds each field in a slot.
     pub(crate) slots: bool,
     // The methods that the decorator adds to the class.
-    generated: Vec<Dunder>,
+    pub(crate) generated: Vec<Dunder>,
 }
 
 /// A field of a dataclass.

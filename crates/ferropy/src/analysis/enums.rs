@@ -36,7 +36,7 @@ pub(crate) struct Enumeration<'a, 'db> {
     /// The code that this does not describe, which the gate reports.
     pub(crate) problems: Vec<(TextRange, Unsupported)>,
     // The methods of `Enum` that the class does not replace.
-    generated: Vec<Dunder>,
+    pub(crate) generated: Vec<Dunder>,
 }
 
 /// A member of an enumeration, or another name of one.
