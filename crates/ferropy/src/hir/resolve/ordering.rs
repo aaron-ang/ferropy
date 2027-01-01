@@ -15,7 +15,7 @@ use crate::analysis::{
     classes::{Classes, Lookup},
 };
 use crate::hir::ops::HirCmpOp;
-use crate::hir::span::Span;
+use crate::hir::span::{Span, SpanExt};
 use crate::program::{Module, Program};
 use crate::rust_type::{self, RustType};
 

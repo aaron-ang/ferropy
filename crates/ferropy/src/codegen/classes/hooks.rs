@@ -11,7 +11,7 @@ use crate::{
     codegen::{Shared, Signature, coroutines, expr, stored},
     hir::{
         dunder::Dunder,
-        ops::HirPythonVersion,
+        ops::{self, HirPythonVersion},
         resolve::{Classes, Lookup, Program, Role},
     },
     rust_type::RustType,
@@ -284,7 +284,7 @@ pub(super) fn conversion(
     }
     let model = &program.modules[classes.entries[index].module].model;
     let db = model.db();
-    let python = HirPythonVersion::from(model.program_file().program(db).python_version(db));
+    let python = ops::from_python_version(model.program_file().program(db).python_version(db));
     // `int` uses `__trunc__` last, until Python 3.14.
     let lacks = |dunder| classes.defined(index, dunder).is_none();
     if python < HirPythonVersion::PY314

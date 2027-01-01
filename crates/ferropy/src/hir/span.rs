@@ -1,102 +1,57 @@
-//! Source offsets and spans independent of `ruff_text_size`.
+//! Frontend conversions between `ruff_text_size` and `ferropy_hir::span`.
 
+use ruff_db::files::FileRange;
+use ruff_python_ast::{
+    Alias, Expr, ExprAttribute, ExprName, Identifier, Stmt, StmtClassDef, StmtFunctionDef,
+};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-/// Byte offset into a Python source file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Offset(u32);
+pub(crate) use ferropy_hir::span::{Offset, Span};
 
-impl Offset {
-    pub(crate) const ZERO: Self = Self(0);
+use super::nodes::{
+    AliasNode, AssertNode, AssignNode, AttrNode, AugAssignNode, BoolOpNode, CallNode, ClassDefNode,
+    ComprehensionNode, DecoratorNode, DictCompNode, ExceptHandlerNode, ExprNode, FunctionDefNode,
+    GeneratorNode, ImportFromNode, KeywordNode, LambdaNode, ListCompNode, NameNode, NamedExprNode,
+    OwnedNameNode, ParamWithDefaultNode, ParameterNode, PatternNode, RaiseNode, SetCompNode,
+    StarredNode, StmtNode, SubscriptNode, TryNode, WhileNode, WithNode,
+};
 
-    pub(crate) const fn to_u32(self) -> u32 {
-        self.0
+/// Conversions between [`Offset`] and `ruff_text_size::TextSize`.
+pub(crate) trait OffsetExt: Sized {
+    fn from_text_size(size: TextSize) -> Self;
+    fn into_text_size(self) -> TextSize;
+}
+
+impl OffsetExt for Offset {
+    fn from_text_size(size: TextSize) -> Self {
+        Self::new(size.into())
     }
 
-    pub(crate) fn from_text_size(size: TextSize) -> Self {
-        Self(size.into())
-    }
-
-    pub(crate) fn into_text_size(self) -> TextSize {
-        TextSize::from(self.0)
+    fn into_text_size(self) -> TextSize {
+        TextSize::from(self.to_u32())
     }
 }
 
-impl From<TextSize> for Offset {
-    fn from(size: TextSize) -> Self {
-        Self::from_text_size(size)
+/// Conversions between [`Span`] and `ruff_text_size::TextRange`.
+pub(crate) trait SpanExt: Sized {
+    fn from_text_range(range: TextRange) -> Self;
+    fn into_text_range(self) -> TextRange;
+}
+
+impl SpanExt for Span {
+    fn from_text_range(range: TextRange) -> Self {
+        Self::new(
+            Offset::from_text_size(range.start()),
+            Offset::from_text_size(range.end()),
+        )
+    }
+
+    fn into_text_range(self) -> TextRange {
+        TextRange::new(self.start().into_text_size(), self.end().into_text_size())
     }
 }
 
-impl From<Offset> for TextSize {
-    fn from(offset: Offset) -> Self {
-        offset.into_text_size()
-    }
-}
-
-/// Half-open byte span `[start, end)` in a Python source file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Span {
-    start: Offset,
-    end: Offset,
-}
-
-impl Span {
-    pub(crate) const fn empty(at: Offset) -> Self {
-        Self { start: at, end: at }
-    }
-
-    pub(crate) const fn start(self) -> Offset {
-        self.start
-    }
-
-    pub(crate) const fn end(self) -> Offset {
-        self.end
-    }
-
-    pub(crate) const fn contains_range(self, other: Self) -> bool {
-        self.start.0 <= other.start.0 && other.end.0 <= self.end.0
-    }
-
-    pub(crate) const fn cover(self, other: Self) -> Self {
-        let start = if self.start.0 <= other.start.0 {
-            self.start
-        } else {
-            other.start
-        };
-        let end = if self.end.0 >= other.end.0 {
-            self.end
-        } else {
-            other.end
-        };
-        Self { start, end }
-    }
-
-    pub(crate) fn from_text_range(range: TextRange) -> Self {
-        Self {
-            start: Offset::from_text_size(range.start()),
-            end: Offset::from_text_size(range.end()),
-        }
-    }
-
-    pub(crate) fn into_text_range(self) -> TextRange {
-        TextRange::new(self.start.into_text_size(), self.end.into_text_size())
-    }
-}
-
-impl From<TextRange> for Span {
-    fn from(range: TextRange) -> Self {
-        Self::from_text_range(range)
-    }
-}
-
-impl From<Span> for TextRange {
-    fn from(span: Span) -> Self {
-        span.into_text_range()
-    }
-}
-
-/// Source-span access for HIR nodes and spans without depending on `ruff_text_size`.
+/// Source-span access for HIR nodes, spans, and syntax nodes inside `ferropy`.
 pub(crate) trait Spanned {
     fn span(&self) -> Span;
 
@@ -119,8 +74,65 @@ impl Spanned for Span {
     }
 }
 
-impl<T: Ranged> Spanned for T {
+impl<T: Spanned + ?Sized> Spanned for &T {
     fn span(&self) -> Span {
-        Span::from_text_range(self.range())
+        (**self).span()
     }
 }
+
+macro_rules! impl_spanned_ranged {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl Spanned for $ty {
+                fn span(&self) -> Span {
+                    Span::from_text_range(Ranged::range(self))
+                }
+            }
+        )*
+    };
+}
+
+impl_spanned_ranged!(
+    Alias,
+    FileRange,
+    Identifier,
+    Expr,
+    ExprName,
+    ExprAttribute,
+    Stmt,
+    StmtClassDef,
+    StmtFunctionDef,
+    ExprNode<'_>,
+    OwnedNameNode,
+    NameNode<'_>,
+    AttrNode<'_>,
+    CallNode<'_>,
+    StarredNode<'_>,
+    LambdaNode<'_>,
+    FunctionDefNode<'_>,
+    ParameterNode<'_>,
+    ParamWithDefaultNode<'_>,
+    KeywordNode<'_>,
+    ComprehensionNode<'_>,
+    ListCompNode<'_>,
+    SetCompNode<'_>,
+    DictCompNode<'_>,
+    GeneratorNode<'_>,
+    PatternNode<'_>,
+    ImportFromNode<'_>,
+    AliasNode<'_>,
+    RaiseNode<'_>,
+    AssertNode<'_>,
+    TryNode<'_>,
+    WithNode<'_>,
+    DecoratorNode<'_>,
+    ExceptHandlerNode<'_>,
+    ClassDefNode<'_>,
+    NamedExprNode<'_>,
+    BoolOpNode<'_>,
+    SubscriptNode<'_>,
+    AssignNode<'_>,
+    AugAssignNode<'_>,
+    WhileNode<'_>,
+    StmtNode<'_>,
+);

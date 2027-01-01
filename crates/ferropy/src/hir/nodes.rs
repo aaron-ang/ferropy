@@ -16,8 +16,8 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::types::Type;
 
-use super::ops::{HirBoolOp, HirOperator, HirUnaryOp};
-use super::span::{Offset, Span};
+use super::ops::{self, HirBoolOp, HirOperator, HirUnaryOp};
+use super::span::{Offset, OffsetExt, Span, SpanExt};
 use crate::analysis::{Model, aliases::InferredType, flow};
 use crate::{program, syntax};
 
@@ -335,7 +335,7 @@ impl<'a> ExprNode<'a> {
         match self.0 {
             Expr::BinOp(bin) => Some((
                 ExprNode(&bin.left),
-                HirOperator::from(bin.op),
+                ops::from_operator(bin.op),
                 ExprNode(&bin.right),
             )),
             _ => None,
@@ -351,7 +351,7 @@ impl<'a> ExprNode<'a> {
 
     pub(crate) fn as_unary_not(self) -> Option<ExprNode<'a>> {
         match self.0 {
-            Expr::UnaryOp(unary) if HirUnaryOp::from(unary.op) == HirUnaryOp::Not => {
+            Expr::UnaryOp(unary) if ops::from_unary_op(unary.op) == HirUnaryOp::Not => {
                 Some(ExprNode(&unary.operand))
             }
             _ => None,
@@ -1397,7 +1397,7 @@ impl<'a> BoolOpNode<'a> {
     }
 
     pub(crate) fn op(self) -> HirBoolOp {
-        HirBoolOp::from(self.0.op)
+        ops::from_bool_op(self.0.op)
     }
 
     pub(crate) fn values(self) -> Vec<ExprNode<'a>> {
@@ -1474,7 +1474,7 @@ impl<'a> AugAssignNode<'a> {
     }
 
     pub(crate) fn op(self) -> HirOperator {
-        self.0.op.into()
+        ops::from_operator(self.0.op)
     }
 }
 

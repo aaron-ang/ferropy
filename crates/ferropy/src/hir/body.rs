@@ -16,7 +16,11 @@ use ruff_text_size::Ranged;
 
 pub(crate) use super::expr::{ExprId, HirExpr, HirExprNode};
 use super::{
-    expr, nodes::ExceptHandlerNode, ops::HirOperator, resolve::Context, span::Span,
+    expr,
+    nodes::ExceptHandlerNode,
+    ops::{self, HirOperator},
+    resolve::Context,
+    span::{Span, SpanExt},
     unwind::HirUnwind,
 };
 use crate::analysis::{
@@ -346,7 +350,7 @@ impl<'a> Builder<'a, '_, '_> {
                 let value = self.alloc_expr(&assign.value);
                 HirStmt::AugAssign {
                     target,
-                    op: assign.op.into(),
+                    op: ops::from_operator(assign.op),
                     value,
                     raw: assign,
                 }

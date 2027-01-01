@@ -10,7 +10,7 @@ use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::Type;
 
-use crate::hir::span::Span;
+use crate::hir::span::{Span, SpanExt};
 
 use super::{Context, call_free};
 use crate::analysis::{

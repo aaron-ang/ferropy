@@ -20,6 +20,7 @@ use crate::{
         dataclasses,
     },
     diagnostics::Report,
+    hir::ops,
     program::Program,
     syntax::Unsupported,
 };
@@ -37,7 +38,7 @@ pub(super) fn check(program: &Program, module: usize, suite: &[Stmt], report: &m
         program,
         module,
         model,
-        annotations: analysis::annotations(suite, version),
+        annotations: analysis::annotations(suite, ops::from_python_version(version)),
         local: false,
         report,
     };

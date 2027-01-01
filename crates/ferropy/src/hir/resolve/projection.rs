@@ -7,7 +7,7 @@ use ty_python_semantic::types::{KnownClass, Type, TypeDetail, TypeDisplayDetails
 
 use super::Context;
 use crate::analysis::{self, aliases::InferredType, narrowing};
-use crate::hir::span::{Offset, Span};
+use crate::hir::span::{Offset, OffsetExt, Span, SpanExt};
 use crate::rust_type::{self, RustType};
 
 /// A built-in generic container kind whose type argument codegen queries.

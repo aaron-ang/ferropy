@@ -15,9 +15,9 @@ use ruff_python_ast::{
 };
 use ruff_text_size::Ranged;
 
-use super::ops::{HirBoolOp, HirCmpOp, HirOperator, HirUnaryOp};
+use super::ops::{self, HirBoolOp, HirCmpOp, HirOperator, HirUnaryOp};
 use super::resolve::Context;
-use super::span::Span;
+use super::span::{Span, SpanExt};
 use crate::rust_type::RustType;
 
 /// Typed index into a [`HirBody`](super::body::HirBody) expression arena.
@@ -252,23 +252,23 @@ where
         Expr::NoneLiteral(_) => HirExpr::None,
         Expr::EllipsisLiteral(_) => HirExpr::Ellipsis,
         Expr::UnaryOp(unary) => HirExpr::UnaryOp {
-            op: unary.op.into(),
+            op: ops::from_unary_op(unary.op),
             operand: child(arena, &unary.operand),
             raw: unary,
         },
         Expr::BinOp(binary) => HirExpr::BinOp {
             left: child(arena, &binary.left),
-            op: binary.op.into(),
+            op: ops::from_operator(binary.op),
             right: child(arena, &binary.right),
             raw: binary,
         },
         Expr::BoolOp(boolean) => HirExpr::BoolOp {
-            op: boolean.op.into(),
+            op: ops::from_bool_op(boolean.op),
             values: lower_slice(arena, &boolean.values, child),
             raw: boolean,
         },
         Expr::Compare(cmp) => HirExpr::Compare {
-            ops: cmp.ops.iter().copied().map(HirCmpOp::from).collect(),
+            ops: cmp.ops.iter().copied().map(ops::from_cmp_op).collect(),
             operands: lower_slice(arena, &cmp.operands, child),
             raw: cmp,
         },
