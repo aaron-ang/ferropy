@@ -741,6 +741,55 @@ fn rejects_first_party_stubs() {
     ");
 }
 
+// Each read names one definition, so the report holds only what the gate
+// rejects there.
+#[test]
+fn follows_aliases_to_rejected_definitions() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {"
+                import relay
+                from relay import again
+
+                alias = again
+
+
+                def call() -> int:
+                    return again() + relay.origin.main()
+
+
+                print(call(), alias(), relay.Base().method(), relay.again())
+            "},
+        ),
+        (
+            "relay.py",
+            indoc! {"
+                import origin
+                from origin import Base, main as again
+            "},
+        ),
+        (
+            "origin.py",
+            indoc! {"
+                from collections.abc import Sequence
+
+
+                def main(argv: Sequence[str] | None = None) -> int:
+                    return 1
+
+
+                class Base:
+                    def method(self, argv: Sequence[str] | None = None) -> int:
+                        return 1
+            "},
+        ),
+    ]), @"
+    origin.py:4:16: error[unsupported-type] `Sequence[str] | None` has type Sequence[str] | None
+    origin.py:9:28: error[unsupported-type] `Sequence[str] | None` has type Sequence[str] | None
+    ");
+}
+
 #[test]
 fn rejects_caught_classes_from_outside_the_program() {
     insta::assert_snapshot!(differential::rejected([

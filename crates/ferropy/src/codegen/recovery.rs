@@ -32,6 +32,12 @@ impl PartialTypes<'_, '_, '_> {
         self.scope.shared.gated[module]
             .iter()
             .any(|range| range.intersect(defined).is_some())
+            || self
+                .scope
+                .shared
+                .undeclared
+                .iter()
+                .any(|&(owner, name)| owner == module && defined.contains_range(name))
     }
 
     // Report whether `attr` can name a member of a class, or of one of its
@@ -64,22 +70,12 @@ impl<'a> Visitor<'a> for PartialTypes<'_, '_, '_> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         if !analysis::unreachable(&self.scope.model, expr.range()) {
             self.partial |= self.incomplete(expr);
-            if let Expr::Name(name) = expr
-                && let Some(reaching) = self.scope.model.reaching_definitions(name)
-            {
-                self.partial |= reaching.definitions().iter().any(|definition| {
-                    let db = self.scope.model.db();
-                    self.scope
-                        .program
-                        .module_index(definition.file(db))
-                        .is_some_and(|module| {
-                            let defined = definition
-                                .full_range(db, &self.scope.program.modules[module].parsed)
-                                .range();
-                            self.gated(module, defined)
-                        })
-                });
-            }
+            self.partial |= self
+                .scope
+                .program
+                .statements(self.scope.module, expr)
+                .into_iter()
+                .any(|(module, defined)| self.gated(module, defined));
             if let Expr::Attribute(attr) = expr {
                 self.partial |= self.rejected_member(attr);
             }

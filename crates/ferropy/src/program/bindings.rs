@@ -384,6 +384,43 @@ impl<'db> Program<'db> {
         }
     }
 
+    /// Return the code of each definition that can bind what `expr`, in the
+    /// module at `module`, reads by a name or as an attribute of a module,
+    /// with its module. The definitions that an import leads to count too.
+    pub(crate) fn statements(&self, module: usize, expr: &Expr) -> Vec<(usize, TextRange)> {
+        let model = &self.modules[module].model;
+        let mut pending = match expr {
+            Expr::Name(name) => model
+                .reaching_definitions(name)
+                .map_or_else(Vec::new, |reaching| reaching.definitions().to_vec()),
+            Expr::Attribute(attr) => self
+                .module_of(module, &attr.value)
+                .map_or_else(Vec::new, |owner| {
+                    analysis::global_definitions(&self.modules[owner].model, &attr.attr)
+                }),
+            _ => Vec::new(),
+        };
+        let db = model.db();
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        while let Some(definition) = pending.pop() {
+            let Some(module) = self.module_index(definition.file(db)) else {
+                continue;
+            };
+            let parsed = &self.modules[module].parsed;
+            found.push((module, definition.full_range(db, parsed).range()));
+            if let DefinitionKind::ImportFrom(import) = definition.kind(db)
+                && let Some(source) = self.source_index(module, import.import(parsed))
+                && let name = import.alias(parsed).name.as_str()
+                && seen.insert((source, name))
+            {
+                let model = &self.modules[source].model;
+                pending.extend(analysis::global_definitions(model, name));
+            }
+        }
+        found
+    }
+
     /// Return the definitions ty resolves for a module global after initialization.
     pub(crate) fn module_definitions(
         &self,
