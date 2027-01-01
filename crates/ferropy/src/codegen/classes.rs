@@ -29,7 +29,7 @@ use super::{
     class_values, comparisons, containers, coroutines,
     dataclasses::Given,
     dispatch::{self, Callee, Passed, Selector},
-    exceptions,
+    enums, exceptions,
     expr::{self, Typed},
     imports,
     invocation::Receiver,
@@ -143,6 +143,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let doc = format!(" `{module}.{name}`");
         let bases = bases(classes, index);
         let construct = class_values::constructor_path(shared, class.module, index);
+        let members = enums::members_path(shared, classes, index);
         let state = raisable.as_ref().map(|_| {
             quote! {
                 fn raisable(&self) -> Option<&rt::Raisable> {
@@ -156,6 +157,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
                 module: #module,
                 bases: &[#(#bases),*],
                 construct: #construct,
+                members: #members,
             };
             #[doc = #doc]
             #[derive(Default)]
@@ -1711,6 +1713,9 @@ impl Emitter<'_, '_> {
         class: usize,
         inferred: RustType,
     ) -> Result<Typed> {
+        if self.classes.entries[class].enumeration.is_some() {
+            return self.member_by_value(call, class);
+        }
         let (owner, role) = match self.classes.lookup(class, Dunder::Init.into()) {
             Lookup::Function { owner, role, .. } => (owner, role),
             Lookup::Instance if call.arguments.is_empty() => {
@@ -2536,7 +2541,7 @@ impl Emitter<'_, '_> {
         if let Err(error) = self.check_markers(&class.decorator_list) {
             self.rejected.push(error.downcast()?);
         }
-        self.check_dataclass_names(index)?;
+        self.check_library_names(index)?;
         for base in class.bases() {
             if generic_base(&self.model, base) {
                 let checks = self.check_bound(base)?;
@@ -2577,6 +2582,9 @@ impl Emitter<'_, '_> {
     // Run a statement of a class body, and return the value that it binds.
     fn class_statement<'c>(&mut self, class: usize, stmt: &'c Stmt) -> Result<Option<Bound<'c>>> {
         if self.gated(stmt) || analysis::unreachable(&self.model, stmt.range()) {
+            return Ok(None);
+        }
+        if self.member_statement(class, stmt)? {
             return Ok(None);
         }
         let field = self.field_statement(class, stmt)?;

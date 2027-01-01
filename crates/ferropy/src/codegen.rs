@@ -24,6 +24,7 @@ mod declarations;
 mod decorators;
 mod defaults;
 mod dispatch;
+mod enums;
 mod exceptions;
 mod expr;
 mod finals;

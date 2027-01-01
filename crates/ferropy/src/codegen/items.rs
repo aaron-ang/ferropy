@@ -53,6 +53,9 @@ impl Emitter<'_, '_> {
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
+        if let Some(member) = self.member_by_name(sub)? {
+            return Ok(member);
+        }
         let place = self.place(sub)?;
         let (value, ty) = self.get(sub, &place, inferred, consumption)?;
         Ok((place.sequence.block(value), ty))

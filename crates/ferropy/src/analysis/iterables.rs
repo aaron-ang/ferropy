@@ -11,17 +11,21 @@ pub(crate) enum Form<'e> {
     Range(&'e ExprCall),
     /// A view of a dict, and the method that makes it.
     View(&'e Expr, &'e str),
+    /// The class of an enumeration, which gives its members.
+    Members(&'e Expr),
     /// A generator expression.
     Generator(&'e ExprGenerator),
     /// Any other expression, whose type decides.
     Value,
 }
 
-/// The form of `expr`, where `is_dict` reports whether an expression is a dict.
+/// The form of `expr`, where `is_dict` reports whether an expression is a dict, and
+/// `is_enum` whether one is the class of an enumeration.
 pub(crate) fn form<'e>(
     model: &SemanticModel,
     expr: &'e Expr,
     is_dict: impl FnOnce(&Expr) -> bool,
+    is_enum: impl FnOnce(&Expr) -> bool,
 ) -> Form<'e> {
     match expr {
         Expr::Generator(generator) => Form::Generator(generator),
@@ -34,6 +38,7 @@ pub(crate) fn form<'e>(
         {
             Form::View(&attr.value, &attr.attr)
         }
+        _ if is_enum(expr) => Form::Members(expr),
         _ => Form::Value,
     }
 }

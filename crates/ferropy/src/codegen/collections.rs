@@ -246,6 +246,7 @@ impl Emitter<'_, '_> {
                 | RustType::Set
                 | RustType::FrozenSet
                 | RustType::Object(_)
+                | RustType::Class
                 | RustType::Generator
                 | RustType::Value
                 | RustType::Union(_)

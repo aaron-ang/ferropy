@@ -157,6 +157,11 @@ impl Emitter<'_, '_> {
                 let (dict, _) = self.borrowed(dict)?;
                 Some(quote!(Truth::truth(&#dict)))
             }
+            // A class without a `__bool__` in its metaclass is true.
+            Form::Members(class) => {
+                let members = self.enum_members(class)?;
+                Some(quote!({ let _ = #members; true }))
+            }
             Form::Generator(_) | Form::Value => None,
         })
     }
@@ -173,6 +178,10 @@ impl Emitter<'_, '_> {
                 Form::View(dict, _) => {
                     let (dict, _) = self.borrowed(dict)?;
                     return Ok(quote!(#dict.length()));
+                }
+                Form::Members(class) => {
+                    let members = self.enum_members(class)?;
+                    return Ok(quote!(#members.length()));
                 }
                 Form::Generator(_) | Form::Value => {}
             }
@@ -269,7 +278,7 @@ impl Emitter<'_, '_> {
             && (!matches!(self.form(expr), Form::Value)
                 || self.ty(*expr).is_ok_and(|ty| ty == RustType::Generator))
         {
-            return self.iterated_membership(needle, expr);
+            return self.iterated_membership(range, needle, expr);
         }
         let ty = self.operand_type(haystack)?;
         if let Some(searched) = self.searched_objects(haystack, ty) {
@@ -317,14 +326,31 @@ impl Emitter<'_, '_> {
 
     // Emit a membership test in a `range`, a dict view or a generator, which
     // has no representation with a test of its own.
-    fn iterated_membership(&mut self, needle: &Operand, haystack: &Expr) -> Result<TokenStream> {
+    fn iterated_membership(
+        &mut self,
+        range: TextRange,
+        needle: &Operand,
+        haystack: &Expr,
+    ) -> Result<TokenStream> {
+        let form = self.form(haystack);
+        if let Form::Members(class) = form
+            && Some(self.operand_type(needle)?) != self.member_type(class)
+        {
+            // Python 3.12 and later look for a member with the value too.
+            let construct = "`in` on an enum for a value that ty does not type as its member";
+            return Err(Unsupported::planned(&range, construct));
+        }
         let mut sequence = Sequence::default();
         let needle = sequence.bind("needle", self.boxed_operand(needle)?);
-        if let Form::Range(call) = self.form(haystack) {
+        if let Form::Range(call) = form {
             let (operands, start, end, step) = self.range_parts(call)?;
             sequence.append(operands);
             let test = quote!(rt::range_contains(#start, #end, #step, &#needle)?);
             return Ok(sequence.value(test));
+        }
+        if let Form::Members(class) = form {
+            let members = self.enum_members(class)?;
+            return Ok(sequence.value(quote!({ let _ = (&#needle, #members); true })));
         }
         let iterated = self.iterated(haystack)?;
         let place = sequence.bind("haystack", iterated.held());

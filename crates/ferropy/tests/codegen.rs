@@ -48,6 +48,8 @@ mod decorators;
 mod deletion;
 #[path = "codegen/differential.rs"]
 mod differential;
+#[path = "codegen/enums.rs"]
+mod enums;
 #[path = "codegen/exceptions.rs"]
 mod exceptions;
 #[path = "codegen/function_values.rs"]

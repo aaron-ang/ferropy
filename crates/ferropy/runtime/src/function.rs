@@ -305,7 +305,7 @@ impl Function {
             Origin::Python => Class::Function,
             Origin::Library { .. } | Origin::BuiltinMethod { .. } => Class::BuiltinFunction,
             Origin::Bound { .. } | Origin::Method => Class::Method,
-            Origin::Class(_) => Class::Type,
+            Origin::Class(class) => class.class_of(),
             Origin::Object { object } => object::class_of(object),
         }
     }

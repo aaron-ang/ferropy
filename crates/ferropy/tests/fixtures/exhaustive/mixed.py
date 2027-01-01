@@ -28,6 +28,7 @@ import dataclass_constructors
 import dataclass_objects
 import dataclass_order
 import endings
+import enums
 import exceptions
 import floats
 import integers

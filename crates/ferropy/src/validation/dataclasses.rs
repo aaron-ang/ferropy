@@ -20,17 +20,23 @@ use crate::{
         classes::{Action, Lookup, MemberKind, Role},
         dataclasses::{self, Dataclass, Default, Field},
         dunder::Dunder,
+        enums,
     },
     rust_type::{self, RustType},
     syntax::Unsupported,
 };
 
 impl<'a, 'db> Validator<'a, 'db> {
-    pub(super) fn check_decorators(&mut self, class: &'a StmtClassDef) {
+    pub(super) fn check_decorators(&mut self, index: usize, class: &'a StmtClassDef) {
         let mut decorated = false;
         for decorator in &class.decorator_list {
             // `typing.final` only marks the class for ty, so it runs nothing.
             if analysis::typing_function(self.model, &decorator.expression, &["final"]) {
+                continue;
+            }
+            if enums::is_unique(self.model, decorator)
+                && self.classes.entries[index].enumeration.is_some()
+            {
                 continue;
             }
             // Python runs the decorator once for each time it is there.
@@ -268,8 +274,11 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn leaf_formats_without_code(&self, ty: Type<'db>) -> bool {
         match self.rust_type(ty) {
             Ok(RustType::Object(class)) => !self.program.classes.family(class.index).any(|class| {
-                let repr = self.classes.lookup(class, Dunder::Repr.into());
-                !matches!(repr, Lookup::Instance)
+                let repr = Dunder::Repr.into();
+                // The values of the members are literals.
+                let member = self.classes.entries[class].enumeration.is_some()
+                    && self.classes.generates(class, repr);
+                !member && !matches!(self.classes.lookup(class, repr), Lookup::Instance)
             }),
             Ok(ty) => {
                 ty.is_numeric()
@@ -365,9 +374,9 @@ impl<'a, 'db> Validator<'a, 'db> {
 
 // Finds the first place in the body of a class where a method reads the class
 // that the body makes, rather than the one that its name holds.
-struct ClassCells<'m, 'db> {
-    model: &'m SemanticModel<'db>,
-    found: Option<TextRange>,
+pub(super) struct ClassCells<'m, 'db> {
+    pub(super) model: &'m SemanticModel<'db>,
+    pub(super) found: Option<TextRange>,
 }
 
 impl<'a> Visitor<'a> for ClassCells<'_, '_> {

@@ -75,6 +75,7 @@ impl<'a> Validator<'a, '_> {
                 self.visit_expr(dict);
                 value = dict;
             }
+            Form::Members(class) => self.visit_enumeration(class),
             Form::Value => {
                 self.holders.insert(iter.range());
                 self.visit_expr(iter);
@@ -140,11 +141,16 @@ impl<'a> Validator<'a, '_> {
     }
 
     fn form<'e>(&self, iterable: &'e Expr) -> Form<'e> {
-        iterables::form(self.model, iterable, |value| {
-            value
-                .inferred_type(self.model)
-                .is_some_and(|ty| self.rust_type(ty) == Ok(RustType::Dict))
-        })
+        iterables::form(
+            self.model,
+            iterable,
+            |value| {
+                value
+                    .inferred_type(self.model)
+                    .is_some_and(|ty| self.rust_type(ty) == Ok(RustType::Dict))
+            },
+            |value| self.enumeration(value).is_some(),
+        )
     }
 
     // Visit a generator expression that its consumer iterates where it is
@@ -324,7 +330,10 @@ impl<'a> Validator<'a, '_> {
     }
 
     pub(super) fn iterable_source(&self, value: &Expr) -> bool {
-        matches!(self.form(value), Form::Range(_) | Form::View(..))
+        matches!(
+            self.form(value),
+            Form::Range(_) | Form::View(..) | Form::Members(_)
+        )
     }
 
     // Visit the argument of a `len` or `bool` call, and report whether `call` is
@@ -390,6 +399,7 @@ impl<'a> Validator<'a, '_> {
                 self.visit_arguments(&call.arguments);
             }
             Form::View(dict, _) => self.visit_expr(dict),
+            Form::Members(class) => self.visit_enumeration(class),
             Form::Generator(_) | Form::Value => return false,
         }
         true

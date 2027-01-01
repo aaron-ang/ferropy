@@ -11,6 +11,7 @@ static FLOORED: Description = Description {
     module: "rounding",
     bases: &[],
     construct: None,
+    members: None,
 };
 
 // A class whose `__floor__` gives a fixed value, and which has no `__trunc__`.

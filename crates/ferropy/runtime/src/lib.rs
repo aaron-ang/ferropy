@@ -18,6 +18,7 @@ pub mod complex;
 pub mod conversion;
 mod deferred;
 mod dict;
+pub mod enumeration;
 mod error;
 mod float;
 pub mod format;

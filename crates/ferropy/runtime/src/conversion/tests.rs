@@ -10,6 +10,7 @@ static NUMERIC: Description = Description {
     module: "conversion",
     bases: &[],
     construct: None,
+    members: None,
 };
 
 // A class whose hooks give what a test sets, or raise when `fails` is set.

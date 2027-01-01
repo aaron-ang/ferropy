@@ -183,6 +183,8 @@ pub(crate) struct Declared {
     pub(crate) file: File,
     /// Where the class's name stands in the file.
     pub(crate) position: TextSize,
+    /// Where the names of the members of an enumeration stand.
+    pub(crate) members: Vec<TextSize>,
     pub(crate) name: String,
     /// The positions of the classes it inherits from, in method resolution
     /// order.
@@ -197,7 +199,8 @@ pub struct ClassTable {
     classes: Vec<&'static Class>,
     // The types of the objects of each class itself, without its subclasses.
     exact: Vec<&'static Class>,
-    // By the file and position of each class name.
+    // By the file and position of each class name, and of each member of an
+    // enumeration.
     index: HashMap<(File, TextSize), &'static Class>,
 }
 
@@ -241,7 +244,10 @@ impl ClassTable {
         let index = declared
             .iter()
             .zip(&classes)
-            .map(|(declared, &class)| ((declared.file, declared.position), class))
+            .flat_map(|(declared, &class)| {
+                let names = iter::once(declared.position).chain(declared.members.iter().copied());
+                names.map(move |name| ((declared.file, name), class))
+            })
             .collect();
         Self {
             classes,
@@ -363,6 +369,11 @@ impl ClassScope<'_> {
             {
                 self.enclosing
             }
+            Type::EnumComplement(complement) => {
+                let members = complement.remaining_literal_types(db, environment);
+                self.instance(db, environment, *members.first()?)
+            }
+            Type::LiteralValue(literal) if literal.is_enum() => self.defined(db, environment, ty),
             Type::NominalInstance(_) => self.defined(db, environment, ty),
             _ => None,
         }

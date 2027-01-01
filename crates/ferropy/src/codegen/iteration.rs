@@ -20,6 +20,7 @@ use super::{Emitter, Unsupported, ordering, stmt};
 use crate::analysis::{
     self,
     aliases::InferredType,
+    enums::Enumeration,
     iterables::{self, Form},
 };
 use crate::rust_type::RustType;
@@ -103,9 +104,12 @@ impl Pass {
 
 impl<'db> Emitter<'_, 'db> {
     pub(super) fn form<'e>(&self, iterable: &'e Expr) -> Form<'e> {
-        iterables::form(&self.model, iterable, |value| {
-            self.ty(value).is_ok_and(|ty| ty == RustType::Dict)
-        })
+        iterables::form(
+            &self.model,
+            iterable,
+            |value| self.ty(value).is_ok_and(|ty| ty == RustType::Dict),
+            |value| self.enumeration(value).is_some(),
+        )
     }
 
     // Evaluate an iterable for a pass.
@@ -114,6 +118,10 @@ impl<'db> Emitter<'_, 'db> {
             Form::Range(call) => (self.range(call)?, Kind::Range),
             Form::Generator(generator) => (self.generator_items(generator)?, Kind::Items),
             Form::View(dict, method) => (self.borrowed(dict)?.0, Kind::View(method)),
+            Form::Members(class) => {
+                let kind = Kind::Typed(RustType::Tuple, iterable.range());
+                (self.enum_members(class)?, kind)
+            }
             Form::Value if self.ty(iterable)? == RustType::Dict => {
                 (self.borrowed(iterable)?.0, Kind::View("keys"))
             }
@@ -260,7 +268,8 @@ impl<'db> Emitter<'_, 'db> {
 
     // Evaluate a value for an `Iterable` parameter or return. A `range` and
     // a dict view have no representation of their own, so they become
-    // iterables where the code passes or returns them.
+    // iterables where the code passes or returns them. The class of an
+    // enumeration becomes a tuple of its members.
     pub(super) fn iterable(&mut self, iterable: &Expr) -> Result<Typed> {
         let code = match self.form(iterable) {
             Form::Range(call) => {
@@ -272,6 +281,7 @@ impl<'db> Emitter<'_, 'db> {
                 let view = view(method);
                 quote!(rt::Iterable::view(#dict.clone(), #view))
             }
+            Form::Members(class) => return Ok((self.enum_members(class)?, RustType::Tuple)),
             Form::Generator(_) | Form::Value => return self.expr(iterable),
         };
         Ok((code, RustType::Iterable))
@@ -309,6 +319,7 @@ impl<'db> Emitter<'_, 'db> {
             Form::Generator(generator) => {
                 return generator.elt.inferred_type(&self.model).map(|ty| vec![ty]);
             }
+            Form::Members(class) => return self.enumeration(class).map(Enumeration::types),
             Form::View(_, "items") => return None,
             Form::View(dict, method) => {
                 let dict = dict.inferred_type(&self.model)?;
