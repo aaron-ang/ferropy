@@ -1,4 +1,4 @@
-use ruff_db::files::File;
+use crate::hir::resolve::File;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::codegen::{defaults::takes_given, operands::Operand};

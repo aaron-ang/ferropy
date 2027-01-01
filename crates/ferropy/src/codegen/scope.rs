@@ -10,7 +10,6 @@ use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprLambda, ExprName, ExprNamed, Identifier};
-use ruff_python_stdlib::builtins;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::comprehensions::Variable;
@@ -20,6 +19,7 @@ use super::{
     functions, stmt, unwind,
 };
 use crate::analysis::{self, named, ownership::Operations};
+use crate::hir::resolve;
 use crate::rust_type::RustType;
 
 // How code reads a module-level name kept as state, which decides the
@@ -680,8 +680,7 @@ impl Emitter<'_, '_> {
     // that the name is module-level and read in a function.
     pub(super) fn check_builtin_fallback(&self, name: &ExprName) -> Result<()> {
         let key = name.id.as_str();
-        if self.early.contains(key) || !builtins::is_python_builtin(key, self.python().minor, false)
-        {
+        if self.early.contains(key) || !resolve::is_python_builtin(key, self.python().minor) {
             return Ok(());
         }
         Err(Unsupported::unbound(
@@ -998,7 +997,7 @@ impl Emitter<'_, '_> {
         }
         // Python reads the builtin again once the module's name is gone.
         if (global || self.returns.is_none())
-            && builtins::is_python_builtin(key, self.python().minor, false)
+            && resolve::is_python_builtin(key, self.python().minor)
         {
             return Err(Unsupported::operation(
                 name,

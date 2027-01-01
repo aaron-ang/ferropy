@@ -8,9 +8,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::hir::resolve;
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
-use ruff_db::source;
 
 use super::{Signature, functions};
 use crate::db::TranspilerDb;
@@ -24,12 +24,12 @@ mod docs;
 /// cannot name.
 pub(super) fn root(
     program: &Program,
-    db: &TranspilerDb,
+    _db: &TranspilerDb,
     hir: &HirProgram,
     signatures: &HashMap<String, Signature>,
 ) -> TokenStream {
     let module = &program.modules[0];
-    let source = source::source_text(db, module.model.file());
+    let source = resolve::module_source_text(module);
     let mut wrappers = TokenStream::new();
     for export in &hir.exports {
         let name = export.name.as_str();

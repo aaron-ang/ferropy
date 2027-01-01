@@ -18,7 +18,8 @@ pub(crate) mod types;
 
 use anyhow::{Context as _, Result, anyhow};
 use ruff_db::source;
-use ruff_python_ast::{Expr, ExprRef};
+use ruff_python_ast::{Expr, ExprRef, Stmt};
+use ruff_python_stdlib::{builtins as stdlib_builtins, identifiers};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::types::Type;
 
@@ -29,7 +30,7 @@ use crate::analysis::{
     enums::Enumeration, managers,
 };
 use crate::diagnostics;
-use crate::program::Program;
+use crate::program::{self, Module, Program};
 use crate::rust_type::{self, RustType, UnsupportedType};
 
 /// Opaque semantic model handle passed through `codegen/` without importing `ty_*`.
@@ -37,6 +38,60 @@ pub(crate) type Model<'db> = AnalysisModel<'db>;
 
 /// Opaque Python module name handle passed through `codegen` without importing `ty_*`.
 pub(crate) type ModuleName = ty_module_resolver::ModuleName;
+
+/// Opaque file handle passed through `codegen` without importing `ruff_db`.
+pub(crate) type File = ruff_db::files::File;
+
+/// Opaque system path handle passed through `codegen` without importing `ruff_db`.
+pub(crate) type SystemPath = ruff_db::system::SystemPath;
+
+/// Opaque owned system path passed through `codegen` without importing `ruff_db`.
+pub(crate) type SystemPathBuf = ruff_db::system::SystemPathBuf;
+
+/// Opaque Python version passed through `codegen` without importing `ruff_python_ast`.
+pub(crate) type PythonVersion = ruff_python_ast::PythonVersion;
+
+/// Return the source text of `module`.
+pub(crate) fn module_source_text(module: &Module<'_>) -> String {
+    source::source_text(module.model.db(), module.model.file()).to_string()
+}
+
+/// Report whether `name` is a Python builtin in the given minor release.
+pub(crate) fn is_python_builtin(name: &str, minor: u8) -> bool {
+    stdlib_builtins::is_python_builtin(name, minor, false)
+}
+
+/// Report whether `name` is a valid Python identifier.
+pub(crate) fn is_identifier(name: &str) -> bool {
+    identifiers::is_identifier(name)
+}
+
+/// Return the `(module_name, range)` pairs for runtime imports in `module`.
+pub(crate) fn runtime_import_names<'a>(module: &'a Module<'_>) -> Vec<(&'a str, TextRange)> {
+    let mut found = Vec::new();
+    for (stmt, _) in program::runtime_imports(module.parsed.suite(), &module.dead) {
+        match stmt {
+            Stmt::Import(import) => {
+                found.extend(
+                    import
+                        .names
+                        .iter()
+                        .map(|alias| (alias.name.as_str(), alias.range())),
+                );
+            }
+            Stmt::ImportFrom(import) if import.level == 0 => {
+                found.extend(
+                    import
+                        .module
+                        .iter()
+                        .map(|name| (name.as_str(), name.range())),
+                );
+            }
+            _ => {}
+        }
+    }
+    found
+}
 
 /// Construct an owned semantic model for `module` in `program`.
 pub(crate) fn module_model<'db>(program: &Program<'db>, module: usize) -> Model<'db> {

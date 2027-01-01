@@ -1,11 +1,10 @@
-use anyhow::Result;
-use indoc::indoc;
-use ruff_db::system::SystemPath;
-
 use crate::analysis::{self, Purpose};
 use crate::diagnostics::OutputFormat;
+use crate::hir::resolve::SystemPath;
 use crate::program::Program;
 use crate::testing;
+use anyhow::Result;
+use indoc::indoc;
 
 fn emit(source: &str) -> Result<String> {
     let dir = tempfile::tempdir().unwrap();
