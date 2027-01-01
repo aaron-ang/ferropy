@@ -436,10 +436,23 @@ impl Search<'_> {
         }
         let names = loaded.iter().flat_map(ModuleName::ancestors);
         for name in names.chain(submodules) {
-            let held = super::local(self.db, self.root, file, &name)
-                .and_then(|module| module.file(self.db))
-                .is_some_and(|file| self.program.contains_key(&file));
-            if !held && self.queues(&name, true, self.origins[origin].doctest) {
+            let local = super::local(self.db, self.root, file, &name)
+                .and_then(|module| module.file(self.db));
+            if local.is_some_and(|file| self.program.contains_key(&file)) {
+                continue;
+            }
+            // Invalid syntax fails the call, which the program may handle,
+            // while an import of the same file fails the build.
+            if let Some(local) = local
+                && let Some(path) = local.path(self.db).as_system_path()
+                && let model = SemanticModel::new(self.db, self.db.program_file(local))
+                && Report::invalid_syntax(&model).is_some()
+                && let Ok(archived) = archive_name(path, self.root)
+            {
+                self.reach(path.to_path_buf(), archived, self.root, origin);
+                continue;
+            }
+            if self.queues(&name, true, self.origins[origin].doctest) {
                 self.queue.push_back(Import {
                     name,
                     file,

@@ -175,6 +175,10 @@ fn bundles_modules_that_calls_load(python: &str) {
                     for module in pkgutil.iter_modules(__path__):
                         importlib.import_module(f'{__name__}.{module.name}')
                     __import__('supplied')
+                    try:
+                        __import__('invalid')
+                    except SyntaxError as error:
+                        print(type(error).__name__)
             "},
         ),
         ("ns/inner/__init__.py", ""),
@@ -238,6 +242,7 @@ fn bundles_modules_that_calls_load(python: &str) {
         ("formatted/part.py", "NAME = 'formatted'\n"),
         ("plain/__init__.py", ""),
         ("plain/part.py", "NAME = 'part'\n"),
+        ("invalid.py", "print 'python 2'\n"),
         ("supplied.py", "print('supplied')\n"),
         ("plugins/__init__.py", ""),
         ("plugins/broken.py", "print 'python 2'\n"),

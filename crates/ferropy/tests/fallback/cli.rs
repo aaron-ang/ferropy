@@ -366,6 +366,7 @@ fn rejects_invalid_local_syntax(python: &str) {
                     site.join("lazy.py"),
                     indoc! {"
                         def load():
+                            __import__('broken')
                             import bridge
                     "},
                 )
