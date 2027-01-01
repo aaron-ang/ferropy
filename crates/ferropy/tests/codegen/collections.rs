@@ -231,37 +231,39 @@ fn unpacking_strings_and_dicts() {
 
 #[test]
 fn unpacking_string_and_dict_errors() {
-    differential::compare_error(indoc! {"
-        def pair(s: str) -> str:
-            a, b = s
-            return a + b
+    differential::compare_errors(&[
+        indoc! {"
+            def pair(s: str) -> str:
+                a, b = s
+                return a + b
 
-        print(pair('xy'))
-        print(pair('xyz'))
-    "});
-    differential::compare_error(indoc! {"
-        def pair(d: dict[int, int]) -> int:
-            a, b = d
-            return a + b
+            print(pair('xy'))
+            print(pair('xyz'))
+        "},
+        indoc! {"
+            def pair(d: dict[int, int]) -> int:
+                a, b = d
+                return a + b
 
-        print(pair({1: 1, 2: 2}))
-        print(pair({1: 1, 2: 2, 3: 3}))
-    "});
-    differential::compare_error(indoc! {"
-        def pair(s: str) -> str:
-            a, b = s
-            return a + b
+            print(pair({1: 1, 2: 2}))
+            print(pair({1: 1, 2: 2, 3: 3}))
+        "},
+        indoc! {"
+            def pair(s: str) -> str:
+                a, b = s
+                return a + b
 
-        print(pair('x'))
-    "});
-    differential::compare_error(indoc! {"
-        def pair(s: set[int]) -> int:
-            a, b = s
-            return a + b
+            print(pair('x'))
+        "},
+        indoc! {"
+            def pair(s: set[int]) -> int:
+                a, b = s
+                return a + b
 
-        print(pair({1, 2}))
-        print(pair({1, 2, 3}))
-    "});
+            print(pair({1, 2}))
+            print(pair({1, 2, 3}))
+        "},
+    ]);
 }
 
 #[test]
@@ -365,36 +367,38 @@ fn subscript_unpacking_targets_with_inferred_types() {
 
 #[test]
 fn nested_target_errors() {
-    differential::compare_error(indoc! {"
-        def split(xs: list[list[int]]) -> int:
-            (a, b), c = xs
-            return a + b + c[0]
+    differential::compare_errors(&[
+        indoc! {"
+            def split(xs: list[list[int]]) -> int:
+                (a, b), c = xs
+                return a + b + c[0]
 
-        print(split([[1, 2], [3]]))
-        print(split([[1], [2]]))
-    "});
-    differential::compare_error(indoc! {"
-        def split(xs: list[list[int]]) -> int:
-            (a, b), c = xs
-            return a + b + c[0]
+            print(split([[1, 2], [3]]))
+            print(split([[1], [2]]))
+        "},
+        indoc! {"
+            def split(xs: list[list[int]]) -> int:
+                (a, b), c = xs
+                return a + b + c[0]
 
-        print(split([[1, 2, 3], [4]]))
-    "});
-    differential::compare_error(indoc! {"
-        def split(xs: list[str]) -> str:
-            (a, b), c = xs
-            return a + b + c
+            print(split([[1, 2, 3], [4]]))
+        "},
+        indoc! {"
+            def split(xs: list[str]) -> str:
+                (a, b), c = xs
+                return a + b + c
 
-        print(split(['abc', 'd']))
-    "});
-    differential::compare_error(indoc! {"
-        def split(xs: list[list[int]]) -> int:
-            (a, *b, c), d = xs
-            return a + c
+            print(split(['abc', 'd']))
+        "},
+        indoc! {"
+            def split(xs: list[list[int]]) -> int:
+                (a, *b, c), d = xs
+                return a + c
 
-        print(split([[1, 2, 3], [4]]))
-        print(split([[1], [4]]))
-    "});
+            print(split([[1, 2, 3], [4]]))
+            print(split([[1], [4]]))
+        "},
+    ]);
 }
 
 #[test]
@@ -476,7 +480,7 @@ fn dicts() {
 
 #[test]
 fn unhashable_dict_keys() {
-    for source in [
+    differential::compare_errors(&[
         "d = {[1]: 1}\n",
         indoc! {"
             d: dict[tuple[int, list[int]], int] = {}
@@ -494,40 +498,40 @@ fn unhashable_dict_keys() {
             d: dict[object, str] = {1: 'a'}
             print(d[[1]])
         "},
-    ] {
-        differential::compare_error(source);
-    }
+    ]);
 }
 
 #[test]
 fn collection_errors() {
-    differential::compare_error(indoc! {"
+    differential::compare_errors(&[
+        indoc! {"
             xs = [1]
             print(xs[5])
-        "});
-    differential::compare_error(indoc! {"
+        "},
+        indoc! {"
             xs = [1]
             xs[-2] = 0
-        "});
-    differential::compare_error(indoc! {"
+        "},
+        indoc! {"
             xs: list[int] = []
             xs.pop()
-        "});
-    differential::compare_error(indoc! {"
+        "},
+        indoc! {"
             d = {'a': 1}
             print(d['b'])
-        "});
-    differential::compare_error(indoc! {"
+        "},
+        indoc! {"
             d: dict[str, int] = {'a': 1}
             for k in d:
                 d[k + 'x'] = 2
-        "});
-    differential::compare_error(indoc! {"
+        "},
+        indoc! {"
             xs = [1, 2, 3]
             a, b = xs
             print(a, b)
-        "});
-    differential::compare_error("print('a'.split(''))\n");
+        "},
+        "print('a'.split(''))\n",
+    ]);
 }
 
 #[test]
@@ -598,7 +602,7 @@ fn repetition() {
 
 #[test]
 fn repetition_errors() {
-    for program in [
+    differential::compare_errors(&[
         "print([1] * (9223372036854775807 + 1))\n",
         "print(-1000000000000000000000000000000 * [1])\n",
         "print('ab' * (9223372036854775807 + 1))\n",
@@ -607,9 +611,7 @@ fn repetition_errors() {
         "print((1, 2) * 9223372036854775807)\n",
         "xs = [1, 2]\nxs *= 9223372036854775807\n",
         "print('ab' * 9223372036854775807)\n",
-    ] {
-        differential::compare_error(program);
-    }
+    ]);
     differential::compare(
         "print([] * 9223372036854775807, '' * 9223372036854775807, () * 9223372036854775807)\n",
     );
@@ -777,7 +779,7 @@ fn ordering() {
 
 #[test]
 fn ordering_errors() {
-    for program in [
+    differential::compare_errors(&[
         indoc! {r#"
             xs: list[int | str] = [1, "a"]
             ys: list[int | str] = ["a"]
@@ -797,38 +799,38 @@ fn ordering_errors() {
             ys: list[list[int] | tuple[int]] = [(1,)]
             print(xs <= ys)
         "},
-    ] {
-        differential::compare_error(program);
-    }
+    ]);
 }
 
 #[test]
 fn self_containing_comparison_raises_recursion_error() {
-    differential::compare_error(indoc! {"
+    // `==` finds lists of different lengths unequal without comparing their
+    // elements, so ordering keeps descending into the same pair.
+    differential::compare_errors(&[
+        indoc! {"
             a: list[object] = [1]
             a.append(a)
             b: list[object] = [1]
             b.append(b)
             print(a == a, a in [a], a <= a)
             print(a == b)
-        "});
-    differential::compare_error(indoc! {"
+        "},
+        indoc! {"
             a: list[object] = [1]
             a.append(a)
             b: list[object] = [1]
             b.append(b)
             print(a < b)
-        "});
-    // `==` finds lists of different lengths unequal without comparing their
-    // elements, so ordering keeps descending into the same pair.
-    differential::compare_error(indoc! {"
+        "},
+        indoc! {"
             a: list[object] = []
             a.append(a)
             b: list[object] = []
             b.append(b)
             b.append(0)
             print(a < b)
-        "});
+        "},
+    ]);
 }
 
 // CPython hashes deep keys without a limit, but comparing distinct keys hits

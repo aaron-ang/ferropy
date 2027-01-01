@@ -132,16 +132,16 @@ fn ordering_floats_and_lists() {
 #[test]
 fn ordering_values_of_two_kinds_raises() {
     let mixed = "mixed: list[int | str] = [1, 'a', 2]\n";
-    differential::compare_error(&format!("{mixed}print(min(mixed))\n"));
-    differential::compare_error(&format!("{mixed}print(max(mixed, default=0))\n"));
-    differential::compare_error(&format!("{mixed}print(min(mixed, key=lambda m: [m]))\n"));
-    differential::compare_error("print(max([[1, 2], [1, 'a']]))\n");
-    differential::compare_error(&format!("{mixed}print(sorted(mixed))\n"));
-    differential::compare_error(&format!("{mixed}mixed.sort(reverse=True)\n"));
-    differential::compare_error(&format!(
-        "{mixed}print(sorted(mixed, key=lambda m: [0, m]))\n"
-    ));
-    differential::compare_error(&format!("{mixed}mixed.sort(key=lambda m: (m, 0))\n"));
+    differential::compare_errors(&[
+        format!("{mixed}print(min(mixed))\n"),
+        format!("{mixed}print(max(mixed, default=0))\n"),
+        format!("{mixed}print(min(mixed, key=lambda m: [m]))\n"),
+        "print(max([[1, 2], [1, 'a']]))\n".to_owned(),
+        format!("{mixed}print(sorted(mixed))\n"),
+        format!("{mixed}mixed.sort(reverse=True)\n"),
+        format!("{mixed}print(sorted(mixed, key=lambda m: [0, m]))\n"),
+        format!("{mixed}mixed.sort(key=lambda m: (m, 0))\n"),
+    ]);
 }
 
 // Values around a NaN sort in an unspecified order, so print only how many
@@ -424,27 +424,6 @@ fn keys_run_once_in_order() {
 
 #[test]
 fn failing_keys_raise() {
-    differential::compare_error("print(sorted([1, 0], key=lambda v: 1 // v))\n");
-    differential::compare_error("xs = [1, 0]\nxs.sort(key=lambda v: 1 // v)\nprint(xs)\n");
-    differential::compare_error(indoc! {"
-        def grow(xs: list[int], value: int) -> int:
-            xs.append(value)
-            return value
-
-
-        xs = [2, 1]
-        xs.sort(key=lambda v: grow(xs, v))
-    "});
-    differential::compare_error(indoc! {"
-        def grow(xs: list[int], value: int) -> int:
-            xs.append(value)
-            return 1 // value
-
-
-        xs = [1, 0]
-        xs.sort(key=lambda v: grow(xs, v))
-    "});
-    differential::compare_error("xs: list[int] = []\nprint(min(xs, key=lambda v: v))\n");
     let grow_dict = indoc! {"
         def grow(d: dict[int, int], key: int) -> int:
             d[key + 10] = key
@@ -453,25 +432,48 @@ fn failing_keys_raise() {
 
         d = {1: 2, 3: 4}
     "};
-    differential::compare_error(&format!(
-        "{grow_dict}print(min(d, key=lambda k: grow(d, k)))\n"
-    ));
-    differential::compare_error(&format!(
-        "{grow_dict}print(max(d.items(), key=lambda kv: grow(d, kv[0])))\n"
-    ));
+    differential::compare_errors(&[
+        "print(sorted([1, 0], key=lambda v: 1 // v))\n".to_owned(),
+        "xs = [1, 0]\nxs.sort(key=lambda v: 1 // v)\nprint(xs)\n".to_owned(),
+        indoc! {"
+            def grow(xs: list[int], value: int) -> int:
+                xs.append(value)
+                return value
+
+
+            xs = [2, 1]
+            xs.sort(key=lambda v: grow(xs, v))
+        "}
+        .to_owned(),
+        indoc! {"
+            def grow(xs: list[int], value: int) -> int:
+                xs.append(value)
+                return 1 // value
+
+
+            xs = [1, 0]
+            xs.sort(key=lambda v: grow(xs, v))
+        "}
+        .to_owned(),
+        "xs: list[int] = []\nprint(min(xs, key=lambda v: v))\n".to_owned(),
+        format!("{grow_dict}print(min(d, key=lambda k: grow(d, k)))\n"),
+        format!("{grow_dict}print(max(d.items(), key=lambda kv: grow(d, kv[0])))\n"),
+    ]);
 }
 
 #[test]
 fn min_and_max_of_nothing_raise() {
-    differential::compare_error("xs: list[int] = []\nprint(min(xs))\n");
-    differential::compare_error(indoc! {"
-        def top(xs: tuple[str, ...]) -> str:
-            return max(xs)
+    differential::compare_errors(&[
+        "xs: list[int] = []\nprint(min(xs))\n",
+        indoc! {"
+            def top(xs: tuple[str, ...]) -> str:
+                return max(xs)
 
 
-        print(top(()))
-    "});
-    differential::compare_error("print(min(range(0)))\n");
+            print(top(()))
+        "},
+        "print(min(range(0)))\n",
+    ]);
 }
 
 #[test]
@@ -647,11 +649,11 @@ fn ordering_generators() {
 
 #[test]
 fn ordering_failing_generators() {
-    differential::compare_error("print(min(x for x in range(0)))\n");
-    differential::compare_error(
+    differential::compare_errors(&[
+        "print(min(x for x in range(0)))\n",
         "print(max((x for x in [1, 2]), default=9, key=lambda v: 1 // (v - 2)))\n",
-    );
-    differential::compare_error("print(sorted(10 // x for x in [5, 0]))\n");
+        "print(sorted(10 // x for x in [5, 0]))\n",
+    ]);
 }
 
 #[test]

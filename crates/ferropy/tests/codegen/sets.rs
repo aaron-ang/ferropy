@@ -226,16 +226,21 @@ fn changes_while_iterating() {
         "s.symmetric_difference_update([x])",
     ]
     .map(|change| (change, 1));
-    for (change, step) in changes.into_iter().chain([("s.add(10)", 3)]) {
-        differential::compare_error(&formatdoc! {"
-            s: set[int] = {{0, 1, 2}}
-            n = 0
-            for x in s:
-                n += 1
-                if n == {step}:
-                    {change}
-        "});
-    }
+    let cases: Vec<String> = changes
+        .into_iter()
+        .chain([("s.add(10)", 3)])
+        .map(|(change, step)| {
+            formatdoc! {"
+                s: set[int] = {{0, 1, 2}}
+                n = 0
+                for x in s:
+                    n += 1
+                    if n == {step}:
+                        {change}
+            "}
+        })
+        .collect();
+    differential::compare_errors(&cases);
 }
 
 support::per_release!(default: same_size_changes_end_set_loops);
@@ -272,25 +277,27 @@ fn issubset_stops_once_it_finds_every_element(python: &str) {
 
 #[test]
 fn set_errors_match_cpython() {
-    differential::compare_error("s = {1}\ns.remove(2)\n");
-    differential::compare_error("s = {(1, 'a')}\ns.remove((1, 'b'))\n");
-    differential::compare_error("s: set[int] = set()\ns.pop()\n");
-    differential::compare_error("s: set[int] = {1, 2}\nfor x in s:\n    s.add(x + 10)\n");
-    differential::compare_error("s = set([[1], [2]])\n");
-    differential::compare_error("f = frozenset([{1: 2}])\n");
-    differential::compare_error("s = {1}\ns.update([[1]])\n");
-    differential::compare_error("print({1}.union([[1]]))\n");
-    differential::compare_error("print({1}.issubset([[1]]))\n");
-    differential::compare_error("print({1}.intersection([[1]]))\n");
-    differential::compare_error("print(hash(([1], 2)))\n");
-    differential::compare_error("print({1}.issuperset([[1]]))\n");
-    differential::compare_error("print({1}.isdisjoint([[1]]))\n");
-    differential::compare_error("print({1}.difference([[1]]))\n");
-    differential::compare_error("print({1}.symmetric_difference([[1]]))\n");
-    differential::compare_error("s = {1}\ns.difference_update([[1]])\n");
-    differential::compare_error("s = {1}\ns.symmetric_difference_update([[1]])\n");
-    differential::compare_error("s = {1}\ns.intersection_update([[1]])\n");
-    differential::compare_error("s = {frozenset({1})}\ns.remove(frozenset({2}))\n");
+    differential::compare_errors(&[
+        "s = {1}\ns.remove(2)\n",
+        "s = {(1, 'a')}\ns.remove((1, 'b'))\n",
+        "s: set[int] = set()\ns.pop()\n",
+        "s: set[int] = {1, 2}\nfor x in s:\n    s.add(x + 10)\n",
+        "s = set([[1], [2]])\n",
+        "f = frozenset([{1: 2}])\n",
+        "s = {1}\ns.update([[1]])\n",
+        "print({1}.union([[1]]))\n",
+        "print({1}.issubset([[1]]))\n",
+        "print({1}.intersection([[1]]))\n",
+        "print(hash(([1], 2)))\n",
+        "print({1}.issuperset([[1]]))\n",
+        "print({1}.isdisjoint([[1]]))\n",
+        "print({1}.difference([[1]]))\n",
+        "print({1}.symmetric_difference([[1]]))\n",
+        "s = {1}\ns.difference_update([[1]])\n",
+        "s = {1}\ns.symmetric_difference_update([[1]])\n",
+        "s = {1}\ns.intersection_update([[1]])\n",
+        "s = {frozenset({1})}\ns.remove(frozenset({2}))\n",
+    ]);
 }
 
 #[test]

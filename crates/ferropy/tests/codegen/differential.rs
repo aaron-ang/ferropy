@@ -2,6 +2,7 @@
 
 use std::{
     ffi::OsStr,
+    fmt::Write as _,
     path::Path,
     process::{Command, Output},
 };
@@ -162,6 +163,75 @@ pub fn compare_error_with(program: impl Into<Program>, invocation: Invocation) {
         );
     }
     assert!(raised, "{program:?} raises on no release");
+}
+
+// Run each snippet inside an isolated function in one compiled program,
+// comparing stdout and the raised exception type against CPython on every
+// release, and requiring every snippet to raise on at least one release.
+#[track_caller]
+pub fn compare_errors<S: AsRef<str>>(cases: &[S]) {
+    compare_errors_with_prelude("", cases);
+}
+
+// As `compare_errors`, with shared top-level definitions prepended once.
+#[track_caller]
+pub fn compare_errors_with_prelude<S: AsRef<str>>(prelude: &str, cases: &[S]) {
+    assert!(!cases.is_empty());
+    let mut source = String::new();
+    if !prelude.is_empty() {
+        source.push_str(prelude);
+        if !source.ends_with('\n') {
+            source.push('\n');
+        }
+        source.push('\n');
+    }
+    for (index, case) in cases.iter().enumerate() {
+        writeln!(source, "def _case_{index}() -> None:").unwrap();
+        for line in case.as_ref().lines() {
+            if line.trim().is_empty() {
+                source.push('\n');
+            } else {
+                writeln!(source, "    {line}").unwrap();
+            }
+        }
+        source.push('\n');
+    }
+    for index in 0..cases.len() {
+        writeln!(
+            source,
+            "try:\n    _case_{index}()\n    print(\"__FERROPY_NO_ERROR_{index}__\")\nexcept BaseException as _err_{index}:\n    print(\"__FERROPY_ERROR_{index}__\", type(_err_{index}).__name__)"
+        )
+        .unwrap();
+    }
+    let dir = support::test_dir();
+    let program = Program::from(source.as_str());
+    let mut raised = vec![false; cases.len()];
+    for version in RELEASES {
+        let (_, python, native) = execute(&dir, &program, version);
+        assert!(
+            python.status.success(),
+            "CPython failed on {version}:\n{}",
+            String::from_utf8_lossy(&python.stderr)
+        );
+        assert!(
+            native.status.success(),
+            "native failed on {version}:\n{}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        let expected = String::from_utf8_lossy(&python.stdout);
+        let actual = String::from_utf8_lossy(&native.stdout);
+        assert_eq!(actual, expected, "mismatch on {version}\n{source}");
+        for (index, seen) in raised.iter_mut().enumerate() {
+            *seen |= expected.contains(&format!("__FERROPY_ERROR_{index}__"));
+        }
+    }
+    for (index, seen) in raised.into_iter().enumerate() {
+        assert!(
+            seen,
+            "case {index} raises on no release:\n{}",
+            cases[index].as_ref()
+        );
+    }
 }
 
 // What both runs wrote to stderr, for the message of a failed comparison.
