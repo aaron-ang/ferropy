@@ -59,10 +59,33 @@ pub fn index(value: &str, index: &PyInt) -> Result<String> {
 /// The code points a slice selects.
 #[must_use]
 pub fn slice(value: &str, slice: Slice) -> String {
+    if value.is_ascii() {
+        let bytes = value.as_bytes();
+        let indices = slice.indices(bytes.len());
+        if indices.step == 1 {
+            let start = indices.first.unsigned_abs();
+            return value[start..start + indices.len].to_owned();
+        }
+        let mut out = String::with_capacity(indices.len);
+        for i in indices.positions() {
+            out.push(char::from(bytes[i]));
+        }
+        return out;
+    }
     let indices = slice.indices(value.chars().count());
     if indices.step == 1 {
         let start = indices.first.unsigned_abs();
         return value.chars().skip(start).take(indices.len).collect();
+    }
+    if indices.step > 0 {
+        let start = indices.first.unsigned_abs();
+        let step = indices.step.unsigned_abs();
+        return value
+            .chars()
+            .skip(start)
+            .step_by(step)
+            .take(indices.len)
+            .collect();
     }
     let chars = value.chars().collect::<Vec<_>>();
     indices.positions().map(|i| chars[i]).collect()

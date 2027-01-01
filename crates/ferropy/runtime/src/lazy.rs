@@ -8,8 +8,8 @@ use std::{
 };
 
 use crate::{
-    Exception, ExceptionKind, Generator, PyDict, PyInt, PyList, PyTuple, Result, TryTruth, Value,
-    View, compare, object::AnyObject, object::no_length, raise, range,
+    Exception, ExceptionKind, Generator, PyBytes, PyDict, PyInt, PyList, PyTuple, Result, TryTruth,
+    Value, View, compare, object::AnyObject, object::no_length, raise, range,
 };
 
 /// `enumerate(iterable, start)`, which pairs each item of `pass` with an
@@ -138,13 +138,41 @@ pub fn reversed(value: Value) -> Result<Generator> {
             Generator::container(view.kind().reverse_iterator(), view.reversed())
         }
         Value::Object(object) => reversed_object(object)?,
-        immutable @ (Value::Tuple(_) | Value::Str(_) | Value::Bytes(_)) => {
-            let mut items = immutable.iterable()?.iter().collect::<Result<Vec<_>>>()?;
-            items.reverse();
-            Generator::new(&"reversed", items.into_iter().map(Ok))
-        }
+        Value::Tuple(tuple) => reversed_tuple(tuple),
+        Value::Str(text) => reversed_str(text),
+        Value::Bytes(bytes) => reversed_bytes(bytes),
         Value::Class(class) if let Some(members) = class.members() => reversed(members.into())?,
         other => return Err(not_reversible(other.type_name())),
+    })
+}
+
+fn reversed_tuple(tuple: PyTuple) -> Generator {
+    let cursor = Cell::new(tuple.values().len().checked_sub(1));
+    Generator::lazy(&"reversed", move || {
+        let index = cursor.get()?;
+        cursor.set(index.checked_sub(1));
+        Some(Ok(tuple.values()[index].clone()))
+    })
+}
+
+fn reversed_str(text: String) -> Generator {
+    let end = Cell::new(text.len());
+    Generator::lazy(&"reversed", move || {
+        let prefix = &text[..end.get()];
+        let ch = prefix.chars().next_back()?;
+        end.set(prefix.len() - ch.len_utf8());
+        Some(Ok(Value::Str(ch.into())))
+    })
+}
+
+fn reversed_bytes(bytes: PyBytes) -> Generator {
+    let cursor = Cell::new(bytes.contents().len().checked_sub(1));
+    Generator::lazy(&"reversed", move || {
+        let index = cursor.get()?;
+        cursor.set(index.checked_sub(1));
+        Some(Ok(Value::Int(PyInt::from(i64::from(
+            bytes.contents()[index],
+        )))))
     })
 }
 
