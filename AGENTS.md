@@ -2,9 +2,9 @@
 
 - Never commit planning documents or scratch files.
 - Review the change and fix findings before every push.
-- Split work into commits that each make one logical change. Keep them separate during review; PRs are squashed on merge.
+- Split work into Conventional Commits that each make one logical change. Keep them separate during review; PRs are squashed on merge.
 - Use comments and docstrings only to explain what the code cannot express or to satisfy tooling requirements.
-- Update the documentation in the same pull request as the change that makes it stale. Edit or prune existing text before adding more, and add a new page only when no existing one fits. State each fact in one place and link to it from the others.
+- Update the documentation in the same pull request as the change that makes it stale. Edit or prune existing text before adding more, and add a new page only when no existing one fits. State each fact in one place and link to it from the others. Keep user docs focused on durable concepts; track temporary gaps and unimplemented edge cases in GitHub issues instead of listing them in `docs/`.
 - Put a new rule in the first place that fits: a lint or a test whose failure message explains the fix, then the document for that kind of work, then this file if it applies to most changes.
 
 ## Design principles
@@ -21,7 +21,7 @@
 - When a native feature gives wrong results and cannot be fixed right away, reject it in the strict gate, so that the program uses the fallback, until it is fixed.
 - Pay for a dynamic feature only in programs that use it. Typed code keeps direct field access and calls.
 - Keep reference counting and interior mutability inside runtime types. Generated code never names the standard library's `Rc`, `Cell` or `RefCell`, so that a threaded runtime can replace them.
-- Hold no borrow of a Python value while user code may run, including `__eq__`, `__hash__` and `__del__`.
+- Hold no borrow of a Python value while user code may run, including `__eq__`, `__hash__` and `__del__`. Follow the [mutable-value ownership contract](docs/internals/ownership.md) when changing container storage, aliasing or borrows.
 - Report every rejection from the strict gate. Name the construct, build the message with the shared helper, and keep issue numbers out of messages. Treat any other emitter failure as an internal error.
 - Keep the runtime crate independent of the transpiler: it never depends on ty, ruff, salsa or PyO3. The transpiler embeds the runtime, and generated code depends on that embedded copy.
 - Target production code that leans on third-party packages and the standard library. Prefer reusable primitives, such as dunders and protocols, over per-function special cases.
@@ -36,6 +36,7 @@
 - Use `anyhow::Result` for application errors and typed errors for domain decisions. Add context at the boundary where a failure becomes actionable.
 - Keep implementation details private. Document public items and include an Errors section for fallible functions.
 - Keep orchestration in a module's root file and put each concern in its own submodule.
+- Run `cargo xtask codegen` after changing the `Cargo.toml` of `ferropy-runtime`, `ferropy-cpython` or `ferropy-host`.
 - Run the checks in [`CONTRIBUTING.md`](CONTRIBUTING.md#running-checks) before pushing.
 
 ## Testing
