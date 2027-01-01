@@ -4,9 +4,10 @@
 use ruff_db::parsed;
 use ruff_python_ast::{Expr, ExprName, Stmt};
 use ruff_text_size::Ranged;
+use ty_python_core::definition::Definition;
 use ty_python_semantic::{
     Db, HasType, SemanticModel,
-    types::{KnownInstanceType, SpecialFormType, Type, TypeVarKind},
+    types::{KnownInstanceType, SpecialFormType, Type, TypeDefinition, TypeVarKind},
 };
 
 use crate::analysis::{self, dynamic};
@@ -25,6 +26,19 @@ impl<T: HasType> InferredType for T {
     #[expect(clippy::disallowed_methods, reason = "this expands the alias")]
     fn inferred_type<'db>(&self, model: &SemanticModel<'db>) -> Option<Type<'db>> {
         HasType::inferred_type(self, model).map(|ty| dynamic::proven(model, expand(model.db(), ty)))
+    }
+}
+
+/// The `type` statement, or call of `TypeAliasType`, whose alias `expr` names.
+#[expect(clippy::disallowed_methods, reason = "this looks for the alias itself")]
+pub(crate) fn named<'db>(model: &SemanticModel<'db>, expr: &Expr) -> Option<Definition<'db>> {
+    let alias = match HasType::inferred_type(expr, model)? {
+        Type::TypeAlias(alias) => Type::KnownInstance(KnownInstanceType::TypeAliasType(alias)),
+        ty => ty,
+    };
+    match alias.definition(model.db(), &model.program_environment())? {
+        TypeDefinition::TypeAlias(definition) => Some(definition),
+        _ => None,
     }
 }
 

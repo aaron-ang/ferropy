@@ -1664,6 +1664,10 @@ impl<'a, 'db> Validator<'a, 'db> {
         if syntax::special_name(name) && !base {
             return Some(Unsupported::new(format!("attribute `{name}`"), true));
         }
+        if on_class && self.classes.slot_field(class, name).is_some() {
+            let construct = format!("attribute `{name}` of a dataclass with `slots`");
+            return Some(Unsupported::new(construct, true));
+        }
         let (construct, planned) = match (&lookup, attr.ctx) {
             _ if called && self.initializes_fields(class, name) => {
                 ("calling the `__init__` of a dataclass".to_owned(), true)

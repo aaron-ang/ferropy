@@ -53,12 +53,7 @@ fn dataclass_options() {
             x: int
     "#});
     insta::assert_snapshot!(errors, @"
-    input.py:7:12: error[unsupported-syntax] `dataclass` with `order=True` is not supported yet
-    input.py:7:24: error[unsupported-syntax] `dataclass` with `frozen=True` is not supported yet
-    input.py:7:37: error[unsupported-syntax] `dataclass` with `unsafe_hash=True` is not supported yet
-    input.py:12:12: error[unsupported-syntax] `dataclass` with `eq=False` is not supported yet
     input.py:12:22: error[unsupported-syntax] `dataclass` with `match_args=False` is not supported yet
-    input.py:17:12: error[unsupported-syntax] `dataclass` with `slots=True` is not supported yet
     input.py:17:24: error[unsupported-syntax] `dataclass` with `weakref_slot=True` is not supported yet
     input.py:22:12: error[unsupported-syntax] `dataclass` with an option other than a literal `True` or `False` is not supported
     input.py:27:12: error[unsupported-syntax] `dataclass` with an option other than a literal `True` or `False` is not supported
@@ -634,4 +629,177 @@ fn suppressed_errors_in_dataclasses() {
     input.py:9:14: error[unsupported-syntax] suppressing the type error `no-matching-overload` is not supported
     input.py:12:12: error[unsupported-syntax] suppressing the type error `invalid-argument-type` is not supported
     ");
+}
+
+#[test]
+fn dataclass_options_that_conflict() {
+    let errors = report(indoc! {r#"
+        from __future__ import annotations
+
+        from dataclasses import dataclass
+
+
+        class Key:
+            def __lt__(self, other: Key) -> bool:
+                return True
+
+
+        @dataclass(order=True)
+        class Ordered:
+            key: Key
+            other: Key | None = None
+
+
+        @dataclass(unsafe_hash=True)
+        class Hashed:
+            a: int
+
+            def __hash__(self) -> int:
+                return 1
+
+
+        @dataclass(order=True, eq=False)
+        class Unequal:
+            a: int
+
+
+        @dataclass(order=True)
+        class Defined:
+            a: int
+
+            def __lt__(self, other: Defined) -> bool:
+                return True
+
+
+        @dataclass(slots=True)
+        class Slotted:
+            __slots__ = ("a",)
+            a: int
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:14:12: error[unsupported-operation] ordering `Key | None` values with `<` is not supported
+    input.py:17:1: error[unsupported-syntax] `dataclass` with `unsafe_hash` in a class with a `__hash__` is not supported
+    input.py:25:2: error[invalid-dataclass] `order=True` requires `eq=True`
+    input.py:34:5: error[invalid-dataclass-override] Cannot overwrite attribute `__lt__` in dataclass `Defined` with `order=True`
+    input.py:39:7: error[invalid-dataclass] Dataclass `Slotted` cannot combine `slots=True` with manually assigned `__slots__`
+    ");
+}
+
+#[test]
+fn changes_of_frozen_dataclasses() {
+    let errors = report(indoc! {r#"
+        from __future__ import annotations
+
+        from dataclasses import dataclass, field
+
+
+        @dataclass(frozen=True)
+        class Frozen:
+            a: int
+            b: list[int] = field(default_factory=list)
+
+            def grow(self) -> None:
+                self.b += [1]
+
+
+        @dataclass
+        class Open:
+            a: int
+
+
+        def either(value: Frozen | Open) -> None:
+            value.a = 5
+
+
+        item = Frozen(1)
+        for item.a in [1, 2]:
+            pass
+        del item.a
+        setattr(item, "a", 3)
+        object.__setattr__(item, "a", 4)
+        name = "a"
+        object.__setattr__(item, name, 4)
+        object.__delattr__(item, "a")
+        put = object.__setattr__
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:7:7: error[unsupported-syntax] `setattr` or `delattr` of a frozen dataclass is not supported yet
+    input.py:12:9: error[invalid-assignment] Property `b` defined in `Self@grow` is read-only
+    input.py:21:5: error[invalid-assignment] Object of type `Literal[5]` is not assignable to attribute `a` on type `Frozen | Open`
+    input.py:25:5: error[invalid-assignment] Property `a` defined in `Frozen` is read-only
+    input.py:27:5: error[invalid-assignment] Cannot delete attribute `a` on type `Frozen` whose `__delattr__` method returns `Never`/`NoReturn`
+    input.py:31:1: error[unsupported-operation] `object.__setattr__` other than with a literal name is not supported yet
+    input.py:32:1: error[unsupported-operation] method `__delattr__` of `<class 'object'>` is not supported
+    input.py:33:7: error[unsupported-syntax] attribute access is not supported yet
+    ");
+}
+
+#[test]
+fn reads_that_show_the_slots_of_a_dataclass() {
+    let errors = report(indoc! {r"
+        from __future__ import annotations
+
+        from dataclasses import dataclass
+
+
+        @dataclass(slots=True)
+        class Item:
+            a: int
+            b: int = 3
+            c: int = 4
+
+            @classmethod
+            def read(cls) -> object:
+                return cls.b
+
+            def text(self) -> str:
+                return super().__repr__()
+
+
+        @dataclass(slots=True)
+        class Unset:
+            a: int = 3
+
+            def __init__(self) -> None:
+                pass
+
+
+        item = Item(1)
+        print(Item.b, type(item).b, [Item][0].b)
+        Item.b = 4
+        del item.c
+        item.d = 3
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:9:14: error[unsupported-syntax] default in a dataclass with `slots` for a field that code deletes or sets on the class is not supported
+    input.py:10:14: error[unsupported-syntax] default in a dataclass with `slots` for a field that code deletes or sets on the class is not supported
+    input.py:14:16: error[unsupported-syntax] attribute `b` of a dataclass with `slots` is not supported yet
+    input.py:17:16: error[unsupported-syntax] `super` or `__class__` in a dataclass with `slots` is not supported
+    input.py:22:14: error[unsupported-syntax] default in a dataclass with `slots` but no generated `__init__` is not supported
+    input.py:29:7: error[unsupported-syntax] attribute `b` of a dataclass with `slots` is not supported yet
+    input.py:29:15: error[unsupported-syntax] attribute `b` of a dataclass with `slots` is not supported yet
+    input.py:29:29: error[unsupported-syntax] attribute `b` of a dataclass with `slots` is not supported yet
+    input.py:30:1: error[invalid-assignment] Object of type `Literal[4]` is not assignable to attribute `b` of type `MemberDescriptorType`
+    input.py:30:1: error[unsupported-syntax] attribute `b` of a dataclass with `slots` is not supported yet
+    input.py:32:1: error[missing-attribute] Unresolved attribute `d` on type `Item`
+    input.py:32:1: error[unsupported-syntax] assigning attribute `d`, which `__slots__` leaves out is not supported
+    ");
+}
+
+#[test]
+fn dataclass_slots_beside_set_name() {
+    let errors = report(indoc! {r"
+        from dataclasses import dataclass
+
+
+        class Named:
+            def __set_name__(self, owner: type, name: str) -> None:
+                print(name)
+
+
+        @dataclass(slots=True)
+        class Item:
+            a: int
+    "});
+    insta::assert_snapshot!(errors, @"input.py:10:7: error[unsupported-syntax] `dataclass` with `slots` in a program with a `__set_name__` is not supported");
 }

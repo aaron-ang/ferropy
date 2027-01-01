@@ -113,6 +113,7 @@ impl<'a> Validator<'a, '_> {
                 }
             }
             Expr::Subscript(_) if self.generic_class(callee).is_some() => {}
+            _ if analysis::object_setattr(self.model, callee) => {}
             Expr::Attribute(attr) if library::module_of(self.model, &attr.value).is_some() => {
                 self.library_attribute(callee, attr);
             }

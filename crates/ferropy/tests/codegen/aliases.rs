@@ -236,6 +236,24 @@ fn values_of_recursive_types_are_hashable() {
 }
 
 #[test]
+fn recursive_aliases_can_pass_on_their_type_parameters() {
+    differential::compare_since(
+        "3.12",
+        indoc! {"
+            type Up[T] = list[T]
+            type Swap[A, B] = A | list[Swap[B, A]] | tuple[Swap[int, 'A'], ...]
+
+
+            def show(x: Swap[str, int], y: Up[list[int]]) -> None:
+                print(x, y)
+
+
+            show('a', [[1]])
+        "},
+    );
+}
+
+#[test]
 fn aliases_name_recursive_and_generic_types() {
     differential::compare_since(
         "3.12",

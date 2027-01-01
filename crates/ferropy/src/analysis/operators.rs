@@ -43,7 +43,8 @@ pub(crate) struct Attempt<'a> {
     pub(crate) dunder: Dunder,
     /// The class whose body defines the method.
     pub(crate) owner: usize,
-    pub(crate) def: &'a StmtFunctionDef,
+    /// `None` for a method that `dataclass` adds, which takes any value.
+    pub(crate) def: Option<&'a StmtFunctionDef>,
     /// The class of the operand that the call passes as `self`.
     pub(crate) concrete: usize,
     /// The class of the other operand, or `None` for a value of another type.
@@ -278,7 +279,7 @@ fn augmented_attempts<'a, 'db>(
             side: Side::Left,
             dunder,
             owner,
-            def,
+            def: Some(def),
             concrete,
             other: right,
             defers,
@@ -302,10 +303,10 @@ fn sequence<'a, 'db>(
 ) -> Vec<Attempt<'a>> {
     let mut attempts = Vec::new();
     for (side, concrete, dunder) in order {
-        let Some((owner, def)) = classes.defined(concrete, dunder) else {
+        let Some((owner, def)) = classes.method(concrete, dunder) else {
             continue;
         };
-        let defers = classes::defers(program, classes, concrete, owner, def);
+        let defers = def.is_none_or(|def| classes::defers(program, classes, concrete, owner, def));
         let other = match side {
             Side::Left => right,
             Side::Right => left,
@@ -366,7 +367,7 @@ pub(crate) fn unary_attempt<'a, 'db>(
         side: Side::Left,
         dunder,
         owner,
-        def,
+        def: Some(def),
         concrete,
         other: None,
         defers,

@@ -152,14 +152,17 @@ The annotation makes native code [check the
 value](differences.md#values-of-type-any-in-native-code). Strict mode rejects
 `getattr` with a literal name: write `point.x` instead.
 
-Native code supports `@dataclass` with the options `init`, `repr` and `kw_only`,
-and with any other option that is set to its default. It supports `field()` with
-`default`, `default_factory` and `kw_only`, and with `init`, `repr` and `compare`
-set to `True`. Strict mode rejects any other argument of `field()`, dataclasses
-that have a base class or subclasses, and functions such as `asdict` and
-`replace`. To describe a class that has no docstring, `dataclass` calls the
-`__repr__` of each default. Strict mode therefore rejects a default whose
-`__repr__` runs code of the program unless the class has a docstring.
+Native code supports `@dataclass` with every option except `match_args=False` and
+`weakref_slot=True`. It supports `field()` with `default`, `default_factory` and
+`kw_only`, and with `init`, `repr` and `compare` set to `True`. Strict mode rejects
+any other argument of `field()`, dataclasses that have a base class or subclasses,
+and functions such as `asdict` and `replace`. It also rejects code that would
+raise `FrozenInstanceError` or that reads a field through a class with
+`slots=True`. In a frozen class, set a field with
+`object.__setattr__(self, "name", value)`. To describe a class that has no
+docstring, `dataclass` calls the `__repr__` of each default. Strict mode therefore
+rejects a default whose `__repr__` runs code of the program unless the class has a
+docstring.
 
 Open an issue with a small example if you need a construct compiled.
 

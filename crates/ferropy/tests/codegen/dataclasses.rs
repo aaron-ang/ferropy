@@ -16,6 +16,11 @@ fn exhaustive_defaults() {
 }
 
 #[test]
+fn exhaustive_ordering_and_hashes() {
+    differential::compare(Program::fixture("exhaustive", "dataclass_order.py"));
+}
+
+#[test]
 fn fields_have_defaults() {
     differential::compare(include_str!("../fixtures/dataclass_defaults.py"));
 }
@@ -23,6 +28,11 @@ fn fields_have_defaults() {
 #[test]
 fn a_class_changes_what_the_decorator_adds() {
     differential::compare(include_str!("../fixtures/dataclass_options.py"));
+}
+
+#[test]
+fn dataclasses_are_frozen_ordered_and_slotted() {
+    differential::compare(include_str!("../fixtures/dataclass_frozen.py"));
 }
 
 #[test]
@@ -454,6 +464,108 @@ fn exhaustive_calls_in_small_programs() {
                  @dataclass\nclass Item:\n    value: int = {default}\n\n\n{show}"
             ));
         }
+    }
+}
+
+const OPTIONS: [&str; 5] = ["eq", "order", "unsafe_hash", "frozen", "slots"];
+
+// A class called `name` with the options that the bits of `options` turn on and
+// the methods that its body defines, and code that uses it. `None` when Python
+// rejects the class.
+fn optioned(name: &str, options: usize, eq: bool, hash: bool) -> Option<String> {
+    let on = |option: &str| {
+        let bit = OPTIONS.iter().position(|&other| other == option).unwrap();
+        options >> bit & 1 == 1
+    };
+    if on("order") && !on("eq") || on("unsafe_hash") && hash {
+        return None;
+    }
+    let arguments = OPTIONS.map(|option| {
+        let value = if on(option) { "True" } else { "False" };
+        format!("{option}={value}")
+    });
+    let mut class = format!(
+        "@dataclass({})\nclass {name}:\n    a: int\n    b: str = \"b\"\n",
+        arguments.join(", ")
+    );
+    if eq {
+        class.push_str(
+            "\n    def __eq__(self, other: object) -> bool:\n        return self is other\n",
+        );
+    }
+    if hash {
+        class.push_str("\n    def __hash__(self) -> int:\n        return 7\n");
+    }
+    let ordering = if on("order") {
+        "print(x < y, x <= y, x > y, x >= y)"
+    } else {
+        "pass"
+    };
+    let change = if on("frozen") {
+        "object.__setattr__(items[0], \"a\", 9)"
+    } else {
+        "items[0].a = 9"
+    };
+    write!(
+        class,
+        indoc! {r#"
+
+
+            def use_{name}() -> None:
+                items = [{name}(1), {name}(1), {name}(1, "c"), {name}(2, "a")]
+                for x in items:
+                    for y in items:
+                        print(x == y, x != y)
+                        {ordering}
+                try:
+                    print(hash(items[0]) == hash(items[1]), hash(items[0]) == 7)
+                    print({{items[0]: 1, items[1]: 2, items[2]: 3}}[items[0]])
+                except TypeError:
+                    print("unhashable")
+                {change}
+                print(items[0].a, items[0].b)
+
+
+            use_{name}()
+
+
+        "#},
+        name = name,
+        ordering = ordering,
+        change = change,
+    )
+    .unwrap();
+    Some(class)
+}
+
+const IMPORT: &str = "from dataclasses import dataclass\n\n\n";
+
+// Every combination of options and methods, in the entry module and in another.
+#[test]
+fn exhaustive_options() {
+    let mut classes = String::from(IMPORT);
+    for options in 0..1 << OPTIONS.len() {
+        for (eq, hash) in [(false, false), (false, true), (true, false), (true, true)] {
+            let name = format!("C{options}_{}{}", u8::from(eq), u8::from(hash));
+            classes.extend(optioned(&name, options, eq, hash));
+        }
+    }
+    differential::compare(&classes);
+    differential::compare([
+        ("input.py", "import classes\n\nprint(classes.C1_00(1))\n"),
+        ("classes.py", classes.as_str()),
+    ]);
+}
+
+// A program that has one class is emitted once, so nothing hides what the first
+// pass leaves out.
+#[test]
+fn exhaustive_options_in_small_programs() {
+    for options in [
+        0b00001, 0b00000, 0b00011, 0b00101, 0b01001, 0b10001, 0b11111,
+    ] {
+        let class = optioned("Item", options, false, false).expect("Python takes the options");
+        differential::compare(&format!("{IMPORT}{class}"));
     }
 }
 

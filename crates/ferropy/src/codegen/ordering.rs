@@ -94,9 +94,23 @@ impl<'db> Emitter<'_, 'db> {
         ) else {
             return Ok(());
         };
+        let environment = self.model.program_environment();
+        let both = UnionType::from_two_elements(self.model.db(), &environment, a, b);
+        self.check_ordered_items(op, left, both)
+    }
+
+    // Report the field that `annotation` declares if it holds objects whose
+    // methods may not accept each other.
+    pub(super) fn check_ordered_field(&self, op: CmpOp, annotation: &Expr) -> Result<()> {
+        let ty = annotation.inferred_type(&self.model);
+        ty.map_or(Ok(()), |ty| self.check_ordered_items(op, annotation, ty))
+    }
+
+    // Check the values that ordering two values of the type `both` with `op`
+    // compares.
+    fn check_ordered_items(&self, op: CmpOp, node: &Expr, both: Type<'db>) -> Result<()> {
         let db = self.model.db();
         let environment = self.model.program_environment();
-        let both = UnionType::from_two_elements(db, &environment, a, b);
         let mut leaves = Vec::new();
         self.leaves(both, &mut Vec::new(), &mut leaves);
         let proven = leaves.iter().all(|&leaf| match self.rust_type(leaf) {
@@ -112,7 +126,7 @@ impl<'db> Emitter<'_, 'db> {
             return Ok(());
         }
         Err(Unsupported::operation(
-            left,
+            node,
             format!(
                 "ordering `{}` values with `{op}`",
                 both.display(db, &environment)

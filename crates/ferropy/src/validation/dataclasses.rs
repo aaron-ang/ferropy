@@ -2,16 +2,22 @@
 
 use std::slice;
 
-use ruff_python_ast::{Expr, Stmt, StmtClassDef, visitor::Visitor};
+use ruff_python_ast::{
+    Expr, Stmt, StmtClassDef,
+    visitor::{self, Visitor},
+};
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::types::{KnownClass, Type};
+use ty_python_semantic::{
+    SemanticModel,
+    types::{KnownClass, Type},
+};
 
 use super::Validator;
 use crate::{
     analysis::{
         self,
         aliases::InferredType,
-        classes::{Lookup, MemberKind, Role},
+        classes::{Action, Lookup, MemberKind, Role},
         dataclasses::{self, Dataclass, Default, Field},
         dunder::Dunder,
     },
@@ -59,7 +65,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.unsupported(class.name.range(), &Unsupported::new(construct, true));
         }
         for call in dataclass.fields.iter().filter_map(|field| field.call) {
-            let construct = if classes.slots(index).is_some() {
+            let construct = if classes.slots(index).is_some() && !dataclass.slots {
                 // The class attribute that `field` gives conflicts with the slot.
                 "`field` in a class with `__slots__`"
             } else if classes.names_values() {
@@ -78,10 +84,72 @@ impl<'a, 'db> Validator<'a, 'db> {
                 self.unsupported(field.target.range(), &Unsupported::new(construct, false));
             }
         }
+        self.check_frozen(index);
+        self.check_added_slots(index);
         self.check_defaults(dataclass);
         self.check_docstring(index, class, dataclass);
         if classes.generates(index, Dunder::Init.into()) {
             self.check_factories(index, dataclass);
+        }
+    }
+
+    // Changing an object of a frozen dataclass raises `FrozenInstanceError`. ty
+    // reports each way to do that except `setattr` and `delattr`.
+    fn check_frozen(&mut self, index: usize) {
+        let entry = &self.classes.entries[index];
+        let frozen = entry.dataclass.as_ref().is_some_and(|found| found.frozen);
+        if frozen
+            && entry
+                .reflections
+                .iter()
+                .any(|reflection| !reflection.direct)
+        {
+            let construct = "`setattr` or `delattr` of a frozen dataclass";
+            let range = entry.statement.name.range();
+            self.unsupported(range, &Unsupported::new(construct, true));
+        }
+    }
+
+    // With `slots`, the decorator makes a second class, whose attribute for a
+    // field is its slot. The emitter keeps one class, whose attribute is the
+    // default, so no code may see the difference.
+    fn check_added_slots(&mut self, index: usize) {
+        let classes = self.classes;
+        let entry = &classes.entries[index];
+        let Some(dataclass) = entry.dataclass.as_ref().filter(|found| found.slots) else {
+            return;
+        };
+        let name = entry.statement.name.range();
+        if classes.names_values() {
+            let construct = "`dataclass` with `slots` in a program with a `__set_name__`";
+            self.unsupported(name, &Unsupported::new(construct, false));
+        }
+        let mut cells = ClassCells {
+            model: self.model,
+            found: None,
+        };
+        cells.visit_body(&entry.statement.body);
+        if let Some(range) = cells.found {
+            let construct = "`super` or `__class__` in a dataclass with `slots`";
+            self.unsupported(range, &Unsupported::new(construct, false));
+        }
+        for field in &dataclass.fields {
+            let Default::Value(value) = field.default else {
+                continue;
+            };
+            let construct =
+                if !classes.generates(index, Dunder::Init.into()) {
+                    "default in a dataclass with `slots` but no generated `__init__`"
+                } else if entry.assignments.iter().any(|set| {
+                    set.name == field.name && (set.on_class || set.action == Action::Delete)
+                }) || classes.reflects(index, &field.name, true)
+                {
+                    "default in a dataclass with `slots` for a field that code deletes or sets \
+                 on the class"
+                } else {
+                    continue;
+                };
+            self.unsupported(value.range(), &Unsupported::new(construct, false));
         }
     }
 
@@ -292,5 +360,23 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.visit_annotation(&assign.annotation);
         }
         true
+    }
+}
+
+// Finds the first place in the body of a class where a method reads the class
+// that the body makes, rather than the one that its name holds.
+struct ClassCells<'m, 'db> {
+    model: &'m SemanticModel<'db>,
+    found: Option<TextRange>,
+}
+
+impl<'a> Visitor<'a> for ClassCells<'_, '_> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        let cell = matches!(expr, Expr::Name(name) if &name.id == "__class__")
+            || analysis::builtin(self.model, expr, "super");
+        if cell {
+            self.found.get_or_insert(expr.range());
+        }
+        visitor::walk_expr(self, expr);
     }
 }

@@ -33,13 +33,14 @@ pub(super) struct Method<'a> {
     pub(super) concrete: usize,
 }
 
-impl<'a> From<&Attempt<'a>> for Method<'a> {
-    fn from(attempt: &Attempt<'a>) -> Self {
-        Self {
+impl<'a> Method<'a> {
+    // The method that `attempt` calls, unless `dataclass` adds it.
+    fn of(attempt: &Attempt<'a>) -> Option<Self> {
+        Some(Self {
             owner: attempt.owner,
-            def: attempt.def,
+            def: attempt.def?,
             concrete: attempt.concrete,
-        }
+        })
     }
 }
 
@@ -511,7 +512,9 @@ impl<'a, 'db> Validator<'a, 'db> {
             };
             let owner = &self.classes.entries[attempt.owner];
             let model = &self.program.modules[owner.module].model;
-            let method = Method::from(attempt);
+            let Some(method) = Method::of(attempt) else {
+                return false;
+            };
             let mut parameters = method.def.parameters.iter_non_variadic_params();
             let parameter = parameters.nth(1).and_then(|other| other.annotation());
             // The implementation of an overloaded method does not tell what ty
@@ -713,7 +716,10 @@ impl<'a, 'db> Validator<'a, 'db> {
                 .map_or_else(Vec::new, |(definitions, _)| definitions);
             attempts.retain(|attempt| {
                 let module = self.classes.entries[attempt.owner].module;
-                let method = attempt.def.definition(&self.program.modules[module].model);
+                let Some(def) = attempt.def else {
+                    return false;
+                };
+                let method = def.definition(&self.program.modules[module].model);
                 // ty gives the overload that it chose, not the implementation.
                 chosen.iter().any(|chosen| {
                     matches!(chosen, ResolvedDefinition::Definition(chosen)
@@ -881,16 +887,17 @@ impl<'a, 'db> Validator<'a, 'db> {
             .general
             .iter()
             .find(|general| general.side == attempt.side && general.dunder == attempt.dunder)
-            .map(Method::from);
+            .and_then(Method::of);
+        let method = Method::of(attempt)?;
         // An ordinary call passes a `bool` to an `int` parameter, as `convert`
         // does, so the attempt must too.
-        if let Some(param) = self.parameter_type(attempt.into(), 1)
+        if let Some(param) = self.parameter_type(method, 1)
             && !operators::accepts(param, other)
             && !general.is_some_and(|general| self.takes_anything(general, 1))
         {
             return Some(format!("{caller} with a type that it does not accept"));
         }
-        let returned = self.return_type(attempt.into())?;
+        let returned = self.return_type(method)?;
         (pair.result.join(returned) != pair.result
             && !general.is_some_and(|general| self.returns_anything(general)))
         .then(|| format!("{caller} and get a type that the expression does not have"))

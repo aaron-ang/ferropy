@@ -35,6 +35,9 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         let args = call.arguments.args.as_ref();
+        if analysis::object_setattr(&self.model, &call.func) {
+            return self.object_setattr(call);
+        }
         if self.held_class(&call.func) {
             return self.call_held_class(call, inferred);
         }
@@ -751,6 +754,24 @@ impl Emitter<'_, '_> {
             }
         };
         Ok(result)
+    }
+
+    // Emit a call of `object.__setattr__`, which does what `setattr` does since
+    // no class that the gate admits has a `__setattr__` of its own.
+    fn object_setattr(&mut self, call: &ExprCall) -> Result<Typed> {
+        self.check_no_keywords(call)?;
+        match call.arguments.args.as_ref() {
+            [object, name @ Expr::StringLiteral(_), value] => self.reflect(
+                call,
+                attributes::Access::Set,
+                [&Operand::Expr(object), &Operand::Expr(name)],
+                Some(&Operand::Expr(value)),
+            ),
+            _ => Err(Unsupported::planned(
+                call,
+                "`object.__setattr__` other than with a literal name",
+            )),
+        }
     }
 
     // Test `value` for `classes` with the runtime's method `test` if the emitter

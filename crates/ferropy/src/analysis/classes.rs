@@ -24,7 +24,7 @@ use ty_python_semantic::{
 use crate::{
     analysis::{
         self,
-        aliases::{self, InferredType, is_type_variable},
+        aliases::{self, InferredType},
         dataclasses::{Dataclass, Field},
         dunder::Dunder,
         exceptions::{self, Builtin},
@@ -144,8 +144,8 @@ pub(crate) struct Class<'a, 'db> {
     /// The code anywhere in the program that sets, declares or deletes an
     /// attribute through a value whose type is this class.
     pub(crate) assignments: Vec<Assignment<'a>>,
-    /// The calls of `setattr` and `delattr` anywhere in the program that can
-    /// receive an object whose own class is this one.
+    /// The calls of `setattr`, `delattr` and `object.__setattr__` anywhere in
+    /// the program that can receive an object whose own class is this one.
     pub(crate) reflections: Vec<Reflection>,
 }
 
@@ -156,6 +156,9 @@ pub(crate) struct Reflection {
     pub(crate) name: Option<String>,
     /// Whether the call deletes the attribute rather than sets it.
     pub(crate) deletes: bool,
+    /// Whether the call is one of `object.__setattr__`, which also sets the
+    /// attributes of a frozen dataclass.
+    pub(crate) direct: bool,
 }
 
 /// Where a class statement runs.
@@ -531,7 +534,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     pub(crate) fn generates(&self, class: usize, name: &str) -> bool {
         let class = &self.entries[class];
         let dataclass = class.dataclass.as_ref();
-        dataclass.is_some_and(|dataclass| dataclass.generates(&class.members, name))
+        dataclass.is_some_and(|dataclass| dataclass.generates(name))
     }
 
     /// Find what `name` names on `class` and its instances.
@@ -685,9 +688,16 @@ impl<'a, 'db> Classes<'a, 'db> {
         }
     }
 
-    /// The names that the literal `__slots__` of `class` lists, or `None`
-    /// when it has none or not a literal one.
+    /// The names of the slots of `class`: those that its literal `__slots__`
+    /// lists, or its fields when `dataclass` adds them. `None` when it has no
+    /// slots or not literal ones.
     pub(crate) fn slots(&self, class: usize) -> Option<Vec<String>> {
+        if let Some(dataclass) = &self.entries[class].dataclass
+            && dataclass.slots
+        {
+            let fields = dataclass.fields.iter();
+            return Some(fields.map(|field| field.name.clone()).collect());
+        }
         let value = self.entries[class]
             .members
             .iter()
@@ -707,6 +717,13 @@ impl<'a, 'db> Classes<'a, 'db> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The field `name` of `class`, if `dataclass` makes a slot for it.
+    pub(crate) fn slot_field(&self, class: usize, name: &str) -> Option<&Field<'a>> {
+        let dataclass = self.entries[class].dataclass.as_ref()?;
+        let mut fields = dataclass.fields.iter().filter(|_| dataclass.slots);
+        fields.find(|field| field.name == name)
     }
 
     /// Report whether instances of `class` can hold an attribute `name`.
@@ -771,12 +788,22 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// The class that supplies the method `name` of the class at `class`: one
     /// whose body defines it, or a dataclass that generates it.
     pub(crate) fn method_owner(&self, class: usize, name: Dunder) -> Option<usize> {
+        self.method(class, name).map(|(owner, _)| owner)
+    }
+
+    /// The method `name` of the class at `class`, with the class that supplies
+    /// it. It has no `def` when `dataclass` adds it.
+    pub(crate) fn method(
+        &self,
+        class: usize,
+        name: Dunder,
+    ) -> Option<(usize, Option<&'a StmtFunctionDef>)> {
         match self.lookup(class, name.into()) {
             Lookup::Function {
                 owner,
+                def,
                 role: Role::Method,
-                ..
-            } => Some(owner),
+            } => Some((owner, def)),
             _ => None,
         }
     }
@@ -788,14 +815,8 @@ impl<'a, 'db> Classes<'a, 'db> {
         class: usize,
         name: Dunder,
     ) -> Option<(usize, &'a StmtFunctionDef)> {
-        match self.lookup(class, name.into()) {
-            Lookup::Function {
-                owner,
-                def: Some(def),
-                role: Role::Method,
-            } => Some((owner, def)),
-            _ => None,
-        }
+        let (owner, def) = self.method(class, name)?;
+        Some((owner, def?))
     }
 
     /// The type that the `__getitem__` of an object of type `ty` declares, with
@@ -989,15 +1010,19 @@ impl<'a, 'db> Classes<'a, 'db> {
 }
 
 // Report whether `annotation` names a type variable, also inside quotes.
-fn names_type_variable(model: &SemanticModel, annotation: &Expr) -> bool {
+pub(crate) fn names_type_variable(model: &SemanticModel, annotation: &Expr) -> bool {
     helpers::any_over_expr(annotation, |part| {
         if let Expr::StringLiteral(string) = part {
             return model
                 .enter_string_annotation(string)
                 .is_some_and(|(quoted, model)| names_type_variable(&model, quoted.expr()));
         }
-        InferredType::inferred_type(part, model)
-            .is_some_and(|ty| matches!(ty, Type::TypeVar(_)) || is_type_variable(model, ty))
+        InferredType::inferred_type(part, model).is_some_and(|ty| {
+            matches!(
+                ty,
+                Type::TypeVar(_) | Type::KnownInstance(KnownInstanceType::TypeVar(_))
+            )
+        })
     })
 }
 
@@ -1185,17 +1210,16 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
         }
         if let Expr::Call(call) = expr
             && let [object, name, ..] = call.arguments.args.as_ref()
-            && let Some(deletes) = [("setattr", false), ("delattr", true)]
-                .into_iter()
-                .find_map(|(builtin, deletes)| {
-                    analysis::builtin(self.model, &call.func, builtin).then_some(deletes)
-                })
+            && let direct = analysis::object_setattr(self.model, &call.func)
+            && let deletes = analysis::builtin(self.model, &call.func, "delattr")
+            && (direct || deletes || analysis::builtin(self.model, &call.func, "setattr"))
             && let Some(ty) = object.inferred_type(self.model)
         {
             let name = name.as_string_literal_expr();
             let reflection = Reflection {
                 name: name.map(|name| name.value.to_str().to_owned()),
                 deletes,
+                direct,
             };
             self.reflected
                 .push((self.module, ty, self.enclosing, reflection));

@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "diagnostics/aliases.rs"]
+mod aliases;
 #[path = "diagnostics/classes.rs"]
 mod classes;
 #[path = "diagnostics/dataclasses.rs"]

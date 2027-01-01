@@ -3,6 +3,8 @@ use ruff_db::system::SystemPath;
 use ruff_python_ast::Stmt;
 
 use crate::analysis::{self, Purpose};
+use crate::codegen::{self, Compiles, Crate, Request};
+use crate::diagnostics::OutputFormat;
 use crate::marker;
 use crate::program::Program;
 use crate::testing;
@@ -333,4 +335,85 @@ fn computed_markers_are_rejected() {
         [(6, computed), (9, computed), (12, computed)]
     );
     assert_eq!(names(source, &[]), Vec::<String>::new());
+}
+
+// No code can read the types of this program, so all of it runs from source.
+#[test]
+fn programs_without_native_code_fail_marked_functions() {
+    let source = indoc! {"
+        from ferropy import native
+
+        type N[T] = int | list[N[list[T]]]
+
+
+        class Box:
+            @native
+            def show(self) -> None:
+                print(1)
+
+
+        @native
+        def show(x: int) -> None:
+            print(x)
+
+
+        def plain(x: N[int]) -> None:
+            print(x)
+    "};
+    let unmarked = source
+        .replace("@native", "")
+        .replace("from ferropy import native", "");
+    let report = |source: &str, version: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        testing::write(dir.path(), &[("input.py", source)]);
+        let path = dir.path().join("input.py");
+        let request = Request {
+            path: SystemPath::from_std_path(&path).unwrap(),
+            python: Some(version.parse().unwrap()),
+            format: OutputFormat::Concise,
+            missing: &[],
+            include: &[],
+            target: &|_| panic!("the program has no extension modules"),
+            stdlib: &|_| panic!("the program has no includes"),
+            decode: &|_, _| Ok(None),
+        };
+        let compiles: &Compiles = &|_, modules| Ok(vec![true; modules.len()]);
+        let build = codegen::sources(&request, Some(compiles));
+        let build = build.map_or_else(|error| error.to_string(), |_| String::new());
+        // `check` reports the same functions, with or without includes.
+        let explained = codegen::explain(&request, compiles).unwrap().to_string();
+        let check = codegen::emit_rust(request.path, request.python, request.format, Crate::Binary);
+        let check = check.unwrap_err().to_string();
+        assert_eq!(explained, check);
+        [build, check].map(|errors| {
+            let lines = errors
+                .lines()
+                .map(|line| line.split_once("input.py").unwrap().1);
+            lines.collect::<Vec<_>>().join("\n")
+        })
+    };
+    let [built, checked] = report(source, "3.12");
+    insta::assert_snapshot!(built, @"
+    :8:9: error[native-marker] `Box.show` is marked native but needs the interpreter: a recursive type alias whose type arguments grow
+    :13:5: error[native-marker] `show` is marked native but needs the interpreter: a recursive type alias whose type arguments grow
+    ");
+    insta::assert_snapshot!(checked, @"
+    :3:24: error[unsupported-type] recursive type alias `N` whose type arguments grow is not supported
+    :8:9: error[native-marker] `Box.show` is marked native but needs the interpreter: a recursive type alias whose type arguments grow
+    :13:5: error[native-marker] `show` is marked native but needs the interpreter: a recursive type alias whose type arguments grow
+    ");
+    let misplaced = format!("{unmarked}\n\n@native\nclass Marked:\n    pass\n");
+    let misplaced = misplaced.replace("\ntype", "from ferropy import native\ntype");
+    let [built, checked] = report(&misplaced, "3.12");
+    insta::assert_snapshot!(built, @":21:1: error[native-marker] native marker on a class is not supported");
+    insta::assert_snapshot!(checked, @"
+    :3:24: error[unsupported-type] recursive type alias `N` whose type arguments grow is not supported
+    :21:1: error[native-marker] native marker on a class is not supported
+    ");
+    // Every function runs from source on a free-threaded build.
+    for (source, version) in [(source, "3.14t"), (&unmarked, "3.12")] {
+        let [built, checked] = report(source, version);
+        assert_eq!(built, "");
+        assert!(!checked.contains("native-marker"), "{checked}");
+    }
 }
