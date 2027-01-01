@@ -203,6 +203,20 @@ impl Search<'_> {
             .any(|file| self.program.contains_key(&file))
     }
 
+    /// The modules below the package `name`, in every directory it spans.
+    pub(super) fn submodules(&self, name: &ModuleName) -> Result<Vec<ModuleName>> {
+        let Some(inside) = ModuleName::new("__init__") else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for place in self.places(&name.join(&inside))? {
+            if let Place::Directory { path, .. } = place {
+                found.extend(disk::submodules(path.as_std_path(), name)?);
+            }
+        }
+        Ok(found)
+    }
+
     fn places(&self, name: &ModuleName) -> Result<Vec<Place>> {
         let Some(parent) = name.parent() else {
             return Ok(self.path.clone());

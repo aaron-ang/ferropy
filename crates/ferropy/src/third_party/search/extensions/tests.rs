@@ -119,10 +119,12 @@ fn distribution_files_preserve_search_path_precedence() {
         ],
         extensions: Vec::new(),
         imported: 0,
+        required: BTreeSet::new(),
         namespaces: BTreeSet::new(),
         standard_library: BTreeSet::new(),
         rejected: Vec::new(),
         unknown: Vec::new(),
+        warnings: Vec::new(),
     };
     let files = search.files(&index).unwrap();
     assert!(!files.contains_key("mod.so"));
@@ -143,6 +145,7 @@ fn distribution_files_preserve_search_path_precedence() {
         vec![".abi3.so".into(), ".so".into()],
         HashSet::new(),
         false,
+        testing::markers(),
     )
     .unwrap();
     assert!(search.described.set(native).is_ok());

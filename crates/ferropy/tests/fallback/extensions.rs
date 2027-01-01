@@ -24,6 +24,7 @@ per_release!(free_threaded:
 per_release!(runs_stable_abi_extension_modules,);
 
 per_release!(default:
+    bundles_what_compiled_packages_require,
     rejects_extension_modules_that_cannot_load,
     leaves_extension_modules_out_of_wheel_resources,
 );
@@ -185,6 +186,115 @@ fn runs_stable_abi_extension_modules(python: &str) {
         cfg!(windows),
         "{python}"
     );
+}
+
+// Compiled code names its imports nowhere that the build can read, so the
+// binary has the distributions that the package requires and theirs in turn,
+// but not those that only another release or an extra needs. Computed names
+// stand in for the compiled code's imports.
+fn bundles_what_compiled_packages_require(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    install_extension(&dir, &site, python, &[]);
+    let metadata = site.join("fixture-1.0.dist-info/METADATA");
+    let requirements = indoc! {"
+        Requires-Dist: Needed.Dist >=1.0
+        Requires-Dist: old-release ; python_version < '3.11'
+        Requires-Dist: extra-only ; extra == 'extra'
+        Requires-Dist: absent-dist
+        Requires-Dist: unlisted-dist
+        Requires-Dist: absent-old ; python_version < '3.11'
+        Requires-Dist: absent-extra ; extra == 'extra'
+    "};
+    let text = fs::read_to_string(&metadata).unwrap();
+    fs::write(&metadata, text + requirements).unwrap();
+    for name in [
+        "needed_dist",
+        "through_source",
+        "through_lazy",
+        "old_release",
+        "extra_only",
+    ] {
+        let source = if name == "needed_dist" {
+            "import through_source\n"
+        } else {
+            ""
+        };
+        let info = format!("{name}-1.0.dist-info");
+        fs::create_dir(site.join(&info)).unwrap();
+        fs::write(site.join(format!("{name}.py")), source).unwrap();
+        fs::write(
+            site.join(&info).join("RECORD"),
+            format!("{name}.py,,\n{info}/RECORD,,\n"),
+        )
+        .unwrap();
+    }
+    fs::create_dir(site.join("unlisted_dist-1.0.dist-info")).unwrap();
+    // This package names its own extension module only as it runs.
+    let info = site.join("lazy_native-1.0.dist-info");
+    fs::create_dir(&info).unwrap();
+    fs::write(site.join("lazy_native.py"), "").unwrap();
+    fs::write(info.join("METADATA"), "Requires-Dist: through-lazy\n").unwrap();
+    fs::write(
+        info.join("RECORD"),
+        "lazy_native.py,,\nlazy_native_speedups.so,,\n",
+    )
+    .unwrap();
+    let program: &[(&str, &str)] = &[(
+        "required.py",
+        indoc! {r#"
+            import fixture, importlib, lazy_native
+
+            def load(name):
+                try:
+                    return importlib.import_module(name).__name__
+                except ImportError as error:
+                    return str(error)
+
+            for name in "needed_dist", "through_source", "through_lazy", "old_release", "extra_only":
+                print(load(name))
+        "#},
+    )];
+    let (binary, warning) = try_build_with(&dir, program, python, &["--backend", "source"], &[])
+        .unwrap_or_else(|error| panic!("{error}"));
+    let output = support::stdout(&mut native(&binary)).replace("\r\n", "\n");
+    assert_eq!(
+        output,
+        indoc! {"
+            hooks 4
+            needed_dist
+            through_source
+            through_lazy
+            No module named 'old_release'
+            No module named 'extra_only'
+        "},
+        "{python}"
+    );
+    let warnings: Vec<_> = warning
+        .lines()
+        .filter(|line| line.contains("requires"))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            "warning: the installed package `fixture` has compiled modules and requires \
+          `absent-dist`, which is not installed, so the binary may lack modules",
+            "warning: the installed package `fixture` has compiled modules and requires \
+          `unlisted-dist`, which has no `RECORD` of its files, so the binary may lack modules"
+        ]
+    );
+
+    let record = site.join("fixture-1.0.dist-info/RECORD");
+    let module = format!("fixture/_native{}", suffix(python));
+    let text = fs::read_to_string(&record).unwrap();
+    fs::write(&record, text.replace(&format!("{module},,\n"), "")).unwrap();
+    let (_, warning) = try_build_with(&dir, program, python, &["--backend", "source"], &[])
+        .unwrap_or_else(|error| panic!("{error}"));
+    let expected = format!(
+        "warning: no installed package lists the compiled module `{module}` in its `RECORD`, so \
+         the binary may lack modules that it imports"
+    );
+    assert!(warning.contains(&expected), "{warning}");
 }
 
 // Free-threaded CPython 3.14 lists `.abi3.so` among its suffixes, but a

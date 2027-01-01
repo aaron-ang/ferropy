@@ -359,10 +359,17 @@ entry of `sys.path` has the source. The binary does not run the packages'
 `.pth` files.
 
 The build does not search user site-packages (`pip install --user`) or
-`PYTHONPATH`. It follows only `import` statements, so modules that the program
-or a package loads with `importlib.import_module`, `__import__` or entry points
-from another distribution are left out. Name such modules with `--include`,
-once per module, as in `ferropy build --include plugins.loaders app.py`.
+`PYTHONPATH`. It follows `import` statements, `__import__` calls whose name is a
+literal or starts with that of a package, as in `f"plugins.{name}"`, and calls
+to `pkgutil.iter_modules` and `pkgutil.walk_packages` on the `__path__` of a
+package, which add all of the submodules that `pkgutil` lists for the package.
+It warns where it cannot tell which package `pkgutil` searches, and where the
+program itself passes `__import__` any other name, but not for modules that come
+only with a package that has compiled modules. Modules that the program or a
+package loads with `importlib.import_module` or entry points from another
+distribution are left out without a warning. Name missing modules with
+`--include`, once per module, as in `ferropy build --include plugins.loaders
+app.py`.
 
 The build also leaves out imports that a constant test rules out. It relies on
 `typing.TYPE_CHECKING` being `False` at runtime, as Python documents, and on a

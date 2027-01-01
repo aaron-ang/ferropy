@@ -3,6 +3,7 @@
 
 use std::{fs, path::Path};
 
+use pep508_rs::MarkerEnvironment;
 use ruff_db::{
     parsed,
     system::{SystemPath, SystemPathBuf},
@@ -11,6 +12,7 @@ use ruff_python_ast::{
     Expr, ExprName, PythonVersion, Stmt, StmtReturn,
     visitor::{self, Visitor},
 };
+use serde_json::json;
 use ty_python_semantic::{Db as _, SemanticModel};
 
 use crate::analysis::{self, Purpose, aliases::InferredType};
@@ -117,4 +119,22 @@ fn display(model: &SemanticModel, expr: &impl InferredType) -> String {
     let ty = expr.inferred_type(model).expect("ty types the expression");
     ty.display(model.db(), &model.program_environment())
         .to_string()
+}
+
+/// The marker environment of `CPython` 3.14 on `x86_64` Linux.
+pub(crate) fn markers() -> MarkerEnvironment {
+    serde_json::from_value(json!({
+        "implementation_name": "cpython",
+        "implementation_version": "3.14.0",
+        "os_name": "posix",
+        "platform_machine": "x86_64",
+        "platform_python_implementation": "CPython",
+        "platform_release": "",
+        "platform_system": "Linux",
+        "platform_version": "",
+        "python_full_version": "3.14.0",
+        "python_version": "3.14",
+        "sys_platform": "linux",
+    }))
+    .unwrap()
 }

@@ -30,7 +30,23 @@ their metadata, licenses, package data and shared libraries. Compiled
 extension modules run as in CPython, and win over Python source of the same
 name, as mypyc builds ship. Since compiled code can import modules that no
 source names, a package with extension modules comes with every module it
-has and the packages those import.
+has and the packages those import. It also brings the packages that its
+metadata requires on the target release and platform, and theirs while they
+have extension modules. Requirements of an extra stay out unless another of
+these packages asks for the extra. The build warns of a requirement that is
+not installed.
+
+The binary also has the metadata of the program's own project, such as its
+version and entry points, which `importlib.metadata` reads. It comes from the
+installed distribution that `project.name` in the nearest `pyproject.toml`
+names. If the environment has none, the build warns where the program or a
+bundled package imports `importlib.metadata`, its backport `importlib_metadata`
+or `pkg_resources`. Install the project there first, for example with `uv sync`
+or `pip install --editable .`.
+
+The metadata of bundled packages omits the directories that they were installed
+from or built in: `direct_url.json`, `.pth` files, `sboms/`, the URLs of local
+requirements and the `RECORD` rows of files outside `site-packages` stay out.
 
 [How a fallback build differs from CPython](differences.md) lists the
 packages and modules a build rejects or leaves out, and how to bundle modules

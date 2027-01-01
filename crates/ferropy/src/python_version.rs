@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use pep440_rs::{Operator, VersionSpecifiers};
+use pep508_rs::PackageName;
 use ruff_db::system::{OsSystem, SystemPath, SystemPathBuf};
 use ruff_python_ast::PythonVersion;
 use ruff_python_ast::script::ScriptTag;
@@ -302,6 +303,34 @@ fn project_version(root: &SystemPath) -> Result<Option<(PythonVersionWithSource,
         )));
     }
     Ok(None)
+}
+
+/// The project that the nearest `pyproject.toml` above the program at `path`
+/// names, if any.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, or its name is not valid.
+pub(crate) fn project_name(path: &SystemPath) -> Result<Option<PackageName>> {
+    let Some(pyproject) = path
+        .ancestors()
+        .skip(1)
+        .map(|ancestor| ancestor.join("pyproject.toml"))
+        .find(|pyproject| pyproject.as_std_path().is_file())
+    else {
+        return Ok(None);
+    };
+    let table = read_toml(&pyproject)?;
+    let Some(name) = table
+        .as_ref()
+        .and_then(|table| table.get("project")?.get("name"))
+    else {
+        return Ok(None);
+    };
+    name.as_str()
+        .and_then(|name| PackageName::from_str(name).ok())
+        .map(Some)
+        .with_context(|| format!("project.name in {pyproject} must be a valid package name"))
 }
 
 fn read_toml(path: &SystemPath) -> Result<Option<Table>> {

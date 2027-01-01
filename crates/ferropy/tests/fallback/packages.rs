@@ -11,7 +11,8 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 use crate::support::{self, per_release};
 
 use super::common::{
-    assert_same, build, native, other_release, rejected, run, suffix, try_build, unpacked, venv,
+    assert_same, build, native, other_release, rejected, run, suffix, try_build, try_build_with,
+    unpacked, venv,
 };
 
 per_release!(free_threaded:
@@ -26,6 +27,8 @@ per_release!(free_threaded:
 );
 
 per_release!(default:
+    bundles_the_metadata_of_its_own_project,
+    warns_of_a_missing_project_where_metadata_is_read,
     rejects_packages_left_out,
     builds_past_doctest_imports_left_out,
     rejects_modules_without_source,
@@ -128,6 +131,156 @@ fn builds_past_doctest_imports_left_out(python: &str) {
         print(untyped(1))
     "#};
     build(&dir, [("app.py", program)], python);
+}
+
+// Only a program that can read metadata, itself or through a bundled package,
+// misses that of its project.
+fn warns_of_a_missing_project_where_metadata_is_read(python: &str) {
+    for (program, package, warns) in [
+        ("import reader", "", false),
+        ("import importlib, reader", "import json", false),
+        ("from importlib import metadata", "", true),
+        (
+            "import reader",
+            "def read():\n    import importlib.metadata",
+            true,
+        ),
+        (
+            "import reader",
+            "try:\n    import importlib_metadata\nexcept ImportError:\n    pass",
+            true,
+        ),
+        ("def read():\n    import pkg_resources", "", true),
+    ] {
+        let dir = support::test_dir();
+        let site = venv(&dir, python);
+        fs::write(dir.join("pyproject.toml"), "[project]\nname = \"tool\"\n").unwrap();
+        fs::write(site.join("reader.py"), package).unwrap();
+        let (_, warning) = try_build_with(
+            &dir,
+            [("app.py", program)],
+            python,
+            &["--backend", "source"],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            warning.contains("project `tool` is not installed"),
+            warns,
+            "{program}: {package}: {warning}"
+        );
+    }
+}
+
+// A program reads the metadata of its own project, which an editable install
+// puts in the environment without its modules, and the build warns while the
+// project is not installed. Older wheels keep the dot of the name, whose first
+// part may be a module of the program. No file in the binary names the directory
+// that the project or a dependency was installed from.
+fn bundles_the_metadata_of_its_own_project(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    fs::write(
+        dir.join("pyproject.toml"),
+        "[project]\nname = \"My.Tool\"\n",
+    )
+    .unwrap();
+    let program: &[(&str, &str)] = &[
+        (
+            "src/tool.py",
+            indoc! {r#"
+            import importlib.metadata
+
+            def untyped(x):
+                return x
+
+            import dep, my
+            [plugin] = importlib.metadata.entry_points(group="tool.plugins")
+            print(untyped(importlib.metadata.version("my-tool")), plugin.name)
+        "#},
+        ),
+        ("src/my.py", ""),
+    ];
+    let source = "/home/builder/private";
+    let url = format!(r#"{{"url": "file://{source}", "dir_info": {{"editable": true}}}}"#);
+    let dependency = site.join("dep-1.0.dist-info");
+    fs::create_dir(&dependency).unwrap();
+    for (path, text) in [
+        (site.join("dep.py"), String::new()),
+        (
+            dependency.join("METADATA"),
+            format!("Name: dep\nVersion: 1.0\nRequires-Dist: other @ file://{source}/other\n"),
+        ),
+        (dependency.join("direct_url.json"), url.clone()),
+        (
+            dependency.join("RECORD"),
+            format!(
+                "dep.py,,\ndep-1.0.dist-info/METADATA,,\n\
+                 dep-1.0.dist-info/direct_url.json,,\n{source}/bin/dep,,\n"
+            ),
+        ),
+    ] {
+        fs::write(path, text).unwrap();
+    }
+    // Windows may still hold a binary that just ran, so each has its own name.
+    let build = |name| {
+        let binary = support::exe(name);
+        let args = ["--backend", "source", "-o", &binary];
+        let (_, warning) = try_build_with(&dir, program, python, &args, &[]).unwrap();
+        (dir.join(binary), warning)
+    };
+    let missing = "warning: the program's project `my-tool` is not installed, so the binary \
+                   lacks the metadata that `importlib.metadata` reads\n";
+    let (_, warning) = build("missing");
+    assert!(warning.replace("\r\n", "\n").contains(missing), "{warning}");
+
+    let info = site.join("my.tool-1.5.dist-info");
+    fs::create_dir(&info).unwrap();
+    for (name, text) in [
+        (
+            "METADATA",
+            "Metadata-Version: 2.1\nName: My.Tool\nVersion: 1.5\n",
+        ),
+        ("entry_points.txt", "[tool.plugins]\nfirst = tool:untyped\n"),
+        (
+            "RECORD",
+            "my_tool.pth,,\nmy.tool-1.5.dist-info/METADATA,,\n\
+             my.tool-1.5.dist-info/direct_url.json,,\n\
+             my.tool-1.5.dist-info/entry_points.txt,,\nmy.tool-1.5.dist-info/RECORD,,\n",
+        ),
+        ("direct_url.json", &url),
+    ] {
+        fs::write(info.join(name), text).unwrap();
+    }
+    fs::write(site.join("my_tool.pth"), source).unwrap();
+    // Some system packages leave out `RECORD`.
+    for name in ["recorded", "unrecorded"] {
+        if name == "unrecorded" {
+            fs::remove_file(info.join("RECORD")).unwrap();
+        }
+        let (binary, warning) = build(name);
+        assert!(!warning.contains("is not installed"), "{warning}");
+        let cache = dir.join(format!("cache-{name}"));
+        assert_eq!(
+            support::stdout(native(&binary).env("FERROPY_CACHE_DIR", &cache)).trim_end(),
+            "1.5 first"
+        );
+        let [(directory, files)] = &unpacked(&cache)[..] else {
+            panic!("{python}: the binary unpacks more than one program");
+        };
+        assert!(
+            files
+                .iter()
+                .any(|file| file.ends_with("dep-1.0.dist-info/METADATA"))
+        );
+        for file in files {
+            let contents = fs::read(directory.join(file)).unwrap();
+            assert!(
+                !String::from_utf8_lossy(&contents).contains(source),
+                "{file}"
+            );
+        }
+    }
 }
 
 // A program runs the installed distributions it imports, and only those, as

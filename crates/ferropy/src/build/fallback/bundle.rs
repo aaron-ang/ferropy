@@ -18,6 +18,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 use super::{distribution::Python, libraries, tk};
 use crate::build::resources::{self, LICENSES, Resources, layout};
 use crate::codegen::Sources;
+use crate::third_party;
 
 /// Standard library packages the archive leaves out: `CPython`'s test suite
 /// would double every binary.
@@ -83,7 +84,7 @@ pub(super) fn archive(sources: &Sources, resources: &Resources) -> Result<Vec<u8
         } else {
             let contents =
                 fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-            zip.file(&name, &contents)?;
+            zip.file(&name, &third_party::without_local_paths(&name, contents)?)?;
         }
     }
     for (name, contents) in &resources.files {

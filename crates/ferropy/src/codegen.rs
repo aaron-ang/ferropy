@@ -346,6 +346,8 @@ pub struct Sources {
     pub(crate) units: usize,
     /// How many functions the native marker marks.
     pub(crate) marked: usize,
+    /// What the files may lack, as messages.
+    pub(crate) warnings: Vec<String>,
 }
 
 /// A program that the strict gate rejects, as a fallback build loads it.
@@ -530,6 +532,7 @@ fn load<T>(
         native: None,
         units: units::count(&programs[0]),
         marked: 0,
+        warnings: installed.warnings,
     };
     finish(&db, &programs[0], sources)
 }
@@ -660,9 +663,9 @@ fn plan<'a, 'db>(
 
 // The program the build compiles: the entry file, the modules `include` names
 // and, after as many modules as the build runs outright, those that only
-// doctest examples import. Such a module may have invalid syntax, which fails
-// its example and not the build, so the program skips it. The programs after
-// the first hold every module that only doctest examples import.
+// doctest examples import or that `pkgutil` or `__import__` loads. Such a
+// module may have invalid syntax, which fails what loads it and not the build,
+// so the program skips it. The programs after the first hold every such module.
 fn programs<'db>(
     db: &'db TranspilerDb,
     file: File,
@@ -688,12 +691,11 @@ fn programs<'db>(
     }
     let mut programs = vec![Program::load_roots(db, &roots, HashSet::new(), Some(root))];
     let outright = programs[0].modules.len();
-    if !runs_doctests(&programs) {
-        return Ok((programs, outright));
-    }
+    let mut doctests = runs_doctests(&programs);
     let version = db.program().python_version(db);
-    // The program's own modules that only doctest examples import, which
-    // the program runs as it runs included ones.
+    let resolver = db.program().resolver_environment(db);
+    // The program's own modules that only doctest examples or calls load,
+    // which the program runs as it runs included ones.
     let mut loaded: HashSet<File> = programs[0]
         .modules
         .iter()
@@ -702,8 +704,19 @@ fn programs<'db>(
     let mut next = 0;
     while let Some(program) = programs.get(next) {
         let mut found = Vec::new();
+        let mut called = Vec::new();
         for module in &program.modules {
             let importing = module.model.file();
+            for (_, load) in program::loads(&module.model, resolver, &module.dead) {
+                for (name, local) in third_party::local_loads(db, root, importing, &load)? {
+                    if loaded.insert(local) {
+                        called.push(local_root(db, local, &name)?);
+                    }
+                }
+            }
+            if !doctests {
+                continue;
+            }
             for (stmt, _) in
                 program::doctests::imports(module.parsed.suite(), &module.dead, version)
             {
@@ -717,13 +730,22 @@ fn programs<'db>(
                 }
             }
         }
-        for example in found {
-            let program =
-                Program::load_roots(db, slice::from_ref(&example), HashSet::new(), Some(root));
+        let found = found.iter().map(slice::from_ref);
+        for roots in found.chain((!called.is_empty()).then_some(&called[..])) {
+            let program = Program::load_roots(db, roots, HashSet::new(), Some(root));
             loaded.extend(program.modules.iter().map(|module| module.model.file()));
             programs.push(program);
         }
         next += 1;
+        // A module that only a call loads may be the first to import `doctest`,
+        // which runs the examples of those before it too.
+        if !doctests && runs_doctests(&programs[next..]) {
+            doctests = true;
+            next = 0;
+        }
+    }
+    if programs.len() == 1 {
+        return Ok((programs, outright));
     }
     let mut skipped = HashSet::new();
     for module in programs[1..].iter().flat_map(|program| &program.modules) {

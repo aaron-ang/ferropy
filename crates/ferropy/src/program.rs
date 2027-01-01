@@ -4,6 +4,7 @@
 mod bindings;
 mod cycles;
 pub(crate) mod doctests;
+mod dynamic;
 mod imports;
 mod resolution;
 
@@ -18,6 +19,7 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{Db as _, SemanticModel};
 
 pub(crate) use bindings::{Binding, FunctionRead};
+pub(crate) use dynamic::{Load, loads};
 pub(crate) use imports::{
     Reach, bound_name, import_statements, imported_names, imports_type_checking,
     imports_with_doctests, is_type_checking, runtime_imports,

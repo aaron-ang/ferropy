@@ -6,10 +6,12 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     ffi::OsStr,
     iter,
-    path::Path,
+    path::{Path, PathBuf},
+    slice,
 };
 
 use anyhow::{Context, Result};
+use pep508_rs::PackageName;
 use ruff_db::{
     files::{self, File},
     system::{SystemPath, SystemPathBuf},
@@ -27,9 +29,9 @@ use self::locate::{Found, Place};
 use super::record::Index;
 use super::{EMBEDDED, Installed, StandardLibrary, Target, archived, disk, resolve, source, top};
 use crate::analysis::dead::Dead;
-use crate::diagnostics::Report;
-use crate::program;
-use crate::python_version::Environment;
+use crate::diagnostics::{self, Report};
+use crate::program::{self, Load};
+use crate::python_version::{self, Environment};
 use crate::syntax;
 
 /// Find the installed modules that the program in the directory `root`,
@@ -135,32 +137,30 @@ pub(crate) fn installed(
         syntax: HashSet::new(),
         extensions: Vec::new(),
         imported: 0,
+        required: BTreeSet::new(),
         namespaces: BTreeSet::new(),
         standard_library: BTreeSet::new(),
         rejected: Vec::new(),
         unknown: Vec::new(),
+        warnings: Vec::new(),
     };
     search.run(program, doctests.then_some(python), include)?;
     // Walking the distributions of extension modules reaches more of the
     // standard library, but no import is known to run there.
     let standard_library = search.standard_library.clone();
     search.environment(environment.as_ref(), python);
-    let roots = sites
-        .iter()
-        .filter_map(|site| dunce::canonicalize(site).ok())
-        .collect::<Vec<_>>();
-    let mut files = if search.reached.is_empty() {
-        BTreeMap::new()
-    } else {
-        let index = Index::read(&roots)?;
-        search.native(&index, program[0].0.model.file())?;
-        search.files(&index)?
-    };
+    let mut files = search.bundled(
+        &sites,
+        program[0].0.model.file(),
+        python_version::project_name(entry)?.as_ref(),
+    )?;
     // The program's own modules and the standard library win over installed
     // files of the same top-level name, so extension modules load without
     // those.
     files.retain(|name, _| {
-        name.starts_with("ferropy-licenses/")
+        let directory = name.split('/').next().unwrap_or_default();
+        directory == "ferropy-licenses"
+            || directory.ends_with(".dist-info")
             || name != "__main__.py" && (search.local.contains(name) || outside(top(name)))
     });
     search.check(&files)?;
@@ -172,6 +172,7 @@ pub(crate) fn installed(
     Ok(Installed {
         files,
         standard_library,
+        warnings: search.warnings,
     })
 }
 
@@ -222,11 +223,14 @@ struct Search<'db> {
     // How many of `extensions` the program's imports reach, before the
     // walk of native distributions.
     imported: usize,
+    // The distributions that compiled code may import.
+    required: BTreeSet<usize>,
     namespaces: BTreeSet<String>,
     // The top-level names of the standard library modules reached.
     standard_library: BTreeSet<String>,
     rejected: Vec<(usize, String)>,
     unknown: Vec<usize>,
+    warnings: Vec<String>,
 }
 
 // What leads to a module: an import in the program, at `site`, or an
@@ -282,6 +286,50 @@ impl Search<'_> {
         }
     }
 
+    // The files of the distributions that hold the reached modules, and of
+    // those that their compiled code may import, and the metadata of the
+    // program's own `project`, whose modules the program's directory has.
+    fn bundled(
+        &mut self,
+        sites: &[SystemPathBuf],
+        entry: File,
+        project: Option<&PackageName>,
+    ) -> Result<BTreeMap<String, PathBuf>> {
+        if self.reached.is_empty() && project.is_none() {
+            return Ok(BTreeMap::new());
+        }
+        let roots = sites
+            .iter()
+            .filter_map(|site| dunce::canonicalize(site).ok())
+            .collect::<Vec<_>>();
+        let index = Index::read(&roots)?;
+        self.native(&index, entry)?;
+        let mut files = self.files(&index)?;
+        if let Some(project) = project {
+            if let Some(number) = index.find(project) {
+                let metadata = index.metadata(number)?;
+                files.extend(metadata.into_iter().map(|(path, name)| (name, path)));
+            } else if self.reads_metadata() {
+                self.warnings.push(format!(
+                    "the program's project `{project}` is not installed, so the binary lacks the \
+                     metadata that `importlib.metadata` reads"
+                ));
+            }
+        }
+        Ok(files)
+    }
+
+    // Whether the program or a bundled package imports a module that reads the
+    // metadata of distributions.
+    fn reads_metadata(&self) -> bool {
+        self.seen.keys().any(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "importlib.metadata" | "importlib_metadata" | "pkg_resources"
+            )
+        })
+    }
+
     pub(super) fn reach(
         &mut self,
         path: SystemPathBuf,
@@ -331,6 +379,14 @@ impl Search<'_> {
                     }
                 }
             }
+            for (range, load) in program::loads(&module.model, self.resolver, &module.dead) {
+                self.origins.push(Origin {
+                    site: Some((file, range)),
+                    name: module.name.clone(),
+                    doctest,
+                });
+                self.load(file, range, &load, self.origins.len() - 1)?;
+            }
         }
         for name in include {
             self.origins.push(Origin {
@@ -354,10 +410,84 @@ impl Search<'_> {
                 }
             }
         }
+        self.drain()
+    }
+
+    fn drain(&mut self) -> Result<()> {
         while let Some(import) = self.queue.pop_front() {
             self.visit(&import)?;
         }
         Ok(())
+    }
+
+    // Follow a call in `file` that loads modules by name. Nothing tells
+    // whether the call finds or needs them all, so none has to be served. The
+    // program already holds its own modules. Installed packages often load a
+    // module that their caller names, so only the program's own `__import__`
+    // warns.
+    fn load(&mut self, file: File, range: TextRange, load: &Load, origin: usize) -> Result<()> {
+        let installed = !self.program.contains_key(&file);
+        let (loaded, submodules) = match load {
+            Load::Modules(names) => (names.as_slice(), Vec::new()),
+            Load::Submodules(name) | Load::Submodule(name) => {
+                (slice::from_ref(name), self.submodules(name)?)
+            }
+            Load::UnknownModule => (&[][..], Vec::new()),
+            Load::UnknownPackage(function) => {
+                let problem = format!("cannot tell which package `pkgutil.{function}` searches");
+                self.warn(file, range, &problem);
+                return Ok(());
+            }
+        };
+        if !installed
+            && submodules.is_empty()
+            && matches!(load, Load::Submodule(_) | Load::UnknownModule)
+        {
+            self.warn(file, range, "cannot tell which module `__import__` loads");
+        }
+        let names = loaded.iter().flat_map(ModuleName::ancestors);
+        for name in names.chain(submodules) {
+            let local = super::local(self.db, self.root, file, &name)
+                .and_then(|module| module.file(self.db));
+            if local.is_some_and(|file| self.program.contains_key(&file)) {
+                continue;
+            }
+            // Invalid syntax fails the call, which the program may handle,
+            // while an import of the same file fails the build.
+            if let Some(local) = local
+                && let Some(path) = local.path(self.db).as_system_path()
+                && let model = SemanticModel::new(self.db, self.db.program_file(local))
+                && Report::invalid_syntax(&model).is_some()
+                && let Ok(archived) = archive_name(path, self.root)
+            {
+                self.reach(path.to_path_buf(), archived, self.root, origin);
+                continue;
+            }
+            if self.queues(&name, true, self.origins[origin].doctest) {
+                self.queue.push_back(Import {
+                    name,
+                    file,
+                    origin,
+                    installed: true,
+                    deferred: true,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn warn(&mut self, file: File, range: TextRange, problem: &str) {
+        let path = file.path(self.db);
+        let directory = self.db.system().current_directory();
+        let path = path
+            .as_system_path()
+            .and_then(|path| path.strip_prefix(directory).ok())
+            .map_or_else(|| path.to_string(), ToString::to_string);
+        let position = diagnostics::position(self.db, file, range.start());
+        self.warnings.push(format!(
+            "{path}:{position}: {problem}, so the binary may lack modules; name them with \
+             `--include`"
+        ));
     }
 
     // Revisit deferred imports when an eager path reaches them, without
@@ -591,6 +721,9 @@ impl Search<'_> {
         let body = parsed.as_ref().map_or(&[][..], |parsed| parsed.suite());
         let model = SemanticModel::new(self.db, self.db.program_file(source));
         let dead = Dead::in_installed(&model, body);
+        for (range, load) in program::loads(&model, self.resolver, &dead) {
+            self.load(source, range, &load, origin)?;
+        }
         for (stmt, in_function) in program::runtime_imports(body, &dead) {
             let deferred = deferred || in_function;
             for (imported, _) in self.candidates(source, stmt) {
