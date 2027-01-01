@@ -4,8 +4,6 @@ mod attributes;
 mod exceptions;
 mod inheritance;
 mod members;
-#[cfg(test)]
-mod tests;
 
 use std::{collections::HashSet, mem};
 
@@ -452,3 +450,6 @@ fn declares_variables(model: &SemanticModel, base: &Expr) -> bool {
         argument => variable(argument),
     }
 }
+
+#[cfg(test)]
+mod tests;
