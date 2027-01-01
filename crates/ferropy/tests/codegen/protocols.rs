@@ -149,8 +149,8 @@ fn an_error_from_iter_propagates_out_of_the_loop() {
 fn rejects_iteration_over_objects_without_iter() {
     insta::assert_snapshot!(differential::rejected(indoc! {"
         class Indexed:
-            def __getitem__(self, index: int) -> int:
-                return index
+            def __getitem__(self, index: str) -> int:
+                return 0
 
 
         class Listy:
@@ -175,7 +175,10 @@ fn rejects_iteration_over_objects_without_iter() {
         main()
     "}), @"
     input.py:7:27: error[unsupported-syntax] `__iter__` that returns a type other than an iterator is not supported
+    input.py:16:17: error[not-iterable] Object of type `Indexed` is not iterable
     input.py:16:17: error[unsupported-syntax] iterating over an object is not supported
+    input.py:18:12: error[not-iterable] Object of type `Indexed` is not iterable
+    input.py:18:12: error[unsupported-syntax] iterating over an object is not supported
     input.py:18:12: error[unsupported-syntax] unpacking an object is not supported
     input.py:20:11: error[unsupported-operator] Operator `in` is not supported between objects of type `Literal[3]` and `Plain`
     input.py:20:11: error[unsupported-syntax] `in` on an object of `Plain`, which has no `__contains__` or `__iter__` is not supported
@@ -407,5 +410,135 @@ fn a_subclass_that_no_code_uses_inherits_the_methods_that_the_runtime_calls() {
 
 
         print(Items()["a"])
+    "#});
+}
+
+#[test]
+fn classes_with_only_getitem_iterate_as_sequences() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class Seq:
+            def __init__(self, items: list[int]) -> None:
+                self.items = items
+
+            def __getitem__(self, index: int) -> int:
+                return self.items[index]
+
+
+        class SubSeq(Seq):
+            pass
+
+
+        class Iter:
+            def __iter__(self) -> Iterator[int]:
+                yield 100
+                yield 200
+
+
+        seq = Seq([10, 20, 30])
+        sub = SubSeq([4, 5])
+
+        for x in seq:
+            print(x)
+
+        it = iter(seq)
+        print(next(it), next(it), next(it), next(it, -1), next(it, -2))
+
+        print(list(iter(seq)), tuple(iter(seq)), [*seq], [*sub])
+        print([x + 1 for x in seq])
+        print(20 in seq, 99 in seq, 99 not in seq)
+
+        a, b, c = seq
+        first, *rest = seq
+        print(a, b, c, first, rest)
+
+        print(any(iter(Seq([0, 1]))), all(iter(Seq([1, 2]))), sum(iter(seq)))
+        print(sorted(iter(Seq([3, 1, 2]))), min(iter(seq)), max(iter(seq)))
+        print(list(enumerate(iter(seq))), list(zip(iter(seq), iter(sub))))
+        def big(x: int) -> bool:
+            return x > 15
+
+
+        print(list(map(lambda x: x * 2, iter(seq))), list(filter(big, iter(seq))))
+
+
+        def walk(s: Seq) -> Iterator[int]:
+            yield from s
+
+
+        print(list(walk(seq)))
+
+
+        def consume_union(x: Iter | Seq) -> list[int]:
+            return [v for v in x]
+
+
+        def consume_mixed(x: Seq | list[int]) -> list[int]:
+            return [*x]
+
+
+        print(consume_union(Iter()), consume_union(seq))
+        print(consume_mixed(seq), consume_mixed([7, 8]))
+    "#});
+}
+
+#[test]
+fn getitem_iterator_handles_errors_exhaustion_and_reentrancy() {
+    differential::compare(indoc! {r#"
+        from collections.abc import Iterator
+
+
+        class Flaky:
+            def __init__(self) -> None:
+                self.failed = False
+                self.after_stop = False
+
+            def __getitem__(self, index: int) -> int:
+                if index == 1 and not self.failed:
+                    self.failed = True
+                    raise ValueError("transient")
+                if index >= 2 and not self.after_stop:
+                    raise IndexError("done")
+                return index * 10
+
+
+        flaky = Flaky()
+        it = iter(flaky)
+        print(next(it))
+        try:
+            print(next(it))
+        except ValueError as err:
+            print("caught", err)
+        # Non-IndexError leaves the index at 1.
+        print(next(it))
+        # IndexError permanently exhausts the iterator.
+        print(next(it, -1))
+        flaky.after_stop = True
+        print(next(it, -2))
+
+
+        class Reentrant:
+            def __init__(self) -> None:
+                self.it: Iterator[int] | None = None
+                self.depth = 0
+
+            def __getitem__(self, index: int) -> int:
+                if index == 0 and self.depth == 0:
+                    self.depth += 1
+                    it = self.it
+                    assert it is not None
+                    inner = next(it)
+                    return inner + 100
+                if index >= 1:
+                    raise IndexError
+                return index + 1
+
+
+        r = Reentrant()
+        rit = iter(r)
+        r.it = rit
+        print(list(rit))
     "#});
 }

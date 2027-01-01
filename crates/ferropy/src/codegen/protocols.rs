@@ -805,7 +805,7 @@ impl Emitter<'_, '_> {
 
     // Report whether every class of `receivers` returns the same iterator type
     // from `method`, so that one emitted call serves all of them.
-    fn iterators_agree(&mut self, receivers: Receivers, method: Dunder) -> bool {
+    pub(super) fn iterators_agree(&mut self, receivers: Receivers, method: Dunder) -> bool {
         self.returned(receivers, method)
             .is_some_and(|types| types.windows(2).all(|pair| pair[0] == pair[1]))
     }

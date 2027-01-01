@@ -164,6 +164,25 @@ impl<'a> Validator<'a, '_> {
         .any(|name| analysis::builtin(self.model, &call.func, name))
     }
 
+    // Report whether the positional argument at `index` is iterated as an
+    // iterable (rather than treated as a mapping, integer length, or iterator
+    // stepped directly).
+    fn iterates_argument(&self, call: &ExprCall, index: usize, consumes: bool) -> bool {
+        if consumes
+            && !self.takes_keywords(call)
+            && !analysis::builtin(self.model, &call.func, "bytes")
+        {
+            return true;
+        }
+        (index == 0
+            && call.arguments.args.len() == 1
+            && analysis::builtin(self.model, &call.func, "iter"))
+            || (index == 0 && analysis::builtin(self.model, &call.func, "enumerate"))
+            || analysis::builtin(self.model, &call.func, "zip")
+            || (index >= 1 && analysis::builtin(self.model, &call.func, "map"))
+            || (index == 1 && analysis::builtin(self.model, &call.func, "filter"))
+    }
+
     // Check the mappings that a call unpacks, or that a dict takes the entries
     // of. `forwards` tells whether the callee takes `**` as an own function.
     fn check_merged_entries(&mut self, call: &'a ExprCall, forwards: bool) {
@@ -271,6 +290,9 @@ impl<'a> Validator<'a, '_> {
                     let consumes = self.consumes_argument(call, index);
                     // The sentinel of `iter` is a value to compare with.
                     let takes = takes && !calls;
+                    if self.iterates_argument(call, index, consumes) && !arg.is_starred_expr() {
+                        self.check_iterated(arg);
+                    }
                     if consumes || passed || takes {
                         self.holders.insert(arg.range());
                     }

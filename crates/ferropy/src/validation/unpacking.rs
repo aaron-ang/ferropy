@@ -168,11 +168,12 @@ impl<'db> Validator<'_, 'db> {
         }
     }
 
-    // Report whether unpacking an object of the class at `class` reads it by
-    // index: it defines `__getitem__` but not `__iter__`.
+    // Report whether unpacking an object of the class at `class` would fall
+    // back to a `__getitem__` that the emitter cannot call with an `int` index.
     fn unpacks_by_index(&self, class: usize) -> bool {
         self.classes.defined(class, Dunder::GetItem).is_some()
             && self.classes.defined(class, Dunder::Iter).is_none()
+            && !self.iterates_by_index(class)
     }
 
     // Report whether the program has a class whose objects unpack by index.
@@ -280,6 +281,11 @@ impl<'db> Validator<'_, 'db> {
                     items.push(rust_type::async_iterable(db, &self.environment, iterator)?.1);
                 }
                 Some((iterator, _)) => items.extend(self.elements_of(iterator)?),
+                None if !is_async => {
+                    if let Some((ty, _)) = returned(concrete, Dunder::GetItem) {
+                        items.push(ty);
+                    }
+                }
                 None => {}
             }
         }

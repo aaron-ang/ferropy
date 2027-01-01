@@ -1248,7 +1248,7 @@ fn sequence_items(object: AnyObject) -> Generator {
             }
             Ok(Some(value)) => {
                 if let Some((_, current)) = state.borrow_mut().as_mut() {
-                    *current += 1;
+                    *current = index + 1;
                 }
                 Some(Ok(value))
             }

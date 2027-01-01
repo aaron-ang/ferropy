@@ -549,7 +549,17 @@ impl Emitter<'_, '_> {
             ("format", [] | [_]) => self.object_format(arg, rest.first())?,
             ("iter", []) => {
                 let value = self.value_operand(arg)?;
-                self.object_iterator(range, Dunder::Iter, value)?
+                if value
+                    .1
+                    .receivers()
+                    .is_some_and(|receivers| !self.iterators_agree(receivers, Dunder::Iter))
+                    && inferred == RustType::Generator
+                {
+                    let boxed = expr::boxed(value);
+                    (quote!(rt::object::iterate(#boxed)?), RustType::Generator)
+                } else {
+                    self.object_iterator(range, Dunder::Iter, value)?
+                }
             }
             ("next", []) => {
                 let value = self.value_operand(arg)?;
