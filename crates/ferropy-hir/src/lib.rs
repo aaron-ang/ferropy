@@ -8,6 +8,7 @@ pub mod builtins;
 pub mod decl;
 pub mod dunder;
 pub mod expr;
+pub mod handles;
 pub mod library;
 pub mod ops;
 pub mod ownership;
