@@ -182,10 +182,16 @@ fn bundles_the_metadata_of_its_own_project(python: &str) {
     ] {
         fs::write(path, text).unwrap();
     }
-    let build = || try_build_with(&dir, program, python, &["--backend", "source"], &[]).unwrap();
+    // Windows may still hold a binary that just ran, so each has its own name.
+    let build = |name| {
+        let binary = support::exe(name);
+        let args = ["--backend", "source", "-o", &binary];
+        let (_, warning) = try_build_with(&dir, program, python, &args, &[]).unwrap();
+        (dir.join(binary), warning)
+    };
     let missing = "warning: the program's project `my-tool` is not installed, so the binary \
                    lacks the metadata that `importlib.metadata` reads\n";
-    let (_, warning) = build();
+    let (_, warning) = build("missing");
     assert!(warning.replace("\r\n", "\n").contains(missing), "{warning}");
 
     let info = site.join("my.tool-1.5.dist-info");
@@ -208,13 +214,13 @@ fn bundles_the_metadata_of_its_own_project(python: &str) {
     }
     fs::write(site.join("my_tool.pth"), source).unwrap();
     // Some system packages leave out `RECORD`.
-    for recorded in [true, false] {
-        if !recorded {
+    for name in ["recorded", "unrecorded"] {
+        if name == "unrecorded" {
             fs::remove_file(info.join("RECORD")).unwrap();
         }
-        let (binary, warning) = build();
+        let (binary, warning) = build(name);
         assert!(!warning.contains("is not installed"), "{warning}");
-        let cache = dir.join(format!("cache-{recorded}"));
+        let cache = dir.join(format!("cache-{name}"));
         assert_eq!(
             support::stdout(native(&binary).env("FERROPY_CACHE_DIR", &cache)).trim_end(),
             "1.5 first"

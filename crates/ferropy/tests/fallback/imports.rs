@@ -256,10 +256,13 @@ fn bundles_modules_that_calls_load(python: &str) {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .arg(program[0].0));
     for backend in ["source", "auto"] {
-        let (binary, warning) = try_build_with(&dir, program, python, &["--backend", backend], &[])
+        // Windows may still hold the binary that just ran.
+        let binary = support::exe(backend);
+        let args = ["--backend", backend, "-o", &binary];
+        let (_, warning) = try_build_with(&dir, program, python, &args, &[])
             .unwrap_or_else(|error| panic!("{error}"));
         assert!(!warning.contains("cannot tell"), "{warning}");
-        assert_same(python, &run(&mut native(&binary)), &expected);
+        assert_same(python, &run(&mut native(&dir.join(binary))), &expected);
     }
 }
 
