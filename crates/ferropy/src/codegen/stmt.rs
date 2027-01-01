@@ -5,7 +5,7 @@ use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
     Expr, ExprAttribute, ExprCall, ExprList, ExprName, ExprTuple, Identifier, Operator, Stmt,
-    StmtAssign, StmtFunctionDef, StmtIf,
+    StmtAssign, StmtAugAssign, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -16,14 +16,11 @@ use super::{
     iteration::{Iterated, Kind},
     projection::Consumption,
 };
-use crate::analysis::{
-    self,
-    aliases::{self, TypeName},
-    decorators, flow, named,
-    ownership::Operations,
+use crate::analysis::{self, decorators, named, ownership::Operations};
+use crate::hir::body::{
+    BlockId, ExprId, HirBody, HirElifElse, HirExprKind, HirExprStmtKind, HirStmt, StmtId,
 };
 use crate::rust_type::RustType;
-use crate::syntax;
 
 #[derive(Clone, Copy)]
 pub(super) enum Source {
@@ -34,21 +31,14 @@ pub(super) enum Source {
 }
 
 impl Emitter<'_, '_> {
-    // Emit the statements of a block and return them.
-    pub(super) fn block(&mut self, body: &[Stmt]) -> Result<TokenStream> {
+    // Emit the statements of a lowered HIR block and return them.
+    pub(super) fn block(&mut self, hir_body: &HirBody, block_id: BlockId) -> Result<TokenStream> {
         self.capture(|scope| {
-            let reachable = analysis::reachable(&scope.model, body);
-            // Statements that ty proves never run still count as diverging when
-            // deciding returns and bound names, so the block must diverge in
-            // Rust without them. A block of nothing else must not pass for one
-            // that ran.
-            let skipped = reachable.is_empty() && !body.is_empty()
-                || flow::diverges(&scope.model, body)
-                    && !flow::diverges(&scope.model, reachable.iter().copied());
-            for stmt in reachable {
-                scope.checked(stmt)?;
+            let block = hir_body.block(block_id);
+            for &stmt_id in &block.stmts {
+                scope.checked(hir_body, stmt_id)?;
             }
-            if skipped {
+            if block.skipped_unreachable {
                 let mismatch = expr::mismatch();
                 scope.push(quote!(#mismatch;));
             }
@@ -61,11 +51,13 @@ impl Emitter<'_, '_> {
     // assigns count as bound, so branches still decide which reads are
     // possibly unbound, and reads of them take ty's type without repeating
     // the rejection.
-    pub(super) fn checked(&mut self, stmt: &Stmt) -> Result<()> {
+    pub(super) fn checked(&mut self, hir_body: &HirBody, stmt_id: StmtId) -> Result<()> {
+        let node = hir_body.stmt(stmt_id);
+        let stmt = node.ast;
         let loop_depth = self.loop_depth;
         let bound = self.bound.clone();
         let poisoned = self.poisoned.clone();
-        let result = self.stmt(stmt);
+        let result = self.stmt(hir_body, stmt_id);
         // A statement that ty or the strict gate rejected is already
         // reported, and the names it assigns may hold the wrong types.
         let gated = self.gated(stmt);
@@ -80,7 +72,7 @@ impl Emitter<'_, '_> {
                     Err(error) if !self.shared.rejected() || !self.partial_unit(stmt) => {
                         return Err(error);
                     }
-                    Err(_) if !gated => self.silenced.push(stmt.range()),
+                    Err(_) if !gated => self.silenced.push(node.range),
                     _ => {}
                 }
                 (self.loop_depth, self.bound, self.poisoned) = (loop_depth, bound, poisoned);
@@ -89,23 +81,26 @@ impl Emitter<'_, '_> {
         self.independent_rejections(stmt);
         // A def's defaults assign no names, and its body binds its own. A
         // rejected nested def or class leaves its name without storage.
-        if let Stmt::ClassDef(class) = stmt {
-            if self.returns.is_some() {
-                self.poison(&class.name);
-            } else {
-                self.bound.insert(class.name.to_string());
+        match &node.kind {
+            HirStmt::ClassDef { raw: class } => {
+                if self.returns.is_some() {
+                    self.poison(&class.name);
+                } else {
+                    self.bound.insert(class.name.to_string());
+                }
+                return Ok(());
             }
-            return Ok(());
-        }
-        // A rejected decorated def also has no function, and its name is
-        // read through storage that the rejected statement never created.
-        if let Stmt::FunctionDef(def) = stmt {
-            if self.returns.is_some() || decorators::decorated(self.program, self.module, def) {
-                self.poison(&def.name);
-            } else {
-                self.bound.insert(def.name.to_string());
+            // A rejected decorated def also has no function, and its name is
+            // read through storage that the rejected statement never created.
+            HirStmt::FunctionDef { raw: def } => {
+                if self.returns.is_some() || decorators::decorated(self.program, self.module, def) {
+                    self.poison(&def.name);
+                } else {
+                    self.bound.insert(def.name.to_string());
+                }
+                return Ok(());
             }
-            return Ok(());
+            _ => {}
         }
         for name in analysis::stored_names(stmt) {
             self.poison(name);
@@ -137,46 +132,52 @@ impl Emitter<'_, '_> {
         Ok(ungroup(self.truth(expr)?))
     }
 
-    fn conditional(&mut self, branch: &StmtIf) -> Result<()> {
+    fn conditional(
+        &mut self,
+        hir_body: &HirBody,
+        test_id: ExprId,
+        then_block: BlockId,
+        elif_else: &[HirElifElse],
+    ) -> Result<()> {
+        let test_node = hir_body.expr(test_id);
+        let test_expr = test_node.ast;
         let mut before = self.bound.clone();
-        let test = self.condition(&branch.test)?;
-        self.bind_named(&before, &branch.test, Some(true));
-        if let Expr::BooleanLiteral(literal) = branch.test.as_ref()
-            && literal.value
-            && branch.elif_else_clauses.is_empty()
-        {
-            let body = self.block(&branch.body)?;
+        let test = self.condition(test_expr)?;
+        self.bind_named(&before, test_expr, Some(true));
+        if matches!(test_node.kind, HirExprKind::BoolLiteral(true)) && elif_else.is_empty() {
+            let body = self.block(hir_body, then_block)?;
             self.push(quote!({ #body }));
             return Ok(());
         }
         // Each clause starts from the names poisoned before the `if`, and any
         // clause's rejection poisons the names after it.
         let poisoned = self.poisoned.clone();
-        let body = self.block(&branch.body)?;
+        let body = self.block(hir_body, then_block)?;
         let mut code = quote!(if #test { #body });
-        let mut after = (!flow::diverges(&self.model, &branch.body)).then(|| self.bound.clone());
+        let mut after = (!hir_body.block(then_block).diverges).then(|| self.bound.clone());
         let mut poisoned_after = self.poisoned.clone();
         let mut exhaustive = false;
-        self.bind_named(&before, &branch.test, Some(false));
+        self.bind_named(&before, test_expr, Some(false));
         before.clone_from(&self.bound);
-        for clause in &branch.elif_else_clauses {
+        for clause in elif_else {
             self.bound.clone_from(&before);
             self.poisoned.clone_from(&poisoned);
-            if let Some(test) = &clause.test {
-                let condition = self.condition(test)?;
+            if let Some(clause_test_id) = clause.test {
+                let clause_test = hir_body.expr(clause_test_id).ast;
+                let condition = self.condition(clause_test)?;
                 let reached = before.clone();
-                self.bind_named(&reached, test, Some(false));
+                self.bind_named(&reached, clause_test, Some(false));
                 before.clone_from(&self.bound);
-                self.bind_named(&reached, test, Some(true));
-                let body = self.block(&clause.body)?;
+                self.bind_named(&reached, clause_test, Some(true));
+                let body = self.block(hir_body, clause.body)?;
                 code.extend(quote!(else if #condition { #body }));
             } else {
                 exhaustive = true;
-                let body = self.block(&clause.body)?;
+                let body = self.block(hir_body, clause.body)?;
                 code.extend(quote!(else { #body }));
             }
             poisoned_after.extend(self.poisoned.drain());
-            if !flow::diverges(&self.model, &clause.body) {
+            if !hir_body.block(clause.body).diverges {
                 after
                     .get_or_insert_with(|| self.bound.clone())
                     .retain(|name| self.bound.contains(name));
@@ -257,18 +258,19 @@ impl Emitter<'_, '_> {
         self.define(def, &key)
     }
 
-    pub(super) fn stmt(&mut self, stmt: &Stmt) -> Result<()> {
-        let targets = named::header_targets(stmt);
+    pub(super) fn stmt(&mut self, hir_body: &HirBody, stmt_id: StmtId) -> Result<()> {
+        let node = hir_body.stmt(stmt_id);
+        let targets = named::header_targets(node.ast);
         let rebinding = targets.into_iter().map(|name| name.id.to_string());
         let outer = mem::replace(&mut self.rebinding, rebinding.collect());
-        let result = self.statement(stmt);
+        let result = self.statement(hir_body, stmt_id);
         self.rebinding = outer;
         result?;
         // Python evaluates the annotation of a module's variable after it
         // assigns the value, and never evaluates that of a local variable.
-        match stmt {
-            Stmt::AnnAssign(assign) if self.returns.is_none() => {
-                self.check_annotation(&assign.annotation)
+        match &node.kind {
+            HirStmt::AnnAssign { annotation, .. } if self.returns.is_none() => {
+                self.check_annotation(hir_body.expr(*annotation).ast)
             }
             _ => Ok(()),
         }
@@ -292,113 +294,209 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    fn statement(&mut self, stmt: &Stmt) -> Result<()> {
-        // A type variable or alias has no runtime value, so its name only records that
-        // the declaration ran.
-        if let Some(TypeName { name, value }) = aliases::type_name(&self.model, stmt) {
-            return self.type_name(stmt, name, value);
-        }
-        match stmt {
-            Stmt::Assign(assign) => self.assignment(assign)?,
-            Stmt::Delete(delete) => {
-                for target in &delete.targets {
-                    self.delete(target)?;
-                }
+    fn statement(&mut self, hir_body: &HirBody, stmt_id: StmtId) -> Result<()> {
+        let node = hir_body.stmt(stmt_id);
+        match &node.kind {
+            // A type variable or alias has no runtime value, so its name only records that
+            // the declaration ran.
+            HirStmt::TypeAlias { name, value } => {
+                self.type_name(node.ast, name, value.map(|id| hir_body.expr(id).ast))
             }
-            Stmt::AugAssign(assign) => match assign.target.as_ref() {
-                Expr::Name(name)
-                    if assign.op == Operator::Add
-                        && self.append(name, &assign.target, &assign.value)? => {}
-                Expr::Name(name) => {
-                    let left = self.expr(&assign.target)?;
-                    let (value, ty) = self.augmented(assign, left)?;
-                    self.assign(name, value, ty)?;
+            HirStmt::Assign { raw, .. } => self.assignment(raw),
+            HirStmt::Delete { targets } => {
+                for &target in targets {
+                    self.delete(hir_body.expr(target).ast)?;
                 }
-                Expr::Subscript(sub) => self.augment_item(assign, sub)?,
-                Expr::Attribute(attr) => self.augment_attribute(assign, attr)?,
-                _ => bail!(
-                    "{}: unsupported assignment target",
-                    self.location(stmt.start())
-                ),
-            },
-            Stmt::Break(_) if self.loop_depth > 0 => self.break_loop(),
-            Stmt::Continue(_) if self.loop_depth > 0 => {
+                Ok(())
+            }
+            HirStmt::AugAssign {
+                target,
+                op,
+                value,
+                raw: assign,
+            } => self.aug_assign(hir_body, node.range, *target, *op, *value, assign),
+            HirStmt::Break if self.loop_depth > 0 => {
+                self.break_loop();
+                Ok(())
+            }
+            HirStmt::Continue if self.loop_depth > 0 => {
                 let label = &self.exits.next;
                 self.push(quote!(continue #label;));
+                Ok(())
             }
-            Stmt::Pass(_) | Stmt::Global(_) | Stmt::Nonlocal(_) => {}
-            Stmt::FunctionDef(def) => self.function_definition(def)?,
-            Stmt::ClassDef(class) => self.class_definition(class)?,
+            HirStmt::Pass | HirStmt::Global | HirStmt::Nonlocal => Ok(()),
+            HirStmt::FunctionDef { raw: def } => self.function_definition(def),
+            HirStmt::ClassDef { raw: class } => self.class_definition(class),
+            HirStmt::Import { raw } => self.import(raw),
+            HirStmt::For {
+                body,
+                orelse,
+                raw: stmt,
+                ..
+            } => self.for_loop(hir_body, stmt, *body, *orelse),
+            HirStmt::While {
+                body,
+                orelse,
+                raw: stmt,
+                ..
+            } => self.while_loop(hir_body, stmt, *body, *orelse),
+            HirStmt::If {
+                test,
+                body,
+                elif_else,
+                ..
+            } => self.conditional(hir_body, *test, *body, elif_else),
+            HirStmt::Match {
+                subject,
+                cases,
+                exhaustive,
+                ..
+            } => self.match_statement(hir_body, *subject, cases, *exhaustive),
+            HirStmt::AnnAssign {
+                target,
+                annotation,
+                value,
+                ..
+            } => self.ann_assign(hir_body, node.range, *target, *annotation, *value),
+            HirStmt::Return { value } => self.return_stmt(hir_body, node.range, *value),
+            HirStmt::Raise { raw: raise, .. } => self.raise(raise),
+            HirStmt::Assert { raw: assert, .. } => self.assert(assert),
+            HirStmt::Try {
+                body,
+                handlers,
+                orelse,
+                finalbody,
+                raw: clauses,
+                ..
+            } => self.try_statement(hir_body, clauses, *body, handlers, *orelse, *finalbody),
+            HirStmt::With {
+                body,
+                raw: statement,
+                ..
+            } => self.with_items(hir_body, statement, &statement.items, *body),
+            HirStmt::Expr { kind, value } => self.expr_stmt(hir_body, node.range, kind, *value),
+            // The emitter resolves the names where it reads and binds them.
+            _ => bail!(
+                "{}: unsupported statement",
+                self.location(node.range.start())
+            ),
+        }
+    }
+
+    fn aug_assign(
+        &mut self,
+        hir_body: &HirBody,
+        range: TextRange,
+        target: ExprId,
+        op: Operator,
+        value: ExprId,
+        assign: &StmtAugAssign,
+    ) -> Result<()> {
+        match &hir_body.expr(target).kind {
+            HirExprKind::Name(name)
+                if op == Operator::Add
+                    && self.append(
+                        name,
+                        hir_body.expr(target).ast,
+                        hir_body.expr(value).ast,
+                    )? =>
+            {
+                Ok(())
+            }
+            HirExprKind::Name(name) => {
+                let left = self.expr(hir_body.expr(target).ast)?;
+                let (value, ty) = self.augmented(assign, left)?;
+                self.assign(name, value, ty)
+            }
+            HirExprKind::Subscript(sub) => self.augment_item(assign, sub),
+            HirExprKind::Attribute(attr) => self.augment_attribute(assign, attr),
+            _ => bail!(
+                "{}: unsupported assignment target",
+                self.location(range.start())
+            ),
+        }
+    }
+
+    fn return_stmt(
+        &mut self,
+        hir_body: &HirBody,
+        range: TextRange,
+        value: Option<ExprId>,
+    ) -> Result<()> {
+        let value = match (value, self.returns) {
+            (Some(expr_id), Some(ty)) => self.return_value(hir_body.expr(expr_id).ast, ty)?,
+            (None, Some(ty)) => {
+                expr::convert((quote!(()), RustType::None), ty).ok_or_else(|| {
+                    anyhow!(
+                        "{}: expected a function return value",
+                        self.location(range.start())
+                    )
+                })?
+            }
+            (_, None) => bail!("{}: return outside function", self.location(range.start())),
+        };
+        self.push(quote!(return Ok(#value);));
+        Ok(())
+    }
+
+    fn expr_stmt(
+        &mut self,
+        hir_body: &HirBody,
+        range: TextRange,
+        kind: &HirExprStmtKind,
+        value: ExprId,
+    ) -> Result<()> {
+        match kind {
             // CPython keeps a docstring in `__doc__`, which reads reject, and
             // discards any other string literal or `...` statement.
-            Stmt::Expr(s) if syntax::inert(&s.value) => {}
-            // An annotation alone declares a type and binds nothing.
-            Stmt::AnnAssign(assign) if assign.value.is_none() && assign.target.is_name_expr() => {}
-            Stmt::Import(_) | Stmt::ImportFrom(_) => self.import(stmt)?,
-            Stmt::For(stmt) => self.for_loop(stmt)?,
-            Stmt::While(stmt) => self.while_loop(stmt)?,
-            Stmt::If(branch) => self.conditional(branch)?,
-            Stmt::Match(stmt) => self.match_statement(stmt)?,
-            // The annotation of an attribute declares it for ty only.
-            Stmt::AnnAssign(assign) if let Expr::Attribute(attr) = assign.target.as_ref() => {
-                if let Some(value) = &assign.value {
-                    self.assign_attribute(attr, value)?;
-                }
+            HirExprStmtKind::Inert => Ok(()),
+            HirExprStmtKind::CallOrAwait => self.call_statement(hir_body.expr(value).ast),
+            HirExprStmtKind::Named { target, value } => {
+                let (value, ty) = self.expr(hir_body.expr(*value).ast)?;
+                self.assign_target(hir_body.expr(*target).ast, value, Source::Typed(ty))
             }
-            Stmt::AnnAssign(assign) => {
-                let (Expr::Name(name), Some(value)) =
-                    (assign.target.as_ref(), assign.value.as_deref())
-                else {
-                    bail!(
-                        "{}: expected initialized local",
-                        self.location(stmt.start())
-                    )
-                };
+            HirExprStmtKind::Yield(item) => self.yield_item(item),
+            HirExprStmtKind::YieldFrom(delegation) => self.yield_from(delegation),
+            HirExprStmtKind::Other => {
+                bail!("{}: unsupported statement", self.location(range.start()))
+            }
+        }
+    }
+
+    fn ann_assign(
+        &mut self,
+        hir_body: &HirBody,
+        range: TextRange,
+        target: ExprId,
+        annotation: ExprId,
+        value: Option<ExprId>,
+    ) -> Result<()> {
+        match (&hir_body.expr(target).kind, value) {
+            // An annotation alone declares a type and binds nothing.
+            (HirExprKind::Name(_) | HirExprKind::Attribute(_), None) => Ok(()),
+            // The annotation of an attribute declares it for ty only.
+            (HirExprKind::Attribute(attr), Some(value)) => {
+                self.assign_attribute(attr, hir_body.expr(value).ast)
+            }
+            (HirExprKind::Name(name), Some(value)) => {
                 // Only the entry module, which no module imports, can skip
                 // the module state of a constant.
                 if self.module == 0 && self.returns.is_none() && self.is_final_constant(name) {
                     self.bound.insert(name.id.to_string());
                     return Ok(());
                 }
+                let annotation = hir_body.expr(annotation).ast;
                 if !analysis::is_final(&self.model, name) {
-                    self.ty(assign.annotation.as_ref())?;
+                    self.ty(annotation)?;
                 }
-                let (value, ty) = self.annotated(value, &assign.annotation)?;
-                self.assign(name, value, ty)?;
+                let (value, ty) = self.annotated(hir_body.expr(value).ast, annotation)?;
+                self.assign(name, value, ty)
             }
-            Stmt::Return(ret) => {
-                let value = match (&ret.value, self.returns) {
-                    (Some(expr), Some(ty)) => self.return_value(expr, ty)?,
-                    (None, Some(ty)) => expr::convert((quote!(()), RustType::None), ty)
-                        .ok_or_else(|| {
-                            anyhow!(
-                                "{}: expected a function return value",
-                                self.location(stmt.start())
-                            )
-                        })?,
-                    (_, None) => bail!("{}: return outside function", self.location(stmt.start())),
-                };
-                self.push(quote!(return Ok(#value);));
-            }
-            Stmt::Raise(raise) => self.raise(raise)?,
-            Stmt::Assert(assert) => self.assert(assert)?,
-            Stmt::Try(clauses) => self.try_statement(clauses)?,
-            Stmt::With(statement) => self.with_items(statement, &statement.items)?,
-            Stmt::Expr(s) if s.value.is_call_expr() || s.value.is_await_expr() => {
-                self.call_statement(&s.value)?;
-            }
-            Stmt::Expr(s) if let Expr::Named(named) = s.value.as_ref() => {
-                let (value, ty) = self.expr(&named.value)?;
-                self.assign_target(&named.target, value, Source::Typed(ty))?;
-            }
-            Stmt::Expr(s) if let Expr::Yield(item) = s.value.as_ref() => self.yield_item(item)?,
-            Stmt::Expr(s) if let Expr::YieldFrom(delegation) = s.value.as_ref() => {
-                self.yield_from(delegation)?;
-            }
-            // The emitter resolves the names where it reads and binds them.
-            _ => bail!("{}: unsupported statement", self.location(stmt.start())),
+            _ => bail!(
+                "{}: expected initialized local",
+                self.location(range.start())
+            ),
         }
-        Ok(())
     }
 }
 

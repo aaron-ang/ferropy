@@ -8,7 +8,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
     Expr, ExprName, Identifier, Pattern, PatternMatchAs, PatternMatchClass, PatternMatchMapping,
-    PatternMatchOr, PatternMatchSequence, PatternOrKeyword, Singleton, StmtMatch,
+    PatternMatchOr, PatternMatchSequence, PatternOrKeyword, Singleton,
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
@@ -17,7 +17,8 @@ use super::{
     Emitter, exceptions,
     expr::{self, Typed},
 };
-use crate::analysis::{self, class_patterns, flow, named};
+use crate::analysis::{self, class_patterns, named};
+use crate::hir::body::{ExprId, HirBody, HirMatchCase};
 use crate::rust_type::RustType;
 
 // A value that a pattern tests: the subject, or an item of a container.
@@ -114,16 +115,23 @@ impl<'e> Visitor<'e> for Reads<'e> {
 }
 
 impl Emitter<'_, '_> {
-    pub(super) fn match_statement(&mut self, stmt: &StmtMatch) -> Result<()> {
-        let ty = self.ty(stmt.subject.as_ref())?;
-        let scalar = scalar(ty) && !stmt.cases.iter().any(|case| structural(&case.pattern));
+    pub(super) fn match_statement(
+        &mut self,
+        hir_body: &HirBody,
+        subject_id: ExprId,
+        cases: &[HirMatchCase],
+        exhaustive: bool,
+    ) -> Result<()> {
+        let subject_expr = hir_body.expr(subject_id).ast;
+        let ty = self.ty(subject_expr)?;
+        let scalar = scalar(ty) && !cases.iter().any(|case| structural(case.pattern));
         let before = self.bound.clone();
         let (value, ty) = if scalar {
-            self.expr(&stmt.subject)?
+            self.expr(subject_expr)?
         } else {
-            (self.boxed(&stmt.subject)?, RustType::Value)
+            (self.boxed(subject_expr)?, RustType::Value)
         };
-        self.bind_named(&before, &stmt.subject, None);
+        self.bind_named(&before, subject_expr, None);
         let subject = Tested {
             place: format_ident!("subject"),
             ty,
@@ -135,38 +143,38 @@ impl Emitter<'_, '_> {
         let mut poisoned_after = HashSet::new();
         let mut after = None;
         let mut code = TokenStream::new();
-        for case in &stmt.cases {
+        for case in cases {
             self.bound.clone_from(&before);
             self.poisoned.clone_from(&poisoned);
             let mut test = Test::default();
-            self.pattern(&case.pattern, &subject, &mut test)?;
+            self.pattern(case.pattern, &subject, &mut test)?;
             let captures = mem::take(&mut test.captures);
             let bind = self.capture(|scope| scope.bind_captures(captures))?;
             let otherwise = (!code.is_empty()).then(|| quote!(else));
             if test.conditions.is_empty() && case.guard.is_none() {
-                let body = self.block(&case.body)?;
+                let body = self.block(hir_body, case.body)?;
                 code.extend(quote!(#otherwise { #bind #body }));
             } else {
                 if !bind.is_empty() {
                     test.conditions.push(quote!({ #bind true }));
                 }
-                if let Some(guard) = &case.guard {
+                if let Some(guard_id) = case.guard {
+                    let guard = hir_body.expr(guard_id).ast;
                     let matched = self.bound.clone();
                     test.conditions.push(self.truth(guard)?);
                     self.bind_named(&matched, guard, Some(true));
                 }
                 let condition = test.condition();
-                let body = self.block(&case.body)?;
+                let body = self.block(hir_body, case.body)?;
                 code.extend(quote!(#otherwise if #condition { #body }));
             }
             poisoned_after.extend(self.poisoned.drain());
-            if !flow::diverges(&self.model, &case.body) {
+            if !hir_body.block(case.body).diverges {
                 after
                     .get_or_insert_with(|| self.bound.clone())
                     .retain(|name| self.bound.contains(name));
             }
         }
-        let exhaustive = flow::exhaustive(stmt);
         if !exhaustive {
             poisoned_after.extend(poisoned);
         }

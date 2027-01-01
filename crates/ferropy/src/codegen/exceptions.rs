@@ -4,8 +4,8 @@ use anyhow::{Context, Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Arguments, AtomicNodeIndex, ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprAttribute,
-    ExprCall, Stmt, StmtAssert, StmtRaise, StmtTry, StmtWith, WithItem,
+    Arguments, AtomicNodeIndex, ExceptHandler, Expr, ExprAttribute, ExprCall, Stmt, StmtAssert,
+    StmtRaise, StmtTry, StmtWith, WithItem,
 };
 use ruff_text_size::Ranged;
 
@@ -26,7 +26,10 @@ use crate::analysis::{
     flow::{self, clauses_before_finally},
     managers,
 };
-use crate::hir::resolve::exceptions as resolve_exceptions;
+use crate::hir::{
+    body::{BlockId, HirBody, HirExceptHandler},
+    resolve::exceptions as resolve_exceptions,
+};
 use crate::rust_type::{Class, RustType};
 
 // The names bound and poisoned around the clauses that handle an exception.
@@ -593,15 +596,29 @@ impl Emitter<'_, '_> {
         Ok((code, ty))
     }
 
-    pub(super) fn try_statement(&mut self, clauses: &StmtTry) -> Result<()> {
+    pub(super) fn try_statement(
+        &mut self,
+        hir_body: &HirBody,
+        clauses: &StmtTry,
+        body_id: BlockId,
+        handlers: &[HirExceptHandler],
+        orelse_id: BlockId,
+        final_id: BlockId,
+    ) -> Result<()> {
+        let try_hir = TryBlocks {
+            hir_body,
+            clauses,
+            body_id,
+            handlers,
+            orelse_id,
+            final_id,
+        };
         if clauses.finalbody.is_empty() {
-            self.handled(clauses)?;
+            self.handled(&try_hir)?;
         } else {
-            self.finished(clauses)?;
+            self.finished(&try_hir)?;
         }
-        if flow::clauses_diverge(&self.model, clauses)
-            || flow::diverges(&self.model, &clauses.finalbody)
-        {
+        if flow::clauses_diverge(&self.model, clauses) || hir_body.block(final_id).diverges {
             self.push(quote!(unreachable!();));
         }
         Ok(())
@@ -609,12 +626,14 @@ impl Emitter<'_, '_> {
 
     // Emit the clauses before `finally`. `unwind::route` turns an exception
     // in the `try` clause into the value of its block.
-    fn handled(&mut self, clauses: &StmtTry) -> Result<()> {
+    fn handled(&mut self, try_hir: &TryBlocks) -> Result<()> {
+        let clauses = try_hir.clauses;
+        let hir_body = try_hir.hir_body;
         let number = self.tries;
         self.tries += 1;
         let before = self.bound.clone();
         let mut poisoned = self.poisoned.clone();
-        let mut body = self.block(&clauses.body)?;
+        let mut body = self.block(hir_body, try_hir.body_id)?;
         // Any part of the `try` clause may have run before a handler does.
         let deleted = deletions::within(&clauses.body);
         let entry = before
@@ -623,10 +642,10 @@ impl Emitter<'_, '_> {
             .cloned()
             .collect::<HashSet<_>>();
         poisoned.extend(self.poisoned.iter().cloned());
-        let orelse = self.block(&clauses.orelse)?;
-        let completes = !flow::diverges(&self.model, &clauses.body);
-        let after = (completes && !flow::diverges(&self.model, &clauses.orelse))
-            .then(|| self.bound.clone());
+        let orelse = self.block(hir_body, try_hir.orelse_id)?;
+        let completes = !hir_body.block(try_hir.body_id).diverges;
+        let after =
+            (completes && !hir_body.block(try_hir.orelse_id).diverges).then(|| self.bound.clone());
 
         let id = format_ident!("error{number}");
         let mut state = Handling {
@@ -637,9 +656,9 @@ impl Emitter<'_, '_> {
             handled: false,
         };
         let handlers = if clauses.is_star {
-            self.star_clauses(clauses, number, &mut state)?
+            self.star_clauses(try_hir, number, &mut state)?
         } else {
-            self.clauses(clauses, &id, &mut state)?
+            self.clauses(try_hir, &id, &mut state)?
         };
         self.bound = state.after.unwrap_or(before);
         self.poisoned = state.poisoned_after;
@@ -667,14 +686,14 @@ impl Emitter<'_, '_> {
     // Emit `except` clauses, of which the first that matches runs.
     fn clauses(
         &mut self,
-        clauses: &StmtTry,
+        try_hir: &TryBlocks,
         id: &Ident,
         state: &mut Handling,
     ) -> Result<TokenStream> {
         let mut handlers = TokenStream::new();
-        for ExceptHandler::ExceptHandler(handler) in &clauses.handlers {
-            let body = self.clause(handler, id, state)?;
-            let Some(caught) = &handler.type_ else {
+        for handler in try_hir.handlers {
+            let body = self.clause(try_hir.hir_body, handler, id, state)?;
+            let Some(caught) = &handler.raw.type_ else {
                 handlers.extend(quote!({ #body }));
                 return Ok(handlers);
             };
@@ -690,7 +709,7 @@ impl Emitter<'_, '_> {
     // after the last one.
     fn star_clauses(
         &mut self,
-        clauses: &StmtTry,
+        try_hir: &TryBlocks,
         number: usize,
         state: &mut Handling,
     ) -> Result<TokenStream> {
@@ -698,12 +717,13 @@ impl Emitter<'_, '_> {
         let left = format_ident!("left{number}");
         let unbound = state.entry.clone();
         let mut handlers = quote!(let mut #left = rt::Unhandled::new(#exception););
-        for ExceptHandler::ExceptHandler(handler) in &clauses.handlers {
+        for hir_handler in try_hir.handlers {
+            let handler = hir_handler.raw;
             let number = self.tries;
             self.tries += 1;
             let id = format_ident!("error{number}");
-            let body = self.clause(handler, &id, state)?;
-            let ends = !flow::diverges(&self.model, &handler.body);
+            let body = self.clause(try_hir.hir_body, hir_handler, &id, state)?;
+            let ends = !try_hir.hir_body.block(hir_handler.body).diverges;
             // An earlier clause can run before a later one does.
             for name in deletions::within(&handler.body) {
                 state.entry.remove(name);
@@ -750,20 +770,22 @@ impl Emitter<'_, '_> {
     // Emit the body of a clause and add how it ends to `state`.
     fn clause(
         &mut self,
-        handler: &ExceptHandlerExceptHandler,
+        hir_body: &HirBody,
+        hir_handler: &HirExceptHandler,
         id: &Ident,
         state: &mut Handling,
     ) -> Result<TokenStream> {
+        let handler = hir_handler.raw;
         self.bound.clone_from(&state.entry);
         self.poisoned.clone_from(&state.poisoned);
         let runs = flow::runs(&self.model, &handler.body);
         let body = if runs {
-            self.handler(handler, id)?
+            self.handler(hir_body, hir_handler, id)?
         } else {
             quote!(unreachable!();)
         };
         state.poisoned_after.extend(self.poisoned.drain());
-        if runs && !flow::diverges(&self.model, &handler.body) {
+        if runs && !hir_body.block(hir_handler.body).diverges {
             state.handled = true;
             state
                 .after
@@ -775,9 +797,11 @@ impl Emitter<'_, '_> {
 
     fn handler(
         &mut self,
-        handler: &ExceptHandlerExceptHandler,
+        hir_body: &HirBody,
+        hir_handler: &HirExceptHandler,
         exception: &Ident,
     ) -> Result<TokenStream> {
+        let handler = hir_handler.raw;
         self.capture(|scope| {
             if let Some(name) = &handler.name {
                 scope.push(quote!(let #exception = #exception.shared();));
@@ -787,7 +811,7 @@ impl Emitter<'_, '_> {
                 scope.bind_caught(name, value, ty)?;
             }
             scope.caught.push((exception.clone(), false));
-            let body = scope.block(&handler.body);
+            let body = scope.block(hir_body, hir_handler.body);
             let (_, raised) = scope.caught.pop().expect("the clause caught an exception");
             // Each `raise` raises the same object.
             if raised && handler.name.is_none() {
@@ -825,11 +849,17 @@ impl Emitter<'_, '_> {
     // after it and the body. `__exit__` is emitted twice, like a `finally`
     // clause, so that Rust sees the names that the body binds as assigned where
     // its end is reached.
-    pub(super) fn with_items(&mut self, statement: &StmtWith, items: &[WithItem]) -> Result<()> {
+    pub(super) fn with_items(
+        &mut self,
+        hir_body: &HirBody,
+        statement: &StmtWith,
+        items: &[WithItem],
+        body_id: BlockId,
+    ) -> Result<()> {
         if let Some((item, rest)) = items.split_first() {
-            return self.with_item(statement, item, rest);
+            return self.with_item(hir_body, statement, item, rest, body_id);
         }
-        let block = self.block(&statement.body)?;
+        let block = self.block(hir_body, body_id)?;
         self.push(block);
         Ok(())
     }
@@ -838,25 +868,29 @@ impl Emitter<'_, '_> {
     // `entered`, the items after it and the body.
     fn with_region(
         &mut self,
+        hir_body: &HirBody,
         statement: &StmtWith,
         target: Option<&Expr>,
         entered: &Ident,
         rest: &[WithItem],
+        body_id: BlockId,
     ) -> Result<TokenStream> {
         self.capture(|scope| {
             if let Some(target) = target {
                 let bound = scope.capture(|scope| scope.bind_item(target))?;
                 scope.push(quote!({ let item = #entered; #bound }));
             }
-            scope.with_items(statement, rest)
+            scope.with_items(hir_body, statement, rest, body_id)
         })
     }
 
     fn with_item(
         &mut self,
+        hir_body: &HirBody,
         statement: &StmtWith,
         item: &WithItem,
         rest: &[WithItem],
+        body_id: BlockId,
     ) -> Result<()> {
         let body = &statement.body;
         let (enter, exit_method) = Dunder::managers(statement.is_async);
@@ -892,7 +926,8 @@ impl Emitter<'_, '_> {
         let before = self.bound.clone();
         let outside = self.exits.enter_finally(&before);
         let target = item.optional_vars.as_deref();
-        let mut region = self.with_region(statement, target, &entered_id, rest)?;
+        let mut region =
+            self.with_region(hir_body, statement, target, &entered_id, rest, body_id)?;
         let inside = self.exits.leave_finally(outside);
         let completes = !flow::diverges_within(&self.model, statement, rest);
         let after = mem::replace(&mut self.bound, before);
@@ -963,18 +998,20 @@ impl Emitter<'_, '_> {
     // Emit a `finally` clause twice: for control that leaves the other
     // clauses early, which `unwind::route` turns into the value of their
     // block, and for control that reaches their end.
-    fn finished(&mut self, clauses: &StmtTry) -> Result<()> {
+    fn finished(&mut self, try_hir: &TryBlocks) -> Result<()> {
+        let clauses = try_hir.clauses;
+        let hir_body = try_hir.hir_body;
         let number = self.tries;
         self.tries += 1;
         let before = self.bound.clone();
         let outside = self.exits.enter_finally(&before);
         let mut region = self.capture(|scope| {
             if clauses.handlers.is_empty() {
-                let body = scope.block(&clauses.body)?;
+                let body = scope.block(hir_body, try_hir.body_id)?;
                 scope.push(body);
                 Ok(())
             } else {
-                scope.handled(clauses)
+                scope.handled(try_hir)
             }
         })?;
         let inside = self.exits.leave_finally(outside);
@@ -991,7 +1028,7 @@ impl Emitter<'_, '_> {
                 self.bound.remove(name.as_str());
             }
         }
-        let early = self.block(&clauses.finalbody)?;
+        let early = self.block(hir_body, try_hir.final_id)?;
         self.exits.join(inside, &self.bound);
 
         let leave = unwind::finally_label(number);
@@ -1002,7 +1039,7 @@ impl Emitter<'_, '_> {
         if completes {
             region.extend(quote!(break #next;));
         }
-        let resume = (!flow::diverges(&self.model, &clauses.finalbody)).then(|| {
+        let resume = (!hir_body.block(try_hir.final_id).diverges).then(|| {
             quote! {
                 match #exit {
                     rt::Exit::Raise(error) => return Err(error),
@@ -1021,13 +1058,22 @@ impl Emitter<'_, '_> {
             // The first copy reported what this one rejects.
             let (rejected, silenced) = (self.rejected.len(), self.silenced.len());
             (self.bound, self.poisoned) = (after, poisoned);
-            let normal = self.block(&clauses.finalbody)?;
+            let normal = self.block(hir_body, try_hir.final_id)?;
             self.push(normal);
             self.rejected.truncate(rejected);
             self.silenced.truncate(silenced);
         }
         Ok(())
     }
+}
+
+struct TryBlocks<'a> {
+    hir_body: &'a HirBody<'a>,
+    clauses: &'a StmtTry,
+    body_id: BlockId<'a>,
+    handlers: &'a [HirExceptHandler<'a>],
+    orelse_id: BlockId<'a>,
+    final_id: BlockId<'a>,
 }
 
 // What an exception holds besides the attributes of its class.

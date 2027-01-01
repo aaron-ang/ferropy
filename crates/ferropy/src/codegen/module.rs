@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet};
 use anyhow::Result;
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_python_ast::StmtFunctionDef;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Crate, Emitter, Shared, Unsupported, declarations};
@@ -59,9 +58,10 @@ pub(super) fn emit_module<'db>(
         items.extend(emit_class(&mut emitter, &hir.classes[class_index])?);
     }
     items.extend(emitter.scope(|scope| {
+        let hir_body = &hir_module.body;
         let body = scope.capture(|scope| {
-            for &stmt in suite {
-                scope.checked(stmt)?;
+            for &stmt_id in &hir_body.block(hir_body.entry()).stmts {
+                scope.checked(hir_body, stmt_id)?;
             }
             Ok(())
         })?;
@@ -173,7 +173,7 @@ pub(super) fn emit_functions(
         .iter()
         .map(|(nested, _)| nested.name.clone())
         .collect();
-    let mut items = emit_function(emitter, hir_fn.def, key)?;
+    let mut items = emit_function(emitter, hir_fn, key)?;
     emitter.nested.clear();
     emitter.defined.clear();
     for (nested, key) in &nested {
@@ -184,15 +184,16 @@ pub(super) fn emit_functions(
 
 // Emit a function and any wide copy of it, or only check the body of one
 // that did not declare.
-fn emit_function(emitter: &mut Emitter, def: &StmtFunctionDef, key: &str) -> Result<TokenStream> {
+fn emit_function(emitter: &mut Emitter, hir_fn: &HirFunction, key: &str) -> Result<TokenStream> {
+    let def = hir_fn.def;
     let range = (emitter.module, def.name.range());
     if !emitter.functions.contains_key(key) || emitter.shared.undeclared.contains(&range) {
-        emitter.scope(|scope| scope.check_body(def))?;
+        emitter.scope(|scope| scope.check_body(hir_fn))?;
         return Ok(TokenStream::new());
     }
-    let mut items = emitter.scope(|scope| scope.function(def, key))?;
+    let mut items = emitter.scope(|scope| scope.function(hir_fn, key))?;
     if emitter.functions[key].needs_wide {
-        items.extend(emitter.scope(|scope| scope.wide_function(def, key))?);
+        items.extend(emitter.scope(|scope| scope.wide_function(hir_fn, key))?);
     }
     let sig = &emitter.functions[key];
     if sig.stored && key == def.name.as_str() {
