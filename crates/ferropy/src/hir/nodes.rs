@@ -123,13 +123,7 @@ pub(crate) struct MatchClassNode<'a>(pub(in crate::hir) &'a PatternMatchClass);
 #[derive(Clone, Copy)]
 pub(crate) struct MatchOrNode<'a>(pub(in crate::hir) &'a PatternMatchOr);
 
-/// Singleton literal in a `match` pattern.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HirSingleton {
-    None,
-    True,
-    False,
-}
+pub(crate) use ferropy_hir::expr::{HirNumber, HirSingleton};
 
 /// View of a `match` pattern without exposing `ruff_python_ast::Pattern`.
 pub(crate) enum HirPattern<'a> {
@@ -214,26 +208,17 @@ pub(crate) struct AugAssignNode<'a>(pub(in crate::hir) &'a StmtAugAssign);
 #[derive(Clone, Copy)]
 pub(crate) struct StmtNode<'a>(pub(in crate::hir) &'a Stmt);
 
-/// Lowered Python numeric literal value.
-pub(crate) enum HirNumber {
-    Int { value: Option<i64>, text: String },
-    Float(f64),
-    Complex { real: f64, imag: f64 },
-}
-
-impl HirNumber {
-    pub(crate) fn from_ast(number: &Number) -> Self {
-        match number {
-            Number::Int(i) => Self::Int {
-                value: i.as_i64(),
-                text: i.to_string(),
-            },
-            Number::Float(f) => Self::Float(*f),
-            Number::Complex { real, imag } => Self::Complex {
-                real: *real,
-                imag: *imag,
-            },
-        }
+pub(crate) fn number_from_ast(number: &Number) -> HirNumber {
+    match number {
+        Number::Int(i) => HirNumber::Int {
+            value: i.as_i64(),
+            text: i.to_string(),
+        },
+        Number::Float(f) => HirNumber::Float(*f),
+        Number::Complex { real, imag } => HirNumber::Complex {
+            real: *real,
+            imag: *imag,
+        },
     }
 }
 

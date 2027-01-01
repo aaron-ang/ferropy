@@ -9,12 +9,13 @@ use la_arena::{Arena, Idx};
 use ruff_python_ast::{
     ConversionFlag, Expr, ExprAttribute, ExprAwait, ExprBinOp, ExprBoolOp, ExprBytesLiteral,
     ExprCall, ExprCompare, ExprDict, ExprDictComp, ExprGenerator, ExprIf, ExprLambda, ExprList,
-    ExprListComp, ExprName, ExprNamed, ExprNumberLiteral, ExprSet, ExprSetComp, ExprStarred,
-    ExprStringLiteral, ExprSubscript, ExprTuple, ExprUnaryOp, ExprYield, ExprYieldFrom,
-    FStringPartRef, InterpolatedStringElement, InterpolatedStringElements,
+    ExprListComp, ExprName, ExprNamed, ExprSet, ExprSetComp, ExprStarred, ExprStringLiteral,
+    ExprSubscript, ExprTuple, ExprUnaryOp, ExprYield, ExprYieldFrom, FStringPartRef,
+    InterpolatedStringElement, InterpolatedStringElements,
 };
 use ruff_text_size::Ranged;
 
+use super::nodes;
 use super::ops::{self, HirBoolOp, HirCmpOp, HirOperator, HirUnaryOp};
 use super::resolve::Context;
 use super::span::{Span, SpanExt};
@@ -32,14 +33,7 @@ pub(crate) struct HirExprNode<'a> {
     pub(crate) ast: &'a Expr,
 }
 
-/// Conversion flag on an f-string interpolation field (`!s`, `!r`, `!a`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HirConversion {
-    None,
-    Str,
-    Repr,
-    Ascii,
-}
+pub(crate) use ferropy_hir::expr::{HirConversion, HirNumber};
 
 /// One lowered part of an f-string or its format specification.
 #[derive(Clone)]
@@ -58,7 +52,7 @@ pub(crate) enum HirFStringPart<'a> {
 #[allow(dead_code)] // Fields support HIR analysis passes and codegen dispatch.
 pub(crate) enum HirExpr<'a> {
     Name(&'a ExprName),
-    Number(&'a ExprNumberLiteral),
+    Number(HirNumber),
     String(&'a ExprStringLiteral),
     Bytes(&'a ExprBytesLiteral),
     Bool(bool),
@@ -245,7 +239,7 @@ where
 {
     match expr {
         Expr::Name(name) => HirExpr::Name(name),
-        Expr::NumberLiteral(lit) => HirExpr::Number(lit),
+        Expr::NumberLiteral(lit) => HirExpr::Number(nodes::number_from_ast(&lit.value)),
         Expr::StringLiteral(lit) => HirExpr::String(lit),
         Expr::BytesLiteral(lit) => HirExpr::Bytes(lit),
         Expr::BooleanLiteral(lit) => HirExpr::Bool(lit.value),

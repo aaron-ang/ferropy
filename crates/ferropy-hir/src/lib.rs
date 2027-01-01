@@ -5,7 +5,9 @@
 //! enforces that pure HIR types stay decoupled from the Python frontend.
 
 pub mod builtins;
+pub mod decl;
 pub mod dunder;
+pub mod expr;
 pub mod library;
 pub mod ops;
 pub mod ownership;
