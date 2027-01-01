@@ -7,6 +7,7 @@ use std::{
     process::{Command, Output},
 };
 
+use indoc::formatdoc;
 use proc_macro2::{Literal, TokenTree};
 use ruff_db::system::SystemPathBuf;
 use syn::{Item, LitStr};
@@ -197,11 +198,13 @@ pub fn compare_errors_with_prelude<S: AsRef<str>>(prelude: &str, cases: &[S]) {
         source.push('\n');
     }
     for index in 0..cases.len() {
-        writeln!(
-            source,
-            "try:\n    _case_{index}()\n    print(\"__FERROPY_NO_ERROR_{index}__\")\nexcept BaseException as _err_{index}:\n    print(\"__FERROPY_ERROR_{index}__\", type(_err_{index}).__name__)"
-        )
-        .unwrap();
+        source.push_str(&formatdoc! {r#"
+            try:
+                _case_{index}()
+                print("__FERROPY_NO_ERROR_{index}__")
+            except BaseException as _err_{index}:
+                print("__FERROPY_ERROR_{index}__", type(_err_{index}).__name__)
+        "#});
     }
     let dir = support::test_dir();
     let program = Program::from(source.as_str());

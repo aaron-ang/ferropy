@@ -278,25 +278,53 @@ fn issubset_stops_once_it_finds_every_element(python: &str) {
 #[test]
 fn set_errors_match_cpython() {
     differential::compare_errors(&[
-        "s = {1}\ns.remove(2)\n",
-        "s = {(1, 'a')}\ns.remove((1, 'b'))\n",
-        "s: set[int] = set()\ns.pop()\n",
-        "s: set[int] = {1, 2}\nfor x in s:\n    s.add(x + 10)\n",
-        "s = set([[1], [2]])\n",
-        "f = frozenset([{1: 2}])\n",
-        "s = {1}\ns.update([[1]])\n",
-        "print({1}.union([[1]]))\n",
-        "print({1}.issubset([[1]]))\n",
-        "print({1}.intersection([[1]]))\n",
-        "print(hash(([1], 2)))\n",
-        "print({1}.issuperset([[1]]))\n",
-        "print({1}.isdisjoint([[1]]))\n",
-        "print({1}.difference([[1]]))\n",
-        "print({1}.symmetric_difference([[1]]))\n",
-        "s = {1}\ns.difference_update([[1]])\n",
-        "s = {1}\ns.symmetric_difference_update([[1]])\n",
-        "s = {1}\ns.intersection_update([[1]])\n",
-        "s = {frozenset({1})}\ns.remove(frozenset({2}))\n",
+        indoc! {"
+            s = {1}
+            s.remove(2)
+        "},
+        indoc! {"
+            s = {(1, 'a')}
+            s.remove((1, 'b'))
+        "},
+        indoc! {"
+            s: set[int] = set()
+            s.pop()
+        "},
+        indoc! {"
+            s: set[int] = {1, 2}
+            for x in s:
+                s.add(x + 10)
+        "},
+        "s = set([[1], [2]])",
+        "f = frozenset([{1: 2}])",
+        indoc! {"
+            s = {1}
+            s.update([[1]])
+        "},
+        "print({1}.union([[1]]))",
+        "print({1}.issubset([[1]]))",
+        "print({1}.intersection([[1]]))",
+        "print(hash(([1], 2)))",
+        "print({1}.issuperset([[1]]))",
+        "print({1}.isdisjoint([[1]]))",
+        "print({1}.difference([[1]]))",
+        "print({1}.symmetric_difference([[1]]))",
+        indoc! {"
+            s = {1}
+            s.difference_update([[1]])
+        "},
+        indoc! {"
+            s = {1}
+            s.symmetric_difference_update([[1]])
+        "},
+        indoc! {"
+            s = {1}
+            s.intersection_update([[1]])
+        "},
+        indoc! {"
+            s = {frozenset({1})}
+            s.remove(frozenset({2}))
+        "},
     ]);
 }
 

@@ -75,16 +75,27 @@ fn slice_assignment() {
 #[test]
 fn slice_errors() {
     // ty rejects a literal zero step, so a call hides it.
-    let zero = "def zero() -> int:\n    return 0\n";
     differential::compare_errors_with_prelude(
-        zero,
+        indoc! {"
+            def zero() -> int:
+                return 0
+        "},
         &[
-            "print([1, 2][::zero()])\n",
-            "print((1, 2)[1::zero()])\n",
-            "print('ab'[::zero()])\n",
-            "xs = [1, 2]\nxs[::zero()] = [1]\n",
-            "xs = [1, 2, 3]\nxs[::2] = [1]\n",
-            "xs = [1, 2, 3]\nxs[::-1] = [1, 2, 3, 4]\n",
+            "print([1, 2][::zero()])",
+            "print((1, 2)[1::zero()])",
+            "print('ab'[::zero()])",
+            indoc! {"
+                xs = [1, 2]
+                xs[::zero()] = [1]
+            "},
+            indoc! {"
+                xs = [1, 2, 3]
+                xs[::2] = [1]
+            "},
+            indoc! {"
+                xs = [1, 2, 3]
+                xs[::-1] = [1, 2, 3, 4]
+            "},
         ],
     );
 }
@@ -145,8 +156,14 @@ fn augmented_slice_assignment() {
 #[test]
 fn augmented_slice_assignment_errors() {
     differential::compare_errors(&[
-        "xs = [1, 2, 3]\nxs[::2] += [4]\n",
-        "xs = [1, 2, 3]\nxs[::2] *= 2\n",
+        indoc! {"
+            xs = [1, 2, 3]
+            xs[::2] += [4]
+        "},
+        indoc! {"
+            xs = [1, 2, 3]
+            xs[::2] *= 2
+        "},
     ]);
 }
 

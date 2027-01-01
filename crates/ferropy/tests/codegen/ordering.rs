@@ -132,16 +132,19 @@ fn ordering_floats_and_lists() {
 #[test]
 fn ordering_values_of_two_kinds_raises() {
     differential::compare_errors_with_prelude(
-        "def mixed() -> list[int | str]:\n    return [1, 'a', 2]\n",
+        indoc! {"
+            def mixed() -> list[int | str]:
+                return [1, 'a', 2]
+        "},
         &[
-            "print(min(mixed()))\n",
-            "print(max(mixed(), default=0))\n",
-            "print(min(mixed(), key=lambda m: [m]))\n",
-            "print(max([[1, 2], [1, 'a']]))\n",
-            "print(sorted(mixed()))\n",
-            "mixed().sort(reverse=True)\n",
-            "print(sorted(mixed(), key=lambda m: [0, m]))\n",
-            "mixed().sort(key=lambda m: (m, 0))\n",
+            "print(min(mixed()))",
+            "print(max(mixed(), default=0))",
+            "print(min(mixed(), key=lambda m: [m]))",
+            "print(max([[1, 2], [1, 'a']]))",
+            "print(sorted(mixed()))",
+            "mixed().sort(reverse=True)",
+            "print(sorted(mixed(), key=lambda m: [0, m]))",
+            "mixed().sort(key=lambda m: (m, 0))",
         ],
     );
 }
@@ -433,8 +436,12 @@ fn failing_keys_raise() {
                 return key
         "},
         &[
-            "print(sorted([1, 0], key=lambda v: 1 // v))\n",
-            "xs = [1, 0]\nxs.sort(key=lambda v: 1 // v)\nprint(xs)\n",
+            "print(sorted([1, 0], key=lambda v: 1 // v))",
+            indoc! {"
+                xs = [1, 0]
+                xs.sort(key=lambda v: 1 // v)
+                print(xs)
+            "},
             indoc! {"
                 def grow(xs: list[int], value: int) -> int:
                     xs.append(value)
@@ -453,9 +460,18 @@ fn failing_keys_raise() {
                 xs = [1, 0]
                 xs.sort(key=lambda v: grow(xs, v))
             "},
-            "xs: list[int] = []\nprint(min(xs, key=lambda v: v))\n",
-            "d = {1: 2, 3: 4}\nprint(min(d, key=lambda k: grow_dict(d, k)))\n",
-            "d = {1: 2, 3: 4}\nprint(max(d.items(), key=lambda kv: grow_dict(d, kv[0])))\n",
+            indoc! {"
+                xs: list[int] = []
+                print(min(xs, key=lambda v: v))
+            "},
+            indoc! {"
+                d = {1: 2, 3: 4}
+                print(min(d, key=lambda k: grow_dict(d, k)))
+            "},
+            indoc! {"
+                d = {1: 2, 3: 4}
+                print(max(d.items(), key=lambda kv: grow_dict(d, kv[0])))
+            "},
         ],
     );
 }
