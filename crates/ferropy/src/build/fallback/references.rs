@@ -115,9 +115,11 @@ pub(in crate::build) fn compile_optimized(
     references: &[Reference],
     optimize: u8,
 ) -> Result<Compiled> {
+    // The code records the path, which comparisons ignore, so the binary gets
+    // the file's name instead of the builder's directory.
     let sources: Vec<_> = modules
         .iter()
-        .map(|module| (module.path.as_str(), &module.source))
+        .map(|module| (module.path.file_name(), &module.source))
         .collect();
     let requested: Vec<_> = references
         .iter()
