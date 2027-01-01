@@ -131,9 +131,8 @@ fn omitted_arguments_read_their_defaults_after_conversion() {
             return text * count
     "})
     .unwrap();
-    let wrapper = code.split_once("fn ferropy_finance_label(").unwrap().1;
+    let wrapper = code.split_once("fn ferropy_finance_label(\n").unwrap().1;
     insta::assert_snapshot!(wrapper.split("\n    }\n").next().unwrap(), @r#"
-
         r#given_text: bool,
         r#text: *const ::std::ffi::c_char,
         r#text_length: usize,
