@@ -8,7 +8,7 @@
 
 use std::{cell::RefCell, collections::HashSet, fmt::Write as _, result};
 
-use crate::{AnyObject, PyDict, PyList, PyTuple, Result, Value, error::Group, raise, strings};
+use crate::{AnyObject, GroupState, PyDict, PyList, PyTuple, Result, Value, raise, strings};
 
 // A shared handle and the position of its next child. A dict alternates
 // between keys and values, so a tuple key can itself suspend the walk. A set
@@ -277,15 +277,15 @@ fn describe(object: &AnyObject, out: &mut String) -> Step {
         return Step::Scalar(Ok(()));
     };
     out.push_str(class.name);
-    if let Some(group) = Group::of(object) {
+    if let Some(group) = object.group() {
         out.push('(');
-        out.push_str(&strings::repr(group.message()));
+        out.push_str(&strings::repr(&group.message()));
         out.push_str(", ");
         return Step::Enter(Frame::Group {
             object: object.clone(),
             exceptions: group.children(),
             index: 0,
-            list: group.shows_list(),
+            list: GroupState::shows_list(raisable),
         });
     }
     let args = raisable.args();

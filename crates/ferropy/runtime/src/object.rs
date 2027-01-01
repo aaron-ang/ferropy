@@ -22,8 +22,8 @@ use std::{
 use num_traits::Zero;
 
 use crate::{
-    Class, Exception, ExceptionKind, Function, Generator, Global, Order, PyDict, PyInt, PyNumber,
-    PyTuple, Raisable, Result, Value, WeakRefs, compare, deferred, eprintln, error,
+    Class, Exception, ExceptionKind, Function, Generator, Global, GroupState, Order, PyDict, PyInt,
+    PyNumber, PyTuple, Raisable, Result, Value, WeakRefs, compare, deferred, eprintln, error,
     function::Passed, hash, key::Refusal, raise, repr, value,
 };
 
@@ -104,6 +104,23 @@ pub trait Instance: Sized + 'static {
     /// What the instance holds as an exception, for a class of exceptions.
     fn raisable(&self) -> Option<&Raisable> {
         None
+    }
+
+    /// What the instance holds as an exception group, for a subclass of
+    /// `BaseExceptionGroup`.
+    fn group(&self) -> Option<&GroupState> {
+        None
+    }
+
+    /// Build a derived exception group using the class's overridden `derive`
+    /// method, or return `None` to use the inherited `BaseExceptionGroup.derive`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what the overridden `derive` raises.
+    fn derive(object: &Object<Self>, exceptions: Value) -> Result<Option<Exception>> {
+        let _ = (object, exceptions);
+        Ok(None)
     }
 
     /// Move every attribute value that could hold other objects to `values`,
@@ -616,6 +633,8 @@ pub(crate) trait Erased: Any {
     fn class(&self) -> &'static Description;
     fn raisable(&self) -> Option<&Raisable>;
     fn weakrefs(&self) -> Option<&WeakRefs>;
+    fn group(&self) -> Option<&GroupState>;
+    fn derive(self: Rc<Self>, exceptions: Value) -> Result<Option<Exception>>;
     fn finalizes(&self) -> bool;
     fn finalize(self: Rc<Self>);
     fn release(&self, values: &mut Vec<Value>);
@@ -658,6 +677,14 @@ impl<T: Instance> Erased for Body<T> {
 
     fn weakrefs(&self) -> Option<&WeakRefs> {
         self.0.weakrefs()
+    }
+
+    fn group(&self) -> Option<&GroupState> {
+        self.0.group()
+    }
+
+    fn derive(self: Rc<Self>, exceptions: Value) -> Result<Option<Exception>> {
+        T::derive(&Object(self), exceptions)
     }
 
     fn finalizes(&self) -> bool {
@@ -796,6 +823,14 @@ impl AnyObject {
 
     pub(crate) fn upgrade(weak: &Weak<dyn Erased>) -> Option<Self> {
         weak.upgrade().map(Self)
+    }
+
+    pub(crate) fn group(&self) -> Option<&GroupState> {
+        self.0.group()
+    }
+
+    pub(crate) fn own_derive(&self, exceptions: Value) -> Result<Option<Exception>> {
+        Rc::clone(&self.0).derive(exceptions)
     }
 
     pub(crate) fn class(&self) -> &'static Description {

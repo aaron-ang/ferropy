@@ -4,7 +4,7 @@ use std::{collections::HashSet, rc::Rc};
 
 use crate::{AnyObject, PyList, PyTuple, Value};
 
-use super::{Exception, ExceptionKind, Group, Repr, Result, group::parts};
+use super::{Exception, ExceptionKind, Repr, Result, group::parts};
 
 /// What the clauses of a `try` statement with `except*` have left to handle.
 pub struct Unhandled {
@@ -77,23 +77,25 @@ impl Unhandled {
         let Some(group) = original.group_object() else {
             return Err(all.swap_remove(0));
         };
-        let mark = group.mark();
-        let cause = group.cause();
+        let mark = group.group().and_then(super::GroupState::mark);
+        let cause = group.raisable().and_then(super::Raisable::cause);
         let (again, mut new): (Vec<Exception>, Vec<Exception>) =
             all.into_iter().partition(|exception| {
                 exception.group_object().is_some_and(|raised| {
-                    let same_mark = match (raised.mark(), &mark) {
+                    let same_mark = match (raised.group().and_then(super::GroupState::mark), &mark)
+                    {
                         (Some(raised), Some(mark)) => Rc::ptr_eq(&raised, mark),
                         _ => false,
                     };
-                    same_mark && same_cause(raised.cause(), cause.clone())
+                    let raised_cause = raised.raisable().and_then(super::Raisable::cause);
+                    same_mark && same_cause(raised_cause, cause.clone())
                 })
             });
         if !again.is_empty() {
             let ids = identities(&again);
             let kept = parts(group, &|exception: &Exception| {
                 object(exception)
-                    .is_some_and(|object| Group::of(object).is_none() && ids.contains(&object.id()))
+                    .is_some_and(|object| object.group().is_none() && ids.contains(&object.id()))
             })?
             .0;
             new.extend(kept);
@@ -136,7 +138,7 @@ fn identities(exceptions: &[Exception]) -> HashSet<*const ()> {
         .filter_map(|exception| object(exception).cloned())
         .collect();
     while let Some(object) = pending.pop() {
-        match Group::of(&object) {
+        match object.group() {
             Some(group) => pending.extend(group.members()),
             None => {
                 ids.insert(object.id());
