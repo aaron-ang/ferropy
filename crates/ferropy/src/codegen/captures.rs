@@ -36,7 +36,11 @@ impl Emitter<'_, '_> {
                         self.location(free.name.start())
                     )
                 })?;
-            let found = if let Some(sibling) = self.functions.get(&nested_key(binder_key, name)) {
+            let found = if let Some(sibling) = self
+                .functions
+                .get(&nested_key(binder_key, name))
+                .filter(|sig| !sig.decorated)
+            {
                 sibling
                     .captures
                     .iter()

@@ -85,6 +85,7 @@ impl Emitter<'_, '_> {
             returns: self.program.classes.object(index),
             needs_wide: false,
             stored: false,
+            decorated: false,
             coroutine: None,
         };
         Rc::make_mut(&mut self.functions).insert(class.name.to_string(), signature);
@@ -160,11 +161,17 @@ impl Emitter<'_, '_> {
     }
 
     // Report whether the emitter supports the kind of function `def` is. A
-    // decorated function must be `top`, which the gate ensures.
-    fn translates(&self, def: &StmtFunctionDef, role: Option<Role>, top: bool) -> bool {
+    // decorated module-level function must be `top`, which the gate ensures.
+    fn translates(
+        &self,
+        def: &StmtFunctionDef,
+        role: Option<Role>,
+        top: bool,
+        nested: bool,
+    ) -> bool {
         let args = &def.parameters;
         match role {
-            None => top || !decorators::decorated(self.program, self.module, def),
+            None => top || nested || !decorators::decorated(self.program, self.module, def),
             Some(Role::Static) => true,
             Some(Role::Decorated) if decorators::descriptor(&self.model, def).is_some() => false,
             Some(_) => !args.posonlyargs.is_empty() || !args.args.is_empty(),
@@ -186,15 +193,15 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         let args = &def.parameters;
         let implicit = role.is_some_and(|role| role != Role::Static);
-        let top = captures.is_none() && !block;
-        if !self.translates(def, role, top) {
+        let nested = captures.is_some();
+        let top = !nested && !block;
+        if !self.translates(def, role, top, nested) {
             bail!(
                 "{}: unsupported function signature",
                 self.location(def.start())
             );
         }
         let yields = analysis::yields(def);
-        let nested = captures.is_some();
         let mut captures = captures.unwrap_or_default();
         let mut params = Vec::new();
         let mut annotated = Vec::new();
@@ -285,6 +292,7 @@ impl Emitter<'_, '_> {
                 && top
                 && exports::selected(self.program, def),
             stored: false,
+            decorated: role.is_none() && decorators::decorated(self.program, self.module, def),
             coroutine: Coroutine::of(def, &key),
         };
         Rc::make_mut(&mut self.functions).insert(key, signature);

@@ -164,6 +164,8 @@ pub(crate) enum Binding<'ast> {
     Parameter(AnyParameterRef<'ast>),
     /// The name that an `except` clause gives to an exception.
     Handler(&'ast ExceptHandlerExceptHandler),
+    /// A `def` statement, which binds a variable when decorated.
+    Function(&'ast StmtFunctionDef),
     /// A name that a `match` pattern captures, which ty gives no type.
     Capture,
     /// Another binding, such as an import.
@@ -306,6 +308,13 @@ fn bindings<'ast>(
             });
             if let Some(handler) = handler {
                 return Binding::Handler(handler);
+            }
+            if let Some(&def) = targets
+                .functions
+                .iter()
+                .find(|def| def.name.range() == range)
+            {
+                return Binding::Function(def);
             }
             let other = if targets.captures.contains(&range) {
                 Binding::Capture
@@ -473,7 +482,13 @@ fn reads<'a>(
         };
         let scope = definition.file_scope(db);
         let target = definition.kind(db).target_range(parsed);
-        if (scope.is_global() && !module) || inner.contains_range(target) {
+        let self_decorated = matches!(
+            definition.kind(db),
+            DefinitionKind::Function(function)
+                if function.node(parsed).range() == inner
+                    && !super::decorators::applied(model, function.node(parsed)).is_empty()
+        );
+        if (scope.is_global() && !module) || (inner.contains_range(target) && !self_decorated) {
             continue;
         }
         let place = definition.place(db);
@@ -522,13 +537,16 @@ struct Targets<'a> {
     names: Vec<&'a ExprName>,
     augmented: Vec<&'a StmtAugAssign>,
     handlers: Vec<&'a ExceptHandlerExceptHandler>,
+    functions: Vec<&'a StmtFunctionDef>,
     captures: Vec<TextRange>,
 }
 
 impl<'a> Visitor<'a> for Targets<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        if let Stmt::AugAssign(assign) = stmt {
-            self.augmented.push(assign);
+        match stmt {
+            Stmt::AugAssign(assign) => self.augmented.push(assign),
+            Stmt::FunctionDef(def) => self.functions.push(def),
+            _ => {}
         }
         visitor::walk_stmt(self, stmt);
     }

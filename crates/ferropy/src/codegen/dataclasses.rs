@@ -99,6 +99,7 @@ impl<'a> Emitter<'a, '_> {
             returns: RustType::None,
             needs_wide: false,
             stored: false,
+            decorated: false,
             coroutine: None,
         };
         let (kind, fields) = match name {

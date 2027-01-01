@@ -338,37 +338,127 @@ fn decorated_functions_take_iterables() {
 }
 
 #[test]
-fn rejects_decorators_on_nested_and_generator_functions() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
+fn decorators_on_nested_functions_with_closures_and_factories() {
+    differential::compare(indoc! {r#"
         from typing import Callable
 
 
-        def wrap(f: Callable[[int], int]) -> Callable[[int], int]:
-            return f
+        def trace(tag: str) -> Callable[[Callable[[int], int]], Callable[[int], int]]:
+            print("factory", tag)
+
+            def outer(f: Callable[[int], int]) -> Callable[[int], int]:
+                print("apply", tag)
+
+                def inner(x: int) -> int:
+                    print("inner", tag)
+                    return f(x) + 1
+
+                return inner
+
+            return outer
 
 
-        def outer() -> int:
-            @wrap
-            def inner(x: int) -> int:
-                return x
+        def outer(base: int) -> Callable[[int], int]:
+            scale = 3
 
-            return inner(1)
+            def local_dec(f: Callable[[int], int]) -> Callable[[int], int]:
+                def wrapped(x: int) -> int:
+                    return f(x) * scale
+
+                return wrapped
+
+            @trace("a")
+            @local_dec
+            @trace("b")
+            def step(x: int, extra: int = 2) -> int:
+                return x + base + extra
+
+            print(step(4))
+            return step
 
 
-        def counted(n: int) -> int:
-            @wrap
-            def step(x: int) -> int:
-                return x + n
+        fn = outer(10)
+        print(fn(5))
+    "#});
+}
 
-            return step(1)
+#[test]
+fn recursive_decorated_nested_function() {
+    differential::compare(indoc! {"
+        from typing import Callable
 
 
-        print(outer())
-        print(counted(2))
-    "}), @"
-    input.py:9:5: error[unsupported-syntax] decorator on a nested function is not supported
-    input.py:17:5: error[unsupported-syntax] decorator on a nested function is not supported
-    ");
+        def memo(f: Callable[[int], int]) -> Callable[[int], int]:
+            cache: dict[int, int] = {}
+
+            def run(n: int) -> int:
+                if n in cache:
+                    return cache[n]
+                result = f(n)
+                cache[n] = result
+                return result
+
+            return run
+
+
+        def compute(limit: int) -> int:
+            @memo
+            def fib(n: int) -> int:
+                if n < 2:
+                    return n
+                return fib(n - 1) + fib(n - 2)
+
+            return fib(limit)
+
+
+        print(compute(12))
+    "});
+}
+
+#[test]
+fn decorated_nested_function_from_parameter_and_in_loop() {
+    differential::compare(indoc! {"
+        from typing import Callable
+
+
+        def add_n(n: int) -> Callable[[Callable[[int], int]], Callable[[int], int]]:
+            def dec(f: Callable[[int], int]) -> Callable[[int], int]:
+                def run(x: int) -> int:
+                    return f(x) + n
+
+                return run
+
+            return dec
+
+
+        def apply_param(
+            dec: Callable[[Callable[[int], int]], Callable[[int], int]],
+            v: int,
+        ) -> int:
+            @dec
+            def f(x: int) -> int:
+                return x * 2
+
+            def caller(y: int) -> int:
+                return f(y) + 1
+
+            return caller(v)
+
+
+        def in_loop() -> int:
+            total = 0
+            for i in range(3):
+                @add_n(i)
+                def step(x: int) -> int:
+                    return x + 1
+
+                total += step(10)
+            return total
+
+
+        print(apply_param(add_n(5), 7))
+        print(in_loop())
+    "});
 }
 
 #[test]
