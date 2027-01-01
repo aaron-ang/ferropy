@@ -170,6 +170,103 @@ pub(crate) struct ProbeCandidate<'a> {
     pub(crate) poisoned: Vec<String>,
 }
 
+struct ProbeExpressions<'a, 'b> {
+    found: Vec<(&'a Expr, bool)>,
+    called: HashSet<TextRange>,
+    gated: &'b [TextRange],
+}
+
+impl<'a> ProbeExpressions<'a, '_> {
+    fn statement(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::If(stmt) => {
+                self.condition(&stmt.test);
+                for clause in &stmt.elif_else_clauses {
+                    self.visit_elif_else_clause(clause);
+                }
+            }
+            Stmt::While(stmt) => self.condition(&stmt.test),
+            Stmt::Assert(stmt) => {
+                self.condition(&stmt.test);
+                if let Some(message) = &stmt.msg {
+                    self.visit_expr(message);
+                }
+            }
+            _ => visitor::walk_stmt(self, stmt),
+        }
+    }
+
+    fn condition(&mut self, expr: &'a Expr) {
+        self.found.push((expr, true));
+        if let Expr::BoolOp(boolean) = expr {
+            for value in &boolean.values {
+                self.condition(value);
+            }
+        } else {
+            self.nested(expr);
+        }
+    }
+
+    fn nested(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
+                self.condition(&unary.operand);
+            }
+            Expr::If(choice) => {
+                self.condition(&choice.test);
+                self.visit_expr(&choice.body);
+                self.visit_expr(&choice.orelse);
+            }
+            Expr::Call(call) => {
+                self.called.insert(call.func.range());
+                visitor::walk_expr(self, expr);
+            }
+            _ => visitor::walk_expr(self, expr),
+        }
+    }
+}
+
+impl<'a> Visitor<'a> for ProbeExpressions<'a, '_> {
+    fn visit_stmt(&mut self, _: &'a Stmt) {}
+
+    fn visit_annotation(&mut self, _: &'a Expr) {}
+
+    fn visit_elif_else_clause(&mut self, clause: &'a ElifElseClause) {
+        if let Some(test) = &clause.test {
+            self.condition(test);
+        }
+    }
+
+    fn visit_match_case(&mut self, case: &'a MatchCase) {
+        self.visit_pattern(&case.pattern);
+        if let Some(guard) = &case.guard {
+            self.condition(guard);
+        }
+    }
+
+    fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
+        self.visit_expr(&comprehension.iter);
+        self.visit_expr(&comprehension.target);
+        for condition in &comprehension.ifs {
+            self.condition(condition);
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Lambda(lambda) = expr
+            && let Some(parameters) = &lambda.parameters
+            && self
+                .gated
+                .iter()
+                .any(|range| range.intersect(parameters.range()).is_some())
+        {
+            return;
+        }
+        self.found.push((expr, false));
+        self.nested(expr);
+    }
+}
+
 /// Collect the independent probe candidates inside `stmt` that are not already
 /// gated, unreachable, or untyped.
 pub(crate) fn probe_candidates<'a>(
@@ -177,104 +274,7 @@ pub(crate) fn probe_candidates<'a>(
     gated: &[TextRange],
     stmt: &'a Stmt,
 ) -> Vec<ProbeCandidate<'a>> {
-    struct Expressions<'a, 'b> {
-        found: Vec<(&'a Expr, bool)>,
-        called: HashSet<TextRange>,
-        gated: &'b [TextRange],
-    }
-
-    impl<'a> Expressions<'a, '_> {
-        fn statement(&mut self, stmt: &'a Stmt) {
-            match stmt {
-                Stmt::If(stmt) => {
-                    self.condition(&stmt.test);
-                    for clause in &stmt.elif_else_clauses {
-                        self.visit_elif_else_clause(clause);
-                    }
-                }
-                Stmt::While(stmt) => self.condition(&stmt.test),
-                Stmt::Assert(stmt) => {
-                    self.condition(&stmt.test);
-                    if let Some(message) = &stmt.msg {
-                        self.visit_expr(message);
-                    }
-                }
-                _ => visitor::walk_stmt(self, stmt),
-            }
-        }
-
-        fn condition(&mut self, expr: &'a Expr) {
-            self.found.push((expr, true));
-            if let Expr::BoolOp(boolean) = expr {
-                for value in &boolean.values {
-                    self.condition(value);
-                }
-            } else {
-                self.nested(expr);
-            }
-        }
-
-        fn nested(&mut self, expr: &'a Expr) {
-            match expr {
-                Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
-                    self.condition(&unary.operand);
-                }
-                Expr::If(choice) => {
-                    self.condition(&choice.test);
-                    self.visit_expr(&choice.body);
-                    self.visit_expr(&choice.orelse);
-                }
-                Expr::Call(call) => {
-                    self.called.insert(call.func.range());
-                    visitor::walk_expr(self, expr);
-                }
-                _ => visitor::walk_expr(self, expr),
-            }
-        }
-    }
-
-    impl<'a> Visitor<'a> for Expressions<'a, '_> {
-        fn visit_stmt(&mut self, _: &'a Stmt) {}
-
-        fn visit_annotation(&mut self, _: &'a Expr) {}
-
-        fn visit_elif_else_clause(&mut self, clause: &'a ElifElseClause) {
-            if let Some(test) = &clause.test {
-                self.condition(test);
-            }
-        }
-
-        fn visit_match_case(&mut self, case: &'a MatchCase) {
-            self.visit_pattern(&case.pattern);
-            if let Some(guard) = &case.guard {
-                self.condition(guard);
-            }
-        }
-
-        fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
-            self.visit_expr(&comprehension.iter);
-            self.visit_expr(&comprehension.target);
-            for condition in &comprehension.ifs {
-                self.condition(condition);
-            }
-        }
-
-        fn visit_expr(&mut self, expr: &'a Expr) {
-            if let Expr::Lambda(lambda) = expr
-                && let Some(parameters) = &lambda.parameters
-                && self
-                    .gated
-                    .iter()
-                    .any(|range| range.intersect(parameters.range()).is_some())
-            {
-                return;
-            }
-            self.found.push((expr, false));
-            self.nested(expr);
-        }
-    }
-
-    let mut expressions = Expressions {
+    let mut expressions = ProbeExpressions {
         found: Vec::new(),
         called: HashSet::new(),
         gated,
@@ -292,7 +292,7 @@ pub(crate) fn probe_candidates<'a>(
     };
 
     let mut candidates = Vec::new();
-    let Expressions { found, called, .. } = expressions;
+    let ProbeExpressions { found, called, .. } = expressions;
     for (expression, condition) in found {
         if expression.is_name_expr()
             || called.contains(&expression.range()) && is_builtin_method(expression)

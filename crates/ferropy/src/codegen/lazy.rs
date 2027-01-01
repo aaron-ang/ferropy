@@ -201,7 +201,8 @@ impl Emitter<'_, '_> {
     fn reversed(&mut self, iterable: &Operand) -> Result<Typed> {
         match self.operand_form(iterable) {
             Form::Range(call) => {
-                let (sequence, start, end, step) = self.range_parts(call)?;
+                let (sequence, start, end, step) =
+                    self.range_parts(super::operands::CallSite(call))?;
                 let code = sequence.block(quote!(rt::lazy::reversed_range(#start, #end, #step)));
                 return Ok((code, RustType::Generator));
             }

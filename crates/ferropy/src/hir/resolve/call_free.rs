@@ -12,10 +12,9 @@ use crate::analysis::{
     dunder::Dunder,
 };
 use crate::program::Program;
-
 use crate::syntax;
 
-pub(super) fn is_assignment(stmt: &Stmt) -> bool {
+pub(crate) fn is_assignment(stmt: &Stmt) -> bool {
     matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_))
 }
 
@@ -24,7 +23,7 @@ pub(super) fn is_assignment(stmt: &Stmt) -> bool {
 // rejects imports of the entry module and eager import cycles. The emitter
 // skips this analysis for every module that participates in a cycle
 // through a function.
-pub(super) fn inert(program: &Program, module: usize, stmt: &Stmt) -> bool {
+pub(crate) fn inert(program: &Program, module: usize, stmt: &Stmt) -> bool {
     let model = &program.modules[module].model;
     match stmt {
         _ if aliases::type_name(model, stmt).is_some() => true,
@@ -50,7 +49,7 @@ pub(super) fn inert(program: &Program, module: usize, stmt: &Stmt) -> bool {
 // can call a function even with a literal value.
 // `checked` says that the caller has already checked the decorators of a
 // `def`.
-pub(super) fn call_free(
+pub(crate) fn call_free(
     program: &Program,
     classes: &Classes,
     module: usize,
@@ -121,7 +120,7 @@ pub(super) fn call_free(
 
 // Report whether a def's defaults hold only literals and displays of them,
 // which neither call a function nor read a name.
-pub(super) fn literal_defaults(def: &StmtFunctionDef) -> bool {
+fn literal_defaults(def: &StmtFunctionDef) -> bool {
     def.parameters
         .iter_non_variadic_params()
         .filter_map(|param| param.default.as_deref())
@@ -146,7 +145,7 @@ fn plain_annotation(expr: &Expr) -> bool {
 
 // What an expression may read besides literals and displays.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reads {
+pub(crate) enum Reads {
     None,
     // Reading a name raises at worst and calls no function.
     Names,

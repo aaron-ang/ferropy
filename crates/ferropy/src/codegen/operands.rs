@@ -1,39 +1,51 @@
 //! The arguments of builtin functions and methods, which a call evaluates
 //! from expressions and a function value receives already evaluated.
 
+use std::{collections::HashSet, rc::Rc};
+
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
-use quote::quote;
+use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprRef, ExprSlice, ExprSubscript, Keyword, Stmt,
-    StmtFunctionDef,
+    Expr, ExprAttribute, ExprCall, ExprList, ExprName, ExprRef, ExprSlice, ExprSubscript,
+    ExprTuple, Identifier, Keyword, Stmt, StmtFor, StmtFunctionDef, StmtWhile,
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::arguments::KeywordArg;
+use super::class_values::BuiltinClassAction;
 use super::classes::ClassGuard;
+use super::dispatch::{Callee, Selector};
 use super::expr::{self, Admitted, Typed};
 use super::functions::Implicit;
 use super::iteration::{Iterated, Kind as IterKind};
 use super::ordering;
 use super::projection::Consumption;
+use super::stmt::Source;
+use super::stored::Passing;
 use super::{Emitter, Unsupported, sequence::Sequence};
 use crate::{
     analysis::{
         self,
         aliases::InferredType,
         asynchronous::{self, Kind as AsyncKind},
+        classes::specializes,
+        deletions,
         dunder::Dunder,
         exceptions::Attribute,
+        flow,
         iterables::Form,
     },
     hir::{
+        body::{BlockId, HirBody, StmtId},
         ops::HirCmpOp,
         resolve::{
-            builtins, classes as resolve_classes, iteration as resolve_iteration,
+            Model, builtins,
+            classes::{self as resolve_classes, BuiltinClass},
+            iteration as resolve_iteration,
             ordering::{self as resolve_ordering, OrderItems},
             projection::{self, ContainerKind},
-            types as resolve_types,
+            recovery as resolve_recovery, types as resolve_types,
         },
     },
     rust_type::{self, Receivers, RustType},
@@ -113,6 +125,10 @@ impl<'e> Operand<'e> {
         matches!(self, Operand::Expr(Expr::Call(_)))
     }
 
+    pub(super) fn is_sequence_target(&self) -> bool {
+        matches!(self, Operand::Expr(Expr::Tuple(_) | Expr::List(_)))
+    }
+
     pub(super) fn source_range(&self) -> Option<TextRange> {
         match self {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
@@ -152,6 +168,12 @@ impl Ranged for Operand<'_> {
 #[derive(Clone, Copy)]
 pub(super) struct CallSite<'e>(pub(super) &'e ExprCall);
 
+impl<'e> CallSite<'e> {
+    pub(super) fn positional_args(self) -> Vec<Operand<'e>> {
+        positional_args(&self.0.arguments.args)
+    }
+}
+
 impl Ranged for CallSite<'_> {
     fn range(&self) -> TextRange {
         self.0.range()
@@ -189,6 +211,59 @@ pub(super) struct StmtSite<'e>(pub(super) &'e Stmt);
 impl Ranged for StmtSite<'_> {
     fn range(&self) -> TextRange {
         self.0.range()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct StmtSlice<'e>(pub(super) &'e [Stmt]);
+
+#[derive(Clone, Copy)]
+pub(super) struct ForLoopSite<'e>(pub(super) &'e StmtFor);
+
+impl<'e> ForLoopSite<'e> {
+    pub(super) fn is_async(self) -> bool {
+        self.0.is_async
+    }
+
+    pub(super) fn is_generator_iter(self) -> bool {
+        self.0.iter.is_generator_expr()
+    }
+
+    pub(super) fn iterable(self) -> Operand<'e> {
+        Operand::Expr(&self.0.iter)
+    }
+
+    pub(super) fn target(self) -> Operand<'e> {
+        Operand::Expr(&self.0.target)
+    }
+
+    pub(super) fn body(self) -> StmtSlice<'e> {
+        StmtSlice(&self.0.body)
+    }
+
+    pub(super) fn has_orelse(self) -> bool {
+        !self.0.orelse.is_empty()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct WhileLoopSite<'e>(pub(super) &'e StmtWhile);
+
+impl<'e> WhileLoopSite<'e> {
+    pub(super) fn is_endless(self) -> bool {
+        flow::is_true(&self.0.test)
+    }
+
+    pub(super) fn test(self) -> Operand<'e> {
+        Operand::Expr(&self.0.test)
+    }
+
+    pub(super) fn body(self) -> StmtSlice<'e> {
+        StmtSlice(&self.0.body)
+    }
+
+    pub(super) fn has_orelse(self) -> bool {
+        !self.0.orelse.is_empty()
     }
 }
 
@@ -468,7 +543,7 @@ impl<'db> Emitter<'_, 'db> {
         let Form::Range(call) = self.form(expr) else {
             bail!("{}: expected range call", self.location(operand.start()));
         };
-        self.range(call)
+        self.range(CallSite(call))
     }
 
     pub(super) fn generator_items_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
@@ -588,7 +663,7 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn held_class_operand(&self, operand: &Operand) -> bool {
-        matches!(operand, Operand::Expr(expr) if self.held_class(expr))
+        self.held_class(operand)
     }
 
     pub(super) fn class_guard_operand(
@@ -615,13 +690,7 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn inspected_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
-        let Operand::Expr(expr) = operand else {
-            bail!(
-                "{}: expected class expression",
-                self.location(operand.start())
-            );
-        };
-        self.inspected(expr)
+        self.inspected(operand)
     }
 
     pub(super) fn builtin_function_operand(&self, operand: &Operand) -> bool {
@@ -1069,11 +1138,11 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(expr) = operand else {
             return Vec::new();
         };
-        crate::hir::resolve::recovery::probe_bindings(&self.resolve(), expr)
+        resolve_recovery::probe_bindings(&self.resolve(), expr)
     }
 
     pub(super) fn has_partial_types_site(&self, stmt: StmtSite<'_>) -> bool {
-        crate::hir::resolve::recovery::has_partial_types(
+        resolve_recovery::has_partial_types(
             &self.resolve(),
             &self.shared.gated,
             &self.shared.undeclared,
@@ -1085,20 +1154,286 @@ impl<'db> Emitter<'_, 'db> {
         &self,
         stmt: StmtSite<'e>,
     ) -> Vec<(Operand<'e>, bool, Vec<String>)> {
-        crate::hir::resolve::recovery::probe_candidates(
-            &self.resolve(),
-            &self.shared.gated[self.module],
-            stmt.0,
-        )
-        .into_iter()
-        .map(|candidate| {
-            (
-                Operand::Expr(candidate.expr),
-                candidate.condition,
-                candidate.poisoned,
+        resolve_recovery::probe_candidates(&self.resolve(), &self.shared.gated[self.module], stmt.0)
+            .into_iter()
+            .map(|candidate| {
+                (
+                    Operand::Expr(candidate.expr),
+                    candidate.condition,
+                    candidate.poisoned,
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn loop_deletions<'e>(
+        &self,
+        body: StmtSlice<'e>,
+    ) -> (HashSet<&'e str>, HashSet<&'e str>) {
+        let model = &self.model;
+        let deleted = deletions::in_loop(body.0, &|call| analysis::never(model, call));
+        (deleted.repeated, deleted.broken)
+    }
+
+    pub(super) fn for_generator_site(
+        &mut self,
+        hir_body: &HirBody,
+        stmt_id: StmtId,
+        stmt: ForLoopSite<'_>,
+        body_id: BlockId,
+        orelse_id: BlockId,
+    ) -> Result<()> {
+        let Expr::Generator(generator) = stmt.0.iter.as_ref() else {
+            bail!(
+                "{}: expected generator expression",
+                self.location(stmt.0.start())
+            );
+        };
+        self.for_generator(hir_body, stmt_id, stmt.0, generator, body_id, orelse_id)
+    }
+
+    pub(super) fn stored_generator_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
+        let Operand::Expr(Expr::Generator(generator)) = operand else {
+            bail!(
+                "{}: expected generator expression",
+                self.location(operand.start())
+            );
+        };
+        self.stored_generator(generator)
+    }
+
+    pub(super) fn condition_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
+        let Operand::Expr(expr) = operand else {
+            bail!(
+                "{}: expected condition expression",
+                self.location(operand.start())
+            );
+        };
+        self.condition(expr)
+    }
+
+    pub(super) fn bind_named_operand(
+        &mut self,
+        before: &HashSet<String>,
+        operand: &Operand,
+        branch: Option<bool>,
+    ) {
+        if let Operand::Expr(expr) = operand {
+            self.bind_named(before, expr, branch);
+        }
+    }
+
+    pub(super) fn assign_target_operand(
+        &mut self,
+        target: &Operand,
+        value: TokenStream,
+        source: Source,
+    ) -> Result<()> {
+        let Operand::Expr(target) = target else {
+            bail!(
+                "{}: expected assignment target",
+                self.location(target.start())
+            );
+        };
+        self.assign_target(target, value, source)
+    }
+
+    pub(super) fn bind_item_operand(&mut self, target: &Operand) -> Result<()> {
+        let Operand::Expr(target) = target else {
+            bail!(
+                "{}: expected assignment target",
+                self.location(target.start())
+            );
+        };
+        if let Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) = target {
+            self.unpack(elts, &quote!(item))
+        } else {
+            self.assign_target(target, quote!(item), Source::Boxed)
+        }
+    }
+
+    pub(super) fn class_reference_name(&mut self, name: &ExprName) -> Result<Option<Typed>> {
+        self.class_reference(&Operand::Expr(&Expr::Name(name.clone())))
+    }
+
+    pub(super) fn names_class_parameter_operand(&self, operand: &Operand) -> bool {
+        let Operand::Expr(Expr::Name(name)) = operand else {
+            return false;
+        };
+        let parsed = &self.program.modules[self.module].parsed;
+        self.class_parameter.as_ref().is_some_and(|parameter| {
+            analysis::names_parameter(&self.model, parsed, name, parameter.range)
+        })
+    }
+
+    pub(super) fn can_read_class_parameter_operand(&self, operand: &Operand) -> bool {
+        let Operand::Expr(Expr::Name(name)) = operand else {
+            return false;
+        };
+        let parsed = &self.program.modules[self.module].parsed;
+        self.class_parameter.as_ref().is_some_and(|parameter| {
+            analysis::can_read_parameter(
+                &self.model,
+                parsed,
+                name,
+                &Identifier::new(parameter.name.clone(), parameter.range),
             )
         })
-        .collect()
+    }
+
+    pub(super) fn builtin_class_operand(
+        &self,
+        operand: &Operand,
+    ) -> Option<(TokenStream, BuiltinClassAction)> {
+        let Operand::Expr(expr) = operand else {
+            return None;
+        };
+        let class = builtin_class_tokens(&self.model, expr)?;
+        let action = builtin_class_action(&self.model, expr);
+        Some((class, action))
+    }
+
+    pub(super) fn aliased_builtin_class_operand(
+        &self,
+        operand: &Operand,
+    ) -> Option<(TokenStream, BuiltinClassAction)> {
+        let Operand::Expr(expr) = operand else {
+            return None;
+        };
+        let (module, builtin) = self.program.aliased_builtin(self.module, expr)?;
+        let model = &self.program.modules[module].model;
+        let class = builtin_class_tokens(model, builtin).expect("the alias names a built-in class");
+        let action = builtin_class_action(model, builtin);
+        Some((class, action))
+    }
+
+    pub(super) fn has_aliased_builtin_operand(&self, operand: &Operand) -> bool {
+        matches!(
+            operand,
+            Operand::Expr(expr) if self.program.aliased_builtin(self.module, expr).is_some()
+        )
+    }
+
+    pub(super) fn is_poisoned_name_operand(&self, operand: &Operand) -> bool {
+        matches!(operand, Operand::Expr(Expr::Name(name)) if self.poisoned.contains(name.id.as_str()))
+    }
+
+    pub(super) fn program_names_class_statically(&self, operand: &Operand) -> bool {
+        matches!(
+            operand,
+            Operand::Expr(expr) if self.program.names_class_statically(self.module, expr)
+        )
+    }
+
+    pub(super) fn undeclared_class_value_operand(
+        &mut self,
+        operand: &Operand,
+        ty: RustType,
+    ) -> Result<Typed> {
+        self.undeclared_class(operand, ty)
+    }
+
+    pub(super) fn alias_guard_operand(&mut self, operand: &Operand) -> Result<Option<TokenStream>> {
+        let Operand::Expr(expr) = operand else {
+            return Ok(None);
+        };
+        match expr {
+            Expr::Name(name) => self.guard(name),
+            Expr::Attribute(attr) => self.attribute_checks(attr).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    pub(super) fn specializes_operand(&self, operand: &Operand) -> bool {
+        matches!(operand, Operand::Expr(expr) if specializes(&self.model, expr))
+    }
+
+    pub(super) fn held_classes_operand(&self, operand: &Operand) -> Option<Vec<usize>> {
+        let Operand::Expr(expr) = operand else {
+            return None;
+        };
+        let ty = expr.inferred_type(&self.model)?;
+        self.classes
+            .held(&self.program.classes, &self.model, ty, self.class)
+    }
+
+    pub(super) fn only_inspects<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) {
+        for expr in exprs {
+            Rc::make_mut(&mut self.uncalled).insert(expr.range());
+            if let Expr::Tuple(_) | Expr::List(_) | Expr::Set(_) = expr {
+                let items = match expr {
+                    Expr::Tuple(tuple) => &tuple.elts,
+                    Expr::List(list) => &list.elts,
+                    Expr::Set(set) => &set.elts,
+                    _ => unreachable!("a display"),
+                };
+                self.only_inspects(items);
+            }
+        }
+    }
+
+    pub(super) fn only_inspects_operand(&mut self, operand: &Operand) {
+        if let Operand::Expr(expr) = operand {
+            self.only_inspects([*expr]);
+        }
+    }
+
+    pub(super) fn check_origin_operand(&self, operand: &Operand) -> Result<()> {
+        if let Operand::Expr(expr) = operand {
+            self.check_origin(expr)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn unbound_call_site(
+        &mut self,
+        call: CallSite<'_>,
+        guard: Option<TokenStream>,
+        class: usize,
+        name: &str,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        self.unbound_call(call.0, guard, class, name, inferred)
+    }
+
+    pub(super) fn call_decorated_site(
+        &mut self,
+        call: CallSite<'_>,
+        name: &str,
+        receiver: &Operand,
+        class: TokenStream,
+        selector: Selector,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let Operand::Expr(receiver) = receiver else {
+            bail!(
+                "{}: expected class receiver",
+                self.location(receiver.start())
+            );
+        };
+        self.call_decorated(call.0, name, (receiver, (class, selector)), inferred)
+    }
+
+    pub(super) fn invoke_dispatched_site(
+        &mut self,
+        call: CallSite<'_>,
+        label: &str,
+        receiver: &Operand,
+        class: TokenStream,
+        selector: Selector,
+        targets: &[Callee],
+    ) -> Result<Typed> {
+        let Operand::Expr(receiver) = receiver else {
+            bail!(
+                "{}: expected class receiver",
+                self.location(receiver.start())
+            );
+        };
+        self.invoke_dispatched(call.0, label, (receiver, (class, selector)), targets)
+    }
+
+    pub(super) fn passing_site(&mut self, call: CallSite<'_>) -> Result<Passing> {
+        self.passing(call.0)
     }
 
     pub(super) fn coroutine_method_target<'e>(
@@ -1112,5 +1447,28 @@ impl<'db> Emitter<'_, 'db> {
             return None;
         }
         Some((attr.range(), Operand::Expr(&attr.value), attr.attr.as_str()))
+    }
+}
+
+fn builtin_class_tokens(model: &Model, expr: &Expr) -> Option<TokenStream> {
+    match resolve_classes::builtin_class(model, expr)? {
+        BuiltinClass::Builtin(class) => {
+            let class = format_ident!("{class}");
+            Some(quote!(rt::Class::#class))
+        }
+        BuiltinClass::Exception(kind) => {
+            let kind = format_ident!("{kind}");
+            Some(quote!(rt::Class::Program(rt::ExceptionKind::#kind.class())))
+        }
+    }
+}
+
+fn builtin_class_action(model: &Model, name: &Expr) -> BuiltinClassAction {
+    if analysis::builtin(model, name, "type") {
+        BuiltinClassAction::Type
+    } else if analysis::builtin_class(model, name) == Some("Dict") {
+        BuiltinClassAction::Dict
+    } else {
+        BuiltinClassAction::Other
     }
 }

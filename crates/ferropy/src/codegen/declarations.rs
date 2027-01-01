@@ -6,7 +6,6 @@ use anyhow::{Result, anyhow, bail};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use strum::IntoEnumIterator;
 
-use super::call_free::{self, Reads, call_free};
 use super::defaults::default_key;
 use super::expr::{Admitted, render_admitted};
 use super::{
@@ -23,6 +22,7 @@ use crate::analysis::{
 };
 pub(super) use crate::hir::decl::nested_key;
 use crate::hir::decl::{HirClass, HirClassRole, HirFunction, HirParameter, HirProgram};
+use crate::hir::resolve::call_free::{self, Reads, call_free};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {

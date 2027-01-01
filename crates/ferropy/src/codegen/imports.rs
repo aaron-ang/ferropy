@@ -21,7 +21,10 @@ use super::{
     scope::{Access, BoundGlobal},
 };
 use crate::analysis::{self, Annotations, decorators};
-use crate::hir::resolve::imports::{self as resolve, ImportRejection};
+use crate::hir::resolve::{
+    call_free,
+    imports::{self as resolve, ImportRejection},
+};
 use crate::program::{self, Binding, Source, bound_name};
 use crate::rust_type::RustType;
 
@@ -63,7 +66,7 @@ impl Emitter<'_, '_> {
         let prefix = suite
             .iter()
             .copied()
-            .take_while(|&stmt| super::call_free::inert(self.program, self.module, stmt))
+            .take_while(|&stmt| call_free::inert(self.program, self.module, stmt))
             .collect::<Vec<_>>();
         let mut early = bound_names(prefix.iter().copied());
         for stmt in &prefix {

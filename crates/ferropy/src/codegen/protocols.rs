@@ -148,7 +148,8 @@ impl Emitter<'_, '_> {
     pub(super) fn iterable_truth(&mut self, operand: &Operand) -> Result<Option<TokenStream>> {
         Ok(match self.operand_form(operand) {
             Form::Range(call) => {
-                let (operands, start, end, step) = self.range_parts(call)?;
+                let (operands, start, end, step) =
+                    self.range_parts(super::operands::CallSite(call))?;
                 let test = quote!(rt::range_truth(&#start, &#end, #step));
                 Some(operands.value(test))
             }
@@ -169,7 +170,8 @@ impl Emitter<'_, '_> {
     pub(super) fn length(&mut self, range: TextRange, arg: &Operand) -> Result<TokenStream> {
         match self.operand_form(arg) {
             Form::Range(call) => {
-                let (operands, start, end, step) = self.range_parts(call)?;
+                let (operands, start, end, step) =
+                    self.range_parts(super::operands::CallSite(call))?;
                 let length = quote!(rt::range_length(#start, #end, #step)?);
                 return Ok(operands.value(length));
             }
@@ -344,7 +346,7 @@ impl Emitter<'_, '_> {
         let mut sequence = Sequence::default();
         let needle = sequence.bind("needle", self.boxed_operand(needle)?);
         if let Form::Range(call) = form {
-            let (operands, start, end, step) = self.range_parts(call)?;
+            let (operands, start, end, step) = self.range_parts(super::operands::CallSite(call))?;
             sequence.append(operands);
             let test = quote!(rt::range_contains(#start, #end, #step, &#needle)?);
             return Ok(sequence.value(test));

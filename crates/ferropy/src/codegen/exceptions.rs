@@ -89,7 +89,7 @@ impl Emitter<'_, '_> {
     // Report whether `expr` reads a value that is a class, or that can be one.
     pub(super) fn reads_class(&self, expr: &Expr) -> bool {
         let mixed = RustType::Optional(&RustType::Class);
-        self.held_class(expr)
+        self.held_class(&super::operands::Operand::Expr(expr))
             || matches!(self.ty(expr), Ok(ty) if ty == RustType::Value || ty == mixed)
     }
 
@@ -129,7 +129,7 @@ impl Emitter<'_, '_> {
     fn is_class(&self, expr: &Expr) -> Result<bool> {
         Ok(
             resolve_exceptions::builtin_exception_kind(&self.resolve(), expr).is_some()
-                || self.held_class(expr)
+                || self.held_class(&super::operands::Operand::Expr(expr))
                 || matches!(self.class_of(expr)?, Some((_, true))),
         )
     }
@@ -481,7 +481,10 @@ impl Emitter<'_, '_> {
         matched: &TokenStream,
     ) -> Result<(TokenStream, TokenStream)> {
         let names = exceptions::named(classes);
-        if !names.iter().all(|name| self.names_class_statically(name)) {
+        if !names
+            .iter()
+            .all(|name| self.names_class_statically(&super::operands::Operand::Expr(name)))
+        {
             self.check_origin(classes)?;
             self.only_inspects([classes]);
             let classes = self.tagged(classes)?;
@@ -497,7 +500,7 @@ impl Emitter<'_, '_> {
                 resolve_exceptions::resolve_builtin_exception_alias(&self.resolve(), name)
             {
                 if needs_guard {
-                    guards.extend(self.alias_guard(name)?);
+                    guards.extend(self.alias_guard(&super::operands::Operand::Expr(name))?);
                 }
                 let kind = format_ident!("{kind_name}");
                 tests.push(quote!(#exception.is(rt::ExceptionKind::#kind)));
@@ -895,7 +898,8 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         self.capture(|scope| {
             if let Some(target) = target {
-                let bound = scope.capture(|scope| scope.bind_item(target))?;
+                let bound = scope
+                    .capture(|scope| scope.bind_item(&super::operands::Operand::Expr(target)))?;
                 scope.push(quote!({ let item = #entered; #bound }));
             }
             scope.with_items(hir_body, statement, rest, body_id)

@@ -3,10 +3,10 @@ use std::{collections::HashSet, mem};
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
-use ruff_python_ast::{Expr, ExprCall, ExprList, ExprTuple, Stmt, StmtFor, StmtWhile};
 use ruff_text_size::Ranged;
 use syn::Lifetime;
 
+use super::operands::{CallSite, ForLoopSite, Operand, StmtSlice, WhileLoopSite};
 use super::sequence::Sequence;
 use super::{
     Emitter, Unsupported, expr,
@@ -14,11 +14,8 @@ use super::{
     stmt::Source,
     unwind,
 };
-use crate::analysis::{self, deletions, dunder::Dunder, flow, ownership::Operations};
-use crate::hir::{
-    body::{BlockId, HirBody, StmtId},
-    resolve::builtins,
-};
+use crate::analysis::{dunder::Dunder, ownership::Operations};
+use crate::hir::body::{BlockId, HirBody, StmtId};
 use crate::rust_type::RustType::{self, Int, List};
 
 // How an `async for` or async comprehension awaits its next item.
@@ -30,7 +27,7 @@ enum Awaited {
 // The head of a loop whose iterable is evaluated, ready to bind its target.
 pub(super) struct Head<'a> {
     pass: Pass,
-    target: &'a Expr,
+    target: Operand<'a>,
     // The code that awaits the next item of `items`, in an `async` pass.
     awaited: Option<Awaited>,
 }
@@ -193,13 +190,12 @@ impl Emitter<'_, '_> {
     pub(super) fn loop_body(
         &mut self,
         hir_body: &HirBody,
-        body: &[Stmt],
+        body: StmtSlice<'_>,
         body_id: BlockId,
         exits: &mut Exits,
         prologue: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<TokenStream> {
-        let model = &self.model;
-        let deleted = deletions::in_loop(body, &|call| analysis::never(model, call));
+        let (_, broken_deleted) = self.loop_deletions(body);
         let before = self.bound.clone();
         mem::swap(&mut self.exits, exits);
         self.loop_depth += 1;
@@ -213,7 +209,7 @@ impl Emitter<'_, '_> {
         mem::swap(&mut self.exits, exits);
         // A `finally` clause that a `break` runs can delete more names.
         if let Some(bound) = &mut exits.bound {
-            bound.retain(|name| !deleted.broken.contains(name.as_str()));
+            bound.retain(|name| !broken_deleted.contains(name.as_str()));
         }
         self.bound = before;
         code
@@ -263,43 +259,46 @@ impl Emitter<'_, '_> {
 
     // Treat the names that `body` may leave deleted for its next iteration
     // as unbound.
-    pub(super) fn forget_deleted(&mut self, body: &[Stmt]) {
-        let model = &self.model;
-        let deleted = deletions::in_loop(body, &|call| analysis::never(model, call));
+    pub(super) fn forget_deleted(&mut self, body: StmtSlice<'_>) {
+        let (repeated_deleted, _) = self.loop_deletions(body);
         self.bound
-            .retain(|name| !deleted.repeated.contains(name.as_str()));
+            .retain(|name| !repeated_deleted.contains(name.as_str()));
     }
 
     pub(super) fn for_loop(
         &mut self,
         hir_body: &HirBody,
         stmt_id: StmtId,
-        stmt: &StmtFor,
+        stmt: ForLoopSite<'_>,
         body_id: BlockId,
         orelse_id: BlockId,
     ) -> Result<()> {
-        let head = match stmt.iter.as_ref() {
-            iter if stmt.is_async => self.async_head(iter, &stmt.target)?,
-            Expr::Generator(generator) if !self.shared.stop_iteration => {
-                return self.for_generator(hir_body, stmt_id, stmt, generator, body_id, orelse_id);
+        let target = stmt.target();
+        let iter = stmt.iterable();
+        let head = if stmt.is_async() {
+            self.async_head(&iter, target)?
+        } else if stmt.is_generator_iter() {
+            if !self.shared.stop_iteration {
+                return self.for_generator_site(hir_body, stmt_id, stmt, body_id, orelse_id);
             }
             // An inlined loop lets a `StopIteration` from the element pass
             // unchanged, where Python makes it a `RuntimeError`. A stored
             // generator converts it.
-            Expr::Generator(generator) => Head {
+            Head {
                 pass: Pass {
-                    items: self.stored_generator(generator)?,
+                    items: self.stored_generator_operand(&iter)?,
                     item: RustType::Value,
                     fallible: true,
                 },
-                target: &stmt.target,
+                target,
                 awaited: None,
-            },
-            iter => self.head(iter, &stmt.target)?,
+            }
+        } else {
+            self.head(&iter, target)?
         };
-        let mut exits = self.exits(hir_body, stmt_id, !stmt.orelse.is_empty(), 1);
-        self.forget_deleted(&stmt.body);
-        let body = self.loop_body(hir_body, &stmt.body, body_id, &mut exits, |scope| {
+        let mut exits = self.exits(hir_body, stmt_id, stmt.has_orelse(), 1);
+        self.forget_deleted(stmt.body());
+        let body = self.loop_body(hir_body, stmt.body(), body_id, &mut exits, |scope| {
             scope.bind_head(&head)
         })?;
         let mut loops = head.evaluate();
@@ -311,28 +310,23 @@ impl Emitter<'_, '_> {
         &mut self,
         hir_body: &HirBody,
         stmt_id: StmtId,
-        stmt: &StmtWhile,
+        stmt: WhileLoopSite<'_>,
         body_id: BlockId,
         orelse_id: BlockId,
     ) -> Result<()> {
         // The test runs again after each iteration of the body.
-        self.forget_deleted(&stmt.body);
-        let endless = flow::is_true(&stmt.test);
-        let orelse = (!endless).then_some(stmt.orelse.as_slice());
+        self.forget_deleted(stmt.body());
+        let endless = stmt.is_endless();
         let orelse_block = (!endless).then_some(orelse_id);
-        let mut exits = self.exits(
-            hir_body,
-            stmt_id,
-            orelse.is_some_and(|clause| !clause.is_empty()),
-            1,
-        );
+        let mut exits = self.exits(hir_body, stmt_id, !endless && stmt.has_orelse(), 1);
         let before = self.bound.clone();
+        let test_operand = stmt.test();
         self.loop_depth += 1;
-        let test = self.condition(&stmt.test)?;
+        let test = self.condition_operand(&test_operand)?;
         self.loop_depth -= 1;
-        self.bind_named(&before, &stmt.test, Some(true));
-        let body = self.loop_body(hir_body, &stmt.body, body_id, &mut exits, |_| Ok(()))?;
-        self.bind_named(&before, &stmt.test, Some(false));
+        self.bind_named_operand(&before, &test_operand, Some(true));
+        let body = self.loop_body(hir_body, stmt.body(), body_id, &mut exits, |_| Ok(()))?;
+        self.bind_named_operand(&before, &test_operand, Some(false));
         let label = exits.next.as_ref().map(|label| quote!(#label:));
         let loops = if endless {
             quote!(#label loop { #body })
@@ -343,13 +337,13 @@ impl Emitter<'_, '_> {
     }
 
     // Evaluate the iterable of `for target in iter` and start its pass.
-    pub(super) fn head<'a>(&mut self, iter: &'a Expr, target: &'a Expr) -> Result<Head<'a>> {
-        let Iterated { value, kind } = self.iterated(&super::operands::Operand::Expr(iter))?;
+    pub(super) fn head<'a>(&mut self, iter: &Operand<'a>, target: Operand<'a>) -> Result<Head<'a>> {
+        let Iterated { value, kind } = self.iterated(iter)?;
         // A number is copied out of the list in place, without boxing a
         // copy of the element first.
         if let Kind::Typed(List, _) = kind
-            && let Expr::Name(_) = target
-            && self.ty(target)?.is_numeric()
+            && target.is_name()
+            && self.operand_type(&target)?.is_numeric()
         {
             let pass = Pass {
                 items: quote!(#value.iter_with(Value::to_number)),
@@ -375,9 +369,13 @@ impl Emitter<'_, '_> {
     // Evaluate the iterable of `async for target in iter` and start its pass.
     // Each step awaits an item, and a `StopAsyncIteration` ends the pass. The
     // runtime steps a generator, and an iterator that can be one.
-    pub(super) fn async_head<'a>(&mut self, iter: &'a Expr, target: &'a Expr) -> Result<Head<'a>> {
+    pub(super) fn async_head<'a>(
+        &mut self,
+        iter: &Operand<'a>,
+        target: Operand<'a>,
+    ) -> Result<Head<'a>> {
         let range = iter.range();
-        let iterable = self.expr(iter)?;
+        let iterable = self.value_operand(iter)?;
         let (iterator, ty) = if iterable.1.receivers().is_some() {
             self.object_iterator(range, Dunder::AIter, iterable)?
         } else {
@@ -421,26 +419,22 @@ impl Emitter<'_, '_> {
         }
         let ty = head.pass.item;
         if ty == RustType::Value {
-            return self.bind_item(head.target);
+            return self.bind_item(&head.target);
         }
-        if matches!(head.target, Expr::Tuple(_) | Expr::List(_)) {
+        if head.target.is_sequence_target() {
             let item = expr::boxed((quote!(item), ty));
             self.push(quote!(let item = #item;));
-            return self.bind_item(head.target);
+            return self.bind_item(&head.target);
         }
-        self.assign_target(head.target, quote!(item), Source::Typed(ty))
+        self.assign_target_operand(&head.target, quote!(item), Source::Typed(ty))
     }
 
-    pub(super) fn bind_item(&mut self, target: &Expr) -> Result<()> {
-        if let Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) = target {
-            self.unpack(elts, &quote!(item))
-        } else {
-            self.assign_target(target, quote!(item), Source::Boxed)
-        }
+    pub(super) fn bind_item(&mut self, target: &Operand) -> Result<()> {
+        self.bind_item_operand(target)
     }
 
     // Emit a `range` call with positional arguments as a runtime range.
-    pub(super) fn range(&mut self, call: &ExprCall) -> Result<TokenStream> {
+    pub(super) fn range(&mut self, call: CallSite<'_>) -> Result<TokenStream> {
         let (sequence, start, end, step) = self.range_parts(call)?;
         Ok(sequence.block(quote!(rt::range(#start, #end, #step))))
     }
@@ -449,21 +443,14 @@ impl Emitter<'_, '_> {
     // range takes.
     pub(super) fn range_parts(
         &mut self,
-        call: &ExprCall,
+        call: CallSite<'_>,
     ) -> Result<(Sequence, TokenStream, TokenStream, Literal)> {
-        let args = call.arguments.args.as_ref();
-        let (sequence, values) = match args {
-            [end] => {
-                self.integer_operands(&[Some(super::operands::Operand::Expr(end))], false, &[0])?
+        let args = call.positional_args();
+        let (sequence, values) = match args.as_slice() {
+            [end] => self.integer_operands(&[Some(end.clone())], false, &[0])?,
+            [start, end] | [start, end, _] => {
+                self.integer_operands(&[Some(start.clone()), Some(end.clone())], false, &[0, 1])?
             }
-            [start, end] | [start, end, _] => self.integer_operands(
-                &[
-                    Some(super::operands::Operand::Expr(start)),
-                    Some(super::operands::Operand::Expr(end)),
-                ],
-                false,
-                &[0, 1],
-            )?,
             _ => bail!(
                 "{}: expected one to three range arguments",
                 self.location(call.start())
@@ -474,16 +461,16 @@ impl Emitter<'_, '_> {
             [start, end] => (start.clone(), end.clone()),
             _ => unreachable!("one or two range operands"),
         };
-        let step = match args {
+        let step = match args.as_slice() {
             [_, _, step] => self.step(step)?,
             _ => 1,
         };
         Ok((sequence, start, end, Literal::i64_unsuffixed(step)))
     }
 
-    fn step(&self, expr: &Expr) -> Result<i64> {
-        let construct = match builtins::signed_literal(expr) {
-            Some(value) if value != 0 && self.ty(expr)? == Int => return Ok(value),
+    fn step(&self, expr: &Operand) -> Result<i64> {
+        let construct = match expr.signed_literal() {
+            Some(value) if value != 0 && self.operand_type(expr)? == Int => return Ok(value),
             Some(0) => "`range` step of zero",
             _ => "`range` step other than a nonzero integer literal",
         };

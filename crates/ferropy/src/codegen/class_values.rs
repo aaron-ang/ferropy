@@ -2,82 +2,67 @@
 //! object for a call of one, and the calls of a class that a variable, a
 //! container or a call result holds.
 
-use std::rc::Rc;
-
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName};
 use ruff_text_size::Ranged;
 
 use super::classes::{self, ClassGuard};
 use super::dispatch::{Callee, Passed, Selector};
 use super::expr::{self, Typed};
 use super::functions::boundary;
-use super::operands::Operand;
+use super::operands::{CallSite, Operand};
 use super::projection::Consumption;
 use super::{Emitter, Shared, stmt};
 use crate::analysis::{
     self,
-    aliases::InferredType,
-    classes::{Lookup, Role, specializes},
+    classes::{Lookup, Role},
     dunder::Dunder,
-};
-use crate::hir::resolve::{
-    Model,
-    classes::{self as resolve_classes, BuiltinClass},
 };
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
     // The class value that `name` reads where it names a class rather than a
     // variable.
-    pub(super) fn class_reference(&mut self, name: &ExprName) -> Result<Option<Typed>> {
-        if self.names_class_parameter(name) {
+    pub(super) fn class_reference(&mut self, name: &Operand) -> Result<Option<Typed>> {
+        if self.names_class_parameter_operand(name) {
             let class = self.class.expect("a class method runs for a class");
             self.call_later([class], name);
             return Ok(Some((program_class(class), RustType::Class)));
         }
         // A variable made of `cls` can still hold the class.
-        let parsed = &self.program.modules[self.module].parsed;
-        if let Some((parameter, class)) = self.class_parameter.as_ref().zip(self.class)
-            && analysis::can_read_parameter(
-                &self.model,
-                parsed,
-                name,
-                &ruff_python_ast::Identifier::new(parameter.name.clone(), parameter.range),
-            )
+        if let Some(class) = self.class
+            && self.can_read_class_parameter_operand(name)
         {
             self.call_later([class], name);
         }
-        self.class_expr_value(&Expr::Name(name.clone()))
+        self.class_expr_value(name)
     }
 
     // The class value that `expr` names where it names a class of the program,
     // a built-in class or a built-in exception, rather than a variable.
-    pub(super) fn class_expr_value(&mut self, expr: &Expr) -> Result<Option<Typed>> {
-        if let Some(class) = builtin_class(&self.model, expr) {
-            self.builtin_called_later(self.module, expr, expr);
+    pub(super) fn class_expr_value(&mut self, expr: &Operand) -> Result<Option<Typed>> {
+        if let Some((class, kind)) = self.builtin_class_operand(expr) {
+            self.note_builtin_class(kind, expr);
             return Ok(Some((class, RustType::Class)));
         }
-        let poisoned = matches!(expr, Expr::Name(name) if self.poisoned.contains(name.id.as_str()));
-        if poisoned || !self.program.names_class_statically(self.module, expr) {
+        if self.is_poisoned_name_operand(expr) || !self.program_names_class_statically(expr) {
             return Ok(None);
         }
-        if let Some((module, builtin)) = self.program.aliased_builtin(self.module, expr) {
-            let model = &self.program.modules[module].model;
-            let class = builtin_class(model, builtin).expect("the alias names a built-in class");
-            self.builtin_called_later(module, builtin, expr);
+        if let Some((class, kind)) = self.aliased_builtin_class_operand(expr) {
+            self.note_builtin_class(kind, expr);
             let guard = self.alias_guard(expr)?;
             return Ok(Some((quote!({ #guard #class }), RustType::Class)));
         }
-        let Some((class, true)) = self.class_of(expr)? else {
+        let Some((class, true)) = self.class_of_operand(expr)? else {
             return Ok(None);
         };
-        let guard = match self.class_guard(expr, "reading")? {
+        let guard = match self.class_guard_operand(expr, "reading")? {
             ClassGuard::Declared(guard) => guard,
             ClassGuard::Undeclared => {
-                return self.undeclared_class(expr, RustType::Class).map(Some);
+                return self
+                    .undeclared_class_value_operand(expr, RustType::Class)
+                    .map(Some);
             }
         };
         self.call_later([class], expr);
@@ -90,55 +75,39 @@ impl Emitter<'_, '_> {
     }
 
     // The check that `expr`, an alias of a built-in class, is assigned.
-    pub(super) fn alias_guard(&mut self, expr: &Expr) -> Result<Option<TokenStream>> {
-        match expr {
-            Expr::Name(name) => self.guard(name),
-            Expr::Attribute(attr) => self.attribute_checks(attr).map(Some),
-            _ => Ok(None),
-        }
-    }
-
-    // Report whether `name` is the `cls` of the class method being emitted,
-    // which means the class whose copy of the method this is.
-    fn names_class_parameter(&self, name: &ExprName) -> bool {
-        let parsed = &self.program.modules[self.module].parsed;
-        self.class_parameter.as_ref().is_some_and(|parameter| {
-            analysis::names_parameter(&self.model, parsed, name, parameter.range)
-        })
+    pub(super) fn alias_guard(&mut self, expr: &Operand) -> Result<Option<TokenStream>> {
+        self.alias_guard_operand(expr)
     }
 
     // Report whether `expr` gives a class that only a run of the program
     // decides, because a variable, a container or a call result holds it.
-    pub(super) fn held_class(&self, expr: &Expr) -> bool {
+    pub(super) fn held_class(&self, expr: &Operand) -> bool {
         // A call of an alias of a built-in class goes through its value.
-        let named = specializes(&self.model, expr)
-            || self.builtin_function(expr)
-            || self.names_class_statically(expr)
-                && self.program.aliased_builtin(self.module, expr).is_none();
-        !named && matches!(self.ty(expr), Ok(RustType::Class))
+        let named = self.specializes_operand(expr)
+            || self.builtin_function_operand(expr)
+            || self.names_class_statically(expr) && !self.has_aliased_builtin_operand(expr);
+        !named && matches!(self.operand_type(expr), Ok(RustType::Class))
     }
 
     // Report whether `expr` names a class that the emitter knows.
-    pub(super) fn names_class_statically(&self, expr: &Expr) -> bool {
-        matches!(expr, Expr::Name(name) if self.names_class_parameter(name))
-            || builtin_class(&self.model, expr).is_some()
-            || self.program.names_class_statically(self.module, expr)
+    pub(super) fn names_class_statically(&self, expr: &Operand) -> bool {
+        self.names_class_parameter_operand(expr)
+            || self.builtin_class_operand(expr).is_some()
+            || self.program_names_class_statically(expr)
     }
 
     // The classes that `expr`, which holds one, can hold.
-    pub(super) fn held_classes(&self, expr: &Expr) -> Option<Vec<usize>> {
+    pub(super) fn held_classes(&self, expr: &Operand) -> Option<Vec<usize>> {
         if !self.held_class(expr) {
             return None;
         }
-        let ty = expr.inferred_type(&self.model)?;
-        self.classes
-            .held(&self.program.classes, &self.model, ty, self.class)
+        self.held_classes_operand(expr)
     }
 
     // The class that `expr` holds, for a use that does not call it.
-    pub(super) fn inspected(&mut self, expr: &Expr) -> Result<TokenStream> {
-        self.only_inspects([expr]);
-        let value = self.borrowed(expr)?;
+    pub(super) fn inspected(&mut self, expr: &Operand) -> Result<TokenStream> {
+        self.only_inspects_operand(expr);
+        let value = self.borrowed_operand(expr)?;
         self.converted(value, RustType::Class, expr.start())
     }
 
@@ -191,12 +160,13 @@ impl Emitter<'_, '_> {
     // `classes`. Return `None` when each of them holds the function as a value.
     pub(super) fn call_through_class(
         &mut self,
-        call: &ExprCall,
-        attr: &ExprAttribute,
+        call: CallSite<'_>,
+        receiver: &Operand,
+        attr_name: &str,
         classes: &[usize],
         inferred: RustType,
     ) -> Result<Option<Typed>> {
-        let name = self.classes.mangled(self.defining, &attr.attr);
+        let name = self.classes.mangled(self.defining, attr_name);
         let mut targets = Vec::new();
         let mut held = 0;
         for &class in classes {
@@ -209,14 +179,14 @@ impl Emitter<'_, '_> {
             }
             if role == Role::Method {
                 // The gate accepts the call only if every class has this method.
-                let class = self.inspected(&attr.value)?;
-                let guard = (!self.stable(&attr.value)).then(|| quote!(let _ = #class;));
+                let class = self.inspected(receiver)?;
+                let guard = (!self.stable_operand(receiver)).then(|| quote!(let _ = #class;));
                 return self
-                    .unbound_call(call, guard, classes[0], &name, inferred)
+                    .unbound_call_site(call, guard, classes[0], &name, inferred)
                     .map(Some);
             }
             let Some(sig) = self.method_signature(owner, class, &name, role) else {
-                return self.undeclared_class(call, inferred).map(Some);
+                return self.undeclared_class(&call, inferred).map(Some);
             };
             targets.push(Callee {
                 class,
@@ -227,13 +197,15 @@ impl Emitter<'_, '_> {
         if held == classes.len() {
             return Ok(None);
         }
-        let class = self.inspected(&attr.value)?;
-        let object = (attr.value.as_ref(), (class, Selector::Class(classes)));
+        let class = self.inspected(receiver)?;
+        let selector = Selector::Class(classes);
         if targets.len() < classes.len() {
-            return self.call_decorated(call, &name, object, inferred).map(Some);
+            return self
+                .call_decorated_site(call, &name, receiver, class, selector, inferred)
+                .map(Some);
         }
         let label = classes::original(&targets[0].sig.name).to_owned();
-        self.invoke_dispatched(call, &label, object, &targets)
+        self.invoke_dispatched_site(call, &label, receiver, class, selector, &targets)
             .map(Some)
     }
 
@@ -254,14 +226,11 @@ impl Emitter<'_, '_> {
         }
     }
 
-    // Note the same for the built-in class that `name` names in the module at
-    // `module`. A call of `type` gives any class, which code can call in turn.
-    fn builtin_called_later(&mut self, module: usize, name: &Expr, at: &impl Ranged) {
-        let model = &self.program.modules[module].model;
-        if analysis::builtin(model, name, "type") {
-            self.type_called_later(at);
-        } else if analysis::builtin_class(model, name) == Some("Dict") {
-            self.dict_called_later(at);
+    fn note_builtin_class(&mut self, kind: BuiltinClassAction, at: &impl Ranged) {
+        match kind {
+            BuiltinClassAction::Type => self.type_called_later(at),
+            BuiltinClassAction::Dict => self.dict_called_later(at),
+            BuiltinClassAction::Other => {}
         }
     }
 
@@ -272,9 +241,7 @@ impl Emitter<'_, '_> {
 
     // Emit a call of `type` with one argument, whose class code can call.
     pub(super) fn class_of_value(&mut self, call: &impl Ranged, arg: &Operand) -> Result<Typed> {
-        if let Operand::Expr(expr) = arg {
-            self.check_origin(expr)?;
-        }
+        self.check_origin_operand(arg)?;
         let ty = self.operand_type(arg)?;
         let held = if let RustType::Optional(held) = ty {
             *held
@@ -304,23 +271,6 @@ impl Emitter<'_, '_> {
             _ => ty
                 .receivers()
                 .map_or_default(|receivers| self.program.classes.concrete(receivers)),
-        }
-    }
-
-    // Note that no call reaches a class through the values of `exprs`, or
-    // through the items of those that are displays.
-    pub(super) fn only_inspects<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) {
-        for expr in exprs {
-            Rc::make_mut(&mut self.uncalled).insert(expr.range());
-            if let Expr::Tuple(_) | Expr::List(_) | Expr::Set(_) = expr {
-                let items = match expr {
-                    Expr::Tuple(tuple) => &tuple.elts,
-                    Expr::List(list) => &list.elts,
-                    Expr::Set(set) => &set.elts,
-                    _ => unreachable!("a display"),
-                };
-                self.only_inspects(items);
-            }
         }
     }
 
@@ -420,36 +370,34 @@ impl Emitter<'_, '_> {
     }
 
     // Call the class that the callee of `call` holds.
-    pub(super) fn call_held_class(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
+    pub(super) fn call_held_class(
+        &mut self,
+        call: CallSite<'_>,
+        func: &Operand,
+        inferred: RustType,
+    ) -> Result<Typed> {
         // An item typed `Callable` that ty narrows to a class gives a function,
         // which a call uses in the same way.
-        let class = match self.borrowed(&call.func)? {
+        let class = match self.borrowed_operand(func)? {
             (code, RustType::Class | RustType::Function) => code,
-            value => self.converted(value, RustType::Class, call.func.start())?,
+            value => self.converted(value, RustType::Class, func.start())?,
         };
-        let passing = self.passing(call)?;
+        let passing = self.passing_site(call)?;
         expr::checked(passing.evaluated(&class), boundary(inferred))
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BuiltinClassAction {
+    Type,
+    Dict,
+    Other,
 }
 
 // The value of a class of the program.
 pub(super) fn program_class(class: usize) -> TokenStream {
     let description = classes::description(class);
     quote!(rt::Class::Program(&#description))
-}
-
-// The value of the built-in class that `expr` names, in the module of `model`.
-fn builtin_class(model: &Model, expr: &Expr) -> Option<TokenStream> {
-    match resolve_classes::builtin_class(model, expr)? {
-        BuiltinClass::Builtin(class) => {
-            let class = format_ident!("{class}");
-            Some(quote!(rt::Class::#class))
-        }
-        BuiltinClass::Exception(kind) => {
-            let kind = format_ident!("{kind}");
-            Some(quote!(rt::Class::Program(rt::ExceptionKind::#kind.class())))
-        }
-    }
 }
 
 // The function that makes an object of `class`, in the module at `module`, if

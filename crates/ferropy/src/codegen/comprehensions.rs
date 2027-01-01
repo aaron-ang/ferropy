@@ -295,17 +295,23 @@ impl Emitter<'_, '_> {
             let (item, ty) = scope.expr(&generator.elt)?;
             let item = stmt::ungroup(item);
             let frame = scope.comprehensions.pop().expect("the generator's frame");
-            scope.forget_deleted(&stmt.body);
-            let body = scope.loop_body(hir_body, &stmt.body, body_id, &mut exits, |scope| {
-                if stmt.target.is_name_expr() {
-                    scope.push(quote!(let item = #item;));
-                    scope.assign_target(&stmt.target, quote!(item), Source::Typed(ty))
-                } else {
-                    let item = expr::boxed((item, ty));
-                    scope.push(quote!(let item = #item;));
-                    scope.bind_item(&stmt.target)
-                }
-            });
+            scope.forget_deleted(super::operands::StmtSlice(&stmt.body));
+            let body = scope.loop_body(
+                hir_body,
+                super::operands::StmtSlice(&stmt.body),
+                body_id,
+                &mut exits,
+                |scope| {
+                    if stmt.target.is_name_expr() {
+                        scope.push(quote!(let item = #item;));
+                        scope.assign_target(&stmt.target, quote!(item), Source::Typed(ty))
+                    } else {
+                        let item = expr::boxed((item, ty));
+                        scope.push(quote!(let item = #item;));
+                        scope.bind_item(&super::operands::Operand::Expr(&stmt.target))
+                    }
+                },
+            );
             scope.comprehensions.push(frame);
             scope.push(body?);
             Ok(())
@@ -319,7 +325,10 @@ impl Emitter<'_, '_> {
     // A `gen` block can replace the chain once Rust stabilizes them (#262).
     pub(super) fn generator_items(&mut self, generator: &ExprGenerator) -> Result<TokenStream> {
         let (first, rest) = split(generator);
-        let head = self.head(&first.iter, &first.target)?;
+        let head = self.head(
+            &super::operands::Operand::Expr(&first.iter),
+            super::operands::Operand::Expr(&first.target),
+        )?;
         self.comprehensions.push(Frame::new(&generator.generators));
         let step = self.lazy_step(&head, first, rest, &generator.elt);
         let cells = self.declare_shared();
@@ -459,7 +468,10 @@ impl Emitter<'_, '_> {
                     quote!(rt::yielded(#element))
                 }
                 Some((next, rest)) => {
-                    let head = scope.head(&next.iter, &next.target)?;
+                    let head = scope.head(
+                        &super::operands::Operand::Expr(&next.iter),
+                        super::operands::Operand::Expr(&next.target),
+                    )?;
                     let step = scope.lazy_step(&head, next, rest, element)?;
                     let items = head.flat_map(&step);
                     quote!(rt::chained(#items))
@@ -543,10 +555,12 @@ impl Emitter<'_, '_> {
     }
 
     fn clause_head<'a>(&mut self, clause: &'a Comprehension) -> Result<Head<'a>> {
+        let iter = super::operands::Operand::Expr(&clause.iter);
+        let target = super::operands::Operand::Expr(&clause.target);
         if clause.is_async {
-            self.async_head(&clause.iter, &clause.target)
+            self.async_head(&iter, target)
         } else {
-            self.head(&clause.iter, &clause.target)
+            self.head(&iter, target)
         }
     }
 

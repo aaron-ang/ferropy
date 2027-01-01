@@ -43,8 +43,12 @@ impl Emitter<'_, '_> {
         if analysis::object_setattr(&self.model, &call.func) {
             return self.object_setattr(call);
         }
-        if self.held_class(&call.func) {
-            return self.call_held_class(call, inferred);
+        if self.held_class(&Operand::Expr(&call.func)) {
+            return self.call_held_class(
+                super::operands::CallSite(call),
+                &Operand::Expr(&call.func),
+                inferred,
+            );
         }
         if let Some(called) = self.class_call(call, inferred)? {
             let inferred = self.result_type(inferred);
@@ -977,7 +981,7 @@ impl Emitter<'_, '_> {
                 (self.class_test(&value, classes, "is_instance")?, Bool)
             }
             ("issubclass", [Operand::Expr(class), Operand::Expr(classes)]) => {
-                let class = self.inspected(class)?;
+                let class = self.inspected(&Operand::Expr(class))?;
                 (self.class_test(&class, classes, "is_subclass")?, Bool)
             }
             ("int", [] | [_] | [_, _]) => (self.int_call(node, args)?, RustType::Int),
@@ -1124,7 +1128,7 @@ impl Emitter<'_, '_> {
     fn names_classes(&self, classes: &Expr) -> bool {
         exceptions::named(classes)
             .iter()
-            .all(|class| self.names_class_statically(class))
+            .all(|class| self.names_class_statically(&Operand::Expr(class)))
     }
 
     // The classes that a class test or a class pattern names, each with any
@@ -1135,8 +1139,8 @@ impl Emitter<'_, '_> {
         let mut found = Vec::new();
         for name in names {
             let class = match name {
-                Expr::Name(name) => self.class_reference(name)?,
-                _ => self.class_expr_value(name)?,
+                Expr::Name(_) => self.class_reference(&Operand::Expr(name))?,
+                _ => self.class_expr_value(&Operand::Expr(name))?,
             };
             let (class, _) = match class {
                 Some(class) => class,

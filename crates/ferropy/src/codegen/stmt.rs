@@ -355,13 +355,25 @@ impl Emitter<'_, '_> {
                 orelse,
                 raw: stmt,
                 ..
-            } => self.for_loop(hir_body, stmt_id, stmt, *body, *orelse),
+            } => self.for_loop(
+                hir_body,
+                stmt_id,
+                super::operands::ForLoopSite(stmt),
+                *body,
+                *orelse,
+            ),
             HirStmt::While {
                 body,
                 orelse,
                 raw: stmt,
                 ..
-            } => self.while_loop(hir_body, stmt_id, stmt, *body, *orelse),
+            } => self.while_loop(
+                hir_body,
+                stmt_id,
+                super::operands::WhileLoopSite(stmt),
+                *body,
+                *orelse,
+            ),
             HirStmt::If {
                 test,
                 body,

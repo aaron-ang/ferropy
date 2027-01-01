@@ -1155,7 +1155,8 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         if inferred == RustType::Class
-            && let Some(value) = self.class_expr_value(&Expr::Attribute(attr.clone()))?
+            && let Some(value) =
+                self.class_expr_value(&Operand::Expr(&Expr::Attribute(attr.clone())))?
         {
             return Ok(value);
         }

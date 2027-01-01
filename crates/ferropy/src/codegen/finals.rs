@@ -3,8 +3,9 @@ use std::rc::Rc;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 
-use super::{Emitter, Shared, call_free, expr::Typed};
+use super::{Emitter, Shared, expr::Typed};
 use crate::hir::decl::{HirLiteral, HirModule};
+use crate::hir::resolve::call_free;
 use crate::rust_type::RustType;
 
 #[derive(Clone)]

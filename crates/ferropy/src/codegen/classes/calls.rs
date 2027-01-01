@@ -21,7 +21,7 @@ use crate::{
         expr::{self, Typed},
         imports,
         invocation::Receiver,
-        operands,
+        operands::{self, CallSite, Operand},
         projection::Consumption,
         sequence::Sequence,
         state::Kind,
@@ -70,8 +70,15 @@ impl Emitter<'_, '_> {
         let Expr::Attribute(attr) = call.func.as_ref() else {
             return Ok(None);
         };
-        if let Some(classes) = self.held_classes(&attr.value) {
-            return self.call_through_class(call, attr, &classes, inferred);
+        let receiver = Operand::Expr(&attr.value);
+        if let Some(classes) = self.held_classes(&receiver) {
+            return self.call_through_class(
+                CallSite(call),
+                &receiver,
+                &attr.attr,
+                &classes,
+                inferred,
+            );
         }
         if let Some(union) = self.union_of(&attr.value) {
             return self.called_union_method(call, attr, union, inferred);

@@ -6,7 +6,6 @@ mod attributes;
 mod builtin_methods;
 mod bytes;
 pub(crate) mod c_abi;
-mod call_free;
 mod callables;
 mod calls;
 mod captures;
