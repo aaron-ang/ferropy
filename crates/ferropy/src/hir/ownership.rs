@@ -13,12 +13,12 @@ use std::{
 
 use la_arena::ArenaMap;
 use ruff_python_ast::{
-    BoolOp, Expr, FStringPartRef, InterpolatedStringElement, Pattern,
+    BoolOp, Pattern,
     visitor::{self, Visitor},
 };
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::TextRange;
 
-use super::body::{BlockId, ExprId, HirBody, HirExprStmtKind, HirStmt, StmtId};
+use super::body::{BlockId, ExprId, HirBody, HirExpr, HirExprStmtKind, HirStmt, StmtId};
 use crate::analysis::ownership::{Access, Action, Body, Event, UNKNOWN_OBJECT};
 
 /// Event span recorded for a [`HirBlock`](super::body::HirBlock) in the
@@ -199,14 +199,12 @@ impl<'a> Lower<'_, 'a> {
     }
 
     fn lower_assign(&mut self, targets: &[ExprId<'a>], value: ExprId<'a>) {
-        let value_ast = self.hir.expr(value).ast;
-        self.expr(value_ast);
-        let alias_of = match value_ast {
-            Expr::Name(name) => Some(name.id.as_str()),
+        self.expr(value);
+        let alias_of = match &self.hir.expr(value).kind {
+            HirExpr::Name(name) => Some(name.id.as_str()),
             _ => None,
         };
-        let target_asts: Vec<_> = targets.iter().map(|&id| self.hir.expr(id).ast).collect();
-        for target in target_asts {
+        for &target in targets {
             self.assign_target(target, alias_of);
         }
     }
@@ -223,16 +221,13 @@ impl<'a> Lower<'_, 'a> {
                 }
             }
             HirStmt::AugAssign { target, value, .. } => {
-                let target_ast = self.hir.expr(*target).ast;
-                let value_ast = self.hir.expr(*value).ast;
-                self.expr(target_ast);
-                self.expr(value_ast);
-                self.assign_target(target_ast, None);
+                self.expr(*target);
+                self.expr(*value);
+                self.assign_target(*target, None);
             }
             HirStmt::Delete { targets } => {
-                let target_asts: Vec<_> = targets.iter().map(|&id| self.hir.expr(id).ast).collect();
-                for target in target_asts {
-                    if !matches!(target, Expr::Name(_)) {
+                for &target in &targets.clone() {
+                    if !matches!(self.hir.expr(target).kind, HirExpr::Name(_)) {
                         self.expr(target);
                     }
                 }
@@ -245,24 +240,24 @@ impl<'a> Lower<'_, 'a> {
             | HirStmt::Match { .. } => self.lower_control_stmt(stmt_id),
             HirStmt::Return { value } => {
                 if let Some(value) = value {
-                    self.expr(self.hir.expr(*value).ast);
+                    self.expr(*value);
                 }
                 self.cursor.clear();
             }
             HirStmt::Raise { exc, cause, .. } => {
                 if let Some(exc) = exc {
-                    self.expr(self.hir.expr(*exc).ast);
+                    self.expr(*exc);
                 }
                 if let Some(cause) = cause {
-                    self.expr(self.hir.expr(*cause).ast);
+                    self.expr(*cause);
                 }
                 self.cursor.clear();
             }
             HirStmt::Assert { test, msg, .. } => {
-                self.expr(self.hir.expr(*test).ast);
+                self.expr(*test);
                 if let Some(msg) = msg {
                     let before = self.cursor.clone();
-                    self.expr(self.hir.expr(*msg).ast);
+                    self.expr(*msg);
                     self.cursor = before;
                 }
             }
@@ -286,10 +281,10 @@ impl<'a> Lower<'_, 'a> {
             HirStmt::Expr { kind, value } => match kind {
                 HirExprStmtKind::Inert => {}
                 HirExprStmtKind::Named { target, value } => {
-                    self.expr(self.hir.expr(*value).ast);
-                    self.assign_target(self.hir.expr(*target).ast, None);
+                    self.expr(*value);
+                    self.assign_target(*target, None);
                 }
-                _ => self.expr(self.hir.expr(*value).ast),
+                _ => self.expr(*value),
             },
             HirStmt::FunctionDef { raw } => self.define(raw.name.as_str(), None),
             HirStmt::ClassDef { raw } => self.define(raw.name.as_str(), None),
@@ -310,31 +305,19 @@ impl<'a> Lower<'_, 'a> {
                 elif_else,
                 ..
             } => {
-                let test = self.hir.expr(*test).ast;
-                let body = *body;
-                let branches: Vec<_> = elif_else
-                    .iter()
-                    .map(|b| (b.test.map(|id| self.hir.expr(id).ast), b.body))
-                    .collect();
-                self.lower_if(test, body, &branches);
+                let branches: Vec<_> = elif_else.iter().map(|b| (b.test, b.body)).collect();
+                self.lower_if(*test, *body, &branches);
             }
             HirStmt::While {
                 test, body, orelse, ..
-            } => {
-                let test = self.hir.expr(*test).ast;
-                self.lower_while(test, *body, *orelse);
-            }
+            } => self.lower_while(*test, *body, *orelse),
             HirStmt::For {
                 target,
                 iter,
                 body,
                 orelse,
                 ..
-            } => {
-                let target = self.hir.expr(*target).ast;
-                let iter = self.hir.expr(*iter).ast;
-                self.lower_for(target, iter, *body, *orelse);
-            }
+            } => self.lower_for(*target, *iter, *body, *orelse),
             HirStmt::Try {
                 body,
                 handlers,
@@ -349,29 +332,20 @@ impl<'a> Lower<'_, 'a> {
             HirStmt::With { items, body, .. } => {
                 let item_exprs: Vec<_> = items
                     .iter()
-                    .map(|item| {
-                        (
-                            self.hir.expr(item.context_expr).ast,
-                            item.optional_vars.map(|id| self.hir.expr(id).ast),
-                        )
-                    })
+                    .map(|item| (item.context_expr, item.optional_vars))
                     .collect();
-                let body = *body;
                 for (ctx, target) in item_exprs {
                     self.expr(ctx);
                     if let Some(target) = target {
                         self.assign_target(target, None);
                     }
                 }
-                self.block(body);
+                self.block(*body);
             }
             HirStmt::Match { subject, cases, .. } => {
-                let subject = self.hir.expr(*subject).ast;
-                let case_info: Vec<_> = cases
-                    .iter()
-                    .map(|c| (c.pattern, c.guard.map(|id| self.hir.expr(id).ast), c.body))
-                    .collect();
-                self.lower_match(subject, &case_info);
+                let case_info: Vec<_> =
+                    cases.iter().map(|c| (c.pattern, c.guard, c.body)).collect();
+                self.lower_match(*subject, &case_info);
             }
             _ => unreachable!("only control-flow statements dispatch here"),
         }
@@ -379,9 +353,9 @@ impl<'a> Lower<'_, 'a> {
 
     fn lower_if(
         &mut self,
-        test: &'a Expr,
+        test: ExprId<'a>,
         body: BlockId<'a>,
-        branches: &[(Option<&'a Expr>, BlockId<'a>)],
+        branches: &[(Option<ExprId<'a>>, BlockId<'a>)],
     ) {
         self.expr(test);
         let mut fallthrough = self.cursor.clone();
@@ -408,7 +382,7 @@ impl<'a> Lower<'_, 'a> {
         self.nop();
     }
 
-    fn lower_while(&mut self, test: &'a Expr, body: BlockId<'a>, orelse: BlockId<'a>) {
+    fn lower_while(&mut self, test: ExprId<'a>, body: BlockId<'a>, orelse: BlockId<'a>) {
         let header = self.nop();
         self.expr(test);
         let loop_exit = self.cursor.clone();
@@ -430,8 +404,8 @@ impl<'a> Lower<'_, 'a> {
 
     fn lower_for(
         &mut self,
-        target: &'a Expr,
-        iter: &'a Expr,
+        target: ExprId<'a>,
+        iter: ExprId<'a>,
         body: BlockId<'a>,
         orelse: BlockId<'a>,
     ) {
@@ -489,8 +463,8 @@ impl<'a> Lower<'_, 'a> {
 
     fn lower_match(
         &mut self,
-        subject: &'a Expr,
-        cases: &[(&'a Pattern, Option<&'a Expr>, BlockId<'a>)],
+        subject: ExprId<'a>,
+        cases: &[(&'a Pattern, Option<ExprId<'a>>, BlockId<'a>)],
     ) {
         self.expr(subject);
         let mut fallthrough = mem::take(&mut self.cursor);
@@ -544,43 +518,41 @@ impl<'a> Lower<'_, 'a> {
         }
     }
 
-    fn assign_target(&mut self, target: &Expr, alias_of: Option<&str>) {
-        match target {
-            Expr::Name(name) => self.define(name.id.as_str(), alias_of),
-            Expr::Tuple(tuple) => {
-                for elt in &tuple.elts {
+    fn assign_target(&mut self, target: ExprId<'a>, alias_of: Option<&str>) {
+        match &self.hir.expr(target).kind {
+            HirExpr::Name(name) => self.define(name.id.as_str(), alias_of),
+            HirExpr::Tuple { elts, .. } | HirExpr::List { elts, .. } => {
+                for &elt in &elts.clone() {
                     self.assign_target(elt, None);
                 }
             }
-            Expr::List(list) => {
-                for elt in &list.elts {
-                    self.assign_target(elt, None);
-                }
-            }
-            Expr::Starred(starred) => self.assign_target(&starred.value, None),
-            Expr::Attribute(attr) => self.expr(&attr.value),
-            Expr::Subscript(sub) => {
-                self.expr(&sub.value);
-                self.expr(&sub.slice);
+            HirExpr::Starred { value, .. } => self.assign_target(*value, None),
+            HirExpr::Attribute { value, .. } => self.expr(*value),
+            HirExpr::Subscript { value, slice, .. } => {
+                self.expr(*value);
+                self.expr(*slice);
             }
             _ => {}
         }
     }
 
-    fn expr(&mut self, expr: &Expr) {
-        match expr {
-            Expr::Name(name) => self.use_name(name.id.as_str(), name.range(), true),
-            Expr::Named(named) => {
-                self.expr(&named.value);
-                self.assign_target(&named.target, None);
+    fn expr(&mut self, id: ExprId<'a>) {
+        let node = self.hir.expr(id);
+        match &node.kind {
+            HirExpr::Name(name) => self.use_name(name.id.as_str(), node.range, true),
+            HirExpr::Named { target, value, .. } => {
+                self.expr(*value);
+                self.assign_target(*target, None);
             }
-            Expr::BoolOp(bool_op) => {
-                let mut iter = bool_op.values.iter();
+            HirExpr::BoolOp { op, values, .. } => {
+                let op = *op;
+                let values = values.clone();
+                let mut iter = values.into_iter();
                 if let Some(first) = iter.next() {
                     self.expr(first);
                     let mut skipped = Vec::new();
                     for operand in iter {
-                        if matches!(bool_op.op, BoolOp::And | BoolOp::Or) {
+                        if matches!(op, BoolOp::And | BoolOp::Or) {
                             skipped.extend(self.cursor.iter().copied());
                         }
                         self.expr(operand);
@@ -589,88 +561,75 @@ impl<'a> Lower<'_, 'a> {
                     self.nop();
                 }
             }
-            Expr::If(branch) => {
-                self.expr(&branch.test);
+            HirExpr::IfExp {
+                test, body, orelse, ..
+            } => {
+                self.expr(*test);
                 let before = self.cursor.clone();
-                self.expr(&branch.body);
+                self.expr(*body);
                 let yes = mem::replace(&mut self.cursor, before);
-                self.expr(&branch.orelse);
+                self.expr(*orelse);
                 self.cursor.extend(yes);
                 self.nop();
             }
-            Expr::BinOp(op) => {
-                self.expr(&op.left);
-                self.expr(&op.right);
+            HirExpr::BinOp { left, right, .. } => {
+                self.expr(*left);
+                self.expr(*right);
             }
-            Expr::UnaryOp(op) => self.expr(&op.operand),
-            Expr::Compare(cmp) => {
-                for operand in &cmp.operands {
-                    self.expr(operand);
-                }
-            }
-            Expr::Call(call) => {
-                self.expr(&call.func);
-                for arg in &call.arguments.args {
-                    self.expr(arg);
-                }
-                for kw in &call.arguments.keywords {
-                    self.expr(&kw.value);
-                }
+            HirExpr::UnaryOp { operand, .. } => self.expr(*operand),
+            HirExpr::Compare { operands, .. } => self.exprs(&operands.clone()),
+            HirExpr::Call {
+                func,
+                args,
+                keywords,
+                ..
+            } => {
+                self.expr(*func);
+                self.exprs(&args.clone());
+                self.exprs(&keywords.clone());
                 self.event(TextRange::default(), Action::Effect);
             }
-            Expr::Attribute(attr) => self.expr(&attr.value),
-            Expr::Subscript(sub) => {
-                self.expr(&sub.value);
-                self.expr(&sub.slice);
+            HirExpr::Attribute { value, .. }
+            | HirExpr::Starred { value, .. }
+            | HirExpr::Await { value, .. }
+            | HirExpr::YieldFrom { value, .. }
+            | HirExpr::Yield {
+                value: Some(value), ..
+            } => self.expr(*value),
+            HirExpr::Subscript { value, slice, .. } => {
+                self.expr(*value);
+                self.expr(*slice);
             }
-            Expr::Slice(slice) => {
-                if let Some(lower) = &slice.lower {
-                    self.expr(lower);
+            HirExpr::Slice { lower, upper, step } => {
+                if let Some(lower) = lower {
+                    self.expr(*lower);
                 }
-                if let Some(upper) = &slice.upper {
-                    self.expr(upper);
+                if let Some(upper) = upper {
+                    self.expr(*upper);
                 }
-                if let Some(step) = &slice.step {
-                    self.expr(step);
+                if let Some(step) = step {
+                    self.expr(*step);
                 }
             }
-            Expr::Tuple(tuple) => self.exprs(&tuple.elts),
-            Expr::List(list) => self.exprs(&list.elts),
-            Expr::Set(set) => self.exprs(&set.elts),
-            Expr::Dict(dict) => {
-                for item in &dict.items {
-                    if let Some(key) = &item.key {
+            HirExpr::Tuple { elts, .. }
+            | HirExpr::List { elts, .. }
+            | HirExpr::Set { elts, .. } => self.exprs(&elts.clone()),
+            HirExpr::Dict { items, .. } => {
+                for (key, value) in items.clone() {
+                    if let Some(key) = key {
                         self.expr(key);
                     }
-                    self.expr(&item.value);
-                }
-            }
-            Expr::Starred(starred) => self.expr(&starred.value),
-            Expr::Await(awaited) => self.expr(&awaited.value),
-            Expr::Yield(yielded) => {
-                if let Some(value) = &yielded.value {
                     self.expr(value);
                 }
             }
-            Expr::YieldFrom(delegation) => self.expr(&delegation.value),
-            Expr::FString(fstring) => {
-                for part in &fstring.value {
-                    if let FStringPartRef::FString(part) = part {
-                        for elt in &part.elements {
-                            if let InterpolatedStringElement::Interpolation(interp) = elt {
-                                self.expr(&interp.expression);
-                            }
-                        }
-                    }
-                }
-            }
+            HirExpr::FString { interpolations, .. } => self.exprs(&interpolations.clone()),
             _ => {}
         }
     }
 
-    fn exprs(&mut self, exprs: &[Expr]) {
-        for expr in exprs {
-            self.expr(expr);
+    fn exprs(&mut self, exprs: &[ExprId<'a>]) {
+        for &id in exprs {
+            self.expr(id);
         }
     }
 }
