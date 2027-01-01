@@ -34,8 +34,8 @@ use ty_python_semantic::types::Type;
 
 use super::nodes::{
     AssertNode, ComprehensionNode, DecoratorNode, ExprNode, FunctionDefNode, GeneratorNode,
-    LambdaNode, MatchClassNode, NameNode, OwnedNameNode, PatternNode, StmtSliceNode, TryNode,
-    WithItemNode, WithNode,
+    LambdaNode, MatchClassNode, NameNode, OwnedNameNode, PatternNode, StmtNode, StmtSliceNode,
+    TryNode, WithItemNode, WithNode,
 };
 use super::ops::HirPythonVersion;
 
@@ -497,5 +497,96 @@ impl<'a, 'db> Context<'a, 'db> {
             .iter()
             .map(ExprNode)
             .collect()
+    }
+
+    pub(crate) fn accepts_name(
+        &self,
+        definer: usize,
+        def: FunctionDefNode<'_>,
+        owner: usize,
+    ) -> bool {
+        classes::accepts_name(self, definer, def.0, owner)
+    }
+
+    pub(crate) fn named_bound<'e>(
+        &self,
+        expr: ExprNode<'e>,
+        outcome: Option<bool>,
+    ) -> HashSet<&'e str> {
+        let _ = self;
+        named::bound(expr.0, outcome)
+    }
+
+    pub(crate) fn is_final(&self, name: NameNode<'_>) -> bool {
+        analysis::is_final(self.model, name.0)
+    }
+
+    pub(crate) fn is_implicit_name(&self, name: NameNode<'_>) -> bool {
+        analysis::implicit(self.model, name.0)
+    }
+
+    pub(crate) fn lambda_walrus_targets<'e>(&self, lambda: LambdaNode<'e>) -> Vec<&'e str> {
+        let _ = self;
+        named::targets(&lambda.0.body)
+            .into_iter()
+            .map(|target| target.id.as_str())
+            .collect()
+    }
+
+    pub(crate) fn stored_names<'b>(&self, stmt: StmtNode<'b>) -> Vec<&'b str> {
+        let _ = self;
+        analysis::stored_names(stmt.0)
+    }
+
+    pub(crate) fn stmt_is_gated(&self, stmt: StmtNode<'_>, gated: &[TextRange]) -> bool {
+        struct Nested(Vec<TextRange>);
+        impl<'e> Visitor<'e> for Nested {
+            fn visit_stmt(&mut self, stmt: &'e Stmt) {
+                self.0.push(stmt.range());
+            }
+        }
+        let _ = self;
+        let mut nested = Nested(Vec::new());
+        visitor::walk_stmt(&mut nested, stmt.0);
+        let outer = stmt.range();
+        gated.iter().any(|&range| {
+            range.contains_range(outer)
+                || (outer.contains_range(range)
+                    && !nested.0.iter().any(|inner| inner.contains_range(range)))
+        })
+    }
+
+    pub(crate) fn header_target_names(&self, stmt: StmtNode<'_>) -> Vec<String> {
+        let _ = self;
+        named::header_targets(stmt.0)
+            .into_iter()
+            .map(|name| name.id.to_string())
+            .collect()
+    }
+
+    pub(crate) fn is_overload_def(&self, def: FunctionDefNode<'_>) -> bool {
+        decorators::overload(self.model, def.0)
+    }
+
+    pub(crate) fn is_decorated_def(&self, def: FunctionDefNode<'_>) -> bool {
+        decorators::decorated(self.program, self.module, def.0)
+    }
+
+    pub(crate) fn running_decorators<'e>(
+        &self,
+        def: FunctionDefNode<'e>,
+    ) -> Vec<DecoratorNode<'e>> {
+        decorators::running(self.program, self.module, def.0)
+            .into_iter()
+            .map(DecoratorNode)
+            .collect()
+    }
+
+    pub(crate) fn binding_callable_name(&self, module: usize, name: &str) -> Option<(usize, &str)> {
+        match self.program.binding(module, name) {
+            program::Binding::Function(source, def) => Some((source, def.name.as_str())),
+            program::Binding::Class(source, class) => Some((source, class.name.as_str())),
+            _ => None,
+        }
     }
 }

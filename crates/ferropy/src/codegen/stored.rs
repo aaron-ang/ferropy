@@ -172,13 +172,13 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         let found = if let Some(name) = expr.as_name() {
-            let found = self.named_function(expr.as_ast(), name.as_ast(), "reading")?;
+            let found = self.named_function(&expr, name, "reading")?;
             if found.is_none() {
                 return Ok(Some((quote!(unreachable!()), RustType::Function)));
             }
             found
         } else if let Some(attr) = expr.as_attr() {
-            self.module_attribute_function(expr.as_ast(), attr.as_ast(), "reading")?
+            self.module_attribute_function(&expr, attr, "reading")?
         } else {
             None
         };
@@ -727,7 +727,7 @@ impl Emitter<'_, '_> {
             .map(|(parameter, &(_, ty))| (parameter.name.as_str(), ty))
             .collect::<Vec<_>>();
         self.generating += 1;
-        let emitted = self.lambda_scope(lambda.as_ast(), &params, |emitter| {
+        let emitted = self.lambda_scope(lambda, &params, |emitter| {
             let body = lambda.body();
             let result = emitter.expr(body.as_ast())?;
             if result.1 == RustType::Iterable {

@@ -585,7 +585,7 @@ impl Emitter<'_, '_> {
             for condition in generator.ifs() {
                 let before = scope.bound.clone();
                 tests.push(scope.condition(condition.as_ast())?);
-                scope.bind_named(&before, condition.as_ast(), Some(true));
+                scope.bind_named(&before, condition, Some(true));
             }
             Ok(())
         })?;

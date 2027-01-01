@@ -697,7 +697,7 @@ impl Emitter<'_, '_> {
                 self.initialize_object(call, 0, inferred)
             }
             Lookup::Instance | Lookup::Exception(_) if dunder == Some(Dunder::InitSubclass) => {
-                self.end_init_subclass(call, inferred)
+                self.end_init_subclass(CallNode::from_ast(call), inferred)
             }
             Lookup::Instance | Lookup::Exception(_)
                 if let Some(text) = dunder.filter(|dunder| dunder.converts_to_text()) =>

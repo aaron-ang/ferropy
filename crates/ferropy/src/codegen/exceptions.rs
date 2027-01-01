@@ -154,7 +154,7 @@ impl Emitter<'_, '_> {
     pub(super) fn assert(&mut self, assert: AssertNode<'_>) -> Result<()> {
         let before = self.bound.clone();
         let test = self.condition(assert.test().as_ast())?;
-        self.bind_named(&before, assert.test().as_ast(), Some(false));
+        self.bind_named(&before, assert.test(), Some(false));
         let fails = self.capture(|scope| {
             let message = match assert.msg() {
                 Some(_) if scope.resolve().assert_passes(assert) => {
@@ -173,7 +173,7 @@ impl Emitter<'_, '_> {
             });
             Ok(())
         })?;
-        self.bind_named(&before, assert.test().as_ast(), Some(true));
+        self.bind_named(&before, assert.test(), Some(true));
         self.push(if self.resolve().expr_is_false(assert.test()) {
             fails
         } else {

@@ -4,7 +4,7 @@
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use ruff_python_ast::{Expr, ExprAttribute, StmtAugAssign};
+use ruff_python_ast::{Expr, ExprAttribute};
 use ruff_text_size::Ranged;
 
 use super::{ClassGuard, description, narrow, reads_as_value};
@@ -23,7 +23,7 @@ use crate::{
         projection::Consumption,
         stmt::{self, Source},
     },
-    hir::nodes::AttrNode,
+    hir::nodes::{AttrNode, AugAssignNode},
     rust_type::{self, Class, Receivers, RustType, Union},
 };
 
@@ -554,10 +554,11 @@ impl Emitter<'_, '_> {
     // Assign `value`, which the code before has evaluated, to an attribute.
     pub(in crate::codegen) fn set_attribute(
         &mut self,
-        attr: &ExprAttribute,
+        attr: AttrNode<'_>,
         value: TokenStream,
         source: Source,
     ) -> Result<()> {
+        let attr = attr.as_ast();
         let value = match source {
             Source::Typed(ty) => (value, ty),
             Source::Boxed => expr::unbox(value, self.ty(attr)?)?,
@@ -572,9 +573,11 @@ impl Emitter<'_, '_> {
     // the right side.
     pub(in crate::codegen) fn augment_attribute(
         &mut self,
-        assign: &StmtAugAssign,
-        attr: &ExprAttribute,
+        assign: AugAssignNode<'_>,
+        attr: AttrNode<'_>,
     ) -> Result<()> {
+        let assign = assign.as_ast();
+        let attr = attr.as_ast();
         let block = self.capture(|scope| {
             let Some(target) = scope.target(attr)? else {
                 return Ok(());
@@ -652,7 +655,8 @@ impl Emitter<'_, '_> {
         quote!(target)
     }
 
-    pub(in crate::codegen) fn delete_attribute(&mut self, attr: &ExprAttribute) -> Result<()> {
+    pub(in crate::codegen) fn delete_attribute(&mut self, attr: AttrNode<'_>) -> Result<()> {
+        let attr = attr.as_ast();
         let Some(target) = self.target(attr)? else {
             return Ok(());
         };

@@ -113,7 +113,7 @@ impl Emitter<'_, '_> {
         } else {
             (self.boxed(subject_expr)?, RustType::Value)
         };
-        self.bind_named(&before, subject_expr, None);
+        self.bind_named(&before, ExprNode::from_ast(subject_expr), None);
         let subject = Tested {
             place: format_ident!("subject"),
             ty,
@@ -144,7 +144,7 @@ impl Emitter<'_, '_> {
                     let guard = hir_body.expr(guard_id).ast;
                     let matched = self.bound.clone();
                     test.conditions.push(self.truth(guard)?);
-                    self.bind_named(&matched, guard, Some(true));
+                    self.bind_named(&matched, ExprNode::from_ast(guard), Some(true));
                 }
                 let condition = test.condition();
                 let body = self.block(hir_body, case.body)?;
@@ -383,7 +383,7 @@ impl Emitter<'_, '_> {
             }
             return Ok(());
         }
-        let classes = self.classes(cls.as_ast())?;
+        let classes = self.classes(cls)?;
         test.conditions
             .push(quote!(#place.is_instance(&[#(#classes),*])));
         if self.resolve().class_pattern_is_builtin(cls) {

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprName, Stmt, StmtClassDef, StmtFunctionDef};
+use ruff_python_ast::{Expr, ExprName, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
 
 use super::{CALL, ClassGuard, copy_key, method_key};
@@ -28,7 +28,7 @@ use crate::{
     },
     hir::{
         decl::HirFunction,
-        nodes::{DecoratorNode, ExprNode, FunctionDefNode},
+        nodes::{ClassDefNode, DecoratorNode, ExprNode, FunctionDefNode, NameNode, StmtNode},
     },
     rust_type::RustType,
     syntax,
@@ -79,7 +79,8 @@ impl Emitter<'_, '_> {
 
     // Run a class statement: bind what its body binds, in order, then its
     // name.
-    pub(in crate::codegen) fn class_definition(&mut self, class: &StmtClassDef) -> Result<()> {
+    pub(in crate::codegen) fn class_definition(&mut self, class: ClassDefNode<'_>) -> Result<()> {
+        let class = class.as_ast();
         let index = self.classes.defined_by(&self.model, class);
         // Record each rejection and go on, so one run reports them all.
         if let Err(error) = self.check_markers(&DecoratorNode::from_slice(&class.decorator_list)) {
@@ -107,7 +108,7 @@ impl Emitter<'_, '_> {
                         Err(error) => scope.rejected.push(error.downcast()?),
                     }
                     if let Stmt::AnnAssign(assign) = stmt
-                        && !scope.gated(stmt)
+                        && !scope.gated(StmtNode::from_ast(stmt))
                         && let Err(error) =
                             scope.check_annotation(ExprNode::from_ast(&assign.annotation))
                     {
@@ -118,8 +119,8 @@ impl Emitter<'_, '_> {
             })
         });
         self.class_body = outer;
-        self.init_subclass(class, body?)?;
-        self.metaclass_hooks(class, index, &bound)?;
+        self.init_subclass(ClassDefNode::from_ast(class), body?)?;
+        self.metaclass_hooks(ClassDefNode::from_ast(class), index, &bound)?;
         self.store_field_defaults(index)?;
         if self.returns.is_some() {
             self.bound.insert(class.name.to_string());
@@ -131,7 +132,8 @@ impl Emitter<'_, '_> {
 
     // Run a statement of a class body, and return the value that it binds.
     fn class_statement<'c>(&mut self, class: usize, stmt: &'c Stmt) -> Result<Option<Bound<'c>>> {
-        if self.gated(stmt) || analysis::unreachable(&self.model, stmt.range()) {
+        if self.gated(StmtNode::from_ast(stmt)) || analysis::unreachable(&self.model, stmt.range())
+        {
             return Ok(None);
         }
         let assign_target = match stmt {
@@ -150,7 +152,9 @@ impl Emitter<'_, '_> {
         }
         let (target, value) = match stmt {
             Stmt::FunctionDef(def) if decorators::overload(&self.model, def) => {
-                return self.function_definition(def).map(|()| None);
+                return self
+                    .function_definition(FunctionDefNode::from_ast(def))
+                    .map(|()| None);
             }
             Stmt::FunctionDef(def) => {
                 self.check_markers(&DecoratorNode::from_slice(&def.decorator_list))?;
@@ -162,8 +166,8 @@ impl Emitter<'_, '_> {
                         .decorated_method(class, def, &name, &key)
                         .map(|()| None);
                 }
-                let defaults = self.def_default_operands(def);
                 let def_node = FunctionDefNode::from_ast(def);
+                let defaults = self.def_default_operands(def_node);
                 self.store_defaults(&key, &defaults, |scope| scope.check_signature(def_node))?;
                 return self
                     .store_method_value(class, def, &name, role)
@@ -201,7 +205,11 @@ impl Emitter<'_, '_> {
         };
         let ty = value.1;
         self.write_class(name, class, &key, value)?;
-        Ok(Some(Bound { name, key, ty }))
+        Ok(Some(Bound {
+            name: NameNode::from_ast(name),
+            key,
+            ty,
+        }))
     }
 
     // Run the `def` of the decorated method `name` of `class`, which stores
@@ -230,8 +238,8 @@ impl Emitter<'_, '_> {
             .into_iter()
             .map(|d| (d.range(), Operand::Expr(&d.expression)))
             .collect();
-        let defaults = self.def_default_operands(def);
         let def_node = FunctionDefNode::from_ast(def);
+        let defaults = self.def_default_operands(def_node);
         let value = self.decorate(
             &decs,
             |scope| scope.store_defaults(key, &defaults, |scope| scope.check_signature(def_node)),

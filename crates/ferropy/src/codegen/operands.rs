@@ -38,7 +38,7 @@ use crate::{
     },
     hir::{
         body::{BlockId, HirBody, StmtId},
-        nodes::{CallNode, ExprNode, FunctionDefNode},
+        nodes::{CallNode, ExprNode, FunctionDefNode, NameNode, StmtNode, SubscriptNode},
         ops::HirCmpOp,
         resolve::{
             Model, builtins,
@@ -77,6 +77,13 @@ pub(super) fn call_keyword_args(call: CallNode<'_>) -> Vec<KeywordArg<'_>> {
 impl<'e> Operand<'e> {
     pub(super) fn from_node(node: ExprNode<'e>) -> Self {
         Self::Expr(node.as_ast())
+    }
+
+    pub(super) fn as_node(&self) -> Option<ExprNode<'e>> {
+        match self {
+            Operand::Expr(expr) => Some(ExprNode::from_ast(expr)),
+            _ => None,
+        }
     }
 
     pub(super) fn start(&self) -> TextSize {
@@ -160,6 +167,10 @@ pub(super) fn positional_args(args: &[Expr]) -> Vec<Operand<'_>> {
     args.iter().map(Operand::Expr).collect()
 }
 
+pub(super) fn positional_arg_nodes<'e>(args: &[ExprNode<'e>]) -> Vec<Operand<'e>> {
+    args.iter().copied().map(Operand::from_node).collect()
+}
+
 pub(super) fn keyword_args(keywords: &[Keyword]) -> Vec<KeywordArg<'_>> {
     keywords
         .iter()
@@ -198,6 +209,10 @@ impl Ranged for CallSite<'_> {
 pub(super) struct SubscriptSite<'e>(pub(super) &'e ExprSubscript);
 
 impl<'e> SubscriptSite<'e> {
+    pub(super) fn from_node(sub: SubscriptNode<'e>) -> Self {
+        Self(sub.as_ast())
+    }
+
     pub(super) fn target(self) -> Operand<'e> {
         Operand::Expr(&self.0.value)
     }
@@ -220,6 +235,12 @@ impl Ranged for SubscriptSite<'_> {
 /// An opaque statement-site handle passed through emitters that do not import `ruff_python_ast`.
 #[derive(Clone, Copy)]
 pub(super) struct StmtSite<'e>(pub(super) &'e Stmt);
+
+impl<'e> StmtSite<'e> {
+    pub(super) fn from_node(stmt: StmtNode<'e>) -> Self {
+        Self(stmt.as_ast())
+    }
+}
 
 impl Ranged for StmtSite<'_> {
     fn range(&self) -> TextRange {
@@ -432,7 +453,7 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(Expr::Name(name)) = operand else {
             return None;
         };
-        self.stored(name)
+        self.stored(NameNode::from_ast(name))
     }
 
     pub(super) fn observed_operand(&mut self, operand: &Operand) -> Result<Typed> {
@@ -528,7 +549,7 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(Expr::Name(name)) = operand else {
             return Ok(None);
         };
-        let (value, ty) = self.read(name, false)?;
+        let (value, ty) = self.read(NameNode::from_ast(name), false)?;
         Ok((ty == RustType::Int).then_some(value))
     }
 
@@ -617,9 +638,9 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(Expr::Name(name)) = operand else {
             return Ok(None);
         };
-        let (haystack, _) = self.read(name, false)?;
+        let (haystack, _) = self.read(NameNode::from_ast(name), false)?;
         if self
-            .stored(name)
+            .stored(NameNode::from_ast(name))
             .is_some_and(|(place, _)| self.ownership.same_place(&place, &haystack))
         {
             return Ok(Some(haystack));
@@ -924,13 +945,12 @@ impl<'db> Emitter<'_, 'db> {
 
     pub(super) fn def_default_operands<'d>(
         &self,
-        def: &'d StmtFunctionDef,
+        def: FunctionDefNode<'d>,
     ) -> Vec<Option<Operand<'d>>> {
-        def.parameters
+        def.as_ast()
+            .parameters
             .iter_non_variadic_params()
-            .skip(usize::from(
-                self.implicit_parameter(FunctionDefNode::from_ast(def)) == Implicit::Class,
-            ))
+            .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
             .map(|param| param.default.as_deref().map(Operand::Expr))
             .collect()
     }
@@ -947,7 +967,7 @@ impl<'db> Emitter<'_, 'db> {
         }
         match function {
             Expr::Name(name) if !analysis::builtin(&self.model, function, &name.id) => {
-                self.guard(crate::hir::nodes::NameNode::from_ast(name))
+                self.guard(NameNode::from_ast(name))
             }
             Expr::Attribute(attr) => {
                 let checks = self.attribute_checks(crate::hir::nodes::AttrNode::from_ast(attr))?;
@@ -1104,7 +1124,7 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(Expr::Call(call)) = operand else {
             bail!("{}: expected call", self.location(operand.start()));
         };
-        self.emit_call(call, ty, consumption)
+        self.emit_call(CallNode::from_ast(call), ty, consumption)
     }
 
     pub(super) fn python_type<'e>(&self, expr: impl Into<ExprRef<'e>>) -> String {
@@ -1241,7 +1261,7 @@ impl<'db> Emitter<'_, 'db> {
         branch: Option<bool>,
     ) {
         if let Operand::Expr(expr) = operand {
-            self.bind_named(before, expr, branch);
+            self.bind_named(before, ExprNode::from_ast(expr), branch);
         }
     }
 
@@ -1268,7 +1288,8 @@ impl<'db> Emitter<'_, 'db> {
             );
         };
         if let Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) = target {
-            self.unpack(elts, &quote!(item))
+            let nodes: Vec<_> = elts.iter().map(ExprNode::from_ast).collect();
+            self.unpack(&nodes, &quote!(item))
         } else {
             self.assign_target(target, quote!(item), Source::Boxed)
         }
@@ -1360,7 +1381,7 @@ impl<'db> Emitter<'_, 'db> {
             return Ok(None);
         };
         match expr {
-            Expr::Name(name) => self.guard(crate::hir::nodes::NameNode::from_ast(name)),
+            Expr::Name(name) => self.guard(NameNode::from_ast(name)),
             Expr::Attribute(attr) => self
                 .attribute_checks(crate::hir::nodes::AttrNode::from_ast(attr))
                 .map(Some),

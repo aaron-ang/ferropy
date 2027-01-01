@@ -33,11 +33,16 @@ impl Emitter<'_, '_> {
             operands,
         };
         if self.compares_unseen(cmp) {
-            self.only_inspects(operands.iter().map(|&id| ctx.ast(id)));
+            self.only_inspects(operands.iter().map(|&id| ctx.expr_node(id).as_ast()));
         }
-        let first = Operand::Expr(ctx.ast(operands[0]));
+        let first = Operand::from_node(ctx.expr_node(operands[0]));
         if ops.len() == 1 {
-            return self.compared(cmp, 0, &first, &Operand::Expr(ctx.ast(operands[1])));
+            return self.compared(
+                cmp,
+                0,
+                &first,
+                &Operand::from_node(ctx.expr_node(operands[1])),
+            );
         }
         // Python evaluates both sides of the first comparison before it
         // compares them.
@@ -76,7 +81,12 @@ impl Emitter<'_, '_> {
     fn chain(&mut self, cmp: Comparison, index: usize, left: &Operand) -> Result<TokenStream> {
         let right = cmp.operands[index + 1];
         if index + 1 == cmp.ops.len() {
-            return self.compared(cmp, index, left, &Operand::Expr(cmp.ctx.ast(right)));
+            return self.compared(
+                cmp,
+                index,
+                left,
+                &Operand::from_node(cmp.ctx.expr_node(right)),
+            );
         }
         let (right, evaluate) = self.held(cmp.ctx, index + 1, right)?;
         let test = self.compared(cmp, index, left, &right)?;
@@ -101,7 +111,7 @@ impl Emitter<'_, '_> {
         id: ExprId<'e>,
     ) -> Result<(Operand<'e>, Sequence)> {
         let mut sequence = Sequence::default();
-        let expr = ctx.ast(id);
+        let expr = ctx.expr_node(id).as_ast();
         if self.stable(expr) {
             return Ok((Operand::Expr(expr), sequence));
         }
@@ -183,7 +193,10 @@ impl Emitter<'_, '_> {
             let test = quote!(#a.equals(&#b)?);
             return Ok(negate_if(*op != HirCmpOp::Eq, test));
         }
-        let (left_ast, right_ast) = (cmp.ctx.ast(left_id), cmp.ctx.ast(right_id));
+        let (left_ast, right_ast) = (
+            cmp.ctx.expr_node(left_id).as_ast(),
+            cmp.ctx.expr_node(right_id).as_ast(),
+        );
         if l == r && ordering && matches!(l, List | Tuple | RustType::Slice) {
             self.check_ordered_pair(*op, left_ast, right_ast)?;
             let order = order(*op);
@@ -231,8 +244,8 @@ impl Emitter<'_, '_> {
         let range = ctx.range(left_id).cover(ctx.range(right_id));
         let a = self.value_operand(left)?;
         let b = self.value_operand(right)?;
-        let left = self.operator_operand(&Operand::Expr(ctx.ast(left_id)), a);
-        let right = self.operator_operand(&Operand::Expr(ctx.ast(right_id)), b);
+        let left = self.operator_operand(&Operand::from_node(ctx.expr_node(left_id)), a);
+        let right = self.operator_operand(&Operand::from_node(ctx.expr_node(right_id)), b);
         let (code, _) = self.object_ordering(range, op, left, right)?;
         // The parentheses keep a block that a chain joins with `&&` an
         // expression.

@@ -399,7 +399,7 @@ impl Emitter<'_, '_> {
                         && value.1 != ty
                         && arg
                             .as_name()
-                            .is_some_and(|name| self.stored(name.as_ast()).is_some()) =>
+                            .is_some_and(|name| self.stored(name).is_some()) =>
                 {
                     self.expr(arg.as_ast())?
                 }

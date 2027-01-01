@@ -93,8 +93,8 @@ impl Emitter<'_, '_> {
             range,
             kind: operators::Operation::Binary(op),
         };
-        let left = self.operator_operand(&CallOperand::Expr(ctx.ast(left_id)), left);
-        let right = self.operator_operand(&CallOperand::Expr(ctx.ast(right_id)), right);
+        let left = self.operator_operand(&CallOperand::from_node(ctx.expr_node(left_id)), left);
+        let right = self.operator_operand(&CallOperand::from_node(ctx.expr_node(right_id)), right);
         self.operate(operation, left, right, inferred)
     }
 

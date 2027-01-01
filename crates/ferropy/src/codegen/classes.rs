@@ -184,7 +184,7 @@ impl Emitter<'_, '_> {
                 class.key == format!("{enclosing}.<locals>.{}", class.statement.name)
             });
             if own && !self.bound.contains(name.id.as_str()) {
-                return Err(call_ops::unrun(name, verb));
+                return Err(call_ops::unrun(NameNode::from_ast(name), verb));
             }
             return Ok(ClassGuard::Declared(None));
         }
@@ -208,8 +208,10 @@ impl Emitter<'_, '_> {
             _ => {}
         }
         let found = match expr {
-            Expr::Name(name) => self.named_function(name, name, verb)?,
-            Expr::Attribute(attr) => self.module_attribute_function(attr, attr, verb)?,
+            Expr::Name(name) => self.named_function(name, NameNode::from_ast(name), verb)?,
+            Expr::Attribute(attr) => {
+                self.module_attribute_function(attr, AttrNode::from_ast(attr), verb)?
+            }
             _ => None,
         };
         Ok(found.map_or(ClassGuard::Undeclared, |(_, guard)| {
@@ -440,7 +442,7 @@ impl Emitter<'_, '_> {
         let narrowed = self.ty(expr)?;
         if let Expr::Name(name) = expr
             && let Some((place, storage @ RustType::Optional(&RustType::Object(class)))) =
-                self.stored(name)
+                self.stored(NameNode::from_ast(name))
             && !expr::casts(storage, narrowed)
             && matches!(narrowed, RustType::Object(_))
         {

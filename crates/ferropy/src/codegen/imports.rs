@@ -590,7 +590,7 @@ impl Emitter<'_, '_> {
             if self.early.contains(key) && !lazy {
                 return Ok(None);
             }
-            self.check_builtin_fallback(name.as_ast())?;
+            self.check_builtin_fallback(name)?;
             let (path, _) = self.global(self.module, key, RustType::None);
             return Ok(Some(quote!(rt::Global::name(&#path, #key)?;)));
         }

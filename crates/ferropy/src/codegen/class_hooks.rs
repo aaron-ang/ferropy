@@ -3,9 +3,6 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{
-    Arguments, AtomicNodeIndex, ExprCall, ExprName, StmtClassDef, StmtFunctionDef,
-};
 use ruff_text_size::{Ranged, TextRange};
 use syn::Index;
 
@@ -17,12 +14,15 @@ use crate::analysis::{
     classes::{Base, Lookup, Role},
     dunder::Dunder,
 };
-use crate::hir::{ops::HirPythonVersion, resolve::classes as resolve_classes};
+use crate::hir::{
+    nodes::{CallNode, ClassDefNode, FunctionDefNode, NameNode},
+    ops::HirPythonVersion,
+};
 use crate::rust_type::{Receivers, RustType};
 
 // A value that the body of a class statement binds.
 pub(super) struct Bound<'c> {
-    pub(super) name: &'c ExprName,
+    pub(super) name: NameNode<'c>,
     // The attribute's name, after private name mangling.
     pub(super) key: String,
     pub(super) ty: RustType,
@@ -86,7 +86,7 @@ impl Emitter<'_, '_> {
             ty => ty.receivers(),
         };
         let Some(receivers) = receivers else {
-            return self.check_unnamed(*name, *ty).map(|()| None);
+            return self.check_unnamed(name, *ty).map(|()| None);
         };
         let mut family = self.program.classes.concrete(receivers).into_iter();
         if !family.any(|concrete| self.classes.defined(concrete, Dunder::SetName).is_some()) {
@@ -99,8 +99,8 @@ impl Emitter<'_, '_> {
     // Report whether the `__set_name__` that `def` in the body of the class at
     // `definer` declares takes the class at `owner` and a name. ty does not check
     // the call.
-    fn accepts_name(&self, definer: usize, def: &StmtFunctionDef, owner: usize) -> bool {
-        resolve_classes::accepts_name(&self.resolve(), definer, def, owner)
+    fn accepts_name(&self, definer: usize, def: FunctionDefNode<'_>, owner: usize) -> bool {
+        self.resolve().accepts_name(definer, def, owner)
     }
 
     // Call `__set_name__` on the object that `named` holds, for the attribute
@@ -128,7 +128,7 @@ impl Emitter<'_, '_> {
                 let Some((definer, def)) = scope.classes.defined(concrete, Dunder::SetName) else {
                     return Ok(nothing);
                 };
-                if !scope.accepts_name(definer, def, owner) {
+                if !scope.accepts_name(definer, FunctionDefNode::from_ast(def), owner) {
                     return Err(unaccepted());
                 }
                 scope.call_later([owner], &range);
@@ -169,20 +169,16 @@ impl Emitter<'_, '_> {
     // Call `object.__init_subclass__`, which does nothing but reject arguments.
     pub(super) fn end_init_subclass(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         inferred: RustType,
     ) -> Result<Typed> {
         let done = (quote!(()), RustType::None);
-        if call.arguments.is_empty() {
+        if call.is_empty() {
             return Ok(done);
         }
-        match self.pass_nothing(
-            crate::hir::nodes::CallNode::from_ast(call),
-            "object.__init_subclass__",
-            0,
-        )? {
+        match self.pass_nothing(call, "object.__init_subclass__", 0)? {
             Some(checks) => Ok(imports::guarded(Some(checks), done)),
-            None => self.undeclared_class(call, inferred),
+            None => self.undeclared_class(&call, inferred),
         }
     }
 
@@ -232,8 +228,12 @@ impl Emitter<'_, '_> {
     // Run `body`, the statements of the class statement `class`, and then the
     // `__init_subclass__` that the class inherits. The keyword arguments of the
     // statement run before the body.
-    pub(super) fn init_subclass(&mut self, class: &StmtClassDef, body: TokenStream) -> Result<()> {
-        let index = self.classes.defined_by(&self.model, class);
+    pub(super) fn init_subclass(
+        &mut self,
+        class: ClassDefNode<'_>,
+        body: TokenStream,
+    ) -> Result<()> {
+        let index = self.classes.defined_by(&self.model, class.as_ast());
         let name = Dunder::InitSubclass.into();
         let Lookup::Function {
             owner,
@@ -246,37 +246,13 @@ impl Emitter<'_, '_> {
         };
         let Some(sig) = self.method_signature(owner, index, name, Role::Class) else {
             self.push(body);
-            self.undeclared_class(&class.name, RustType::None)?;
+            self.undeclared_class(&class.name_range(), RustType::None)?;
             return Ok(());
         };
-        let (parent, arguments) = class
-            .bases()
-            .first()
-            .zip(class.arguments.as_deref())
-            .expect("the class has a parent");
-        let keywords: Vec<_> = arguments
-            .keywords
-            .iter()
-            .filter(|kw| kw.arg.as_deref() != Some("metaclass"))
-            .cloned()
-            .collect();
-        let call = ExprCall {
-            node_index: AtomicNodeIndex::NONE,
-            range_start: class.name.start(),
-            func: Box::new(parent.clone()),
-            arguments: Arguments {
-                args: [].into(),
-                keywords: keywords.into(),
-                ..arguments.clone()
-            },
-        };
+        let call = class.init_subclass_call();
         let label = format!("{}.{name}", self.classes.entries[owner].statement.name);
-        let (code, _): Typed = self.invoke_on(
-            crate::hir::nodes::CallNode::from_ast(&call),
-            sig,
-            &label,
-            &Receiver::Statement(body),
-        )?;
+        let (code, _): Typed =
+            self.invoke_on(call.as_node(), sig, &label, &Receiver::Statement(body))?;
         self.push(code);
         Ok(())
     }
@@ -284,7 +260,7 @@ impl Emitter<'_, '_> {
     // Run `Meta.__new__` and `Meta.__init__` after the body of `class` finishes.
     pub(super) fn metaclass_hooks(
         &mut self,
-        class: &StmtClassDef,
+        class: ClassDefNode<'_>,
         index: usize,
         bound: &[Bound],
     ) -> Result<()> {
@@ -302,8 +278,8 @@ impl Emitter<'_, '_> {
         if new_hook.is_none() && init_hook.is_none() {
             return Ok(());
         }
-        let at = class.name.start();
-        let cls_name = class.name.as_str();
+        let at = class.name_range().start();
+        let cls_name = class.name();
         let module_name = self.program.modules[self.module].name.as_str();
         let mut base_items = Vec::new();
         for base in &self.classes.entries[index].bases {
@@ -343,11 +319,10 @@ impl Emitter<'_, '_> {
         }
         let extra_kw: Vec<(String, Typed)> = class
             .keywords()
-            .iter()
-            .filter(|kw| kw.arg.as_deref().is_some_and(|name| name != "metaclass"))
+            .filter(|kw| kw.arg().is_some_and(|name| name != "metaclass"))
             .map(|kw| {
-                let name = kw.arg.as_ref().expect("named keyword").to_string();
-                let val = self.expr(&kw.value)?;
+                let name = kw.arg().expect("named keyword").to_owned();
+                let val = self.expr(kw.value())?;
                 Ok((name, val))
             })
             .collect::<Result<_>>()?;

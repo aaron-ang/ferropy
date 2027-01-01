@@ -9,7 +9,6 @@ use std::{
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprLambda, ExprName, ExprNamed};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::comprehensions::Variable;
@@ -18,8 +17,11 @@ use super::{
     expr::{self, Typed, casts},
     functions, stmt, unwind,
 };
-use crate::analysis::{self, named, ownership::Operations};
-use crate::hir::{nodes::NameNode, resolve};
+use crate::analysis::{self, ownership::Operations};
+use crate::hir::{
+    nodes::{ExprNode, LambdaNode, NameNode, NamedExprNode},
+    resolve,
+};
 use crate::rust_type::RustType;
 
 // How code reads a module-level name kept as state, which decides the
@@ -153,10 +155,10 @@ fn holds(storage: RustType, narrowed: RustType) -> bool {
     }
 }
 
-fn unbound(name: &ExprName) -> anyhow::Error {
+fn unbound(name: NameNode<'_>) -> anyhow::Error {
     Unsupported::unbound(
-        name,
-        format!("reading `{}` before every path assigns it", name.id),
+        &name,
+        format!("reading `{}` before every path assigns it", name.id()),
     )
 }
 
@@ -240,23 +242,28 @@ impl Emitter<'_, '_> {
     pub(super) fn bind_named(
         &mut self,
         before: &HashSet<String>,
-        expr: &Expr,
+        expr: ExprNode<'_>,
         outcome: Option<bool>,
     ) {
         self.bound.clone_from(before);
-        let names = named::bound(expr, outcome);
-        self.bound.extend(names.into_iter().map(str::to_owned));
+        let names: Vec<_> = self
+            .resolve()
+            .named_bound(expr, outcome)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        self.bound.extend(names);
     }
 
     // Emit `name := value`, which produces the value it assigns.
-    pub(super) fn named(&mut self, named: &ExprNamed) -> Result<Typed> {
-        let Expr::Name(name) = named.target.as_ref() else {
+    pub(super) fn named(&mut self, named: NamedExprNode<'_>) -> Result<Typed> {
+        let Some(name) = named.target().as_name() else {
             bail!(
                 "{}: unsupported assignment target",
                 self.location(named.start())
             );
         };
-        let (value, ty) = self.expr(&named.value)?;
+        let (value, ty) = self.expr(named.value().as_ast())?;
         let value = stmt::ungroup(value);
         let assigned = if ty.is_copy() {
             quote!(value)
@@ -302,14 +309,13 @@ impl Emitter<'_, '_> {
     // names until the body ends.
     pub(super) fn lambda_scope<T>(
         &mut self,
-        lambda: &ExprLambda,
+        lambda: LambdaNode<'_>,
         params: &[(&str, RustType)],
         emit: impl Fn(&mut Self) -> Result<T>,
     ) -> Result<(T, LambdaScope)> {
-        let targets = named::targets(&lambda.body);
+        let targets = self.resolve().lambda_walrus_targets(lambda);
         let mut walrus_names = Vec::new();
-        for target in &targets {
-            let name = target.id.as_str();
+        for &name in &targets {
             if !params.iter().any(|&(param, _)| param == name) && !walrus_names.contains(&name) {
                 walrus_names.push(name);
             }
@@ -333,7 +339,7 @@ impl Emitter<'_, '_> {
         }
         let outer_rebinding = mem::replace(
             &mut self.rebinding,
-            targets.iter().map(|target| target.id.to_string()).collect(),
+            targets.iter().copied().map(str::to_owned).collect(),
         );
         let rejected = self.rejected.len();
         let silenced = self.silenced.len();
@@ -481,17 +487,13 @@ impl Emitter<'_, '_> {
 
     // Return a bound local's storage, ignoring narrowing. A runtime test
     // reads the stored value directly.
-    pub(super) fn stored(&self, name: &ExprName) -> Option<Typed> {
-        let key = name.id.as_str();
+    pub(super) fn stored(&self, name: NameNode<'_>) -> Option<Typed> {
+        let key = name.id();
         if !self.lambda_local(key)
             && let Some(variable) = self.comprehension_variable(key)
         {
             return match variable {
-                Variable::Bound(_)
-                    if !matches!(self.shared_variable(NameNode::from_ast(name)), Ok(None)) =>
-                {
-                    None
-                }
+                Variable::Bound(_) if !matches!(self.shared_variable(name), Ok(None)) => None,
                 Variable::Bound(stored) => Some(stored),
                 Variable::Unbound => None,
             };
@@ -554,21 +556,21 @@ impl Emitter<'_, '_> {
 
     // Read a local at the type ty narrows it to. A borrowed read returns the
     // local itself when no conversion is needed, so the caller must not move it.
-    pub(super) fn read(&mut self, name: &ExprName, owned: bool) -> Result<Typed> {
-        let key = name.id.as_str();
+    pub(super) fn read(&mut self, name: NameNode<'_>, owned: bool) -> Result<Typed> {
+        let key = name.id();
         let parameter = self.lambda_local(key);
         if !parameter && let Some(variable) = self.comprehension_variable(key) {
             let Variable::Bound((place, storage)) = variable else {
                 return Err(unbound(name));
             };
-            let narrowed = self.ty(name)?;
+            let narrowed = self.ty(&name)?;
             if !holds(storage, narrowed) {
                 bail!(
                     "{}: `{key}` narrowed to {narrowed}",
                     self.location(name.start())
                 );
             }
-            if let Some(value) = self.shared_variable(NameNode::from_ast(name))? {
+            if let Some(value) = self.shared_variable(name)? {
                 return load(&value, storage, narrowed, owned, |_| value.clone());
             }
             return load(&place, storage, narrowed, owned, |owned| {
@@ -579,19 +581,19 @@ impl Emitter<'_, '_> {
                 }
             });
         }
-        if !parameter && let Some(value) = self.class_name(name)? {
+        if !parameter && let Some(value) = self.class_name(name.as_ast())? {
             return Ok(value);
         }
-        if !parameter && let Some(value) = self.class_reference_name(name)? {
+        if !parameter && let Some(value) = self.class_reference_name(name.as_ast())? {
             return Ok(value);
         }
-        if !parameter && analysis::implicit(&self.model, name) {
+        if !parameter && analysis::implicit(&self.model, name.as_ast()) {
             return self.module_attribute(name);
         }
         // The gate rejected the read. Continue with ty's type to collect
         // further rejections.
-        if !parameter && self.program.reads_alias_name(self.module, name) {
-            return Ok((quote!(unreachable!()), self.ty(name)?));
+        if !parameter && self.program.reads_alias_name(self.module, name.as_ast()) {
+            return Ok((quote!(unreachable!()), self.ty(&name)?));
         }
         // A lambda's parameter is a local, even in module code.
         let function = parameter || self.returns.is_some();
@@ -599,13 +601,13 @@ impl Emitter<'_, '_> {
         // has deleted.
         let state = if function {
             self.declared.contains(key)
-                || !self.bound.contains(key) && analysis::module_level(&self.model, name)
+                || !self.bound.contains(key) && self.resolve().is_module_level(name)
         } else {
             !self.bound.contains(key) && self.rebound.contains(key)
         };
         if !parameter && state && !self.poisoned.contains(key) {
             self.check_builtin_fallback(name)?;
-            let narrowed = self.ty(name)?;
+            let narrowed = self.ty(&name)?;
             return self.read_global(self.module, key, narrowed, Access::Name);
         }
         // A stored generator's step checks a shared variable when it runs.
@@ -613,7 +615,7 @@ impl Emitter<'_, '_> {
         if !self.bound.contains(key) && !live {
             return Err(unbound(name));
         }
-        let narrowed = self.ty(name)?;
+        let narrowed = self.ty(&name)?;
         // Continue with ty's type to collect further rejections.
         if self.poisoned.contains(key) {
             return Ok((quote!(unreachable!()), narrowed));
@@ -682,13 +684,13 @@ impl Emitter<'_, '_> {
     // module-level name that a builtin shares only if the module binds the
     // name before any code that could call the function. The caller checks
     // that the name is module-level and read in a function.
-    pub(super) fn check_builtin_fallback(&self, name: &ExprName) -> Result<()> {
-        let key = name.id.as_str();
+    pub(super) fn check_builtin_fallback(&self, name: NameNode<'_>) -> Result<()> {
+        let key = name.id();
         if self.early.contains(key) || !resolve::is_python_builtin(key, self.python().minor) {
             return Ok(());
         }
         Err(Unsupported::unbound(
-            name,
+            &name,
             format!(
                 "reading `{key}`, which shadows a builtin, in a function that can run before the module binds it"
             ),
@@ -697,28 +699,28 @@ impl Emitter<'_, '_> {
 
     // Read a module attribute that Python sets before the module's code runs.
     // Native code checks every `assert`, so `__debug__` is true.
-    fn module_attribute(&self, name: &ExprName) -> Result<Typed> {
-        match name.id.as_str() {
+    fn module_attribute(&self, name: NameNode<'_>) -> Result<Typed> {
+        match name.id() {
             "__name__" => {
                 let module = &self.program.modules[self.module].name;
                 Ok((quote!(String::from(#module)), RustType::String))
             }
             "__debug__" => Ok((quote!(true), RustType::Bool)),
             _ => Err(Unsupported::operation(
-                name,
-                format!("reading `{}`", name.id),
+                &name,
+                format!("reading `{}`", name.id()),
             )),
         }
     }
 
     // Read a bound name that has no storage. It names a class of an import that
     // the gate rejected, or one that several statements can bind.
-    fn read_unstored(&self, name: &ExprName, narrowed: RustType) -> Result<Typed> {
+    fn read_unstored(&self, name: NameNode<'_>, narrowed: RustType) -> Result<Typed> {
         if narrowed != RustType::Class {
             bail!(
                 "{}: `{}` has no storage",
                 self.location(name.start()),
-                name.id
+                name.id()
             );
         }
         // The import is already reported.
@@ -726,10 +728,10 @@ impl Emitter<'_, '_> {
             return Ok((quote!(unreachable!()), narrowed));
         }
         Err(Unsupported::operation(
-            name,
+            &name,
             format!(
                 "reading the class `{}`, which several statements can bind",
-                name.id
+                name.id()
             ),
         ))
     }
@@ -884,11 +886,11 @@ impl Emitter<'_, '_> {
 
     pub(super) fn assign(
         &mut self,
-        name: &ExprName,
+        name: NameNode<'_>,
         value: TokenStream,
         ty: RustType,
     ) -> Result<()> {
-        self.bind(name.id.as_str(), name.range(), value, ty)
+        self.bind(name.id(), name.range(), value, ty)
     }
 
     pub(super) fn bind(
@@ -988,14 +990,14 @@ impl Emitter<'_, '_> {
 
     // Unbind a name that every path has bound. Reads of a local then fail
     // to emit, while module state keeps a global unbound for functions.
-    pub(super) fn unbind(&mut self, name: &ExprName) -> Result<()> {
-        let key = name.id.as_str();
+    pub(super) fn unbind(&mut self, name: NameNode<'_>) -> Result<()> {
+        let key = name.id();
         let global = self.binds_global(key);
         // Another function can bind or delete the name first.
         let rebound = global && self.rebound.contains(key);
         if !self.bound.contains(key) && !rebound {
             return Err(Unsupported::unbound(
-                name,
+                &name,
                 format!("deleting `{key}` before every path assigns it"),
             ));
         }
@@ -1004,7 +1006,7 @@ impl Emitter<'_, '_> {
             && resolve::is_python_builtin(key, self.python().minor)
         {
             return Err(Unsupported::operation(
-                name,
+                &name,
                 format!("deleting `{key}`, which shadows a builtin,"),
             ));
         }
@@ -1032,24 +1034,29 @@ impl Emitter<'_, '_> {
     // append, and report whether it applies. Python builds a new string, but
     // each local owns its `String`, so no other name sees the change, and an
     // exception while evaluating `right` leaves the local as it was.
-    pub(super) fn append(&mut self, name: &ExprName, left: &Expr, right: &Expr) -> Result<bool> {
-        let key = name.id.as_str();
+    pub(super) fn append(
+        &mut self,
+        name: NameNode<'_>,
+        left: ExprNode<'_>,
+        right: ExprNode<'_>,
+    ) -> Result<bool> {
+        let key = name.id();
         if self.binds_global(key) {
             return Ok(false);
         }
         let Some((id, RustType::String)) = self.stored(name) else {
             return Ok(false);
         };
-        if self.ty(left)? != RustType::String || self.ty(right)? != RustType::String {
+        if self.ty(&left)? != RustType::String || self.ty(&right)? != RustType::String {
             return Ok(false);
         }
         // Reading the local itself borrows it, which the append cannot.
-        let text = match right {
-            Expr::Name(other) if other.id == name.id => {
-                let (value, _) = self.expr(right)?;
+        let text = match right.as_name() {
+            Some(other) if other.id() == name.id() => {
+                let (value, _) = self.expr(right.as_ast())?;
                 quote!(&#value)
             }
-            _ => self.text(right)?,
+            _ => self.text(right.as_ast())?,
         };
         self.locals
             .get_mut(key)

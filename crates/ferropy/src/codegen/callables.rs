@@ -350,9 +350,9 @@ impl Emitter<'_, '_> {
             });
         }
         let found = if let Some(name) = function.as_name() {
-            self.named_function(function.as_ast(), name.as_ast(), "passing")?
+            self.named_function(&function, name, "passing")?
         } else if let Some(attr) = function.as_attr() {
-            self.module_attribute_function(function.as_ast(), attr.as_ast(), "passing")?
+            self.module_attribute_function(&function, attr, "passing")?
         } else {
             None
         };
@@ -465,7 +465,7 @@ impl Emitter<'_, '_> {
             params.push((parameter.name(), fitted.1));
             values.push(fitted);
         }
-        let (value, scope) = self.lambda_scope(lambda.as_ast(), &params, |emitter| {
+        let (value, scope) = self.lambda_scope(lambda, &params, |emitter| {
             emitter.expr(lambda.body().as_ast())
         })?;
         let mut bindings = TokenStream::new();

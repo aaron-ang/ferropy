@@ -3,12 +3,11 @@ use std::iter;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::Ranged;
 
 use super::attributes;
 use super::expr::{self, Typed};
-use super::operands::{self, CallSite, Operand};
+use super::operands::{self, Operand};
 use super::operators;
 use super::sequence::Sequence;
 use super::{
@@ -17,6 +16,7 @@ use super::{
 };
 use crate::analysis::{self, dunder::Dunder, exceptions, operators as analysis_operators};
 use crate::hir::{
+    nodes::{AttrNode, CallNode, ExprNode, NameNode},
     ops::HirOperator,
     resolve::{builtins, types as resolve_types},
 };
@@ -26,7 +26,7 @@ use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 impl Emitter<'_, '_> {
     pub(super) fn call(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
@@ -35,35 +35,39 @@ impl Emitter<'_, '_> {
 
     pub(super) fn emit_call(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let args = call.arguments.args.as_ref();
-        if analysis::object_setattr(&self.model, &call.func) {
+        let args = call.args_vec();
+        let func = call.func();
+        if analysis::object_setattr(&self.model, func.as_ast()) {
             return self.object_setattr(call);
         }
-        if self.held_class(&Operand::Expr(&call.func)) {
-            return self.call_held_class(CallSite(call), &Operand::Expr(&call.func), inferred);
+        if self.held_class(&Operand::from_node(func)) {
+            return self.call_held_class(
+                operands::CallSite(call.as_ast()),
+                &Operand::from_node(func),
+                inferred,
+            );
         }
-        if let Some(called) = self.class_call(call, inferred)? {
+        if let Some(called) = self.class_call(call.as_ast(), inferred)? {
             let inferred = self.result_type(inferred);
             return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
-        if let Some(function) = self.program.library_function(self.module, &call.func) {
-            let pos = operands::positional_args(&call.arguments.args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            let passing = if super::unpacking::unpacks(crate::hir::nodes::CallNode::from_ast(call))
-            {
-                Some(self.passing(crate::hir::nodes::CallNode::from_ast(call))?)
+        if let Some(function) = self.program.library_function(self.module, func.as_ast()) {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            let passing = if super::unpacking::unpacks(call) {
+                Some(self.passing(call)?)
             } else {
                 None
             };
-            let kinds = resolve_types::fold_kinds(&self.resolve(), call);
-            let python = self.python_type(call);
+            let kinds = resolve_types::fold_kinds(&self.resolve(), call.as_ast());
+            let python = self.python_type(call.as_ast());
             return self.library_function_call(
-                call,
-                &Operand::Expr(&call.func),
+                &call,
+                &Operand::from_node(func),
                 pos,
                 kw,
                 passing,
@@ -73,104 +77,114 @@ impl Emitter<'_, '_> {
                 inferred,
             );
         }
-        let variable = match call.func.as_ref() {
-            Expr::Name(name) => !analysis::builtin(&self.model, &call.func, &name.id),
-            Expr::Attribute(attr) => {
-                self.program.module_of(self.module, &attr.value).is_some()
-                    || analysis::is_super(&self.model, &attr.value)
-                    || self.class_of(&attr.value)?.is_some()
-            }
-            _ => true,
+        let variable = if let Some(name) = func.as_name() {
+            !analysis::builtin(&self.model, func.as_ast(), name.id())
+        } else if let Some(attr) = func.as_attr() {
+            self.program
+                .module_of(self.module, attr.value().as_ast())
+                .is_some()
+                || analysis::is_super(&self.model, attr.value().as_ast())
+                || self.class_of(attr.value().as_ast())?.is_some()
+        } else {
+            true
         };
         if variable {
-            if let Some(called) =
-                self.call_function_local(crate::hir::nodes::CallNode::from_ast(call))?
-            {
+            if let Some(called) = self.call_function_local(call)? {
                 return specialized(called, inferred);
             }
-            if let Some(called) =
-                self.call_stored(crate::hir::nodes::CallNode::from_ast(call), inferred)?
-            {
+            if let Some(called) = self.call_stored(call, inferred)? {
                 return Ok(called);
             }
         }
-        if let Expr::Attribute(attr) = call.func.as_ref() {
-            return self.emit_attribute_call(call, attr, args, inferred, consumption);
+        if let Some(attr) = func.as_attr() {
+            return self.emit_attribute_call(call, attr, &args, inferred, consumption);
         }
-        let Expr::Name(name) = call.func.as_ref() else {
+        let Some(name) = func.as_name() else {
             bail!("{}: expected direct call", self.location(call.start()))
         };
-        if analysis::builtin(&self.model, &call.func, name.id.as_str()) {
+        if analysis::builtin(&self.model, func.as_ast(), name.id()) {
             return self.builtin_call(call, name, inferred);
         }
-        let Some((sig, guard)) = self.named_function(call, name, "calling")? else {
+        let Some((sig, guard)) = self.named_function(&call, name, "calling")? else {
             return Ok((quote!(unreachable!()), inferred));
         };
-        let called = self.invoke(crate::hir::nodes::CallNode::from_ast(call), sig, &name.id)?;
+        let called = self.invoke(call, sig, name.id())?;
         let called = specialized(called, self.result_type(inferred))?;
         Ok(imports::guarded(guard, called))
     }
 
     fn emit_attribute_call(
         &mut self,
-        call: &ExprCall,
-        attr: &ExprAttribute,
-        args: &[Expr],
+        call: CallNode<'_>,
+        attr: AttrNode<'_>,
+        args: &[ExprNode<'_>],
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        if matches!(self.ty(attr.value.as_ref()), Ok(RustType::Future)) {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
+        let receiver = attr.value();
+        if matches!(self.ty(&receiver), Ok(RustType::Future)) {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
             return self.future_method(
-                call,
-                attr,
-                &Operand::Expr(&attr.value),
-                &attr.attr,
+                &call,
+                &attr,
+                &Operand::from_node(receiver),
+                attr.attr(),
                 &pos,
                 &kw,
                 inferred,
             );
         }
-        if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {
-            let called =
-                self.invoke(crate::hir::nodes::CallNode::from_ast(call), sig, &attr.attr)?;
+        if let Some((sig, guard)) = self.module_attribute_function(&call, attr, "calling")? {
+            let called = self.invoke(call, sig, attr.attr())?;
             let called = specialized(called, self.result_type(inferred))?;
             return Ok(imports::guarded(guard, called));
         }
-        if builtins::dict_class_method(&self.model, &call.func) {
+        if builtins::dict_class_method(&self.model, call.func().as_ast()) {
             self.check_no_keywords(call)?;
-            let args = operands::positional_args(args);
-            return self.dict_from_keys(call, &args);
+            let args = operands::call_positional_args(call);
+            return self.dict_from_keys(&call, &args);
         }
-        if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            return self.sort(CallSite(call), &Operand::Expr(&attr.value), &pos, &kw);
+        if attr.attr() == "sort" && self.ty(&receiver)? == List {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            return self.sort(
+                operands::CallSite(call.as_ast()),
+                &Operand::from_node(receiver),
+                &pos,
+                &kw,
+            );
         }
-        if builtins::bytes_class_method(&self.model, &call.func) {
-            let args = operands::positional_args(args);
-            return self.bytes_class_method(attr, &attr.attr, &args);
+        if builtins::bytes_class_method(&self.model, call.func().as_ast()) {
+            let args = operands::call_positional_args(call);
+            return self.bytes_class_method(&attr, attr.attr(), &args);
         }
-        if builtins::str_class_method(&self.model, &call.func) {
+        if builtins::str_class_method(&self.model, call.func().as_ast()) {
             self.check_no_keywords(call)?;
-            let args = operands::positional_args(args);
-            return self.str_maketrans(call, &args);
+            let args = operands::call_positional_args(call);
+            return self.str_maketrans(&call, &args);
         }
-        if bytes::method(self.ty(attr.value.as_ref())?, &attr.attr) {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            return self.bytes_method(attr, &Operand::Expr(&attr.value), &attr.attr, pos, kw);
+        if bytes::method(self.ty(&receiver)?, attr.attr()) {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            return self.bytes_method(&attr, &Operand::from_node(receiver), attr.attr(), pos, kw);
         }
-        if strings::method(self.ty(attr.value.as_ref())?, &attr.attr) {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            return self.str_method(call, attr, &Operand::Expr(&attr.value), &attr.attr, pos, kw);
+        if strings::method(self.ty(&receiver)?, attr.attr()) {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            return self.str_method(
+                &call,
+                &attr,
+                &Operand::from_node(receiver),
+                attr.attr(),
+                pos,
+                kw,
+            );
         }
-        if attr.attr.as_str() == "update" && self.ty(attr.value.as_ref())? == Dict {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            return self.dict_update(call, &Operand::Expr(&attr.value), &pos, &kw);
+        if attr.attr() == "update" && self.ty(&receiver)? == Dict {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            return self.dict_update(&call, &Operand::from_node(receiver), &pos, &kw);
         }
         self.check_no_keywords(call)?;
         self.method(attr, args, inferred, consumption)
@@ -179,79 +193,78 @@ impl Emitter<'_, '_> {
     // Call the builtin that `name` names.
     fn builtin_call(
         &mut self,
-        call: &ExprCall,
-        name: &ExprName,
+        call: CallNode<'_>,
+        name: NameNode<'_>,
         inferred: RustType,
     ) -> Result<Typed> {
-        let args = call.arguments.args.as_ref();
-        let node_args: Vec<_> = args
-            .iter()
-            .map(crate::hir::nodes::ExprNode::from_ast)
-            .collect();
-        if let Some(made) = self.builtin_exception(
-            crate::hir::nodes::ExprNode::from_ast(&call.func),
-            &node_args,
-        )? {
+        let args = call.args_vec();
+        if let Some(made) = self.builtin_exception(call.func(), &args)? {
             return Ok((quote!(#made.shared()), RustType::Exception));
         }
-        if matches!(name.id.as_str(), "min" | "max") {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            return self.extreme(CallSite(call), &pos, &kw, name.id.as_str(), inferred);
+        if matches!(name.id(), "min" | "max") {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            return self.extreme(
+                operands::CallSite(call.as_ast()),
+                &pos,
+                &kw,
+                name.id(),
+                inferred,
+            );
         }
-        if name.id.as_str() == "aiter"
-            && let [iterable] = args
+        if name.id() == "aiter"
+            && let [iterable] = args.as_slice()
         {
-            return self.aiter(&Operand::Expr(iterable), inferred);
+            return self.aiter(&Operand::from_node(*iterable), inferred);
         }
-        if name.id.as_str() == "sorted" {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            return self.sorted(CallSite(call), &pos, &kw);
+        if name.id() == "sorted" {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            return self.sorted(operands::CallSite(call.as_ast()), &pos, &kw);
         }
-        if name.id.as_str() == "print" {
+        if name.id() == "print" {
             let print = self.print(call)?;
             return Ok((quote!({ #print }), RustType::None));
         }
-        if name.id.as_str() == "bytes" {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            return self.bytes_constructor(call, pos, kw);
+        if name.id() == "bytes" {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            return self.bytes_constructor(&call, pos, kw);
         }
-        if name.id.as_str() == "pow" && !call.arguments.keywords.is_empty() {
+        if name.id() == "pow" && call.has_keywords() {
             return self.pow_keyword_call(call, inferred);
         }
-        if name.id.as_str() == "round" && !call.arguments.keywords.is_empty() {
+        if name.id() == "round" && call.has_keywords() {
             return self.round_keyword_call(call, inferred);
         }
-        if name.id.as_str() == "sum" {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            let kinds = resolve_types::fold_kinds(&self.resolve(), call);
-            let python = self.python_type(call);
-            return self.fold(call, &pos, &kw, kinds, &python, &iterables::SUM);
+        if name.id() == "sum" {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            let kinds = resolve_types::fold_kinds(&self.resolve(), call.as_ast());
+            let python = self.python_type(call.as_ast());
+            return self.fold(&call, &pos, &kw, kinds, &python, &iterables::SUM);
         }
-        if name.id.as_str() == "dict" {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            return self.dict_constructor(call, &pos, &kw);
+        if name.id() == "dict" {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            return self.dict_constructor(&call, &pos, &kw);
         }
         if matches!(
-            name.id.as_str(),
+            name.id(),
             "enumerate" | "zip" | "map" | "filter" | "reversed"
         ) {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            return self.lazy_builtin(call, &pos, &kw, name.id.as_str());
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            return self.lazy_builtin(&call, &pos, &kw, name.id());
         }
-        if name.id.as_str() == "iter" && args.len() == 2 {
-            let pos = operands::positional_args(args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            return self.lazy_builtin(call, &pos, &kw, "iter");
+        if name.id() == "iter" && args.len() == 2 {
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            return self.lazy_builtin(&call, &pos, &kw, "iter");
         }
         self.check_no_keywords(call)?;
-        let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
-        self.builtin(call, name.id.as_str(), &args, inferred)
+        let args: Vec<_> = args.into_iter().map(Operand::from_node).collect();
+        self.builtin(&call, name.id(), &args, inferred)
     }
 
     // Find the first-party function that `attr` reads from a module, with
@@ -261,46 +274,39 @@ impl Emitter<'_, '_> {
     pub(super) fn module_attribute_function(
         &mut self,
         node: &impl Ranged,
-        attr: &ExprAttribute,
+        attr: AttrNode<'_>,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {
-        let Some(module) = self.program.module_of(self.module, &attr.value) else {
+        let Some(module) = self.program.module_of(self.module, attr.value().as_ast()) else {
             return Ok(None);
         };
-        let binding = self.program.binding(module, &attr.attr);
-        let found = match binding {
-            Binding::Function(source, StmtFunctionDef { name, .. })
-            | Binding::Class(source, StmtClassDef { name, .. }) => {
-                self.shared.signatures[source].get(name.as_str()).cloned()
-            }
-            _ => None,
-        };
+        let found = self
+            .resolve()
+            .binding_callable_name(module, attr.attr())
+            .and_then(|(source, name)| self.shared.signatures[source].get(name).cloned());
         let Some(sig) = found else {
-            let construct = match binding {
+            let construct = match self.program.binding(module, attr.attr()) {
                 Binding::Function(..) | Binding::Class(..) => {
                     bail!("{}: undeclared function", self.location(node.start()))
                 }
                 Binding::Block(owner) => format!(
                     "{verb} `{}`, which `{}` binds in a block",
-                    attr.attr, self.program.modules[owner].name
+                    attr.attr(),
+                    self.program.modules[owner].name
                 ),
-                _ => format!("{verb} `{}`, which is not a function", attr.attr),
+                _ => format!("{verb} `{}`, which is not a function", attr.attr()),
             };
             return Err(Unsupported::operation(node, construct));
         };
-        let mut guard = self.guard_module(crate::hir::nodes::ExprNode::from_ast(&attr.value))?;
+        let mut guard = self.guard_module(attr.value())?;
         if self.program.modules[module].cyclic
             || (sig.block && sig.module == module)
             || self.program.modules[module]
                 .lazy_names
-                .contains(attr.attr.as_str())
+                .contains(attr.attr())
         {
-            let (check, _) = self.read_global(
-                module,
-                attr.attr.as_str(),
-                RustType::None,
-                Access::Attribute,
-            )?;
+            let (check, _) =
+                self.read_global(module, attr.attr(), RustType::None, Access::Attribute)?;
             guard = Some(quote! { #guard #check; });
         }
         Ok(Some((sig, guard)))
@@ -312,41 +318,37 @@ impl Emitter<'_, '_> {
     pub(super) fn named_function(
         &mut self,
         node: &impl Ranged,
-        name: &ExprName,
+        name: NameNode<'_>,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {
         // A rejected statement bound this name, so the program is already
         // rejected. Go on with ty's type, as reads of such names do.
-        if self.poisoned.contains(name.id.as_str()) {
+        if self.poisoned.contains(name.id()) {
             return Ok(None);
         }
         let nested = self
             .nested
-            .get(name.id.as_str())
-            .filter(|_| analysis::names_function(&self.model, name));
+            .get(name.id())
+            .filter(|_| analysis::names_function(&self.model, name.as_ast()));
         let (sig, guard) = if let Some(key) = nested {
             // A nested function that did not declare is in a rejected
             // program.
             let Some(sig) = self.functions.get(key).cloned() else {
                 return Ok(None);
             };
-            if self.defined.contains(name.id.as_str()) && !self.bound.contains(name.id.as_str()) {
+            if self.defined.contains(name.id()) && !self.bound.contains(name.id()) {
                 return Err(unrun(name, verb));
             }
             (sig, None)
-        } else if let Some(found) =
-            self.imported_function(node, crate::hir::nodes::NameNode::from_ast(name), verb)?
-        {
+        } else if let Some(found) = self.imported_function(node, name, verb)? {
             found
         } else {
             self.module_function(node, name, verb)?
         };
-        if self.locals.contains_key(name.id.as_str())
-            || self.comprehension_variable(name.id.as_str()).is_some()
-        {
+        if self.locals.contains_key(name.id()) || self.comprehension_variable(name.id()).is_some() {
             return Err(Unsupported::operation(
                 node,
-                format!("{verb} `{}` where a local variable shadows it", name.id),
+                format!("{verb} `{}` where a local variable shadows it", name.id()),
             ));
         }
         Ok(Some((sig, guard)))
@@ -357,44 +359,44 @@ impl Emitter<'_, '_> {
     fn module_function(
         &mut self,
         call: &impl Ranged,
-        name: &ExprName,
+        name: NameNode<'_>,
         verb: &str,
     ) -> Result<(Signature, Option<TokenStream>)> {
-        let Some(sig) = self.functions.get(name.id.as_str()).cloned() else {
-            if analysis::module_level(&self.model, name)
+        let Some(sig) = self.functions.get(name.id()).cloned() else {
+            if self.resolve().is_module_level(name)
                 && let Binding::Function(..) | Binding::Class(..) =
-                    self.program.binding(self.module, &name.id)
+                    self.program.binding(self.module, name.id())
             {
                 bail!("{}: undeclared function", self.location(call.start()));
             }
             return Err(Unsupported::operation(
                 call,
-                format!("{verb} `{}`, which this module does not define", name.id),
+                format!("{verb} `{}`, which this module does not define", name.id()),
             ));
         };
         // Python binds the name to a signature until the implementation runs.
         let signature = self.returns.is_none()
-            && !self.bound.contains(name.id.as_str())
-            && self.program.reads_overload(self.module, name);
-        if self.unbound(name) || signature {
+            && !self.bound.contains(name.id())
+            && self.program.reads_overload(self.module, name.as_ast());
+        if self.unbound(name.as_ast()) || signature {
             return Err(unrun(name, verb));
         }
         // A callback during initialization can precede a later def.
         let guard = if sig.block && self.returns.is_none() {
-            if !self.bound.contains(name.id.as_str()) {
+            if !self.bound.contains(name.id()) {
                 return Err(unrun(name, verb));
             }
             None
         } else if sig.block || self.program.modules[self.module].cyclic {
-            self.guard(crate::hir::nodes::NameNode::from_ast(name))?
+            self.guard(name)?
         } else {
-            if self.returns.is_some() && analysis::module_level(&self.model, name) {
+            if self.returns.is_some() && self.resolve().is_module_level(name) {
                 self.check_builtin_fallback(name)?;
                 // A caller cannot run before its own def. A forward
                 // call is safe too if nothing between the two defs can
                 // invoke the caller, even indirectly.
                 // Code in a class runs only once its statement has.
-                if name.start() < sig.last_effect && !self.enclosed(name) {
+                if name.start() < sig.last_effect && !self.enclosed(name.as_ast()) {
                     return Err(unrun(name, verb));
                 }
             }
@@ -406,41 +408,32 @@ impl Emitter<'_, '_> {
     // The strict gate reports keyword arguments to callees other than the
     // program's own functions, `print` statements and the builtins that
     // accept them.
-    pub(super) fn check_no_keywords(&self, call: &ExprCall) -> Result<()> {
-        if call.arguments.keywords.is_empty() {
-            Ok(())
-        } else {
+    pub(super) fn check_no_keywords(&self, call: CallNode<'_>) -> Result<()> {
+        if call.has_keywords() {
             bail!("{}: keyword arguments", self.location(call.start()))
         }
+        Ok(())
     }
 
     pub(super) fn method(
         &mut self,
-        attr: &ExprAttribute,
-        args: &[Expr],
+        attr: AttrNode<'_>,
+        args: &[ExprNode<'_>],
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let receiver = self.ty(attr.value.as_ref())?;
-        if attr.attr.as_str() == "__aiter__" && args.is_empty() && receiver.receivers().is_none() {
-            return self.aiter(&Operand::Expr(&attr.value), inferred);
+        let receiver = self.ty(&attr.value())?;
+        if attr.attr() == "__aiter__" && args.is_empty() && receiver.receivers().is_none() {
+            return self.aiter(&Operand::from_node(attr.value()), inferred);
         }
         if receiver.is_set() {
-            let receiver = self.borrowed(&attr.value)?;
-            let python = self.python_type(&attr.value);
-            let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
-            return self.set_method_of(attr, receiver, &python, &attr.attr, &args, inferred);
+            let receiver = self.borrowed(attr.value())?;
+            let python = self.python_type(attr.value().as_ast());
+            let args: Vec<_> = args.iter().copied().map(Operand::from_node).collect();
+            return self.set_method_of(&attr, receiver, &python, attr.attr(), &args, inferred);
         }
-        if receiver == RustType::Exception && exceptions::is_group_method(&attr.attr) {
-            let node_args: Vec<_> = args
-                .iter()
-                .map(crate::hir::nodes::ExprNode::from_ast)
-                .collect();
-            return self.group_method(
-                crate::hir::nodes::AttrNode::from_ast(attr),
-                &node_args,
-                inferred,
-            );
+        if receiver == RustType::Exception && exceptions::is_group_method(attr.attr()) {
+            return self.group_method(attr, args, inferred);
         }
         let kind = match receiver {
             RustType::Generator => Some("generator"),
@@ -448,30 +441,30 @@ impl Emitter<'_, '_> {
             _ => None,
         };
         if let Some(kind) = kind {
-            let pos = operands::positional_args(args);
+            let pos: Vec<_> = args.iter().copied().map(Operand::from_node).collect();
             return self.generator_method(
-                attr,
-                &Operand::Expr(&attr.value),
-                &attr.attr,
+                &attr,
+                &Operand::from_node(attr.value()),
+                attr.attr(),
                 &pos,
                 inferred,
                 kind,
             );
         }
         let receiver = if receiver.is_numeric() {
-            Operand::Expr(&attr.value)
+            Operand::from_node(attr.value())
         } else {
             // Methods borrow the receiver, so a local is used without cloning.
-            let value = self.borrowed(&attr.value)?;
-            Operand::Read(value, &attr.value)
+            let value = self.borrowed(attr.value())?;
+            Operand::Read(value, attr.value().as_ast())
         };
-        let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
-        let python = self.python_type(&attr.value);
+        let args: Vec<_> = args.iter().copied().map(Operand::from_node).collect();
+        let python = self.python_type(attr.value().as_ast());
         self.method_of(
-            attr,
+            &attr,
             &receiver,
             &python,
-            &attr.attr,
+            attr.attr(),
             &args,
             inferred,
             consumption,
@@ -528,11 +521,15 @@ impl Emitter<'_, '_> {
             }
             (List | Tuple, "index", [item, bounds @ ..]) if bounds.len() <= 2 => {
                 let item = self.boxed_operand(item)?;
-                if let [Operand::Expr(start), Operand::Expr(stop)] = bounds
-                    && self.converts_index(self.ty(*start)?)
+                if let [start, stop] = bounds
+                    && let (Some(start), Some(stop)) = (start.as_node(), stop.as_node())
+                    && self.converts_index(self.ty(&start)?)
                 {
                     // Both bounds are evaluated before `__index__` runs.
-                    let bounds = [Some(Operand::Expr(start)), Some(Operand::Expr(stop))];
+                    let bounds = [
+                        Some(Operand::from_node(start)),
+                        Some(Operand::from_node(stop)),
+                    ];
                     let (operands, bounds) = self.integer_operands(&bounds, false, &[0, 1])?;
                     let mut sequence = Sequence::default();
                     let list = sequence.bind("receiver", quote!(&#value));
@@ -718,19 +715,13 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `pow(...)` with keyword arguments `base`, `exp`, `mod`.
-    fn pow_keyword_call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
-        let args = call.arguments.args.iter().map(Operand::Expr).collect();
-        let bound = self.arguments(
-            None,
-            "pow",
-            args,
-            operands::keyword_args(&call.arguments.keywords),
-            None,
-        )?;
+    fn pow_keyword_call(&mut self, call: CallNode<'_>, inferred: RustType) -> Result<Typed> {
+        let args = operands::call_positional_args(call);
+        let bound = self.arguments(None, "pow", args, operands::call_keyword_args(call), None)?;
         let (Some(base), Some(exp)) = (bound.get(0), bound.get(1)) else {
             bail!("{}: invalid pow call", self.location(call.start()));
         };
-        let (code, ty) = self.pow_call(call, base, exp, bound.get(2), inferred)?;
+        let (code, ty) = self.pow_call(&call, base, exp, bound.get(2), inferred)?;
         Ok((bound.setup.block(code), ty))
     }
 
@@ -817,15 +808,9 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `round(...)` with keyword arguments `number`, `ndigits`.
-    fn round_keyword_call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
-        let args = call.arguments.args.iter().map(Operand::Expr).collect();
-        let bound = self.arguments(
-            None,
-            "round",
-            args,
-            operands::keyword_args(&call.arguments.keywords),
-            None,
-        )?;
+    fn round_keyword_call(&mut self, call: CallNode<'_>, inferred: RustType) -> Result<Typed> {
+        let args = operands::call_positional_args(call);
+        let bound = self.arguments(None, "round", args, operands::call_keyword_args(call), None)?;
         let Some(number) = bound.get(0) else {
             bail!("{}: invalid round call", self.location(call.start()));
         };
@@ -927,7 +912,9 @@ impl Emitter<'_, '_> {
             )),
             ("iter", [arg]) => {
                 let value = match arg {
-                    Operand::Expr(expr) => self.iterable(&Operand::Expr(expr))?,
+                    arg if let Some(expr) = arg.as_node() => {
+                        self.iterable(&Operand::from_node(expr))?
+                    }
                     _ => self.value_operand(arg)?,
                 };
                 let Some(iterable) = expr::convert(value, RustType::Iterable) else {
@@ -981,21 +968,23 @@ impl Emitter<'_, '_> {
         }
         let result = match (name, args) {
             ("len", [arg]) => (self.length(node.range(), arg)?, RustType::Int),
-            ("isinstance", [value, Operand::Expr(classes)]) => {
-                if let Operand::Expr(value) = value {
-                    self.only_inspects([*value]);
+            ("isinstance", [value, classes]) if let Some(classes) = classes.as_node() => {
+                if let Some(value) = value.as_node() {
+                    self.only_inspects([value.as_ast()]);
                 }
                 let value = self.tagged_operand(value)?;
                 (self.class_test(&value, classes, "is_instance")?, Bool)
             }
-            ("issubclass", [Operand::Expr(class), Operand::Expr(classes)]) => {
-                let class = self.inspected(&Operand::Expr(class))?;
+            ("issubclass", [class, classes])
+                if let (Some(class), Some(classes)) = (class.as_node(), classes.as_node()) =>
+            {
+                let class = self.inspected(&Operand::from_node(class))?;
                 (self.class_test(&class, classes, "is_subclass")?, Bool)
             }
             ("int", [] | [_] | [_, _]) => (self.int_call(node, args)?, RustType::Int),
             ("float", [] | [_]) => (self.float_call(node, args)?, RustType::F64),
             ("bool", []) => (quote!(false), Bool),
-            ("bool", [Operand::Expr(arg)]) => (self.value_truth(arg)?, Bool),
+            ("bool", [arg]) if let Some(arg) = arg.as_node() => (self.value_truth(arg)?, Bool),
             ("bool", [arg]) => {
                 let (value, ty) = self.borrowed_operand(arg)?;
                 (self.truth_of(arg.range(), &value, ty)?, Bool)
@@ -1096,17 +1085,18 @@ impl Emitter<'_, '_> {
 
     // Emit a call of `object.__setattr__`, which does what `setattr` does since
     // no class that the gate admits has a `__setattr__` of its own.
-    fn object_setattr(&mut self, call: &ExprCall) -> Result<Typed> {
+    fn object_setattr(&mut self, call: CallNode<'_>) -> Result<Typed> {
         self.check_no_keywords(call)?;
-        match call.arguments.args.as_ref() {
-            [object, name @ Expr::StringLiteral(_), value] => self.reflect(
-                call,
+        let args = call.args_vec();
+        match args.as_slice() {
+            [object, name, value] if name.is_string_literal() => self.reflect(
+                &call,
                 attributes::Access::Set,
-                [&Operand::Expr(object), &Operand::Expr(name)],
-                Some(&Operand::Expr(value)),
+                [&Operand::from_node(*object), &Operand::from_node(*name)],
+                Some(&Operand::from_node(*value)),
             ),
             _ => Err(Unsupported::planned(
-                call,
+                &call,
                 "`object.__setattr__` other than with a literal name",
             )),
         }
@@ -1117,7 +1107,7 @@ impl Emitter<'_, '_> {
     fn class_test(
         &mut self,
         value: &TokenStream,
-        classes: &Expr,
+        classes: ExprNode<'_>,
         test: &str,
     ) -> Result<TokenStream> {
         if self.names_classes(classes) {
@@ -1125,34 +1115,36 @@ impl Emitter<'_, '_> {
             let test = format_ident!("{test}");
             return Ok(quote!(#value.#test(&[#(#classes),*])));
         }
-        self.check_origin(classes)?;
-        self.only_inspects([classes]);
+        self.check_origin(classes.as_ast())?;
+        self.only_inspects([classes.as_ast()]);
         let classes = self.tagged(classes)?;
         let test = format_ident!("{test}_of");
         Ok(quote!(#value.#test(&#classes)?))
     }
 
     // Report whether `classes`, which can be a tuple, names each class.
-    fn names_classes(&self, classes: &Expr) -> bool {
-        exceptions::named(classes)
-            .iter()
-            .all(|class| self.names_class_statically(&Operand::Expr(class)))
+    fn names_classes(&self, classes: ExprNode<'_>) -> bool {
+        self.resolve()
+            .named_exceptions(classes)
+            .into_iter()
+            .all(|class| self.names_class_statically(&Operand::from_node(class)))
     }
 
     // The classes that a class test or a class pattern names, each with any
     // check that the program has defined it.
-    pub(super) fn classes(&mut self, classes: &Expr) -> Result<Vec<TokenStream>> {
-        let names = exceptions::named(classes);
-        self.only_inspects(names);
+    pub(super) fn classes(&mut self, classes: ExprNode<'_>) -> Result<Vec<TokenStream>> {
+        let names = self.resolve().named_exceptions(classes);
+        self.only_inspects(names.iter().map(|name| name.as_ast()));
         let mut found = Vec::new();
         for name in names {
-            let class = match name {
-                Expr::Name(_) => self.class_reference(&Operand::Expr(name))?,
-                _ => self.class_expr_value(&Operand::Expr(name))?,
+            let class = if name.as_name().is_some() {
+                self.class_reference(&Operand::from_node(name))?
+            } else {
+                self.class_expr_value(&Operand::from_node(name))?
             };
             let (class, _) = match class {
                 Some(class) => class,
-                None => self.undeclared_class(name, RustType::Class)?,
+                None => self.undeclared_class(&name, RustType::Class)?,
             };
             found.push(class);
         }
@@ -1166,9 +1158,12 @@ impl Emitter<'_, '_> {
                 let end = self.index_operand(end)?;
                 quote!(rt::PyRange::from_stop((#end).clone()))
             }
-            [Operand::Expr(start), Operand::Expr(end)] => {
+            [start, end] if let (Some(start), Some(end)) = (start.as_node(), end.as_node()) => {
                 let (sequence, values) = self.integer_operands(
-                    &[Some(Operand::Expr(start)), Some(Operand::Expr(end))],
+                    &[
+                        Some(Operand::from_node(start)),
+                        Some(Operand::from_node(end)),
+                    ],
                     false,
                     &[0, 1],
                 )?;
@@ -1179,16 +1174,15 @@ impl Emitter<'_, '_> {
                 let end = self.index_operand(end)?;
                 quote!(rt::PyRange::from_bounds((#start).clone(), (#end).clone()))
             }
-            [
-                Operand::Expr(start),
-                Operand::Expr(end),
-                Operand::Expr(step),
-            ] => {
+            [start, end, step]
+                if let (Some(start), Some(end), Some(step)) =
+                    (start.as_node(), end.as_node(), step.as_node()) =>
+            {
                 let (sequence, values) = self.integer_operands(
                     &[
-                        Some(Operand::Expr(start)),
-                        Some(Operand::Expr(end)),
-                        Some(Operand::Expr(step)),
+                        Some(Operand::from_node(start)),
+                        Some(Operand::from_node(end)),
+                        Some(Operand::from_node(step)),
                     ],
                     false,
                     &[0, 1, 2],
@@ -1269,9 +1263,12 @@ pub(super) fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed
 
 // Reject `verb` applied to the function or class `name` where some path may
 // not have run its definition.
-pub(super) fn unrun(name: &ExprName, verb: &str) -> anyhow::Error {
+pub(super) fn unrun(name: NameNode<'_>, verb: &str) -> anyhow::Error {
     Unsupported::unbound(
-        name,
-        format!("{verb} `{}` where its definition may not have run", name.id),
+        &name,
+        format!(
+            "{verb} `{}` where its definition may not have run",
+            name.id()
+        ),
     )
 }

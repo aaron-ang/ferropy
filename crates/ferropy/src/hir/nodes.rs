@@ -5,16 +5,18 @@
 
 use ruff_python_ast::{
     Alias, Arguments, AtomicNodeIndex, Comprehension, Decorator, ExceptHandler,
-    ExceptHandlerExceptHandler, Expr, ExprAttribute, ExprCall, ExprDictComp, ExprGenerator,
-    ExprLambda, ExprList, ExprListComp, ExprName, ExprSetComp, ExprStarred, ExprTuple, Keyword,
-    Parameter, ParameterWithDefault, Pattern, PatternMatchAs, PatternMatchClass,
-    PatternMatchMapping, PatternMatchOr, PatternMatchSequence, PatternOrKeyword, Singleton, Stmt,
-    StmtAssert, StmtFor, StmtFunctionDef, StmtImport, StmtImportFrom, StmtRaise, StmtTry, StmtWith,
-    WithItem,
+    ExceptHandlerExceptHandler, Expr, ExprAttribute, ExprBoolOp, ExprCall, ExprDictComp,
+    ExprGenerator, ExprLambda, ExprList, ExprListComp, ExprName, ExprNamed, ExprSetComp,
+    ExprStarred, ExprSubscript, ExprTuple, Keyword, Number, Parameter, ParameterWithDefault,
+    Pattern, PatternMatchAs, PatternMatchClass, PatternMatchMapping, PatternMatchOr,
+    PatternMatchSequence, PatternOrKeyword, Singleton, Stmt, StmtAssert, StmtAssign, StmtAugAssign,
+    StmtClassDef, StmtFor, StmtFunctionDef, StmtImport, StmtImportFrom, StmtRaise, StmtTry,
+    StmtWith, WithItem,
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::types::Type;
 
+use super::ops::{HirBoolOp, HirOperator, HirUnaryOp};
 use crate::analysis::{Model, aliases::InferredType};
 use crate::program;
 
@@ -176,6 +178,57 @@ pub(crate) struct ImportNode<'a>(pub(in crate::hir) &'a StmtImport);
 #[derive(Clone, Copy)]
 pub(crate) struct ExceptHandlerNode<'a>(pub(in crate::hir) &'a ExceptHandlerExceptHandler);
 
+/// Opaque handle to a Python `class` definition node.
+#[derive(Clone, Copy)]
+pub(crate) struct ClassDefNode<'a>(pub(in crate::hir) &'a StmtClassDef);
+
+/// Opaque handle to a Python walrus (`:=`) expression node.
+#[derive(Clone, Copy)]
+pub(crate) struct NamedExprNode<'a>(pub(in crate::hir) &'a ExprNamed);
+
+/// Opaque handle to a Python boolean operation (`and`/`or`) node.
+#[derive(Clone, Copy)]
+pub(crate) struct BoolOpNode<'a>(pub(in crate::hir) &'a ExprBoolOp);
+
+/// Opaque handle to a Python subscript (`x[i]`) node.
+#[derive(Clone, Copy)]
+pub(crate) struct SubscriptNode<'a>(pub(in crate::hir) &'a ExprSubscript);
+
+/// Opaque handle to a Python assignment statement node.
+#[derive(Clone, Copy)]
+pub(crate) struct AssignNode<'a>(pub(in crate::hir) &'a StmtAssign);
+
+/// Opaque handle to a Python augmented assignment statement node.
+#[derive(Clone, Copy)]
+pub(crate) struct AugAssignNode<'a>(pub(in crate::hir) &'a StmtAugAssign);
+
+/// Opaque handle to any Python statement node.
+#[derive(Clone, Copy)]
+pub(crate) struct StmtNode<'a>(pub(in crate::hir) &'a Stmt);
+
+/// Lowered Python numeric literal value.
+pub(crate) enum HirNumber {
+    Int { value: Option<i64>, text: String },
+    Float(f64),
+    Complex { real: f64, imag: f64 },
+}
+
+impl HirNumber {
+    pub(crate) fn from_ast(number: &Number) -> Self {
+        match number {
+            Number::Int(i) => Self::Int {
+                value: i.as_i64(),
+                text: i.to_string(),
+            },
+            Number::Float(f) => Self::Float(*f),
+            Number::Complex { real, imag } => Self::Complex {
+                real: *real,
+                imag: *imag,
+            },
+        }
+    }
+}
+
 /// Opaque handle to an import statement (`import` or `from ... import`).
 #[derive(Clone, Copy)]
 pub(crate) enum ImportStmtNode<'a> {
@@ -269,10 +322,120 @@ impl<'a> ExprNode<'a> {
             _ => None,
         }
     }
+
+    pub(crate) fn binop_with_op(self) -> Option<(ExprNode<'a>, HirOperator, ExprNode<'a>)> {
+        match self.0 {
+            Expr::BinOp(bin) => Some((
+                ExprNode(&bin.left),
+                HirOperator::from(bin.op),
+                ExprNode(&bin.right),
+            )),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_boolop(self) -> Option<BoolOpNode<'a>> {
+        match self.0 {
+            Expr::BoolOp(boolop) => Some(BoolOpNode(boolop)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_unary_not(self) -> Option<ExprNode<'a>> {
+        match self.0 {
+            Expr::UnaryOp(unary) if HirUnaryOp::from(unary.op) == HirUnaryOp::Not => {
+                Some(ExprNode(&unary.operand))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_await(self) -> Option<ExprNode<'a>> {
+        match self.0 {
+            Expr::Await(awaited) => Some(ExprNode(&awaited.value)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_subscript(self) -> Option<SubscriptNode<'a>> {
+        match self.0 {
+            Expr::Subscript(sub) => Some(SubscriptNode(sub)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_boolean_literal(self) -> Option<bool> {
+        match self.0 {
+            Expr::BooleanLiteral(lit) => Some(lit.value),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_none_literal(self) -> bool {
+        matches!(self.0, Expr::NoneLiteral(_))
+    }
+
+    pub(crate) fn is_number_literal(self) -> bool {
+        matches!(self.0, Expr::NumberLiteral(_))
+    }
+
+    pub(crate) fn is_boolop(self) -> bool {
+        self.0.is_bool_op_expr()
+    }
+
+    pub(crate) fn is_string_literal(self) -> bool {
+        self.0.is_string_literal_expr()
+    }
+
+    pub(crate) fn as_string_literal(self) -> Option<&'a str> {
+        match self.0 {
+            Expr::StringLiteral(literal) => Some(literal.value.to_str()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_literal(self) -> bool {
+        matches!(
+            self.0,
+            Expr::NumberLiteral(_)
+                | Expr::StringLiteral(_)
+                | Expr::BytesLiteral(_)
+                | Expr::BooleanLiteral(_)
+                | Expr::NoneLiteral(_)
+        )
+    }
+
+    pub(crate) fn tuple_elts(self) -> Option<Vec<ExprNode<'a>>> {
+        match self.0 {
+            Expr::Tuple(tuple) => Some(tuple.elts.iter().map(ExprNode).collect()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn collection_elts(self) -> Option<Vec<ExprNode<'a>>> {
+        match self.0 {
+            Expr::Tuple(tuple) => Some(tuple.elts.iter().map(ExprNode).collect()),
+            Expr::List(list) => Some(list.elts.iter().map(ExprNode).collect()),
+            Expr::Set(set) => Some(set.elts.iter().map(ExprNode).collect()),
+            _ => None,
+        }
+    }
 }
 
 impl<'a> From<&'a Expr> for ExprNode<'a> {
     fn from(expr: &'a Expr) -> Self {
+        Self(expr)
+    }
+}
+
+impl<'a> From<&'a Box<Expr>> for ExprNode<'a> {
+    fn from(expr: &'a Box<Expr>) -> Self {
+        Self(expr)
+    }
+}
+
+impl<'a> From<&'a &'a Expr> for ExprNode<'a> {
+    fn from(expr: &'a &'a Expr) -> Self {
         Self(expr)
     }
 }
@@ -376,6 +539,10 @@ impl<'a> CallNode<'a> {
         self.0.arguments.is_empty()
     }
 
+    pub(crate) fn args_vec(self) -> Vec<ExprNode<'a>> {
+        self.0.arguments.args.iter().map(ExprNode).collect()
+    }
+
     pub(crate) fn args(self) -> impl Iterator<Item = ExprNode<'a>> + 'a {
         self.0.arguments.args.iter().map(ExprNode)
     }
@@ -425,10 +592,6 @@ impl Ranged for StarredNode<'_> {
 }
 
 impl<'a> LambdaNode<'a> {
-    pub(crate) fn as_ast(self) -> &'a ExprLambda {
-        self.0
-    }
-
     pub(crate) fn posonly_count(self) -> usize {
         self.0
             .parameters
@@ -468,6 +631,22 @@ impl InferredType for LambdaNode<'_> {
 impl<'a> FunctionDefNode<'a> {
     pub(crate) fn from_ast(def: &'a StmtFunctionDef) -> Self {
         Self(def)
+    }
+
+    pub(crate) fn as_ast(self) -> &'a StmtFunctionDef {
+        self.0
+    }
+
+    pub(crate) fn decorators(self) -> Vec<DecoratorNode<'a>> {
+        self.0.decorator_list.iter().map(DecoratorNode).collect()
+    }
+
+    pub(crate) fn non_variadic_defaults(self) -> Vec<ExprNode<'a>> {
+        self.0
+            .parameters
+            .iter_non_variadic_params()
+            .filter_map(|p| p.default.as_deref().map(ExprNode))
+            .collect()
     }
 
     pub(crate) fn name(self) -> &'a str {
@@ -527,6 +706,12 @@ impl<'a> FunctionDefNode<'a> {
 impl Ranged for FunctionDefNode<'_> {
     fn range(&self) -> TextRange {
         self.0.range()
+    }
+}
+
+impl InferredType for FunctionDefNode<'_> {
+    fn inferred_type<'db>(&self, model: &Model<'db>) -> Option<Type<'db>> {
+        self.0.inferred_type(model)
     }
 }
 
@@ -1084,5 +1269,193 @@ impl OwnedNameNode {
 impl InferredType for OwnedNameNode {
     fn inferred_type<'db>(&self, model: &Model<'db>) -> Option<Type<'db>> {
         self.0.inferred_type(model)
+    }
+}
+
+impl<'a> ClassDefNode<'a> {
+    pub(crate) fn from_ast(class: &'a StmtClassDef) -> Self {
+        Self(class)
+    }
+
+    pub(crate) fn as_ast(self) -> &'a StmtClassDef {
+        self.0
+    }
+
+    pub(crate) fn name(self) -> &'a str {
+        self.0.name.as_str()
+    }
+
+    pub(crate) fn name_range(self) -> TextRange {
+        self.0.name.range()
+    }
+
+    pub(crate) fn keywords(self) -> impl Iterator<Item = KeywordNode<'a>> + 'a {
+        self.0
+            .arguments
+            .as_deref()
+            .into_iter()
+            .flat_map(|arguments| arguments.keywords.iter().map(KeywordNode))
+    }
+
+    pub(crate) fn init_subclass_call(self) -> OwnedCallNode {
+        let (parent, arguments) = self
+            .0
+            .bases()
+            .first()
+            .zip(self.0.arguments.as_deref())
+            .expect("the class has a parent");
+        let keywords: Vec<_> = arguments
+            .keywords
+            .iter()
+            .filter(|kw| kw.arg.as_deref() != Some("metaclass"))
+            .cloned()
+            .collect();
+        OwnedCallNode(ExprCall {
+            node_index: AtomicNodeIndex::NONE,
+            range_start: self.0.name.start(),
+            func: Box::new(parent.clone()),
+            arguments: Arguments {
+                args: [].into(),
+                keywords: keywords.into(),
+                ..arguments.clone()
+            },
+        })
+    }
+}
+
+impl Ranged for ClassDefNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> NamedExprNode<'a> {
+    pub(crate) fn from_ast(named: &'a ExprNamed) -> Self {
+        Self(named)
+    }
+
+    pub(crate) fn target(self) -> ExprNode<'a> {
+        ExprNode(&self.0.target)
+    }
+
+    pub(crate) fn value(self) -> ExprNode<'a> {
+        ExprNode(&self.0.value)
+    }
+}
+
+impl Ranged for NamedExprNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> BoolOpNode<'a> {
+    pub(crate) fn from_ast(boolop: &'a ExprBoolOp) -> Self {
+        Self(boolop)
+    }
+
+    pub(crate) fn op(self) -> HirBoolOp {
+        HirBoolOp::from(self.0.op)
+    }
+
+    pub(crate) fn values(self) -> Vec<ExprNode<'a>> {
+        self.0.values.iter().map(ExprNode).collect()
+    }
+}
+
+impl Ranged for BoolOpNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> SubscriptNode<'a> {
+    pub(crate) fn from_ast(sub: &'a ExprSubscript) -> Self {
+        Self(sub)
+    }
+
+    pub(crate) fn as_ast(self) -> &'a ExprSubscript {
+        self.0
+    }
+}
+
+impl Ranged for SubscriptNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> AssignNode<'a> {
+    pub(crate) fn from_ast(assign: &'a StmtAssign) -> Self {
+        Self(assign)
+    }
+
+    pub(crate) fn targets(self) -> Vec<ExprNode<'a>> {
+        self.0.targets.iter().map(ExprNode).collect()
+    }
+
+    pub(crate) fn value(self) -> ExprNode<'a> {
+        ExprNode(&self.0.value)
+    }
+}
+
+impl Ranged for AssignNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> AugAssignNode<'a> {
+    pub(crate) fn from_ast(assign: &'a StmtAugAssign) -> Self {
+        Self(assign)
+    }
+
+    pub(crate) fn as_ast(self) -> &'a StmtAugAssign {
+        self.0
+    }
+
+    pub(crate) fn target(self) -> ExprNode<'a> {
+        ExprNode(&self.0.target)
+    }
+
+    pub(crate) fn value(self) -> ExprNode<'a> {
+        ExprNode(&self.0.value)
+    }
+}
+
+impl Ranged for AugAssignNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> StmtNode<'a> {
+    pub(crate) fn from_ast(stmt: &'a Stmt) -> Self {
+        Self(stmt)
+    }
+
+    pub(crate) fn as_ast(self) -> &'a Stmt {
+        self.0
+    }
+
+    pub(crate) fn assign_call_args(self) -> Option<(ExprNode<'a>, Vec<ExprNode<'a>>)> {
+        let Stmt::Assign(assign) = self.0 else {
+            return None;
+        };
+        let Expr::Call(call) = assign.value.as_ref() else {
+            return None;
+        };
+        let args = call
+            .arguments
+            .iter_source_order()
+            .map(|arg| ExprNode(arg.value()))
+            .collect();
+        Some((ExprNode(&call.func), args))
+    }
+}
+
+impl Ranged for StmtNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
     }
 }

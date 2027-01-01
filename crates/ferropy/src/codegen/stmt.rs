@@ -3,25 +3,20 @@ use std::mem;
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprList, ExprName, ExprTuple, Identifier, Stmt, StmtAssign,
-    StmtAugAssign, StmtFunctionDef,
-    visitor::{self, Visitor},
-};
 use ruff_text_size::{Ranged, TextRange};
 
-use super::operands::{self, ForLoopSite, Operand, StmtSite, SubscriptSite, WhileLoopSite};
 use super::sequence::Sequence;
 use super::{
     Emitter, Unsupported, classes, expr,
     iteration::{Iterated, Kind},
     projection::Consumption,
 };
-use crate::analysis::{self, decorators, named, ownership::Operations};
+use crate::analysis::ownership::Operations;
 use crate::hir::{
     body::{BlockId, ExprId, HirBody, HirElifElse, HirExpr, HirExprStmtKind, HirStmt, StmtId},
     nodes::{
-        AssertNode, DecoratorNode, ExprNode, FunctionDefNode, ImportStmtNode, RaiseNode, TryNode,
+        AssertNode, AssignNode, AttrNode, AugAssignNode, CallNode, ClassDefNode, ExprNode,
+        FunctionDefNode, ImportStmtNode, NameNode, RaiseNode, StmtNode, SubscriptNode, TryNode,
         WithNode,
     },
     ops::HirOperator,
@@ -59,7 +54,7 @@ impl Emitter<'_, '_> {
     // the rejection.
     pub(super) fn checked(&mut self, hir_body: &HirBody, stmt_id: StmtId) -> Result<()> {
         let node = hir_body.stmt(stmt_id);
-        let stmt = node.ast;
+        let stmt = StmtNode::from_ast(node.ast);
         let loop_depth = self.loop_depth;
         let bound = self.bound.clone();
         let poisoned = self.poisoned.clone();
@@ -75,7 +70,10 @@ impl Emitter<'_, '_> {
                 // rejection must not hide an internal error in a proven unit.
                 match error.downcast::<Unsupported>() {
                     Ok(rejection) if !gated => self.rejected.push(rejection),
-                    Err(error) if !self.shared.rejected() || !self.partial_unit(StmtSite(stmt)) => {
+                    Err(error)
+                        if !self.shared.rejected()
+                            || !self.partial_unit(super::operands::StmtSite::from_node(stmt)) =>
+                    {
                         return Err(error);
                     }
                     Err(_) if !gated => self.silenced.push(node.range),
@@ -84,7 +82,7 @@ impl Emitter<'_, '_> {
                 (self.loop_depth, self.bound, self.poisoned) = (loop_depth, bound, poisoned);
             }
         }
-        self.independent_rejections(StmtSite(stmt));
+        self.independent_rejections(super::operands::StmtSite::from_node(stmt));
         // A def's defaults assign no names, and its body binds its own. A
         // rejected nested def or class leaves its name without storage.
         match &node.kind {
@@ -99,16 +97,17 @@ impl Emitter<'_, '_> {
             // A rejected decorated def also has no function, and its name is
             // read through storage that the rejected statement never created.
             HirStmt::FunctionDef { raw: def } => {
-                if self.returns.is_some() || decorators::decorated(self.program, self.module, def) {
-                    self.poison(&def.name);
+                let def_node = FunctionDefNode::from_ast(def);
+                if self.returns.is_some() || self.resolve().is_decorated_def(def_node) {
+                    self.poison(def_node.name());
                 } else {
-                    self.bound.insert(def.name.to_string());
+                    self.bound.insert(def_node.name().to_owned());
                 }
                 return Ok(());
             }
             _ => {}
         }
-        for name in analysis::stored_names(stmt) {
+        for name in self.resolve().stored_names(stmt) {
             self.poison(name);
         }
         Ok(())
@@ -116,25 +115,12 @@ impl Emitter<'_, '_> {
 
     // Report whether ty or the strict gate rejected `stmt` outside the
     // statements nested in it, which are checked on their own.
-    pub(super) fn gated(&self, stmt: &Stmt) -> bool {
-        struct Nested(Vec<TextRange>);
-        impl<'e> Visitor<'e> for Nested {
-            fn visit_stmt(&mut self, stmt: &'e Stmt) {
-                self.0.push(stmt.range());
-            }
-        }
-
-        let mut nested = Nested(Vec::new());
-        visitor::walk_stmt(&mut nested, stmt);
-        let outer = stmt.range();
-        self.shared.gated[self.module].iter().any(|&range| {
-            range.contains_range(outer)
-                || (outer.contains_range(range)
-                    && !nested.0.iter().any(|inner| inner.contains_range(range)))
-        })
+    pub(super) fn gated(&self, stmt: StmtNode<'_>) -> bool {
+        self.resolve()
+            .stmt_is_gated(stmt, &self.shared.gated[self.module])
     }
 
-    pub(super) fn condition(&mut self, expr: &Expr) -> Result<TokenStream> {
+    pub(super) fn condition<'e>(&mut self, expr: impl Into<ExprNode<'e>>) -> Result<TokenStream> {
         Ok(ungroup(self.truth(expr)?))
     }
 
@@ -146,7 +132,7 @@ impl Emitter<'_, '_> {
         elif_else: &[HirElifElse],
     ) -> Result<()> {
         let test_node = hir_body.expr(test_id);
-        let test_expr = test_node.ast;
+        let test_expr = ExprNode::from_ast(test_node.ast);
         let mut before = self.bound.clone();
         let test = self.condition(test_expr)?;
         self.bind_named(&before, test_expr, Some(true));
@@ -169,7 +155,7 @@ impl Emitter<'_, '_> {
             self.bound.clone_from(&before);
             self.poisoned.clone_from(&poisoned);
             if let Some(clause_test_id) = clause.test {
-                let clause_test = hir_body.expr(clause_test_id).ast;
+                let clause_test = ExprNode::from_ast(hir_body.expr(clause_test_id).ast);
                 let condition = self.condition(clause_test)?;
                 let reached = before.clone();
                 self.bind_named(&reached, clause_test, Some(false));
@@ -207,29 +193,29 @@ impl Emitter<'_, '_> {
     }
 
     // Emit a statement that calls a function or awaits its coroutine.
-    fn call_statement(&mut self, expr: &Expr) -> Result<()> {
-        let code = if let Expr::Call(call) = expr
-            && analysis::builtin(&self.model, &call.func, "print")
+    fn call_statement(&mut self, expr: ExprNode<'_>) -> Result<()> {
+        let code = if let Some(call) = expr.as_call()
+            && self.resolve().is_builtin(call.func(), "print")
         {
             self.print(call)?
-        } else if let Expr::Call(call) = expr
+        } else if let Some(call) = expr.as_call()
             && let Some(driven) = self.drive(
-                &Operand::Expr(&call.func),
-                &operands::positional_args(&call.arguments.args),
+                &super::operands::Operand::from_node(call.func()),
+                &super::operands::positional_arg_nodes(&call.args_vec()),
             )?
         {
             quote!(#driven;)
-        } else if let Expr::Await(awaited) = expr {
-            let value = Operand::Expr(&awaited.value);
-            if analysis::never(&self.model, expr) {
+        } else if let Some(awaited) = expr.as_await() {
+            let value = super::operands::Operand::from_node(awaited);
+            if self.resolve().is_never(expr) {
                 let code = self.await_statement(&value, RustType::None)?;
                 quote!(#code unreachable!();)
             } else {
-                let ty = self.ty(expr)?;
+                let ty = self.ty(&expr)?;
                 self.await_statement(&value, ty)?
             }
-        } else if analysis::never(&self.model, expr) {
-            let Expr::Call(call) = expr else {
+        } else if self.resolve().is_never(expr) {
+            let Some(call) = expr.as_call() else {
                 bail!("{}: expected a call", self.location(expr.start()));
             };
             let (value, _) = self.call(call, RustType::None, Consumption::Typed)?;
@@ -242,54 +228,57 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
-        let def_node = FunctionDefNode::from_ast(def);
-        self.check_markers(&DecoratorNode::from_slice(&def.decorator_list))?;
+    pub(super) fn function_definition(&mut self, def: FunctionDefNode<'_>) -> Result<()> {
+        self.check_markers(&def.decorators())?;
         // An overload signature defines nothing: the implementation after it does.
-        if decorators::overload(&self.model, def) {
-            for parameter in def.parameters.iter_non_variadic_params() {
-                if let Some(default) = &parameter.default {
-                    let checks = self.check_bound(ExprNode::from_ast(default))?;
-                    self.push(checks);
-                }
+        if self.resolve().is_overload_def(def) {
+            for default in def.non_variadic_defaults() {
+                let checks = self.check_bound(default)?;
+                self.push(checks);
             }
-            return self.check_signature(def_node);
+            return self.check_signature(def);
         }
         let key = if self.returns.is_none() {
-            def.name.to_string()
+            def.name().to_owned()
         } else {
-            let key = self.nested.get(def.name.as_str());
+            let key = self.nested.get(def.name());
             key.ok_or_else(|| anyhow!("{}: undeclared function", self.location(def.start())))?
                 .clone()
         };
-        if decorators::decorated(self.program, self.module, def) {
-            let decs: Vec<_> = decorators::running(self.program, self.module, def)
+        if self.resolve().is_decorated_def(def) {
+            let decs: Vec<_> = self
+                .resolve()
+                .running_decorators(def)
                 .into_iter()
-                .map(|d| (d.range(), Operand::Expr(&d.expression)))
+                .map(|d| {
+                    (
+                        d.range(),
+                        super::operands::Operand::from_node(d.expression()),
+                    )
+                })
                 .collect();
-            let ty = self.ty(def)?;
+            let ty = self.ty(&def)?;
             let defaults = self.def_default_operands(def);
             return self.decorated_definition(
-                def.name.as_str(),
-                def.name.range(),
+                def.name(),
+                def.name_range(),
                 &key,
                 ty,
                 &decs,
-                |scope| {
-                    scope.store_defaults(&key, &defaults, |scope| scope.check_signature(def_node))
-                },
+                |scope| scope.store_defaults(&key, &defaults, |scope| scope.check_signature(def)),
             );
         }
         let defaults = self.def_default_operands(def);
-        self.store_defaults(&key, &defaults, |scope| scope.check_signature(def_node))?;
-        self.define(def_node, &key)
+        self.store_defaults(&key, &defaults, |scope| scope.check_signature(def))?;
+        self.define(def, &key)
     }
 
     pub(super) fn stmt(&mut self, hir_body: &HirBody, stmt_id: StmtId) -> Result<()> {
         let node = hir_body.stmt(stmt_id);
-        let targets = named::header_targets(node.ast);
-        let rebinding = targets.into_iter().map(|name| name.id.to_string());
-        let outer = mem::replace(&mut self.rebinding, rebinding.collect());
+        let targets = self
+            .resolve()
+            .header_target_names(StmtNode::from_ast(node.ast));
+        let outer = mem::replace(&mut self.rebinding, targets.into_iter().collect());
         let result = self.statement(hir_body, stmt_id);
         self.rebinding = outer;
         result?;
@@ -303,36 +292,42 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn type_name(&mut self, stmt: &Stmt, name: &ExprName, value: Option<&Expr>) -> Result<()> {
+    fn type_name(
+        &mut self,
+        stmt: StmtNode<'_>,
+        name: NameNode<'_>,
+        value: Option<ExprNode<'_>>,
+    ) -> Result<()> {
         if let Some(value) = value {
-            let checks = self.check_bound(ExprNode::from_ast(value))?;
+            let checks = self.check_bound(value)?;
             self.push(checks);
-        } else if let Stmt::Assign(assign) = stmt
-            && let Expr::Call(call) = assign.value.as_ref()
-        {
+        } else if let Some((func, args)) = stmt.assign_call_args() {
             // The call that makes a type variable evaluates its arguments.
-            let mut checks = self.check_bound(ExprNode::from_ast(&call.func))?;
-            for argument in call.arguments.iter_source_order() {
-                checks.extend(self.check_bound(ExprNode::from_ast(argument.value()))?);
+            let mut checks = self.check_bound(func)?;
+            for argument in args {
+                checks.extend(self.check_bound(argument)?);
             }
             self.push(checks);
         }
-        self.bind_type(name.id.as_str());
+        self.bind_type(name.id());
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     fn statement(&mut self, hir_body: &HirBody, stmt_id: StmtId) -> Result<()> {
         let node = hir_body.stmt(stmt_id);
         match &node.kind {
             // A type variable or alias has no runtime value, so its name only records that
             // the declaration ran.
-            HirStmt::TypeAlias { name, value } => {
-                self.type_name(node.ast, name, value.map(|id| hir_body.expr(id).ast))
-            }
-            HirStmt::Assign { raw, .. } => self.assignment(raw),
+            HirStmt::TypeAlias { name, value } => self.type_name(
+                StmtNode::from_ast(node.ast),
+                NameNode::from_ast(name),
+                value.map(|id| ExprNode::from_ast(hir_body.expr(id).ast)),
+            ),
+            HirStmt::Assign { raw, .. } => self.assignment(AssignNode::from_ast(raw)),
             HirStmt::Delete { targets } => {
                 for &target in targets {
-                    self.delete(hir_body.expr(target).ast)?;
+                    self.delete(ExprNode::from_ast(hir_body.expr(target).ast))?;
                 }
                 Ok(())
             }
@@ -341,7 +336,14 @@ impl Emitter<'_, '_> {
                 op,
                 value,
                 raw: assign,
-            } => self.aug_assign(hir_body, node.range, *target, *op, *value, assign),
+            } => self.aug_assign(
+                hir_body,
+                node.range,
+                *target,
+                *op,
+                *value,
+                AugAssignNode::from_ast(assign),
+            ),
             HirStmt::Break if self.loop_depth > 0 => {
                 self.break_loop();
                 Ok(())
@@ -352,21 +354,37 @@ impl Emitter<'_, '_> {
                 Ok(())
             }
             HirStmt::Pass | HirStmt::Global | HirStmt::Nonlocal => Ok(()),
-            HirStmt::FunctionDef { raw: def } => self.function_definition(def),
-            HirStmt::ClassDef { raw: class } => self.class_definition(class),
+            HirStmt::FunctionDef { raw: def } => {
+                self.function_definition(FunctionDefNode::from_ast(def))
+            }
+            HirStmt::ClassDef { raw: class } => {
+                self.class_definition(ClassDefNode::from_ast(class))
+            }
             HirStmt::Import { raw } => self.import(ImportStmtNode::from_ast(raw)),
             HirStmt::For {
                 body,
                 orelse,
                 raw: stmt,
                 ..
-            } => self.for_loop(hir_body, stmt_id, ForLoopSite(stmt), *body, *orelse),
+            } => self.for_loop(
+                hir_body,
+                stmt_id,
+                super::operands::ForLoopSite(stmt),
+                *body,
+                *orelse,
+            ),
             HirStmt::While {
                 body,
                 orelse,
                 raw: stmt,
                 ..
-            } => self.while_loop(hir_body, stmt_id, WhileLoopSite(stmt), *body, *orelse),
+            } => self.while_loop(
+                hir_body,
+                stmt_id,
+                super::operands::WhileLoopSite(stmt),
+                *body,
+                *orelse,
+            ),
             HirStmt::If {
                 test,
                 body,
@@ -422,15 +440,15 @@ impl Emitter<'_, '_> {
         target: ExprId,
         op: HirOperator,
         value: ExprId,
-        assign: &StmtAugAssign,
+        assign: AugAssignNode<'_>,
     ) -> Result<()> {
         match &hir_body.expr(target).kind {
             HirExpr::Name(name)
                 if op == HirOperator::Add
                     && self.append(
-                        name,
-                        hir_body.expr(target).ast,
-                        hir_body.expr(value).ast,
+                        NameNode::from_ast(name),
+                        ExprNode::from_ast(hir_body.expr(target).ast),
+                        ExprNode::from_ast(hir_body.expr(value).ast),
                     )? =>
             {
                 Ok(())
@@ -438,20 +456,22 @@ impl Emitter<'_, '_> {
             HirExpr::Name(name) => {
                 let left = self.expr_id(hir_body, target)?;
                 let (value, ty) = self.augmented(
-                    assign.op.into(),
-                    &Operand::Expr(&assign.target),
-                    &Operand::Expr(&assign.value),
+                    op,
+                    &super::operands::Operand::from_node(assign.target()),
+                    &super::operands::Operand::from_node(assign.value()),
                     left,
                 )?;
-                self.assign(name, value, ty)
+                self.assign(NameNode::from_ast(name), value, ty)
             }
             HirExpr::Subscript { raw: sub, .. } => self.augment_item(
-                assign.op.into(),
-                &Operand::Expr(&assign.target),
-                &Operand::Expr(&assign.value),
-                SubscriptSite(sub),
+                op,
+                &super::operands::Operand::from_node(assign.target()),
+                &super::operands::Operand::from_node(assign.value()),
+                super::operands::SubscriptSite::from_node(SubscriptNode::from_ast(sub)),
             ),
-            HirExpr::Attribute { raw: attr, .. } => self.augment_attribute(assign, attr),
+            HirExpr::Attribute { raw: attr, .. } => {
+                self.augment_attribute(assign, AttrNode::from_ast(attr))
+            }
             _ => bail!(
                 "{}: unsupported assignment target",
                 self.location(range.start())
@@ -495,17 +515,26 @@ impl Emitter<'_, '_> {
             // CPython keeps a docstring in `__doc__`, which reads reject, and
             // discards any other string literal or `...` statement.
             HirExprStmtKind::Inert => Ok(()),
-            HirExprStmtKind::CallOrAwait => self.call_statement(hir_body.expr(value).ast),
+            HirExprStmtKind::CallOrAwait => {
+                self.call_statement(ExprNode::from_ast(hir_body.expr(value).ast))
+            }
             HirExprStmtKind::Named { target, value } => {
                 let (value, ty) = self.expr_id(hir_body, *value)?;
-                self.assign_target(hir_body.expr(*target).ast, value, Source::Typed(ty))
+                self.assign_target(
+                    ExprNode::from_ast(hir_body.expr(*target).ast),
+                    value,
+                    Source::Typed(ty),
+                )
             }
-            HirExprStmtKind::Yield(item) => {
-                self.yield_item(item.value.as_deref().map(Operand::Expr).as_ref())
-            }
-            HirExprStmtKind::YieldFrom(delegation) => {
-                self.yield_from(&Operand::Expr(&delegation.value))
-            }
+            HirExprStmtKind::Yield(item) => self.yield_item(
+                item.value
+                    .as_deref()
+                    .map(|v| super::operands::Operand::from_node(ExprNode::from_ast(v)))
+                    .as_ref(),
+            ),
+            HirExprStmtKind::YieldFrom(delegation) => self.yield_from(
+                &super::operands::Operand::from_node(ExprNode::from_ast(&delegation.value)),
+            ),
             HirExprStmtKind::Other => {
                 bail!("{}: unsupported statement", self.location(range.start()))
             }
@@ -524,26 +553,27 @@ impl Emitter<'_, '_> {
             // An annotation alone declares a type and binds nothing.
             (HirExpr::Name(_) | HirExpr::Attribute { .. }, None) => Ok(()),
             // The annotation of an attribute declares it for ty only.
-            (HirExpr::Attribute { raw: attr, .. }, Some(value)) => {
-                self.assign_attribute(attr, hir_body.expr(value).ast)
-            }
+            (HirExpr::Attribute { raw: attr, .. }, Some(value)) => self.assign_attribute(
+                AttrNode::from_ast(attr),
+                ExprNode::from_ast(hir_body.expr(value).ast),
+            ),
             (HirExpr::Name(name), Some(value)) => {
+                let name = NameNode::from_ast(name);
                 // Only the entry module, which no module imports, can skip
                 // the module state of a constant.
-                if self.module == 0
-                    && self.returns.is_none()
-                    && self.is_final_constant(name.id.as_str())
-                {
-                    self.bound.insert(name.id.to_string());
+                if self.module == 0 && self.returns.is_none() && self.is_final_constant(name.id()) {
+                    self.bound.insert(name.id().to_owned());
                     return Ok(());
                 }
-                let annotation = hir_body.expr(annotation).ast;
-                if !analysis::is_final(&self.model, name) {
-                    self.ty(annotation)?;
+                let annotation = ExprNode::from_ast(hir_body.expr(annotation).ast);
+                if !self.resolve().is_final(name) {
+                    self.ty(&annotation)?;
                 }
                 let (value, ty) = self.annotated(
-                    &Operand::Expr(hir_body.expr(value).ast),
-                    &Operand::Expr(annotation),
+                    &super::operands::Operand::from_node(ExprNode::from_ast(
+                        hir_body.expr(value).ast,
+                    )),
+                    &super::operands::Operand::from_node(annotation),
                 )?;
                 self.assign(name, value, ty)
             }
@@ -556,54 +586,58 @@ impl Emitter<'_, '_> {
 }
 
 impl Emitter<'_, '_> {
-    fn assignment(&mut self, assign: &StmtAssign) -> Result<()> {
-        let [target] = assign.targets.as_slice() else {
-            return self.chained_assignment(&assign.targets, &assign.value);
+    fn assignment(&mut self, assign: AssignNode<'_>) -> Result<()> {
+        let targets = assign.targets();
+        let value = assign.value();
+        let [target] = targets.as_slice() else {
+            return self.chained_assignment(&targets, value);
         };
-        match target {
-            Expr::Name(name)
-                if let Expr::BinOp(sum) = assign.value.as_ref()
-                    && HirOperator::from(sum.op) == HirOperator::Add
-                    && matches!(sum.left.as_ref(), Expr::Name(left) if left.id == name.id)
-                    && self.append(name, &sum.left, &sum.right)? => {}
-            Expr::Name(name) => {
-                let (value, ty) = self.expr(&assign.value)?;
-                self.assign(name, value, ty)?;
+        let target = *target;
+        if let Some(name) = target.as_name() {
+            if let Some((left, HirOperator::Add, right)) = value.binop_with_op()
+                && left.as_name().is_some_and(|l| l.id() == name.id())
+                && self.append(name, left, right)?
+            {
+                return Ok(());
             }
-            Expr::Subscript(sub) => {
-                self.assign_item(SubscriptSite(sub), &Operand::Expr(&assign.value))?;
-            }
-            Expr::Attribute(attr) => self.assign_attribute(attr, &assign.value)?,
-            Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
-                self.unpack_assignment(elts, &assign.value)?;
-            }
-            _ => bail!(
+            let (code, ty) = self.expr(value)?;
+            self.assign(name, code, ty)?;
+        } else if let Some(sub) = target.as_subscript() {
+            self.assign_item(
+                super::operands::SubscriptSite::from_node(sub),
+                &super::operands::Operand::from_node(value),
+            )?;
+        } else if let Some(attr) = target.as_attr() {
+            self.assign_attribute(attr, value)?;
+        } else if let Some(elts) = target.collection_elts() {
+            self.unpack_assignment(&elts, value)?;
+        } else {
+            bail!(
                 "{}: unsupported assignment target",
                 self.location(target.start())
-            ),
+            );
         }
         Ok(())
     }
 
     // Python evaluates the value once, then assigns each target from left to
     // right.
-    fn chained_assignment(&mut self, targets: &[Expr], value: &Expr) -> Result<()> {
+    fn chained_assignment(&mut self, targets: &[ExprNode<'_>], value: ExprNode<'_>) -> Result<()> {
         let (code, ty) = self.expr(value)?;
         let mut sequence = Sequence::default();
         let held = sequence.bind("value", code);
         let block = self.capture(|scope| {
-            for (index, target) in targets.iter().enumerate() {
+            for (index, &target) in targets.iter().enumerate() {
                 let value = if ty.is_copy() || index + 1 == targets.len() {
                     held.clone()
                 } else {
                     quote!(#held.clone())
                 };
-                match target {
-                    Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
-                        let value = expr::boxed((value, ty));
-                        scope.unpack(elts, &value)?;
-                    }
-                    _ => scope.assign_target(target, value, Source::Typed(ty))?,
+                if let Some(elts) = target.collection_elts() {
+                    let value = expr::boxed((value, ty));
+                    scope.unpack(&elts, &value)?;
+                } else {
+                    scope.assign_target(target, value, Source::Typed(ty))?;
                 }
             }
             Ok(())
@@ -613,9 +647,9 @@ impl Emitter<'_, '_> {
     }
 
     // Python evaluates the value before the object.
-    fn assign_attribute(&mut self, attr: &ExprAttribute, value: &Expr) -> Result<()> {
+    fn assign_attribute(&mut self, attr: AttrNode<'_>, value: ExprNode<'_>) -> Result<()> {
         let (code, ty) = self.expr(value)?;
-        if is_literal(value) {
+        if value.is_literal() {
             return self.set_attribute(attr, code, Source::Typed(ty));
         }
         let mut sequence = Sequence::default();
@@ -629,35 +663,33 @@ impl Emitter<'_, '_> {
     // to text, so a later argument can mutate an earlier container. Only
     // arguments that are not stable, including global reads, need
     // temporaries.
-    pub(super) fn print(&mut self, call: &ExprCall) -> Result<TokenStream> {
-        let args = &call.arguments.args;
+    pub(super) fn print(&mut self, call: CallNode<'_>) -> Result<TokenStream> {
+        let args = call.args_vec();
         let mut separator = Piece::Text(" ".to_owned());
         let mut end = Piece::Text("\n".to_owned());
-        let keywords = call.arguments.keywords.iter().map(|keyword| {
-            let name = keyword.arg.as_ref().map(Identifier::as_str);
-            (name, &keyword.value)
-        });
+        let keywords: Vec<_> = call
+            .keywords()
+            .map(|keyword| (keyword.arg(), keyword.value()))
+            .collect();
         let evaluated = keywords
-            .clone()
+            .iter()
             .filter(|(_, value)| {
-                !value.is_string_literal_expr()
-                    && !value.is_none_literal_expr()
-                    && !value.is_boolean_literal_expr()
+                !value.is_string_literal()
+                    && !value.is_none_literal()
+                    && value.as_boolean_literal().is_none()
             })
             .count();
         let mut flush = Flush::Never;
         let mut temporaries = Sequence::default();
         let mut printables = Vec::new();
-        let spread = self.print_spread(args, evaluated, &mut temporaries)?;
+        let spread = self.print_spread(&args, evaluated, &mut temporaries)?;
         let starred = spread.is_some();
         let mut formats = false;
-        for (i, arg) in args.iter().enumerate().filter(|_| !starred) {
+        for (i, &arg) in args.iter().enumerate().filter(|_| !starred) {
             let (value, ty) = if args.len() + evaluated > 1 && !self.stable(arg) {
                 let (code, ty) = self.observed(arg)?;
                 (temporaries.bind(&format!("p{i}"), code), ty)
-            } else if !matches!(arg, Expr::Name(_))
-                || matches!(self.ty(arg)?, RustType::Optional(_))
-            {
+            } else if arg.as_name().is_none() || matches!(self.ty(&arg)?, RustType::Optional(_)) {
                 // Boxing an optional local takes ownership, so read a copy.
                 self.observed(arg)?
             } else {
@@ -731,33 +763,35 @@ impl Emitter<'_, '_> {
     // `print`, after the keywords run.
     fn print_spread(
         &mut self,
-        args: &[Expr],
+        args: &[ExprNode<'_>],
         evaluated: usize,
         temporaries: &mut Sequence,
     ) -> Result<Option<TokenStream>> {
-        Ok(match args {
-            _ if !args.iter().any(Expr::is_starred_expr) => None,
-            [Expr::Starred(starred)] if evaluated > 0 => {
-                let iterable =
-                    temporaries.bind("p0", self.starred(&Operand::Expr(&starred.value))?);
-                Some(quote!(#iterable.starred()?))
-            }
-            _ if evaluated == 0 => {
-                let args = operands::positional_args(args);
-                Some(self.elements(&args)?)
-            }
-            _ => {
-                let args = operands::positional_args(args);
-                Some(temporaries.bind("p0", self.elements(&args)?))
-            }
+        Ok(if !args.iter().copied().any(ExprNode::is_starred) {
+            None
+        } else if let [only] = args
+            && let Some(starred) = only.as_starred()
+            && evaluated > 0
+        {
+            let iterable = temporaries.bind(
+                "p0",
+                self.starred(&super::operands::Operand::from_node(starred.value()))?,
+            );
+            Some(quote!(#iterable.starred()?))
+        } else if evaluated == 0 {
+            let args = super::operands::positional_arg_nodes(args);
+            Some(self.elements(&args)?)
+        } else {
+            let args = super::operands::positional_arg_nodes(args);
+            Some(temporaries.bind("p0", self.elements(&args)?))
         })
     }
 
-    fn print_flush(&mut self, value: &Expr, temporaries: &mut Sequence) -> Result<Flush> {
-        Ok(match value {
-            Expr::BooleanLiteral(literal) if literal.value => Flush::Always,
-            Expr::BooleanLiteral(_) => Flush::Never,
-            _ => {
+    fn print_flush(&mut self, value: ExprNode<'_>, temporaries: &mut Sequence) -> Result<Flush> {
+        Ok(match value.as_boolean_literal() {
+            Some(true) => Flush::Always,
+            Some(false) => Flush::Never,
+            None => {
                 temporaries.bind("flush", self.truth(value)?);
                 Flush::Value
             }
@@ -769,112 +803,119 @@ impl Emitter<'_, '_> {
     fn print_piece(
         &mut self,
         name: &str,
-        value: &Expr,
+        value: ExprNode<'_>,
         unused: bool,
         temporaries: &mut Sequence,
     ) -> Result<Option<Piece>> {
         let default = if name == "sep" { " " } else { "\n" };
-        Ok(Some(match value {
-            Expr::StringLiteral(literal) => Piece::Text(literal.value.to_str().to_owned()),
-            Expr::NoneLiteral(_) => Piece::Text(default.to_owned()),
-            _ if unused => {
-                let (code, _) = self.expr(value)?;
-                let code = ungroup(code);
-                temporaries.run(quote!(let _ = #code;));
-                return Ok(None);
+        if let Some(text) = value.as_string_literal() {
+            return Ok(Some(Piece::Text(text.to_owned())));
+        }
+        if value.is_none_literal() {
+            return Ok(Some(Piece::Text(default.to_owned())));
+        }
+        if unused {
+            let (code, _) = self.expr(value)?;
+            let code = ungroup(code);
+            temporaries.run(quote!(let _ = #code;));
+            return Ok(None);
+        }
+        let code = match self.expr(value)? {
+            (code, RustType::String) => code,
+            (code, RustType::Optional(inner)) if *inner == RustType::String => {
+                quote!(#code.unwrap_or_else(|| String::from(#default)))
             }
-            _ => {
-                let code = match self.expr(value)? {
-                    (code, RustType::String) => code,
-                    (code, RustType::Optional(inner)) if *inner == RustType::String => {
-                        quote!(#code.unwrap_or_else(|| String::from(#default)))
-                    }
-                    (code, RustType::None) => expr::discard(&code, quote!(String::from(#default))),
-                    _ => bail!(
-                        "{}: print keywords take a string or None",
-                        self.location(value.start())
-                    ),
-                };
-                Piece::Value(temporaries.bind(name, code))
-            }
-        }))
+            (code, RustType::None) => expr::discard(&code, quote!(String::from(#default))),
+            _ => bail!(
+                "{}: print keywords take a string or None",
+                self.location(value.start())
+            ),
+        };
+        Ok(Some(Piece::Value(temporaries.bind(name, code))))
     }
 
     // Report whether evaluating `expr` neither raises nor changes its value
     // when other arguments of the same call run. Calls cannot rebind a
     // function's locals, and `__name__` and literals are fixed.
-    pub(super) fn stable(&self, expr: &Expr) -> bool {
-        match expr {
-            Expr::Name(name) => {
-                self.stored(name).is_some() || analysis::implicit(&self.model, name)
-            }
-            _ => is_literal(expr),
+    pub(super) fn stable<'e>(&self, expr: impl Into<ExprNode<'e>>) -> bool {
+        let expr = expr.into();
+        if let Some(name) = expr.as_name() {
+            self.stored(name).is_some() || self.resolve().is_implicit_name(name)
+        } else {
+            expr.is_literal()
         }
     }
 
     // Delete each element of a tuple or list target in turn, as Python does.
-    fn delete(&mut self, target: &Expr) -> Result<()> {
-        match target {
-            Expr::Name(name) => self.unbind(name)?,
-            Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
-                for element in elts {
-                    self.delete(element)?;
-                }
+    fn delete(&mut self, target: ExprNode<'_>) -> Result<()> {
+        if let Some(name) = target.as_name() {
+            self.unbind(name)?;
+        } else if let Some(elts) = target.collection_elts() {
+            for element in elts {
+                self.delete(element)?;
             }
-            Expr::Subscript(sub) => self.delete_item(SubscriptSite(sub))?,
-            Expr::Attribute(attr) => self.delete_attribute(attr)?,
-            _ => bail!(
+        } else if let Some(sub) = target.as_subscript() {
+            self.delete_item(super::operands::SubscriptSite::from_node(sub))?;
+        } else if let Some(attr) = target.as_attr() {
+            self.delete_attribute(attr)?;
+        } else {
+            bail!(
                 "{}: unsupported deletion target",
                 self.location(target.start())
-            ),
+            );
         }
         Ok(())
     }
 
-    pub(super) fn assign_target(
+    pub(super) fn assign_target<'e>(
         &mut self,
-        target: &Expr,
+        target: impl Into<ExprNode<'e>>,
         value: TokenStream,
         source: Source,
     ) -> Result<()> {
-        match target {
-            Expr::Name(name) => {
-                let (value, ty) = match source {
-                    Source::Typed(ty) => (value, ty),
-                    Source::Boxed => expr::unbox(value, self.ty(target)?)?,
-                };
-                self.assign(name, value, ty)
-            }
-            Expr::Subscript(sub) => {
-                let ty = match source {
-                    Source::Typed(ty) => ty,
-                    Source::Boxed => RustType::Value,
-                };
-                self.set_item(SubscriptSite(sub), (value, ty))
-            }
-            Expr::Attribute(attr) => self.set_attribute(attr, value, source),
-            _ => bail!(
+        let target = target.into();
+        if let Some(name) = target.as_name() {
+            let (value, ty) = match source {
+                Source::Typed(ty) => (value, ty),
+                Source::Boxed => expr::unbox(value, self.ty(&target)?)?,
+            };
+            self.assign(name, value, ty)
+        } else if let Some(sub) = target.as_subscript() {
+            let ty = match source {
+                Source::Typed(ty) => ty,
+                Source::Boxed => RustType::Value,
+            };
+            self.set_item(super::operands::SubscriptSite::from_node(sub), (value, ty))
+        } else if let Some(attr) = target.as_attr() {
+            self.set_attribute(attr, value, source)
+        } else {
+            bail!(
                 "{}: unsupported assignment target",
                 self.location(target.start())
-            ),
+            )
         }
     }
 
     // Unpack a boxed iterable into targets, left to right.
-    pub(super) fn unpack(&mut self, targets: &[Expr], value: &TokenStream) -> Result<()> {
+    pub(super) fn unpack(&mut self, targets: &[ExprNode<'_>], value: &TokenStream) -> Result<()> {
         self.unpack_nested(targets, value, 0)
     }
 
     // Each nesting level names its elements apart, so a nested target
     // cannot shadow an element that a later target still reads.
-    fn unpack_nested(&mut self, targets: &[Expr], value: &TokenStream, depth: usize) -> Result<()> {
+    fn unpack_nested(
+        &mut self,
+        targets: &[ExprNode<'_>],
+        value: &TokenStream,
+        depth: usize,
+    ) -> Result<()> {
         let names = (0..targets.len())
             .map(|i| match depth {
                 0 => format_ident!("t{i}"),
                 _ => format_ident!("t{depth}_{i}"),
             })
             .collect::<Vec<_>>();
-        if let Some(star) = targets.iter().position(Expr::is_starred_expr) {
+        if let Some(star) = targets.iter().copied().position(ExprNode::is_starred) {
             let (before, rest, after) = (&names[..star], &names[star], &names[star + 1..]);
             let values = Operations::owned(quote!(#value.unpack_starred()?));
             self.push(quote!(let ([#(#before),*], #rest, [#(#after),*]) = #values;));
@@ -882,84 +923,81 @@ impl Emitter<'_, '_> {
             let values = Operations::owned(quote!(#value.unpack()?));
             self.push(quote!(let [#(#names),*] = #values;));
         }
-        for (target, name) in targets.iter().zip(names) {
-            match target {
-                Expr::Starred(starred) => match starred.value.as_ref() {
-                    Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
-                        self.unpack_nested(elts, &quote!(Value::from(#name)), depth + 1)?;
-                    }
-                    rest => {
-                        self.assign_target(rest, quote!(#name), Source::Typed(RustType::List))?;
-                    }
-                },
-                Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
-                    self.unpack_nested(elts, &quote!(#name), depth + 1)?;
+        for (&target, name) in targets.iter().zip(names) {
+            if let Some(starred) = target.as_starred() {
+                let inner = starred.value();
+                if let Some(elts) = inner.collection_elts() {
+                    self.unpack_nested(&elts, &quote!(Value::from(#name)), depth + 1)?;
+                } else {
+                    self.assign_target(inner, quote!(#name), Source::Typed(RustType::List))?;
                 }
-                _ => self.assign_target(target, quote!(#name), Source::Boxed)?,
+            } else if let Some(elts) = target.collection_elts() {
+                self.unpack_nested(&elts, &quote!(#name), depth + 1)?;
+            } else {
+                self.assign_target(target, quote!(#name), Source::Boxed)?;
             }
         }
         Ok(())
     }
 
     // Python builds the whole right side before it assigns any target.
-    fn unpack_assignment(&mut self, targets: &[Expr], value: &Expr) -> Result<()> {
+    fn unpack_assignment(&mut self, targets: &[ExprNode<'_>], value: ExprNode<'_>) -> Result<()> {
         let block = self.capture(|scope| scope.unpack_values(targets, value))?;
         self.push(quote!({ #block }));
         Ok(())
     }
 
-    fn unpack_values(&mut self, targets: &[Expr], value: &Expr) -> Result<()> {
-        match value {
-            Expr::Tuple(tuple)
-                if tuple.elts.len() == targets.len()
-                    && !tuple.elts.iter().chain(targets).any(Expr::is_starred_expr) =>
-            {
-                let mut sources = Vec::new();
-                for (i, element) in tuple.elts.iter().enumerate() {
-                    let (code, ty) = self.expr(element)?;
-                    let (name, code) = (format_ident!("t{i}"), ungroup(code));
-                    self.push(quote!(let #name = #code;));
-                    sources.push((name, ty));
-                }
-                for (target, (name, ty)) in targets.iter().zip(sources) {
-                    match target {
-                        Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
-                            self.unpack_nested(elts, &expr::boxed((quote!(#name), ty)), 1)?;
-                        }
-                        _ => self.assign_target(target, quote!(#name), Source::Typed(ty))?,
-                    }
+    fn unpack_values(&mut self, targets: &[ExprNode<'_>], value: ExprNode<'_>) -> Result<()> {
+        if let Some(elts) = value.tuple_elts()
+            && elts.len() == targets.len()
+            && !elts
+                .iter()
+                .chain(targets)
+                .copied()
+                .any(ExprNode::is_starred)
+        {
+            let mut sources = Vec::new();
+            for (i, element) in elts.into_iter().enumerate() {
+                let (code, ty) = self.expr(element)?;
+                let (name, code) = (format_ident!("t{i}"), ungroup(code));
+                self.push(quote!(let #name = #code;));
+                sources.push((name, ty));
+            }
+            for (&target, (name, ty)) in targets.iter().zip(sources) {
+                if let Some(elts) = target.collection_elts() {
+                    self.unpack_nested(&elts, &expr::boxed((quote!(#name), ty)), 1)?;
+                } else {
+                    self.assign_target(target, quote!(#name), Source::Typed(ty))?;
                 }
             }
-            _ => {
-                let Iterated { value: code, kind } = self.iterated(&Operand::Expr(value))?;
-                let code = match kind {
-                    Kind::Typed(RustType::Tuple | RustType::Value | RustType::Union(_), _) => code,
-                    Kind::Typed(ty, _)
-                        if !matches!(ty, RustType::Generator | RustType::Iterable) =>
-                    {
-                        quote!(Value::from(#code))
-                    }
-                    kind => {
-                        let Some(pass) = self.pass(kind, code)? else {
-                            bail!(
-                                "{}: ty accepted unpacking a value that does not iterate",
-                                self.location(value.start())
-                            );
-                        };
-                        let values = pass.values();
-                        // One item more than the targets shows that there are
-                        // too many.
-                        let limit = if targets.iter().any(Expr::is_starred_expr) {
-                            quote!(usize::MAX)
-                        } else {
-                            let limit = Literal::usize_unsuffixed(targets.len() + 1);
-                            quote!(#limit)
-                        };
-                        quote!(Value::from(PyTuple::collected(#values, #limit)?))
-                    }
-                };
-                self.unpack(targets, &code)?;
-            }
+        } else {
+            let Iterated { value: code, kind } =
+                self.iterated(&super::operands::Operand::from_node(value))?;
+            let code = match kind {
+                Kind::Typed(RustType::Tuple | RustType::Value | RustType::Union(_), _) => code,
+                Kind::Typed(ty, _) if !matches!(ty, RustType::Generator | RustType::Iterable) => {
+                    quote!(Value::from(#code))
+                }
+                kind => {
+                    let Some(pass) = self.pass(kind, code)? else {
+                        bail!(
+                            "{}: ty accepted unpacking a value that does not iterate",
+                            self.location(value.start())
+                        );
+                    };
+                    let values = pass.values();
+                    // One item more than the targets shows that there are
+                    // too many.
+                    let limit = if targets.iter().copied().any(ExprNode::is_starred) {
+                        quote!(usize::MAX)
+                    } else {
+                        let limit = Literal::usize_unsuffixed(targets.len() + 1);
+                        quote!(#limit)
+                    };
+                    quote!(Value::from(PyTuple::collected(#values, #limit)?))
+                }
+            };
+            self.unpack(targets, &code)?;
         }
         Ok(())
     }
@@ -1025,17 +1063,6 @@ impl Piece {
             }
         }
     }
-}
-
-fn is_literal(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::NumberLiteral(_)
-            | Expr::StringLiteral(_)
-            | Expr::BytesLiteral(_)
-            | Expr::BooleanLiteral(_)
-            | Expr::NoneLiteral(_)
-    )
 }
 
 // Generated binary, comparison and unary expressions have an outer grouping
