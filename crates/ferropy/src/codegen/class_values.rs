@@ -197,6 +197,9 @@ impl Emitter<'_, '_> {
                 held += 1;
                 continue;
             };
+            if self.classes.is_dynamic_method(owner, role, &name) {
+                continue;
+            }
             if role == Role::Method {
                 // The gate accepts the call only if every class has this method.
                 let class = self.inspected(&attr.value)?;
@@ -204,9 +207,6 @@ impl Emitter<'_, '_> {
                 return self
                     .unbound_call(call, guard, classes[0], &name, inferred)
                     .map(Some);
-            }
-            if role == Role::Decorated {
-                continue;
             }
             let Some(sig) = self.method_signature(owner, class, &name, role) else {
                 return self.undeclared_class(call, inferred).map(Some);

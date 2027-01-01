@@ -992,10 +992,8 @@ impl Emitter<'_, '_> {
         let decorated = |target: &Callee| {
             matches!(
                 self.classes.lookup(target.class, name),
-                Lookup::Function {
-                    role: Role::Decorated,
-                    ..
-                }
+                Lookup::Function { owner, role, .. }
+                    if self.classes.is_dynamic_method(owner, role, name)
             )
         };
         (!targets.iter().any(decorated)).then_some(targets)
@@ -1249,11 +1247,11 @@ impl Emitter<'_, '_> {
         let tagged = concrete.iter().any(|&class| {
             matches!(
                 self.classes.lookup(class, &name),
-                Lookup::Function {
-                    role: Role::Decorated,
-                    ..
-                } | Lookup::Instance
-                    | Lookup::Value { .. }
+                Lookup::Function { owner, role, .. }
+                    if self.classes.is_dynamic_method(owner, role, &name)
+            ) || matches!(
+                self.classes.lookup(class, &name),
+                Lookup::Instance | Lookup::Value { .. }
             )
         });
         if tagged {
@@ -1329,15 +1327,13 @@ impl Emitter<'_, '_> {
         self.invoke_on(call, sig, &label, &receiver)
     }
 
-    // Report whether an object of `class` can have a decorated method `name`.
+    // Report whether an object of `class` can have a decorated or runtime-replaced method `name`.
     fn decorated(&self, class: &'static Class, name: &str) -> bool {
         self.program.classes.family(class.index).any(|class| {
             matches!(
                 self.classes.lookup(class, name),
-                Lookup::Function {
-                    role: Role::Decorated,
-                    ..
-                }
+                Lookup::Function { owner, role, .. }
+                    if self.classes.is_dynamic_method(owner, role, name)
             )
         })
     }
@@ -1422,11 +1418,9 @@ impl Emitter<'_, '_> {
             .classes
             .lookup(concrete, name)
         {
-            Lookup::Function {
-                owner,
-                role: Role::Decorated,
-                ..
-            } => {
+            Lookup::Function { owner, role, .. }
+                if scope.classes.is_dynamic_method(owner, role, name) =>
+            {
                 let (function, _) = scope.class_value(owner, name, RustType::Function);
                 // Reading a function through its class binds no object.
                 let object = matches!(selector, Selector::Object(_)).then(|| {
@@ -1465,6 +1459,14 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let dunder = name.parse::<Dunder>().ok();
         let called = match self.classes.lookup(class, name) {
+            Lookup::Function { owner, role, .. }
+                if self.classes.is_dynamic_method(owner, role, name) =>
+            {
+                let passing = self.passing(call)?;
+                let (function, _) = self.class_value(owner, name, RustType::Function);
+                let code = passing.evaluated(&quote!(rt::Global::get(&#function)));
+                expr::checked(code, inferred)?
+            }
             Lookup::Function {
                 owner,
                 role: Role::Method,
@@ -1510,16 +1512,6 @@ impl Emitter<'_, '_> {
                 let selector = Selector::Object(Receivers::Class(own));
                 let object = (object, (value, selector));
                 self.invoke_dispatched(call, &label, object, &targets)?
-            }
-            Lookup::Function {
-                owner,
-                role: Role::Decorated,
-                ..
-            } => {
-                let passing = self.passing(call)?;
-                let (function, _) = self.class_value(owner, name, RustType::Function);
-                let code = passing.evaluated(&quote!(rt::Global::get(&#function)));
-                expr::checked(code, inferred)?
             }
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, name, role) else {
@@ -1635,11 +1627,9 @@ impl Emitter<'_, '_> {
         let name = self.classes.mangled(self.defining, &attr.attr);
         let dunder = name.parse::<Dunder>().ok();
         let called = match self.classes.lookup_after(class, defining, &name) {
-            Lookup::Function {
-                owner,
-                role: Role::Decorated,
-                ..
-            } => {
+            Lookup::Function { owner, role, .. }
+                if self.classes.is_dynamic_method(owner, role, &name) =>
+            {
                 let object = expr::boxed(self.this(attr, true)?);
                 let passing = self.passing(call)?;
                 let (function, _) = self.class_value(owner, &name, RustType::Function);
@@ -2484,14 +2474,21 @@ impl Emitter<'_, '_> {
         value: Typed,
     ) -> Result<()> {
         Self::storable(node, value.1)?;
-        let owner = match self.classes.lookup(class, name) {
-            Lookup::Value { owner, .. } | Lookup::Descriptor(Descriptor { owner, .. }) => owner,
+        let (owner, storage_hint) = match self.classes.lookup(class, name) {
+            Lookup::Value { owner, .. } | Lookup::Descriptor(Descriptor { owner, .. }) => {
+                (owner, value.1)
+            }
+            Lookup::Function { owner, role, .. }
+                if self.classes.is_dynamic_method(owner, role, name) =>
+            {
+                (owner, RustType::Function)
+            }
             _ => {
                 self.undeclared_class(node, RustType::None)?;
                 return Ok(());
             }
         };
-        let (path, storage) = self.class_value(owner, name, value.1);
+        let (path, storage) = self.class_value(owner, name, storage_hint);
         let value = stmt::ungroup(self.converted(value, storage, node.start())?);
         self.push(quote!(rt::Global::store(&#path, #value);));
         Ok(())
@@ -2971,13 +2968,31 @@ impl Emitter<'_, '_> {
         let Some(own) = self.method_signature(class, class, name, role) else {
             return Ok(());
         };
+        let replaced = self.classes.is_replaced_method(class, name);
         let called = name == CALL && self.shared.called.contains(&class);
-        if !own.stored && !called {
+        if !own.stored && !called && !replaced {
             return Ok(());
         }
         let owner = &self.classes.entries[class].key;
         let key = method_key(owner, name, role);
         let at = def.name.start();
+        if replaced {
+            let mut copies = Vec::new();
+            for concrete in self.program.classes.family(class).collect::<Vec<_>>() {
+                let Some(sig) = self.method_signature(class, concrete, name, role) else {
+                    return Ok(());
+                };
+                stored::check_storable(&sig, &def.name)?;
+                copies.push((concrete, sig));
+            }
+            let RustType::Object(object) = self.program.classes.object(class) else {
+                unreachable!("a class has objects");
+            };
+            let value = self.stored_method(object, copies, at)?;
+            let (path, _) = self.class_value(class, name, RustType::Function);
+            self.push(quote!(rt::Global::store(&#path, #value);));
+            return Ok(());
+        }
         let mut values = Vec::new();
         match role {
             Role::Method => {
@@ -3028,8 +3043,9 @@ impl Emitter<'_, '_> {
         name: &str,
         role: Role,
     ) -> Result<Option<TokenStream>> {
-        // The class holds what the decorators returned.
-        if role == Role::Decorated {
+        // The class holds what the decorators returned or what runtime
+        // replacement stored.
+        if self.classes.is_dynamic_method(owner, role, name) {
             let (path, _) = self.class_value(owner, name, RustType::Function);
             return Ok(Some(quote!(rt::Global::get(&#path))));
         }

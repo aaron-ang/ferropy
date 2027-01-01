@@ -2201,3 +2201,45 @@ fn descriptor_mutations_on_classes_are_rejected() {
     input.py:11:5: error[unsupported-syntax] replacing or deleting descriptor `x` on a class is not supported yet
     ");
 }
+
+#[test]
+fn unsupported_method_replacements_are_rejected() {
+    let errors = report(indoc! {"
+        class Base:
+            def m(self, x: int) -> int:
+                return x
+
+            @staticmethod
+            def s(x: int) -> int:
+                return x
+
+
+        class Sub(Base):
+            pass
+
+
+        def wrong(self: Base, x: str) -> str:
+            return x
+
+
+        def ok(self: Base, x: int) -> int:
+            return x + 1
+
+
+        def static_fn(x: int) -> int:
+            return x + 1
+
+
+        Base.m = wrong
+        del Base.m
+        Sub.m = ok
+        Base.s = static_fn
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:26:1: error[invalid-assignment] Object of type `def wrong(self: Base, x: str) -> str` is not assignable to attribute `m` of type `(self, x: int) -> int`
+    input.py:27:5: error[unsupported-syntax] deleting the method `m` is not supported yet
+    input.py:28:1: error[unsupported-syntax] replacing the method `m` is not supported yet
+    input.py:29:1: error[invalid-assignment] Object of type `def static_fn(x: int) -> int` is not assignable to attribute `s` of type `def s(x: int) -> int`
+    input.py:29:1: error[unsupported-syntax] replacing the method `s` is not supported yet
+    ");
+}

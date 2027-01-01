@@ -132,6 +132,8 @@ pub(crate) struct Classes<'a, 'db> {
     // For each `(owner, name)` whose class body binds a descriptor instance,
     // the descriptor's own class.
     descriptors: HashMap<(usize, String), usize>,
+    // Methods replaced at runtime via class attribute assignment.
+    replaced_methods: HashSet<(usize, String)>,
     // Whether dropping a generator or a coroutine can run code of the program.
     drops_suspended: bool,
 }
@@ -329,6 +331,7 @@ impl<'a, 'db> Classes<'a, 'db> {
             exceptions: HashMap::new(),
             homes: HashMap::new(),
             descriptors: HashMap::new(),
+            replaced_methods: HashSet::new(),
             drops_suspended: analysis::drops_suspended(
                 program
                     .modules
@@ -396,6 +399,26 @@ impl<'a, 'db> Classes<'a, 'db> {
                     on_class,
                     ..assigned.assignment.clone()
                 });
+            }
+        }
+        for class in 0..found.entries.len() {
+            let class_writes: Vec<String> = found.entries[class]
+                .assignments
+                .iter()
+                .filter(|assignment| assignment.on_class)
+                .map(|assignment| assignment.name.clone())
+                .collect();
+            for name in class_writes {
+                if !crate::syntax::special_name(&name)
+                    && let Lookup::Function {
+                        owner,
+                        role: Role::Method | Role::Decorated,
+                        ..
+                    } = found.lookup(class, &name)
+                    && owner == class
+                {
+                    found.replaced_methods.insert((owner, name));
+                }
             }
         }
         for (module, object, enclosing, reflection) in reflected {
@@ -868,6 +891,18 @@ impl<'a, 'db> Classes<'a, 'db> {
         self.defined(class, Dunder::Get).is_some()
             || self.defined(class, Dunder::Set).is_some()
             || self.defined(class, Dunder::Delete).is_some()
+    }
+
+    /// Report whether the method `name` of `owner` is replaced at runtime via
+    /// class attribute assignment.
+    pub(crate) fn is_replaced_method(&self, owner: usize, name: &str) -> bool {
+        self.replaced_methods.contains(&(owner, name.to_owned()))
+    }
+
+    /// Report whether the method `name` of `owner` is stored in a class-level
+    /// `Global<rt::Function>` slot (either decorated or replaced at runtime).
+    pub(crate) fn is_dynamic_method(&self, owner: usize, role: Role, name: &str) -> bool {
+        role == Role::Decorated || self.is_replaced_method(owner, name)
     }
 
     /// Report whether objects of the class at `class` have no hash, since the

@@ -1531,10 +1531,15 @@ impl<'a, 'db> Validator<'a, 'db> {
         })
     }
 
-    // Report whether `attr` reads a method that a decorator returned.
+    // Report whether `attr` reads a method that a decorator returned or that
+    // the program replaces at runtime.
     pub(super) fn reads_decorated(&self, attr: &ExprAttribute) -> bool {
-        let decorated = Role::Decorated;
-        matches!(self.found(attr), Some(Lookup::Function { role, .. }) if role == decorated)
+        let name = self.classes.mangled(self.class, &attr.attr);
+        matches!(
+            self.found(attr),
+            Some(Lookup::Function { owner, role, .. })
+                if self.classes.is_dynamic_method(owner, role, &name)
+        )
     }
 
     // What an attribute of an object or a class of the program finds.
@@ -1705,6 +1710,26 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
             (Lookup::Function { .. }, ExprContext::Load) => {
                 (format!("method `{name}` as a value"), true)
+            }
+            (
+                Lookup::Function {
+                    owner,
+                    role: role @ (Role::Method | Role::Decorated),
+                    ..
+                },
+                ExprContext::Store,
+            ) if on_class
+                && *owner == class
+                && !matches!(
+                    attr.value.inferred_type(self.model),
+                    Some(Type::SubclassOf(_))
+                )
+                && self.reads_method(*owner, *role, name) =>
+            {
+                return None;
+            }
+            (Lookup::Function { .. }, ExprContext::Del) if on_class => {
+                (format!("deleting the method `{name}`"), true)
             }
             (Lookup::Function { .. }, _) => (format!("replacing the method `{name}`"), true),
             // `object` defines these.
