@@ -6,6 +6,7 @@
 
 mod analysis;
 pub mod build;
+mod c_abi;
 pub mod codegen;
 mod config;
 mod cpython;

@@ -2,9 +2,10 @@ mod signatures;
 mod wrappers;
 
 use anyhow::{Context, Result};
+use ferropy_hir::Crate;
 use quote::quote;
 
-use super::Crate;
+use crate::codegen;
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Report};
 use crate::emit::{self, Checked};
@@ -57,7 +58,7 @@ pub(crate) fn emit(
         .iter()
         .map(|function| wrappers::function(function, strings));
     let take = strings.then(|| wrappers::take_string(&program.modules[0].name));
-    super::pretty(quote! {
+    codegen::pretty(quote! {
         #code
         mod __ferropy_c_abi {
             #support

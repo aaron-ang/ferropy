@@ -153,7 +153,7 @@ impl Emitter<'_, '_> {
 // Whether a C ABI call takes a flag that says whether it gives the argument.
 // An optional parameter that defaults to `None` needs none: its `has_` flag
 // alone already means None.
-pub(super) fn takes_given(default: Option<&Operand<'_>>, optional: bool) -> bool {
+pub(crate) fn takes_given(default: Option<&Operand<'_>>, optional: bool) -> bool {
     default.is_some_and(|default| !(optional && default.is_none_literal()))
 }
 

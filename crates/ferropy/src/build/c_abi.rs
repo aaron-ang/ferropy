@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use super::{Backend, Options, Program, cargo, embedded, lock, replace};
 use crate::analysis::{self, Purpose};
-use crate::codegen;
+use crate::c_abi;
 use crate::program::Program as PythonProgram;
 
 pub(super) fn emit(program: &Program, options: &Options) -> Result<()> {
@@ -94,7 +94,7 @@ fn package(program: &Program, options: &Options) -> Result<(PathBuf, File)> {
     let python = options.python.map(|release| release.version);
     let (db, file) = analysis::open(&program.entry, python, Purpose::Emit)?;
     let module = PythonProgram::load(&db, file, &program.entry, &program.name, None);
-    let code = codegen::c_abi::emit(&module, &db, &program.entry, options.format)?;
+    let code = c_abi::emit(&module, &db, &program.entry, options.format)?;
     let target = cargo::target_dir()?;
     let parent = target.join("ferropy");
     fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;

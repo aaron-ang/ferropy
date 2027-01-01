@@ -17,6 +17,7 @@ use crate::codegen::{self, Emission, Unsupported};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
 use crate::hir::decl::HirProgram;
+use crate::hir::ops;
 use crate::hir::resolve::{
     self, File, Module, ModuleName, Program, PythonVersion, Root, SystemPath, SystemPathBuf,
 };
@@ -210,10 +211,11 @@ pub(crate) fn check<'a>(
         let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
         let hir = HirProgram::lower(program, &classes, kind.is_library());
         let gated = vec![Vec::new(); program.modules.len()];
-        let Emission { code, rejected, .. } = codegen::emit(
-            program, &classes, &hir, db, gated, kind,
-        )
-        .context("internal error: the strict gate accepted a program that the emitter rejects")?;
+        let python_version = ops::from_python_version(db.program().python_version(db));
+        let Emission { code, rejected, .. } =
+            codegen::emit(program, &classes, &hir, python_version, gated, kind).context(
+                "internal error: the strict gate accepted a program that the emitter rejects",
+            )?;
         if rejected.is_empty() {
             return Ok(Checked::Accepted(code, Box::new(hir)));
         }
@@ -243,9 +245,10 @@ pub(crate) fn check<'a>(
                 .collect()
         })
         .collect();
+    let python_version = ops::from_python_version(db.program().python_version(db));
     let Emission {
         rejected, silenced, ..
-    } = codegen::emit(program, &classes, &hir, db, gated, kind)
+    } = codegen::emit(program, &classes, &hir, python_version, gated, kind)
         .context("internal error: the emitter failed outside the code the gate rejected")?;
     add(&mut report, rejected);
     Ok(Checked::Rejected(
