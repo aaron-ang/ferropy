@@ -333,6 +333,20 @@ impl<'a, 'db> Validator<'a, 'db> {
             .any(|declared| declared.name.id == name)
     }
 
+    fn range_attribute(&mut self, expr: &'a Expr) -> bool {
+        if let Expr::Attribute(attr) = expr
+            && matches!(attr.attr.as_str(), "start" | "stop" | "step")
+            && attr
+                .value
+                .inferred_type(self.model)
+                .is_some_and(|ty| self.rust_type(ty) == Ok(RustType::Range))
+        {
+            self.visit_expr(&attr.value);
+            return true;
+        }
+        false
+    }
+
     // Report the construct an expression uses, if the emitter never
     // translates it.
     fn check_syntax(&mut self, expr: &Expr) -> bool {
@@ -768,17 +782,8 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             || self.module_attribute(expr)
             || self.own_attribute(expr)
             || self.slice_attribute(expr)
+            || self.range_attribute(expr)
         {
-            return;
-        }
-        if let Expr::Attribute(attr) = expr
-            && matches!(attr.attr.as_str(), "start" | "stop" | "step")
-            && attr
-                .value
-                .inferred_type(self.model)
-                .is_some_and(|ty| self.rust_type(ty) == Ok(RustType::Range))
-        {
-            self.visit_expr(&attr.value);
             return;
         }
         if self.named_function(expr) || self.builtin_method(expr) {

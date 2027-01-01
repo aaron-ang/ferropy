@@ -332,14 +332,14 @@ fn rejects_misplaced_iterables() {
 
 
         misplaced([1])
-        stored: Iterable[int] = range(3)
+        stored: Iterable[int] = bytearray(3)
         print(apply(repr, [1]))
     "}), @"
     input.py:5:11: error[unsupported-syntax] `Iterable` value outside a `for` statement, a comprehension, an assignment to a name, an unpacking, a `return`, a `yield from`, an argument of the program's own function, or the iterable that a builtin or a set method takes is not supported yet
     input.py:7:5: error[unsupported-syntax] variable `held` that holds an `Iterable` value and another value is not supported
     input.py:11:22: error[unsupported-type] `Iterable[int] | None` has type Iterable[int] | None
     input.py:15:20: error[unsupported-type] `list[Iterable[int]]` has type list[Iterable[int]]
-    input.py:24:25: error[unsupported-type] `range(3)` has type range
+    input.py:24:25: error[unsupported-type] `bytearray(3)` has type bytearray
     input.py:25:13: error[unsupported-operation] builtin function value that takes an `Iterable` is not supported
     ");
 }
@@ -545,5 +545,99 @@ fn first_class_range_errors() {
                 print(r.index(missing))
             except ValueError:
                 print('not in range', missing)
+    "});
+}
+
+#[test]
+fn first_class_dict_views() {
+    differential::compare(indoc! {"
+        from collections.abc import ItemsView, KeysView, ValuesView
+
+        class Holder:
+            def __init__(self, d: dict[str, int]) -> None:
+                self.k = d.keys()
+                self.v = d.values()
+                self.i = d.items()
+
+        def get_keys(d: dict[str, int]) -> KeysView[str]:
+            return d.keys()
+
+        def eq_obj(a: object, b: object) -> bool:
+            return a == b
+
+        d: dict[str, int] = {'a': 1, 'b': 2}
+        ks = d.keys()
+        vs = d.values()
+        its = d.items()
+        h = Holder(d)
+
+        print(len(ks), len(vs), len(its), bool(ks), bool(vs), bool(its))
+        print(repr(ks), repr(vs), repr(its))
+        print(list(ks), list(vs), list(its))
+        print(list(reversed(ks)), list(reversed(vs)), list(reversed(its)))
+        print('a' in ks, 'z' in ks, 2 in vs, 9 in vs, ('a', 1) in its, ('a', 2) in its)
+
+        # Live mutations reflected through stored views
+        d['c'] = 3
+        d['a'] = 10
+        del d['b']
+        print(len(ks), list(ks), list(vs), list(its))
+        print(list(h.k), list(h.v), list(h.i))
+
+        # Empty dict views
+        empty: dict[str, int] = {}
+        ek = get_keys(empty)
+        ev = empty.values()
+        ei = empty.items()
+        print(len(ek), bool(ek), repr(ek), repr(ev), repr(ei))
+
+        # Equality: keys/items are set-like, values compare by identity
+        d2: dict[str, int] = {'c': 3, 'a': 10}
+        print(ks == d2.keys(), ks == {'a', 'c'}, {'a', 'c'} == ks, ks == frozenset(['a', 'c']))
+        print(ks != {'a'}, its == d2.items(), its == {('a', 10), ('c', 3)})
+        print(eq_obj(ks, ['a', 'c']), eq_obj(vs, vs), eq_obj(d.values(), d.values()))
+
+        # Set operations on keys and items (both directions, various iterables)
+        print(sorted(ks | {'d', 'a'}), sorted({'d'} | ks))
+        print(sorted(ks & {'a', 'z'}), sorted(['c', 'z'] & ks))
+        print(sorted(ks - {'a'}), sorted({'a', 'z'} - ks))
+        print(sorted(ks ^ {'a', 'z'}), sorted(['a', 'z'] ^ ks))
+        print(sorted(its & {('a', 10), ('x', 0)}))
+        print(sorted(its | {('z', 99)}))
+        print(sorted(its - {('a', 10)}))
+        print(sorted(its ^ {('a', 10), ('z', 99)}))
+
+        # Set ordering on keys and items
+        print(ks <= {'a', 'c'}, ks < {'a', 'c'}, ks < {'a', 'c', 'd'})
+        print(ks >= {'a'}, ks > {'a'}, {'a'} < ks, {'a', 'c'} <= ks)
+        print(its <= {('a', 10), ('c', 3)}, its < {('a', 10), ('c', 3), ('d', 4)})
+        print(ks.isdisjoint(['x', 'y']), ks.isdisjoint(['c', 'y']))
+        print(its.isdisjoint([('x', 1)]), its.isdisjoint([('c', 3)]))
+    "});
+}
+
+#[test]
+fn first_class_dict_view_errors_and_cycles() {
+    differential::compare(indoc! {"
+        d: dict[str, int] = {'a': 1, 'b': 2}
+        ks = d.keys()
+        try:
+            for k in ks:
+                d['c'] = 3
+        except RuntimeError:
+            print('mutated keys')
+
+        d2: dict[str, int] = {'a': 1, 'b': 2}
+        vs = d2.values()
+        try:
+            for _ in vs:
+                del d2['b']
+        except RuntimeError:
+            print('mutated values')
+
+        cyc: dict[str, object] = {}
+        cyc['self'] = cyc
+        print(repr(cyc.values()))
+        print(repr(cyc.items()))
     "});
 }

@@ -258,7 +258,10 @@ impl PyNumber {
     /// zero divisor.
     pub fn divmod(self, other: Self) -> Result<PyTuple> {
         if matches!(self, Self::Complex(_)) || matches!(other, Self::Complex(_)) {
-            return Err(raise!(TypeError, "unsupported operand type(s) for divmod()"));
+            return Err(raise!(
+                TypeError,
+                "unsupported operand type(s) for divmod()"
+            ));
         }
         if matches!(self, Self::Float(_)) || matches!(other, Self::Float(_)) {
             let (a, b) = (self.float()?, other.float()?);
@@ -281,12 +284,7 @@ impl PyNumber {
     /// # Errors
     /// Raises `TypeError` when `modulus` is provided with non-integer operands,
     /// `ValueError` for a zero modulus or uninvertible base, or what `**` raises.
-    pub fn pow_mod(
-        self,
-        exponent: Self,
-        modulus: Option<Self>,
-        python: Python,
-    ) -> Result<Self> {
+    pub fn pow_mod(self, exponent: Self, modulus: Option<Self>, python: Python) -> Result<Self> {
         let Some(modulus) = modulus else {
             return self.binary(Op::Pow, exponent, python);
         };

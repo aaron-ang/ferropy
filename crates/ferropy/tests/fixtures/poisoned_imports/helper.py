@@ -3,4 +3,4 @@ def unknown(value):
 
 
 VALUE = unknown(3)
-VALUES = range(1)
+VALUES = bytearray(1)

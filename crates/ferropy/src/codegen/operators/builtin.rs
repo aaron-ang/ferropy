@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use ruff_python_ast::Operator;
 use ruff_text_size::Ranged;
 
@@ -63,6 +63,36 @@ impl Emitter<'_, '_> {
                 (sequence.block(repeat((&b, r), &quote!(count))), r)
             }
             Builtin::CombineSets(op) => (sets::binary(&a, op, &b), l),
+            Builtin::CombineDictView(op, Side::Left) => {
+                let range = right.expr.map_or(operation.range, Ranged::range);
+                let source = self.source_of((b, r), range, Some(right.name))?;
+                let method = match op {
+                    Operator::BitOr => format_ident!("union"),
+                    Operator::BitAnd => format_ident!("intersection"),
+                    Operator::Sub => format_ident!("difference"),
+                    Operator::BitXor => format_ident!("symmetric_difference"),
+                    _ => unreachable!("only set operators combine dict views"),
+                };
+                (quote!(#a.#method(#source)?), RustType::Set)
+            }
+            Builtin::CombineDictView(op, Side::Right) => {
+                let range = left.expr.map_or(operation.range, Ranged::range);
+                let mut sequence = Sequence::default();
+                let other = sequence.bind("other", a);
+                let view = sequence.bind("view", b);
+                let source = self.source_of((other, l), range, Some(left.name))?;
+                let method = match op {
+                    Operator::BitOr => format_ident!("union"),
+                    Operator::BitAnd => format_ident!("intersection"),
+                    Operator::Sub => format_ident!("rdifference"),
+                    Operator::BitXor => format_ident!("symmetric_difference"),
+                    _ => unreachable!("only set operators combine dict views"),
+                };
+                (
+                    sequence.block(quote!(#view.#method(#source)?)),
+                    RustType::Set,
+                )
+            }
             Builtin::MergeDicts => {
                 let code = quote!({
                     let (left, right) = (&#a, &#b);

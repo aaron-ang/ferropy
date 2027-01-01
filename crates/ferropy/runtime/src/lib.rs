@@ -60,7 +60,7 @@ pub use bytes::{Encoding, Errors, PyBytes};
 pub use cell::Cell;
 pub use class::Class;
 pub use compare::Order;
-pub use dict::{DictIter, PyDict, View};
+pub use dict::{DictIter, DictReverse, PyDict, PyDictView, View};
 use error::raise;
 pub use error::{Error, Exception, ExceptionKind, Exit, GroupState, Raisable, Result, Unhandled};
 pub use function::Function;

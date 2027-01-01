@@ -423,7 +423,7 @@ impl Emitter<'_, '_> {
                 let item = self.boxed_operand(item)?;
                 return Ok((quote!(#value.remove(&#item)?), RustType::None));
             }
-            (List | Tuple, "count", [item]) => {
+            (List | Tuple | RustType::Range, "count", [item]) => {
                 let item = self.boxed_operand(item)?;
                 return Ok((quote!(#value.count(&#item)?), RustType::Int));
             }
@@ -451,10 +451,6 @@ impl Emitter<'_, '_> {
                 let index = quote!(#value.index(&#item, #start, #stop)?);
                 return Ok((index, RustType::Int));
             }
-            (RustType::Range, "count", [item]) => {
-                let item = self.boxed_operand(item)?;
-                return Ok((quote!(#value.count(&#item)?), RustType::Int));
-            }
             (RustType::Range, "index", [item]) => {
                 let item = self.boxed_operand(item)?;
                 return Ok((quote!(#value.index(&#item)?), RustType::Int));
@@ -474,10 +470,11 @@ impl Emitter<'_, '_> {
                 (quote!(#value.get_or(#key, #default)?), available)
             }
             (Dict, "keys" | "values" | "items", []) => {
-                return Err(Unsupported::operation(
-                    node,
-                    format!("`dict.{name}()` outside a `for` loop iterable"),
-                ));
+                return Ok((dict_view_expr(&value, name), RustType::DictView));
+            }
+            (RustType::DictView, "isdisjoint", [other]) => {
+                let other = self.source_operand(other)?;
+                return Ok((quote!(#value.isdisjoint(#other)?), Bool));
             }
             (RustType::Slice, "indices", [length]) => {
                 let length = self.index_operand(length)?;
@@ -679,7 +676,8 @@ impl Emitter<'_, '_> {
                 let RustType::Optional(inner) = inner else {
                     unreachable!("checked above");
                 };
-                let conv = self.converted((quote!(m), *inner), RustType::Number, modulus.start())?;
+                let conv =
+                    self.converted((quote!(m), *inner), RustType::Number, modulus.start())?;
                 quote!(match #code { Some(m) => Some(#conv), None => None })
             }
             RustType::Value => {
@@ -897,26 +895,8 @@ impl Emitter<'_, '_> {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.repr()?), RustType::String)
             }
-            ("ascii", [arg]) => {
-                let value = self.tagged_operand(arg)?;
-                (quote!(#value.ascii()?), RustType::String)
-            }
-            ("bin" | "oct" | "hex", [arg]) => {
-                self.check_unknown_object(arg, Dunder::Index)?;
-                let value = self.index_operand(arg)?;
-                let method = format_ident!("{name}");
-                (quote!((#value).#method()), RustType::String)
-            }
-            ("chr", [arg]) => {
-                self.check_unknown_object(arg, Dunder::Index)?;
-                let value = self.index_operand(arg)?;
-                (quote!(rt::strings::chr(#value, PYTHON)?), RustType::String)
-            }
-            ("ord", [arg]) => self.ord_call(arg)?,
-            ("divmod", [a, b]) => self.divmod_call(node, a, b)?,
-            ("pow", [base, exp]) => self.pow_call(node, base, exp, None, inferred)?,
-            ("pow", [base, exp, modulus]) => {
-                self.pow_call(node, base, exp, Some(modulus), inferred)?
+            ("ascii" | "bin" | "oct" | "hex" | "chr" | "ord" | "divmod" | "pow", _) => {
+                self.number_or_char_builtin(node, name, args, inferred)?
             }
             ("str", []) => (quote!(String::new()), RustType::String),
             ("str", [arg]) => {
@@ -936,51 +916,7 @@ impl Emitter<'_, '_> {
             ("round", [arg, digits]) => self.round_call(arg, Some(digits))?,
             ("set" | "frozenset", _) => self.set_constructor(node, name, args)?,
             ("slice", [_, ..]) if args.len() <= 3 => self.slice_constructor(args)?,
-            ("range", [stop]) => {
-                let stop = self.index_operand(stop)?;
-                (
-                    quote!(rt::PyRange::from_stop((#stop).clone())),
-                    RustType::Range,
-                )
-            }
-            ("range", [start, stop]) => {
-                if let [Operand::Expr(start), Operand::Expr(stop)] = args {
-                    let (sequence, values) =
-                        self.integer_operands(&[Some(start), Some(stop)], false, &[0, 1])?;
-                    (
-                        sequence.block(quote!(rt::PyRange::from_bounds(#(#values),*))),
-                        RustType::Range,
-                    )
-                } else {
-                    let start = self.index_operand(start)?;
-                    let stop = self.index_operand(stop)?;
-                    (
-                        quote!(rt::PyRange::from_bounds((#start).clone(), (#stop).clone())),
-                        RustType::Range,
-                    )
-                }
-            }
-            ("range", [start, stop, step]) => {
-                if let [Operand::Expr(start), Operand::Expr(stop), Operand::Expr(step)] = args {
-                    let (sequence, values) = self.integer_operands(
-                        &[Some(start), Some(stop), Some(step)],
-                        false,
-                        &[0, 1, 2],
-                    )?;
-                    (
-                        sequence.block(quote!(rt::PyRange::new(#(#values),*)?)),
-                        RustType::Range,
-                    )
-                } else {
-                    let start = self.index_operand(start)?;
-                    let stop = self.index_operand(stop)?;
-                    let step = self.index_operand(step)?;
-                    (
-                        quote!(rt::PyRange::new((#start).clone(), (#stop).clone(), (#step).clone())?),
-                        RustType::Range,
-                    )
-                }
-            }
+            ("range", _) if matches!(args.len(), 1..=3) => self.range_constructor(args)?,
             ("list" | "tuple" | "any" | "all" | "sum", _) => {
                 self.iterable_builtin(node, name, args)?
             }
@@ -1113,6 +1049,94 @@ impl Emitter<'_, '_> {
         }
         Ok(found)
     }
+
+    // Emit `range(end)`, `range(start, end)`, or `range(start, end, step)`.
+    fn range_constructor(&mut self, args: &[Operand]) -> Result<Typed> {
+        let code = match args {
+            [end] => {
+                let end = self.index_operand(end)?;
+                quote!(rt::PyRange::from_stop((#end).clone()))
+            }
+            [Operand::Expr(start), Operand::Expr(end)] => {
+                let (sequence, values) =
+                    self.integer_operands(&[Some(start), Some(end)], false, &[0, 1])?;
+                sequence.block(quote!(rt::PyRange::from_bounds(#(#values),*)))
+            }
+            [start, end] => {
+                let start = self.index_operand(start)?;
+                let end = self.index_operand(end)?;
+                quote!(rt::PyRange::from_bounds((#start).clone(), (#end).clone()))
+            }
+            [
+                Operand::Expr(start),
+                Operand::Expr(end),
+                Operand::Expr(step),
+            ] => {
+                let (sequence, values) = self.integer_operands(
+                    &[Some(start), Some(end), Some(step)],
+                    false,
+                    &[0, 1, 2],
+                )?;
+                sequence.block(quote!(rt::PyRange::new(#(#values),*)?))
+            }
+            [start, end, step] => {
+                let start = self.index_operand(start)?;
+                let end = self.index_operand(end)?;
+                let step = self.index_operand(step)?;
+                quote!(rt::PyRange::new((#start).clone(), (#end).clone(), (#step).clone())?)
+            }
+            _ => unreachable!("range takes 1 to 3 arguments"),
+        };
+        Ok((code, RustType::Range))
+    }
+
+    fn number_or_char_builtin(
+        &mut self,
+        node: &impl Ranged,
+        name: &str,
+        args: &[Operand],
+        inferred: RustType,
+    ) -> Result<Typed> {
+        Ok(match (name, args) {
+            ("ascii", [arg]) => {
+                let value = self.tagged_operand(arg)?;
+                (quote!(#value.ascii()?), RustType::String)
+            }
+            ("bin" | "oct" | "hex", [arg]) => {
+                self.check_unknown_object(arg, Dunder::Index)?;
+                let value = self.index_operand(arg)?;
+                let method = format_ident!("{name}");
+                (quote!((#value).#method()), RustType::String)
+            }
+            ("chr", [arg]) => {
+                self.check_unknown_object(arg, Dunder::Index)?;
+                let value = self.index_operand(arg)?;
+                (quote!(rt::strings::chr(#value, PYTHON)?), RustType::String)
+            }
+            ("ord", [arg]) => self.ord_call(arg)?,
+            ("divmod", [a, b]) => self.divmod_call(node, a, b)?,
+            ("pow", [base, exp]) => self.pow_call(node, base, exp, None, inferred)?,
+            ("pow", [base, exp, modulus]) => {
+                self.pow_call(node, base, exp, Some(modulus), inferred)?
+            }
+            _ => {
+                return Err(Unsupported::operation(
+                    node,
+                    format!("builtin `{name}` with these arguments"),
+                ));
+            }
+        })
+    }
+}
+
+fn dict_view_expr(value: &TokenStream, name: &str) -> TokenStream {
+    let view = match name {
+        "keys" => quote!(rt::View::Keys),
+        "values" => quote!(rt::View::Values),
+        "items" => quote!(rt::View::Items),
+        _ => unreachable!("matched view name"),
+    };
+    quote!(rt::PyDictView::new(#value.clone(), #view))
 }
 
 // Give the result of a call the type that the arguments make of it. A generic

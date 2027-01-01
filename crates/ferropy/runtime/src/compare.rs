@@ -43,6 +43,7 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
         (Value::Slice(x), Value::Slice(y)) => x.ptr_eq(y),
         (Value::Set(x), Value::Set(y)) => x.ptr_eq(y),
         (Value::FrozenSet(x), Value::FrozenSet(y)) => x.ptr_eq(y),
+        (Value::DictView(x), Value::DictView(y)) => x.ptr_eq(y),
         (Value::Object(x), Value::Object(y)) => x.id() == y.id(),
         (Value::Coroutine(x), Value::Coroutine(y)) => x == y,
         (Value::AsyncGenerator(x), Value::AsyncGenerator(y)) => x == y,
@@ -319,6 +320,14 @@ impl Frame {
 /// recurs into itself, as it does for two distinct containers that contain
 /// themselves.
 pub(crate) fn equal(a: &Value, b: &Value) -> Result<bool> {
+    if !matches!(a, Value::Object(_)) && !matches!(b, Value::Object(_)) {
+        if let Value::DictView(view) = a {
+            return view.equals(b);
+        }
+        if let Value::DictView(view) = b {
+            return view.equals(a);
+        }
+    }
     run(outer(a, b))
 }
 
@@ -444,7 +453,7 @@ pub enum Order {
 }
 
 impl Order {
-    fn symbol(self) -> &'static str {
+    pub(crate) fn symbol(self) -> &'static str {
         match self {
             Self::Lt => "<",
             Self::Le => "<=",
@@ -581,6 +590,8 @@ fn order_items(a: &Value, b: &Value, op: Order) -> Result<bool> {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => Ok(op.holds(x.cmp(y))),
         (Value::Bytes(x), Value::Bytes(y)) => Ok(x.compare(y, op)),
+        (Value::DictView(view), other) => view.compare_set(other, op),
+        (other, Value::DictView(view)) => view.compare_set(other, op.reflected()),
         _ if sets(a, b) => set::order(a, b, op),
         (Value::Complex(_), _) | (_, Value::Complex(_)) => Err(unsupported()),
         _ => match (a.as_number(), b.as_number()) {

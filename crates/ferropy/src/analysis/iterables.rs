@@ -29,9 +29,7 @@ pub(crate) fn form<'e>(
 ) -> Form<'e> {
     match expr {
         Expr::Generator(generator) => Form::Generator(generator),
-        Expr::Call(call)
-            if super::builtin(model, &call.func, "range") && is_fast_range(call) =>
-        {
+        Expr::Call(call) if super::builtin(model, &call.func, "range") && is_fast_range(call) => {
             Form::Range(call)
         }
         Expr::Call(call)

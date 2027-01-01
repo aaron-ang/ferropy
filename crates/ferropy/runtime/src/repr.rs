@@ -50,6 +50,9 @@ struct Entries {
 enum Kind {
     Set,
     FrozenSet,
+    DictKeys,
+    DictValues,
+    DictItems,
 }
 
 impl Kind {
@@ -57,6 +60,9 @@ impl Kind {
         match self {
             Self::Set => "set",
             Self::FrozenSet => "frozenset",
+            Self::DictKeys => "dict_keys",
+            Self::DictValues => "dict_values",
+            Self::DictItems => "dict_items",
         }
     }
 }
@@ -87,6 +93,9 @@ impl Frame {
             Self::Group { list: true, .. } => ("[", "])"),
             Self::Dict(..) | Self::Set(_, _, Kind::Set, _) => ("{", "}"),
             Self::Set(_, _, Kind::FrozenSet, _) => ("frozenset({", "})"),
+            Self::Set(_, _, Kind::DictKeys, _) => ("dict_keys([", "])"),
+            Self::Set(_, _, Kind::DictValues, _) => ("dict_values([", "])"),
+            Self::Set(_, _, Kind::DictItems, _) => ("dict_items([", "])"),
         }
     }
 
@@ -97,7 +106,10 @@ impl Frame {
     // What stands for a container inside itself, as in CPython.
     fn placeholder(&self) -> String {
         if let Self::Set(_, _, kind, _) = self {
-            return format!("{}(...)", kind.name());
+            return match kind {
+                Kind::Set | Kind::FrozenSet => format!("{}(...)", kind.name()),
+                Kind::DictKeys | Kind::DictValues | Kind::DictItems => "...".to_owned(),
+            };
         }
         let (open, close) = self.brackets();
         format!("{open}...{close}")
@@ -196,6 +208,19 @@ fn write(value: &Value, out: &mut String) -> Step {
         Value::Set(set) => return Step::Enter(Frame::Set(set.keys(), 0, Kind::Set, set.id())),
         Value::FrozenSet(set) => {
             return Step::Enter(Frame::Set(set.keys(), 0, Kind::FrozenSet, set.id()));
+        }
+        Value::DictView(view) if view.is_empty() => out.push_str(match view.kind() {
+            crate::View::Keys => "dict_keys([])",
+            crate::View::Values => "dict_values([])",
+            crate::View::Items => "dict_items([])",
+        }),
+        Value::DictView(view) => {
+            let kind = match view.kind() {
+                crate::View::Keys => Kind::DictKeys,
+                crate::View::Values => Kind::DictValues,
+                crate::View::Items => Kind::DictItems,
+            };
+            return Step::Enter(Frame::Set(view.snapshot(), 0, kind, view.id()));
         }
         Value::Object(object) => return Step::Object(object.clone()),
         Value::Function(function) => out.push_str(&function.repr()),

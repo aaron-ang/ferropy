@@ -85,7 +85,7 @@ fn single(value: &Value) -> Result<i64, Refusal> {
             return Err(Refusal::Unhashable("slice"));
         }
         Value::Slice(slice) => sequence(slice.values(), 1)?,
-        Value::List(_) | Value::Dict(_) | Value::Set(_) => {
+        Value::List(_) | Value::Dict(_) | Value::Set(_) | Value::DictView(_) => {
             return Err(Refusal::Unhashable(value.type_name()));
         }
     })

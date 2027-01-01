@@ -5,9 +5,9 @@ use std::{array, mem};
 use crate::object::{class_of, no_index, no_item, no_length, object_items, search};
 use crate::{
     AnyObject, AsyncGenerator, Class, Complex64, Coroutine, Exception, Function, Generator, Handle,
-    Iterable, PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PyRange, PySet, PySlice,
-    PyTuple, Python, Result, Truth, WeakRef, asyncio::Future, compare, error, format, hash, raise,
-    repr, strings,
+    Iterable, PyBytes, PyDict, PyDictView, PyFrozenSet, PyInt, PyList, PyNumber, PyRange, PySet,
+    PySlice, PyTuple, Python, Result, Truth, View, WeakRef, asyncio::Future, compare, error,
+    format, hash, raise, repr, strings,
 };
 
 /// A Python value whose kind is checked when it leaves a container.
@@ -42,6 +42,8 @@ pub enum Value {
     Slice(PySlice),
     /// An immutable `range`.
     Range(PyRange),
+    /// A live view of a `dict` (`dict_keys`, `dict_values`, or `dict_items`).
+    DictView(PyDictView),
     /// An instance of one of the program's classes.
     Object(AnyObject),
     /// A function.
@@ -80,6 +82,7 @@ conversion!(PyDict, Dict);
 conversion!(PyTuple, Tuple);
 conversion!(PySlice, Slice);
 conversion!(PyRange, Range);
+conversion!(PyDictView, DictView);
 conversion!(Class, Class);
 conversion!(Coroutine, Coroutine);
 conversion!(AsyncGenerator, AsyncGenerator);
@@ -157,6 +160,7 @@ impl Value {
             Self::FrozenSet(_) => "frozenset",
             Self::Slice(_) => "slice",
             Self::Range(_) => "range",
+            Self::DictView(view) => view.type_name(),
             Self::Object(object) => object.class().name,
             Self::Function(function) => function.class_of().name(),
             Self::Class(class) => class.class_of().name(),
@@ -187,6 +191,11 @@ impl Value {
             Self::FrozenSet(_) => Class::FrozenSet,
             Self::Slice(_) => Class::Slice,
             Self::Range(_) => Class::Range,
+            Self::DictView(view) => match view.kind() {
+                View::Keys => Class::DictKeys,
+                View::Values => Class::DictValues,
+                View::Items => Class::DictItems,
+            },
             Self::Object(object) => class_of(object),
             Self::Function(function) => function.class_of(),
             Self::Class(class) => class.class_of(),
@@ -220,6 +229,7 @@ impl Value {
             | Self::FrozenSet(_)
             | Self::Slice(_)
             | Self::Range(_)
+            | Self::DictView(_)
             | Self::Object(_)
             | Self::Function(_)
             | Self::Class(_)
@@ -252,6 +262,7 @@ impl Value {
             | Self::FrozenSet(_)
             | Self::Slice(_)
             | Self::Range(_)
+            | Self::DictView(_)
             | Self::Object(_)
             | Self::Function(_)
             | Self::Class(_)
@@ -408,6 +419,13 @@ impl Value {
         PyRange,
         "range",
         Range
+    );
+    unbox!(
+        /// Unbox a dict view.
+        dict_view,
+        PyDictView,
+        "dict view",
+        DictView
     );
     unbox!(
         /// Unbox a coroutine.
@@ -657,6 +675,7 @@ impl Value {
             Self::Set(set) => Ok(set.length()),
             Self::FrozenSet(set) => Ok(set.length()),
             Self::Range(range) => range.len(),
+            Self::DictView(view) => Ok(view.length()),
             Self::Object(object) => match object.length()? {
                 Some(length) => Ok(length),
                 None => no_length(object.class().name),
@@ -757,6 +776,7 @@ impl Value {
             Self::Set(set) => set.contains(needle),
             Self::FrozenSet(set) => set.contains(needle),
             Self::Range(range) => range.contains(needle),
+            Self::DictView(view) => view.contains(needle),
             Self::Generator(generator) => search(generator.clone(), needle),
             Self::Object(_) => Err(Exception::MISMATCH),
             other => Err(raise!(
@@ -787,6 +807,9 @@ impl Value {
                 &range.iter().take(N + 1).map(Self::from).collect::<Vec<_>>(),
                 false,
             ),
+            Self::DictView(view) => {
+                unpack(&view.iter().take(N + 1).collect::<Result<Vec<_>>>()?, false)
+            }
             Self::Str(s) => unpack(&characters(&s), false),
             Self::Bytes(bytes) => unpack(&bytes.elements(), false),
             // One item more than `N` shows that there are too many.
@@ -814,6 +837,7 @@ impl Value {
             Self::Set(set) => set.keys(),
             Self::FrozenSet(set) => set.keys(),
             Self::Range(range) => range.iter().map(Self::from).collect(),
+            Self::DictView(view) => view.snapshot(),
             Self::Str(s) => characters(&s),
             Self::Bytes(bytes) => bytes.elements(),
             Self::Class(class) => class.members()?.values().to_vec(),
@@ -839,6 +863,7 @@ impl Value {
             Self::Set(set) => unpack_starred(set.keys()),
             Self::FrozenSet(set) => unpack_starred(set.keys()),
             Self::Range(range) => unpack_starred(range.iter().map(Self::from).collect()),
+            Self::DictView(view) => unpack_starred(view.snapshot()),
             Self::Str(s) => unpack_starred(characters(&s)),
             Self::Bytes(bytes) => unpack_starred(bytes.elements()),
             Self::Object(object) => {
@@ -896,6 +921,15 @@ impl Value {
     /// [`Self::equals`] does.
     pub fn not_equals(&self, other: &Self) -> Result<bool> {
         compare::not_equal(self, other)
+    }
+
+    /// Order with another value, as Python's `<`, `<=`, `>` and `>=` do.
+    ///
+    /// # Errors
+    /// Raises a type error when the values do not support the operator, and
+    /// `RecursionError` as [`Self::equals`] does.
+    pub fn compare(&self, other: &Self, op: compare::Order) -> Result<bool> {
+        compare::order(self, other, op)
     }
 
     /// Hash the value as Python's `hash` does.
@@ -956,6 +990,7 @@ impl Value {
             | Self::FrozenSet(_)
             | Self::Slice(_)
             | Self::Range(_)
+            | Self::DictView(_)
             | Self::Function(_)
             | Self::Class(_)
             | Self::Coroutine(_)
@@ -1043,6 +1078,7 @@ pub(crate) fn release(mut pending: Vec<Value>) {
             Value::Slice(mut slice) => slice.take_unique(&mut pending),
             Value::Set(mut set) => set.take_unique(&mut pending),
             Value::FrozenSet(mut set) => set.take_unique(&mut pending),
+            Value::DictView(mut view) => view.take_unique(&mut pending),
             Value::Object(object) => object.take_unique(&mut pending),
             _ => {}
         }
@@ -1063,6 +1099,7 @@ pub(crate) fn take_containers<'a>(
                 | Value::Set(_)
                 | Value::FrozenSet(_)
                 | Value::Range(_)
+                | Value::DictView(_)
                 | Value::Object(_)
         ) {
             out.push(mem::replace(value, Value::None));

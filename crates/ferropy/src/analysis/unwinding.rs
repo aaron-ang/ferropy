@@ -363,8 +363,8 @@ impl<'db> Scope<'_, 'db> {
                 let converts = [
                     "int", "float", "round", "format", "chr", "bin", "oct", "hex", "ascii",
                 ]
-                    .iter()
-                    .any(|name| analysis::builtin(self.model, &call.func, name))
+                .iter()
+                .any(|name| analysis::builtin(self.model, &call.func, name))
                     && call
                         .arguments
                         .args

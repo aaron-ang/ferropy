@@ -134,6 +134,9 @@ pub fn reversed(value: Value) -> Result<Generator> {
             &"range_iterator",
             range.reversed().map(|item| Ok(Value::from(item))),
         ),
+        Value::DictView(view) => {
+            Generator::container(view.kind().reverse_iterator(), view.reversed())
+        }
         Value::Object(object) => reversed_object(object)?,
         immutable @ (Value::Tuple(_) | Value::Str(_) | Value::Bytes(_)) => {
             let mut items = immutable.iterable()?.iter().collect::<Result<Vec<_>>>()?;

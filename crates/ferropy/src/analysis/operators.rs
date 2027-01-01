@@ -161,6 +161,12 @@ impl Operation {
                     Builtin::CombineSets(op)
                 }
             }
+            (BitOr | BitAnd | BitXor | Sub, RustType::DictView, _) if !in_place => {
+                Builtin::CombineDictView(op, Side::Left)
+            }
+            (BitOr | BitAnd | BitXor | Sub, _, RustType::DictView) if !in_place => {
+                Builtin::CombineDictView(op, Side::Right)
+            }
             (Add, _, _) if left == right && left.is_sequence() => Builtin::Concatenate,
             (Mult, sequence, count) if sequence.is_sequence() && counts(count) => {
                 Builtin::Repeat(Side::Right)
@@ -188,6 +194,7 @@ pub(crate) enum Builtin {
     /// Repeat a sequence into a new one, where the operand on this side counts.
     Repeat(Side),
     CombineSets(Operator),
+    CombineDictView(Operator, Side),
     MergeDicts,
     /// Update the left operand in place, as only an augmented assignment does.
     UpdateSet(Operator),

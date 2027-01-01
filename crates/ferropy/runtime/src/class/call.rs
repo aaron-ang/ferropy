@@ -128,7 +128,10 @@ impl Class {
             | Self::Coroutine
             | Self::AsyncGenerator
             | Self::Generator
-            | Self::Iterator(_) => {
+            | Self::Iterator(_)
+            | Self::DictKeys
+            | Self::DictValues
+            | Self::DictItems => {
                 return Err(raise!(TypeError, "cannot create '{name}' instances"));
             }
             Self::Bool => optional(arguments)?
@@ -172,23 +175,7 @@ impl Class {
             Self::Dict => dict(arguments)?.into(),
             Self::WeakRef => weakref(arguments)?.into(),
             Self::Slice => slice(arguments)?.into(),
-            Self::Range => {
-                let unnamed = function::unnamed(name, arguments)?;
-                let range = match unnamed.leading() {
-                    [stop] => PyRange::from_stop(index(stop)?),
-                    [start, stop] => PyRange::from_bounds(index(start)?, index(stop)?),
-                    [start, stop, step] => PyRange::new(index(start)?, index(stop)?, index(step)?)?,
-                    [] => return Err(raise!(TypeError, "range expected at least 1 argument, got 0")),
-                    args => {
-                        return Err(raise!(
-                            TypeError,
-                            "range expected at most 3 arguments, got {}",
-                            args.len()
-                        ));
-                    }
-                };
-                range.into()
-            }
+            Self::Range => create_range(arguments)?,
             Self::Program(class) => {
                 if let Some(construct) = class.construct {
                     return construct(arguments);
@@ -200,6 +187,30 @@ impl Class {
             }
         })
     }
+}
+
+// Create a `range` instance from positional arguments.
+fn create_range(arguments: Passed<'_>) -> Result<Value> {
+    let unnamed = function::unnamed("range", arguments)?;
+    let range = match unnamed.leading() {
+        [] => {
+            return Err(raise!(
+                TypeError,
+                "range expected at least 1 argument, got 0"
+            ));
+        }
+        [end] => PyRange::from_stop(index(end)?),
+        [start, end] => PyRange::from_bounds(index(start)?, index(end)?),
+        [start, end, step] => PyRange::new(index(start)?, index(end)?, index(step)?)?,
+        args => {
+            return Err(raise!(
+                TypeError,
+                "range expected at most 3 arguments, got {}",
+                args.len()
+            ));
+        }
+    };
+    Ok(range.into())
 }
 
 // Take the arguments of a class whose `parameters` all have defaults.

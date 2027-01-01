@@ -27,11 +27,15 @@ impl PyRange {
     ///
     /// # Errors
     /// Raises `ValueError` when `step` is zero.
-    pub fn new(start: PyInt, stop: PyInt, step: PyInt) -> Result<Self> {
+    pub fn new(start: PyInt, end: PyInt, step: PyInt) -> Result<Self> {
         if step.is_zero() {
             return Err(raise!(ValueError, "range() arg 3 must not be zero"));
         }
-        Ok(Self(Rc::new(RangeData { start, stop, step })))
+        Ok(Self(Rc::new(RangeData {
+            start,
+            stop: end,
+            step,
+        })))
     }
 
     /// Construct `range(stop)`.
@@ -215,10 +219,10 @@ impl PyRange {
         };
         let new_step = self.0.step.clone() * r_step;
         let new_start = self.0.start.clone() + start_idx * self.0.step.clone();
-        let new_stop = self.0.start.clone() + stop_idx * self.0.step.clone();
+        let new_end = self.0.start.clone() + stop_idx * self.0.step.clone();
         Ok(Self(Rc::new(RangeData {
             start: new_start,
-            stop: new_stop,
+            stop: new_end,
             step: new_step,
         })))
     }
@@ -251,7 +255,7 @@ impl PyRange {
     pub fn count(&self, value: &Value) -> Result<PyInt> {
         if let Value::Object(_) = value {
             let mut total = PyInt::from(0);
-            for item in self.iter() {
+            for item in self {
                 if compare::equal(&item.into(), value)? {
                     total = total + PyInt::from(1);
                 }
@@ -268,7 +272,7 @@ impl PyRange {
     pub fn index(&self, value: &Value) -> Result<PyInt> {
         if let Value::Object(_) = value {
             let mut idx = PyInt::from(0);
-            for item in self.iter() {
+            for item in self {
                 if compare::equal(&item.into(), value)? {
                     return Ok(idx);
                 }
@@ -292,12 +296,12 @@ impl PyRange {
     /// Raises `ValueError` if any bound exceeds Python's integer digit limit.
     pub fn repr(&self) -> Result<String> {
         let start = self.0.start.to_str()?;
-        let stop = self.0.stop.to_str()?;
+        let end = self.0.stop.to_str()?;
         if self.0.step == PyInt::from(1) {
-            Ok(format!("range({start}, {stop})"))
+            Ok(format!("range({start}, {end})"))
         } else {
             let step = self.0.step.to_str()?;
-            Ok(format!("range({start}, {stop}, {step})"))
+            Ok(format!("range({start}, {end}, {step})"))
         }
     }
 
@@ -320,7 +324,7 @@ impl PyRange {
                 Value::Int(self.0.step.clone()),
             ])
         };
-        hash::hash(&Value::Tuple(tuple)).expect("a tuple of ints and None is hashable")
+        hash::hash(&Value::Tuple(tuple)).unwrap_or(0)
     }
 }
 

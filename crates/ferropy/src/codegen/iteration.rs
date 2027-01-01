@@ -157,6 +157,7 @@ impl<'db> Emitter<'_, 'db> {
             }
             RustType::Bytes => (quote!(#place.integers()), RustType::Int, false),
             RustType::Range => (quote!(#place.iter()), RustType::Int, false),
+            RustType::DictView => (quote!(#place.iter()), RustType::Value, true),
             RustType::Iterable => (quote!(#place.start()?), RustType::Value, true),
             RustType::Generator => {
                 let (items, _) = expr::started((place, ty), self.shared.next_method);
@@ -194,6 +195,7 @@ impl<'db> Emitter<'_, 'db> {
                 | RustType::List
                 | RustType::Tuple
                 | RustType::Range
+                | RustType::DictView
                 | RustType::Iterable
                 | RustType::Generator => return Ok(quote!(Source::from(#place))),
                 RustType::Value => return Ok(quote!(Source::from_value(#place)?)),

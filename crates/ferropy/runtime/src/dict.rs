@@ -13,9 +13,12 @@ use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
-    Exception, ExceptionKind, PyInt, PyList, PyTuple, Result, Source, Value, compare,
+    Exception, ExceptionKind, PyInt, PyList, PySet, PyTuple, Result, Source, Value,
+    compare::{self, Order},
     key::{self, Candidates, Key, Undecided},
-    raise, value,
+    raise,
+    truth::Truth,
+    value,
 };
 
 /// Which part of each entry a dict iterator yields.
@@ -813,6 +816,342 @@ impl Iterator for DictReverse {
 
     fn next(&mut self) -> Option<Result<Value>> {
         self.0.step(Entries::previous)
+    }
+}
+
+/// A live view of a Python `dict`: `dict_keys`, `dict_values`, or `dict_items`.
+#[derive(Debug, Clone)]
+pub struct PyDictView(Rc<DictView>);
+
+#[derive(Debug)]
+struct DictView {
+    dict: PyDict,
+    view: View,
+}
+
+impl PyDictView {
+    /// Create a live view of `dict`.
+    #[must_use]
+    pub fn new(dict: PyDict, view: View) -> Self {
+        Self(Rc::new(DictView { dict, view }))
+    }
+
+    /// Which part of each entry this view exposes.
+    #[must_use]
+    pub fn kind(&self) -> View {
+        self.0.view
+    }
+
+    /// The underlying dict.
+    #[must_use]
+    pub fn dict(&self) -> &PyDict {
+        &self.0.dict
+    }
+
+    /// Report whether this view is set-like (`dict_keys` or `dict_items`).
+    #[must_use]
+    pub fn is_set_like(&self) -> bool {
+        !matches!(self.0.view, View::Values)
+    }
+
+    /// The number of entries in the underlying dict.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.dict.len()
+    }
+
+    /// Report whether the underlying dict has no entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The number of entries, as `len` reports it.
+    #[must_use]
+    pub fn length(&self) -> PyInt {
+        self.0.dict.length()
+    }
+
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn id(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
+    }
+
+    pub(crate) fn type_name(&self) -> &'static str {
+        match self.0.view {
+            View::Keys => "dict_keys",
+            View::Values => "dict_values",
+            View::Items => "dict_items",
+        }
+    }
+
+    /// Iterate over the view in insertion order, raising `RuntimeError` if keys change.
+    #[must_use]
+    pub fn iter(&self) -> DictIter {
+        self.0.dict.view(self.0.view)
+    }
+
+    /// Iterate over the view in reverse insertion order, raising `RuntimeError` if keys change.
+    #[must_use]
+    pub fn reversed(&self) -> DictReverse {
+        self.0.dict.reversed(self.0.view)
+    }
+
+    pub(crate) fn snapshot(&self) -> Vec<Value> {
+        let entries = self.0.dict.entries();
+        entries
+            .iter()
+            .map(|entry| match self.0.view {
+                View::Keys => entry.key.value().clone(),
+                View::Values => entry.value.clone(),
+                View::Items => Value::Tuple(PyTuple::new(vec![
+                    entry.key.value().clone(),
+                    entry.value.clone(),
+                ])),
+            })
+            .collect()
+    }
+
+    /// Report whether `item` is in the view, as `in` does.
+    ///
+    /// # Errors
+    /// Raises a type error for an unhashable key in `keys()` or `items()`,
+    /// a runtime error if `values()` is mutated during comparison, and what
+    /// `__hash__` or `__eq__` raises.
+    pub fn contains(&self, item: &Value) -> Result<bool> {
+        match self.0.view {
+            View::Keys => self.0.dict.contains(item),
+            View::Items => self.0.dict.contains_item(item),
+            View::Values => {
+                for value in self {
+                    if compare::matches(&value?, item)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// Format the view as Python's `str` and `repr` do.
+    ///
+    /// # Errors
+    /// Raises what formatting an element raises.
+    pub fn to_str(&self) -> Result<String> {
+        Value::from(self.clone()).repr()
+    }
+
+    /// Report whether the view shares no elements with `other`.
+    ///
+    /// # Errors
+    /// Raises a type error if this is a `dict_values` view or on unhashable
+    /// elements, and what iterating or comparing raises.
+    pub fn isdisjoint(&self, other: Source) -> Result<bool> {
+        if !self.is_set_like() {
+            return Err(raise!(
+                TypeError,
+                "'dict_values' object has no attribute 'isdisjoint'"
+            ));
+        }
+        for item in other.start()? {
+            if self.contains(&item?)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Compare with `other`, as Python's `==` does.
+    ///
+    /// # Errors
+    /// Raises what hashing or `__eq__` raises.
+    pub fn equals(&self, other: &Value) -> Result<bool> {
+        if !self.is_set_like() {
+            return Ok(matches!(other, Value::DictView(v) if self.ptr_eq(v)));
+        }
+        let Some(other_len) = set_like_len(other) else {
+            return Ok(false);
+        };
+        if self.len() != other_len {
+            return Ok(false);
+        }
+        self.subset_of_value(other)
+    }
+
+    /// Order with `other`, as `<`, `<=`, `>`, `>=` do for set-like dict views.
+    ///
+    /// # Errors
+    /// Raises a type error if either operand is not set-like, and what hashing
+    /// or `__eq__` raises.
+    pub fn compare_set(&self, other: &Value, op: Order) -> Result<bool> {
+        let Some(other_len) = set_like_len(other) else {
+            return Err(raise!(
+                TypeError,
+                "'{}' not supported between instances of '{}' and '{}'",
+                op.symbol(),
+                self.type_name(),
+                other.type_name()
+            ));
+        };
+        if !self.is_set_like() {
+            return Err(raise!(
+                TypeError,
+                "'{}' not supported between instances of '{}' and '{}'",
+                op.symbol(),
+                self.type_name(),
+                other.type_name()
+            ));
+        }
+        match op {
+            Order::Le => Ok(self.len() <= other_len && self.subset_of_value(other)?),
+            Order::Lt => Ok(self.len() < other_len && self.subset_of_value(other)?),
+            Order::Ge => Ok(other_len <= self.len() && value_subset_of(other, self)?),
+            Order::Gt => Ok(other_len < self.len() && value_subset_of(other, self)?),
+        }
+    }
+
+    fn subset_of_value(&self, other: &Value) -> Result<bool> {
+        for item in self {
+            let item = item?;
+            let found = match other {
+                Value::Set(set) => set.contains(&item)?,
+                Value::FrozenSet(set) => set.contains(&item)?,
+                Value::DictView(view) => view.contains(&item)?,
+                _ => false,
+            };
+            if !found {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn as_set(&self, op: &str) -> Result<PySet> {
+        if !self.is_set_like() {
+            return Err(raise!(
+                TypeError,
+                "unsupported operand type(s) for {op}: 'dict_values'"
+            ));
+        }
+        PySet::from_source(Source::from(self.clone()))
+    }
+
+    /// Return `self | other` as a new `set`.
+    ///
+    /// # Errors
+    /// Raises a type error if this is a `dict_values` view or an element is unhashable.
+    pub fn union(&self, other: Source) -> Result<PySet> {
+        let base = self.as_set("|")?;
+        base.union(&mut [other])
+    }
+
+    /// Return `self & other` as a new `set`.
+    ///
+    /// # Errors
+    /// Raises a type error if this is a `dict_values` view or an element is unhashable.
+    pub fn intersection(&self, other: Source) -> Result<PySet> {
+        let base = self.as_set("&")?;
+        base.intersection(&mut [other])
+    }
+
+    /// Return `self - other` as a new `set`.
+    ///
+    /// # Errors
+    /// Raises a type error if this is a `dict_values` view or an element is unhashable.
+    pub fn difference(&self, other: Source) -> Result<PySet> {
+        let base = self.as_set("-")?;
+        base.difference(&mut [other])
+    }
+
+    /// Return `other - self` as a new `set`.
+    ///
+    /// # Errors
+    /// Raises a type error if this is a `dict_values` view or an element is unhashable.
+    pub fn rdifference(&self, other: Source) -> Result<PySet> {
+        if !self.is_set_like() {
+            return Err(raise!(
+                TypeError,
+                "unsupported operand type(s) for -: 'dict_values'"
+            ));
+        }
+        let base = PySet::from_source(other)?;
+        base.difference(&mut [Source::from(self.clone())])
+    }
+
+    /// Return `self ^ other` as a new `set`.
+    ///
+    /// # Errors
+    /// Raises a type error if this is a `dict_values` view or an element is unhashable.
+    pub fn symmetric_difference(&self, other: Source) -> Result<PySet> {
+        let base = self.as_set("^")?;
+        base.symmetric_difference(other)
+    }
+
+    pub(crate) fn take_unique(&mut self, pending: &mut Vec<Value>) {
+        if Rc::strong_count(&self.0) == 1 {
+            self.0.dict.clone().take_unique(pending);
+        }
+    }
+}
+
+fn set_like_len(value: &Value) -> Option<usize> {
+    match value {
+        Value::Set(set) => Some(set.len()),
+        Value::FrozenSet(set) => Some(set.len()),
+        Value::DictView(view) if view.is_set_like() => Some(view.len()),
+        _ => None,
+    }
+}
+
+fn value_subset_of(value: &Value, target: &PyDictView) -> Result<bool> {
+    match value {
+        Value::Set(set) => {
+            for item in set.clone() {
+                if !target.contains(&item?)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Value::FrozenSet(set) => {
+            for item in set.clone() {
+                if !target.contains(&item?)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Value::DictView(view) if view.is_set_like() => {
+            view.subset_of_value(&Value::DictView(target.clone()))
+        }
+        _ => Ok(false),
+    }
+}
+
+impl Truth for PyDictView {
+    fn truth(&self) -> bool {
+        !self.is_empty()
+    }
+}
+
+impl IntoIterator for PyDictView {
+    type Item = Result<Value>;
+    type IntoIter = DictIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl IntoIterator for &PyDictView {
+    type Item = Result<Value>;
+    type IntoIter = DictIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 

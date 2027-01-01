@@ -196,11 +196,7 @@ impl Emitter<'_, '_> {
             }
         } else if matches!(
             ty,
-            RustType::String
-                | RustType::Bytes
-                | RustType::List
-                | RustType::Tuple
-                | RustType::Range
+            RustType::String | RustType::Bytes | RustType::List | RustType::Tuple | RustType::Range
         ) && self.ty(sub.slice.as_ref())? == RustType::Slice
         {
             let (slice, _) = self.borrowed(&sub.slice)?;
