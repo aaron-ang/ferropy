@@ -11,18 +11,7 @@ use crate::hir::span::{Offset, OffsetExt};
 use crate::program::FunctionRead;
 use crate::rust_type::RustType;
 
-/// One free name referenced by a nested function, classified for codegen.
-pub(crate) enum ResolvedCapture {
-    /// A direct reference to a sibling function in `binder_key`.
-    Sibling { binder_key: String, name: String },
-    /// A value or cell captured from an enclosing function.
-    Direct {
-        local: String,
-        id: String,
-        cell: bool,
-        ty: RustType,
-    },
-}
+pub(crate) use ferropy_hir::query::ResolvedCapture;
 
 /// Resolve the free names captured by `nested` from the enclosing `chain`.
 pub(crate) fn free_captures<'a>(

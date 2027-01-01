@@ -21,11 +21,7 @@ use crate::rust_type::{self, RustType};
 
 const CALL: &str = "__call__";
 
-/// A strict-gate rejection discovered while resolving ordering semantics.
-pub(crate) enum OrderRejection {
-    Operation { range: Span, construct: String },
-    Planned { range: Span, construct: String },
-}
+pub(crate) use ferropy_hir::query::OrderRejection;
 
 /// Resolved element types for an ordering call, opaque to `codegen/`.
 #[derive(Clone)]

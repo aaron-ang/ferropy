@@ -16,11 +16,7 @@ use crate::analysis::{
 use crate::hir::nodes::ExprNode;
 use crate::hir::span::{Offset, OffsetExt};
 
-/// A built-in class or built-in exception class named by an expression.
-pub(crate) enum BuiltinClass {
-    Builtin(&'static str),
-    Exception(&'static str),
-}
+pub(crate) use ferropy_hir::query::BuiltinClass;
 
 /// The class of the program that `expr` is an instance of, or that it names
 /// when the flag is set.

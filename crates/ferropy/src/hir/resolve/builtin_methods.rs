@@ -13,26 +13,7 @@ use crate::{
     rust_type::{self, RustType},
 };
 
-/// How a call can pass a built-in method's parameter.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ParameterKind {
-    PositionalOnly,
-    Positional,
-}
-
-/// A parameter that the declaration of a built-in method gives.
-pub(crate) struct Declared {
-    pub(crate) name: String,
-    pub(crate) kind: ParameterKind,
-    pub(crate) default: bool,
-}
-
-/// What the declarations of a built-in method say of its arguments.
-pub(crate) struct Taken {
-    /// The types of the arguments, by their number.
-    pub(crate) types: BTreeMap<usize, Vec<RustType>>,
-    pub(crate) parameters: Vec<Declared>,
-}
+pub(crate) use ferropy_hir::query::{Declared, ParameterKind, Taken};
 
 /// The arguments that the method that `attr` reads takes, or `None` if a call
 /// can pass any number of them or leave one out that `None` does not stand for.
