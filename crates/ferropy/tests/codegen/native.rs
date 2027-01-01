@@ -40,8 +40,20 @@ pub fn optimized() -> bool {
 pub fn runtime_args() -> &'static [String] {
     static ARGS: OnceLock<Vec<String>> = OnceLock::new();
     ARGS.get_or_init(|| {
+        let target = support::target();
+        let frozen_dir = target.join("frozen");
+        let cache = frozen_dir.join(format!("runtime-args-{:016x}.json", runtime_fingerprint()));
+        if let Some(args) = cached_runtime_args(&cache) {
+            return args;
+        }
+        fs::create_dir_all(&frozen_dir).unwrap();
+        let lock = File::create(target.join("runtime.lock")).unwrap();
+        lock.lock().unwrap();
+        if let Some(args) = cached_runtime_args(&cache) {
+            return args;
+        }
         let mut cargo = Command::new(env!("CARGO"));
-        cargo.env("CARGO_TARGET_DIR", support::target()).args([
+        cargo.env("CARGO_TARGET_DIR", &target).args([
             "build",
             "--locked",
             "--offline",
@@ -54,10 +66,6 @@ pub fn runtime_args() -> &'static [String] {
             cargo.arg("--release");
             args.push("-Copt-level=3".to_owned());
         }
-        let target = support::target();
-        fs::create_dir_all(&target).unwrap();
-        let lock = File::create(target.join("runtime.lock")).unwrap();
-        lock.lock().unwrap();
         for line in support::stdout(&mut cargo).lines() {
             let message: Value = serde_json::from_str(line).unwrap();
             let Some(files) = message["filenames"].as_array() else {
@@ -86,8 +94,64 @@ pub fn runtime_args() -> &'static [String] {
                 args.push(format!("-Ldependency={}", dir.display()));
             }
         }
+        let temporary = cache.with_extension(format!("{}.tmp", process::id()));
+        fs::write(&temporary, serde_json::to_vec(&args).unwrap()).unwrap();
+        let _ = fs::rename(&temporary, &cache);
         args
     })
+}
+
+fn cached_runtime_args(cache: &Path) -> Option<Vec<String>> {
+    let bytes = fs::read(cache).ok()?;
+    let args: Vec<String> = serde_json::from_slice(&bytes).ok()?;
+    let has_extern = args
+        .iter()
+        .filter_map(|arg| arg.strip_prefix("--extern=ferropy_runtime="))
+        .any(|path| Path::new(path).exists());
+    has_extern.then_some(args)
+}
+
+// Hash the workspace inputs that affect `ferropy-runtime`'s compiled rlib and
+// `rustc` link arguments, so parallel nextest processes can reuse the frozen
+// arguments without spawning `cargo build` behind `runtime.lock`.
+fn runtime_fingerprint() -> u64 {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut hasher = DefaultHasher::new();
+    ferropy::RUST_EDITION.hash(&mut hasher);
+    optimized().hash(&mut hasher);
+    env!("CARGO").hash(&mut hasher);
+    env::var_os("RUSTFLAGS").hash(&mut hasher);
+    env::var_os("CARGO_ENCODED_RUSTFLAGS").hash(&mut hasher);
+    for relative in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/ferropy/runtime",
+        "crates/ferropy-runtime",
+    ] {
+        hash_tree(&workspace.join(relative), &mut hasher);
+    }
+    hasher.finish()
+}
+
+fn hash_tree(path: &Path, hasher: &mut DefaultHasher) {
+    if path.is_file() {
+        path.file_name().hash(hasher);
+        if let Ok(bytes) = fs::read(path) {
+            bytes.hash(hasher);
+        }
+        return;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return;
+    };
+    let mut children: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    children.sort();
+    for child in children {
+        if child.file_name().is_some_and(|name| name == "target") {
+            continue;
+        }
+        hash_tree(&child, hasher);
+    }
 }
 
 // A copy of `library` that no build rewrites.

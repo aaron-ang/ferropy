@@ -2,13 +2,19 @@
 
 use std::{
     ffi::OsStr,
-    fs, io,
     path::Path,
     process::{Command, Output},
 };
 
 use proc_macro2::{Literal, TokenTree};
+use ruff_db::system::SystemPathBuf;
 use syn::{Item, LitStr};
+
+use ferropy::{
+    Release,
+    codegen::{self, Crate},
+    diagnostics::OutputFormat,
+};
 
 use super::native;
 use crate::support::{self, Invocation, Program, RELEASES, SNAPSHOT_RELEASE};
@@ -22,20 +28,14 @@ pub fn ferropy(dir: &Path, command: &str) -> Command {
     ferropy
 }
 
-// Write `program` to `dir` and check its entry file, which writes its Cargo
-// package without compiling it.
-pub fn check(dir: &Path, program: &Program, python: &str) -> Output {
+// Write `program` to `dir` and emit its Rust in-process without writing a Cargo
+// package or spawning `ferropy check`.
+pub fn emit(dir: &Path, program: &Program, python: &str) -> String {
     program.write(dir);
-    ferropy(dir, "check")
-        .args([
-            "--output-format",
-            "concise",
-            "--python-version",
-            python,
-            program.entry(),
-        ])
-        .output()
-        .unwrap()
+    let entry = SystemPathBuf::from_path_buf(dir.join(program.entry())).unwrap();
+    let release: Release = python.parse().unwrap();
+    codegen::emit_rust(&entry, Some(release), OutputFormat::Concise, Crate::Binary)
+        .unwrap_or_else(|error| panic!("{program:?}\n{error}"))
 }
 
 // Run `program` natively and under CPython in `dir`, which the test owns
@@ -53,25 +53,13 @@ pub fn execute_with(
     python: &str,
     invocation: Invocation,
 ) -> (String, Output, Output) {
-    // Each release must write its own Rust, not leave the last release's.
-    let entry = Path::new(program.entry());
-    match fs::remove_dir_all(dir.join(entry.parent().unwrap()).join(".ferropy")) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{error}"),
-        _ => {}
-    }
-    let output = check(dir, program, python);
-    assert!(
-        output.status.success(),
-        "{program:?}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let rust = emit(dir, program, python);
 
     let expected = support::run_with(
         &mut cpython_command(python, dir.join(program.entry())),
         invocation,
     );
 
-    let rust = support::generated_rust(dir, program.entry());
     let native = support::run_with(&mut native::native(dir, &rust, python), invocation);
     (rust, expected, native)
 }
@@ -129,9 +117,7 @@ fn run_native(
     check_output: impl FnOnce(&Output),
 ) {
     let dir = support::test_dir();
-    let checked = check(&dir, program, python);
-    assert!(checked.status.success(), "{checked:?}");
-    let rust = support::generated_rust(&dir, program.entry());
+    let rust = emit(&dir, program, python);
     let output = support::run_with(&mut native::native(&dir, &rust, python), invocation);
     check_output(&output);
 }

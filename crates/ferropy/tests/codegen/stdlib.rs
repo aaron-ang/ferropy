@@ -85,9 +85,7 @@ fn input_flushes_standard_output_before_it_reads() {
     // flush fails instead of passing with the input already waiting.
     let dir = support::test_dir();
     let program = Program::from(source);
-    let checked = differential::check(&dir, &program, SNAPSHOT_RELEASE);
-    assert!(checked.status.success(), "{checked:?}");
-    let rust = support::generated_rust(&dir, program.entry());
+    let rust = differential::emit(&dir, &program, SNAPSHOT_RELEASE);
     let mut native = native::native(&dir, &rust, SNAPSHOT_RELEASE);
     let mut cpython = differential::cpython_command(SNAPSHOT_RELEASE, dir.join(program.entry()));
     for (name, command) in [("native", &mut native), ("CPython", &mut cpython)] {
