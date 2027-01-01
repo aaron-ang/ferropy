@@ -3,7 +3,10 @@ use std::rc::Rc;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 
-use super::{Emitter, Shared, expr::Typed};
+use super::{
+    Emitter, Shared,
+    expr::{self, Typed},
+};
 use crate::hir::decl::{HirLiteral, HirModule};
 use crate::hir::resolve::call_free;
 use crate::rust_type::RustType;
@@ -27,7 +30,7 @@ impl Constant {
 fn render_literal(literal: &HirLiteral) -> (TokenStream, TokenStream, RustType) {
     match literal {
         HirLiteral::Int(value) => (quote!(i64), quote!(#value), RustType::Int),
-        HirLiteral::Float(value) => (quote!(f64), super::expr::float(*value), RustType::F64),
+        HirLiteral::Float(value) => (quote!(f64), expr::float(*value), RustType::F64),
         HirLiteral::Bool(value) => (quote!(bool), quote!(#value), RustType::Bool),
         HirLiteral::String(value) => (quote!(&str), quote!(#value), RustType::String),
     }
@@ -90,7 +93,7 @@ impl Emitter<'_, '_> {
             RustType::String => quote!(String::from(#path)),
             _ => path,
         };
-        if let Some(value) = super::expr::convert((value, constant.ty), narrowed) {
+        if let Some(value) = expr::convert((value, constant.ty), narrowed) {
             return Some((value, narrowed));
         }
         Rc::make_mut(&mut self.shared.constants).remove(&key);

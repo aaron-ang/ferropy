@@ -1,6 +1,5 @@
 //! `bytes`: the constructor, methods, and the encoding of `str`.
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -9,6 +8,7 @@ use super::arguments::{Arguments, KeywordArg};
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, operands::Operand};
 use crate::hir::resolve::builtins;
+use crate::hir::span::Spanned;
 use crate::rust_type::RustType;
 
 /// Report whether [`Emitter::bytes_method_of`] emits method `name` of a value

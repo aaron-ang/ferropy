@@ -1,6 +1,5 @@
 use std::{collections::HashSet, mem};
 
-use crate::hir::span::Spanned;
 use anyhow::{Context, Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -14,6 +13,7 @@ use super::{
     stmt, unwind,
 };
 use crate::analysis::dunder::Dunder;
+use crate::hir::span::Spanned;
 use crate::hir::{
     body::{BlockId, HirBody, HirExceptHandler},
     nodes::{

@@ -1,6 +1,5 @@
 use std::{collections::HashSet, mem};
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
@@ -16,6 +15,7 @@ use super::{
 };
 use crate::analysis::{dunder::Dunder, ownership::Operations};
 use crate::hir::body::{BlockId, HirBody, StmtId};
+use crate::hir::span::Spanned;
 use crate::rust_type::RustType::{self, Int, List};
 
 // How an `async for` or async comprehension awaits its next item.

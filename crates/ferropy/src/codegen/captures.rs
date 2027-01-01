@@ -1,6 +1,5 @@
 //! The values that a nested function reads from the functions around it.
 
-use crate::hir::span::{Offset, Span};
 use anyhow::{Result, anyhow};
 use quote::quote;
 
@@ -9,6 +8,7 @@ use super::functions::{boundary, held};
 use super::{Emitter, Signature, expr::Typed, state::Capture};
 use crate::hir::decl::HirFunction;
 use crate::hir::resolve::captures::{self, ResolvedCapture};
+use crate::hir::span::{Offset, Span};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {

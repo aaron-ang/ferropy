@@ -6,7 +6,6 @@
 
 mod builtin;
 
-use crate::hir::span::Span;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -17,6 +16,7 @@ use super::{
     functions,
     operands::Operand as CallOperand,
 };
+use crate::hir::span::Span;
 use crate::{
     analysis::{
         dunder::Dunder,

@@ -1,11 +1,11 @@
 //! Run the decorators of functions.
 
-use crate::hir::span::Span;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use super::{Emitter, Unsupported, expr, operands::Operand, stmt, stored};
+use crate::hir::span::Span;
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {

@@ -66,7 +66,6 @@ use std::{
     slice,
 };
 
-use crate::hir::span::{Span, Spanned};
 use anyhow::{Context, Result, anyhow, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -80,6 +79,7 @@ use crate::hir::decl::HirProgram;
 use crate::hir::resolve::{
     self, File, Module, ModuleName, Program, PythonVersion, Root, SystemPath, SystemPathBuf,
 };
+use crate::hir::span::{Span, Spanned};
 use crate::python_version::Environment;
 use crate::{Release, analysis, cpython, marker, syntax, third_party, units, validation};
 

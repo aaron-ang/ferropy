@@ -1,13 +1,13 @@
 //! The arguments of builtin methods, matched to their parameters in the order
 //! Python evaluates them.
 
-use crate::hir::span::Offset;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{Emitter, operands::Operand, sequence::Sequence};
 use crate::hir::resolve::builtins;
+use crate::hir::span::Offset;
 use crate::rust_type::RustType;
 
 /// A lowered keyword argument passed to a builtin function or method.

@@ -1,6 +1,5 @@
 //! The methods that change or copy a list or a dict, and the `dict` constructor.
 
-use crate::hir::span::{Span, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -9,6 +8,7 @@ use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, classes, state::Shared};
+use crate::hir::span::{Span, Spanned};
 use crate::{
     analysis::ownership::Operations,
     hir::resolve::{Lookup, Role},

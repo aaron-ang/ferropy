@@ -2,7 +2,6 @@
 
 use std::mem;
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
@@ -19,6 +18,7 @@ use super::{
 };
 use crate::hir::nodes::{CallNode, ExprNode, StarredNode};
 use crate::hir::resolve::projection::ContainerKind;
+use crate::hir::span::Spanned;
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {

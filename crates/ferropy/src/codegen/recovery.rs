@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use crate::hir::span::{Span, Spanned};
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -11,6 +10,7 @@ use super::{
 };
 use crate::analysis::ownership::Operations;
 use crate::hir::resolve::{self, recovery as resolve_recovery};
+use crate::hir::span::{Span, Spanned};
 
 impl<'db> Emitter<'_, 'db> {
     fn diagnostic<'b>(&'b self, shared: &'b mut Shared) -> Emitter<'b, 'db> {

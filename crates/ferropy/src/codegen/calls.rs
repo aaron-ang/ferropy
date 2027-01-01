@@ -1,6 +1,5 @@
 use std::iter;
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -12,10 +11,11 @@ use super::operators;
 use super::sequence::Sequence;
 use super::{
     Emitter, Signature, Unsupported, bytes, imports, iterables, projection::Consumption,
-    scope::Access, strings,
+    scope::Access, strings, unpacking,
 };
 use crate::analysis::{dunder::Dunder, operators as analysis_operators};
 use crate::hir::resolve::{Binding, exceptions as resolve_exceptions};
+use crate::hir::span::Spanned;
 use crate::hir::{
     nodes::{AttrNode, CallNode, ExprNode, NameNode},
     ops::HirOperator,
@@ -58,7 +58,7 @@ impl Emitter<'_, '_> {
         if let Some(function) = self.resolve().library_function(func) {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
-            let passing = if super::unpacking::unpacks(call) {
+            let passing = if unpacking::unpacks(call) {
                 Some(self.passing(call)?)
             } else {
                 None

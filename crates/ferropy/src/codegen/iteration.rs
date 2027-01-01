@@ -7,7 +7,6 @@
 //! the runtime a value that starts its own pass, because it reads some
 //! containers in another way than item by item.
 
-use crate::hir::span::Span;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
@@ -16,6 +15,7 @@ use super::expr::{self, Typed};
 use super::operands::{IterForm, Operand};
 use super::{Emitter, Unsupported, stmt};
 use crate::hir::resolve::iteration::IterKind;
+use crate::hir::span::Span;
 use crate::rust_type::RustType;
 
 // How an evaluated iterable starts a pass.

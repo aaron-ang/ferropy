@@ -1,7 +1,6 @@
 //! `str`: the methods of text, which are free functions of `rt::strings` over
 //! a `&str`.
 
-use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -9,6 +8,7 @@ use quote::{format_ident, quote};
 use super::arguments::{Arguments, KeywordArg};
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, operands::Operand, sequence::Sequence};
+use crate::hir::span::Spanned;
 use crate::rust_type::RustType;
 
 // The methods that [`Emitter::str_method_of`] emits.

@@ -15,7 +15,10 @@ use ruff_python_ast::{
 use ruff_text_size::Ranged;
 
 pub(crate) use super::expr::{ExprId, HirExpr, HirExprNode};
-use super::{expr, ops::HirOperator, resolve::Context, span::Span, unwind::HirUnwind};
+use super::{
+    expr, nodes::ExceptHandlerNode, ops::HirOperator, resolve::Context, span::Span,
+    unwind::HirUnwind,
+};
 use crate::analysis::{
     self,
     aliases::{self, TypeName},
@@ -117,8 +120,8 @@ pub(crate) struct HirElifElse<'a> {
 }
 
 impl<'a> HirExceptHandler<'a> {
-    pub(crate) fn node(&self) -> super::nodes::ExceptHandlerNode<'a> {
-        super::nodes::ExceptHandlerNode::from_ast(self.raw)
+    pub(crate) fn node(&self) -> ExceptHandlerNode<'a> {
+        ExceptHandlerNode::from_ast(self.raw)
     }
 }
 

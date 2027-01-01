@@ -3,7 +3,6 @@
 
 use std::rc::Rc;
 
-use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -24,6 +23,7 @@ use crate::analysis::dunder::Dunder;
 use crate::hir::nodes::ExprNode;
 use crate::hir::ops::{HirCmpOp, HirPythonVersion};
 use crate::hir::resolve::{DataclassDefault as Default, DataclassField as Field, Role};
+use crate::hir::span::{Offset, Span, Spanned};
 use crate::rust_type::{Class, RustType};
 use crate::syntax;
 

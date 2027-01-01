@@ -1,7 +1,6 @@
 //! Functions that `Callable` parameters borrow, and the lambdas and functions
 //! that calls pass to those parameters.
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -14,6 +13,7 @@ use super::operands::Operand;
 use super::state::Kind;
 use super::unpacking::unpacks;
 use super::{Emitter, Mismatch, Signature, Unsupported};
+use crate::hir::span::Spanned;
 use crate::hir::{
     decl,
     nodes::{CallNode, ExprNode, LambdaNode},

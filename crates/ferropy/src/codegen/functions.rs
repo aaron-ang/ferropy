@@ -2,7 +2,6 @@
 
 use std::{rc::Rc, str::FromStr};
 
-use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -13,6 +12,7 @@ use super::{
     scope::Storage, state::ClassParameter,
 };
 use crate::analysis::dunder::Dunder;
+use crate::hir::span::Spanned;
 use crate::hir::{
     decl::{self, HirFunction},
     nodes::{ExprNode, FunctionDefNode},

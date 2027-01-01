@@ -4,7 +4,6 @@ use std::{
     rc::Rc,
 };
 
-use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -16,9 +15,11 @@ use super::scope::Local;
 use super::unwind::ActiveFrame;
 use super::{Crate, Unsupported, finals, functions};
 use crate::analysis::{dunder::Dunder, ownership::Operations};
+pub(super) use crate::hir::decl::HirParameterKind as Kind;
 use crate::hir::{
     self,
     resolve::{self, Classes, InferredType, Module, Program, Rebound, Role, Uses, shared_methods},
+    span::{Offset, Span, Spanned},
 };
 use crate::rust_type::RustType;
 
@@ -190,8 +191,6 @@ impl Signature {
         })
     }
 }
-
-pub(super) use crate::hir::decl::HirParameterKind as Kind;
 
 // A value that a nested function reads from a function around it.
 #[derive(Clone, PartialEq, Eq)]

@@ -1,7 +1,6 @@
 //! The builtins and methods that order values, which the runtime's `order`
 //! module runs.
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -11,6 +10,7 @@ use super::expr::{self, Typed};
 use super::operands::{CallSite, Operand};
 use super::{Emitter, Unsupported};
 use crate::hir::resolve::ordering::{OrderItems, OrderRejection};
+use crate::hir::span::Spanned;
 use crate::rust_type::RustType;
 
 // The keyword arguments of an ordering call. A `key` of `None` is no key.

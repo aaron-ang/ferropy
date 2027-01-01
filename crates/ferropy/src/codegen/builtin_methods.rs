@@ -2,7 +2,6 @@
 //! them with evaluated arguments, and the functions that variables and
 //! containers hold.
 
-use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -12,6 +11,7 @@ use super::operands::Operand;
 use super::state::Kind;
 use super::{Emitter, Unsupported, bytes, projection::Consumption, sets, strings, unpacking};
 use crate::hir::ops::HirPythonVersion;
+use crate::hir::span::Spanned;
 use crate::{
     hir::resolve::builtin_methods::{ParameterKind, Taken},
     rust_type::RustType,

@@ -2,7 +2,6 @@
 
 use std::{collections::HashSet, rc::Rc};
 
-use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::{Result, anyhow, bail};
 use strum::IntoEnumIterator;
 
@@ -22,6 +21,7 @@ use crate::hir::resolve::{
     Lookup, Role,
     call_free::{self, Reads, call_free},
 };
+use crate::hir::span::{Offset, Span, Spanned};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {

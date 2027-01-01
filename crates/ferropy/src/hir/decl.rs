@@ -11,6 +11,7 @@ use ruff_python_trivia::textwrap;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::body::HirBody;
+use super::nodes::{ExprNode, FunctionDefNode};
 use super::resolve::{
     Context, builtins,
     c_abi::{self, AbiType},
@@ -120,8 +121,8 @@ pub(crate) struct HirReturn<'a> {
 }
 
 impl<'a> HirReturn<'a> {
-    pub(crate) fn annotation_node(&self) -> Option<super::nodes::ExprNode<'a>> {
-        self.annotation.map(super::nodes::ExprNode)
+    pub(crate) fn annotation_node(&self) -> Option<ExprNode<'a>> {
+        self.annotation.map(ExprNode)
     }
 }
 
@@ -150,8 +151,8 @@ pub(crate) struct HirFunction<'a> {
 }
 
 impl<'a> HirFunction<'a> {
-    pub(crate) fn def_node(&self) -> super::nodes::FunctionDefNode<'a> {
-        super::nodes::FunctionDefNode(self.def)
+    pub(crate) fn def_node(&self) -> FunctionDefNode<'a> {
+        FunctionDefNode(self.def)
     }
 }
 
@@ -333,7 +334,7 @@ pub(crate) fn annotation_type(ctx: &Context<'_, '_>, annotation: &Expr) -> Resul
 
 pub(crate) fn annotation_node_type(
     ctx: &Context<'_, '_>,
-    annotation: super::nodes::ExprNode<'_>,
+    annotation: ExprNode<'_>,
 ) -> Result<RustType> {
     annotation_type(ctx, annotation.0)
 }

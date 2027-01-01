@@ -1,12 +1,12 @@
 //! Sets and frozensets: displays, methods, operators and comparisons.
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use super::expr::{ExprContext, Typed, unbox};
 use super::{Emitter, Unsupported, operands::Operand, stmt};
+use crate::hir::span::Spanned;
 use crate::hir::{
     expr::ExprId,
     ops::{HirCmpOp, HirOperator},

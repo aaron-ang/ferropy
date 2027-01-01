@@ -1,7 +1,6 @@
 mod signatures;
 mod wrappers;
 
-use crate::hir::resolve::SystemPath;
 use anyhow::{Context, Result};
 use quote::quote;
 
@@ -9,6 +8,7 @@ use super::{Checked, Crate};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Report};
 use crate::hir::resolve::Program;
+use crate::hir::resolve::SystemPath;
 use crate::units;
 
 pub(crate) fn emit(

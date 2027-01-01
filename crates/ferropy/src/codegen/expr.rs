@@ -1,4 +1,3 @@
-use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::{Result, bail};
 use la_arena::Arena;
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
@@ -6,10 +5,14 @@ use quote::{format_ident, quote};
 
 use super::sequence::Sequence;
 use super::{
-    Emitter, Mismatch, Unsupported, classes, functions, imports, operands::Operand,
-    projection::Consumption, scope::Access, stdlib, stmt,
+    Emitter, Mismatch, Unsupported, classes, functions, imports,
+    operands::{Operand, SubscriptSite},
+    projection::Consumption,
+    scope::Access,
+    stdlib, stmt,
 };
 use crate::analysis::{operators as analysis_operators, ownership::Operations};
+use crate::hir::span::{Offset, Span, Spanned};
 use crate::hir::{
     body::{ExprId, HirBody},
     expr::{self as hir_expr, HirExpr, HirExprNode},
@@ -912,7 +915,7 @@ impl Emitter<'_, '_> {
             HirExpr::Named { raw, .. } => return self.named(NamedExprNode::from_ast(raw)),
             HirExpr::Subscript { raw, .. } => {
                 return self.item(
-                    super::operands::SubscriptSite(SubscriptNode::from_ast(raw)),
+                    SubscriptSite(SubscriptNode::from_ast(raw)),
                     inferred,
                     consumption,
                 );
