@@ -23,6 +23,7 @@ use crate::{
         dunder::Dunder,
         operators::{self, Builtin},
     },
+    hir::body::{ExprId, HirBody},
     rust_type::{Receivers, RustType},
 };
 
@@ -70,6 +71,25 @@ impl Emitter<'_, '_> {
     pub(super) fn binary(&mut self, binary: &ExprBinOp, inferred: RustType) -> Result<Typed> {
         let left = self.expr(&binary.left)?;
         let right = self.expr(&binary.right)?;
+        let operation = Operation {
+            range: binary.range(),
+            kind: operators::Operation::Binary(binary.op),
+        };
+        let left = self.operator_operand(&binary.left, left);
+        let right = self.operator_operand(&binary.right, right);
+        self.operate(operation, left, right, inferred)
+    }
+
+    pub(super) fn binary_hir(
+        &mut self,
+        hir_body: &HirBody,
+        left_id: ExprId,
+        right_id: ExprId,
+        binary: &ExprBinOp,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let left = self.expr_id(hir_body, left_id)?;
+        let right = self.expr_id(hir_body, right_id)?;
         let operation = Operation {
             range: binary.range(),
             kind: operators::Operation::Binary(binary.op),

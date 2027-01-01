@@ -127,7 +127,7 @@ impl Emitter<'_, '_> {
         let scalar = scalar(ty) && !cases.iter().any(|case| structural(case.pattern));
         let before = self.bound.clone();
         let (value, ty) = if scalar {
-            self.expr(subject_expr)?
+            self.expr_id(hir_body, subject_id)?
         } else {
             (self.boxed(subject_expr)?, RustType::Value)
         };

@@ -8,27 +8,23 @@
 
 use la_arena::{Arena, Idx};
 use ruff_python_ast::{
-    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprAttribute, ExprAwait, ExprCall, ExprName,
-    ExprSubscript, ExprYield, ExprYieldFrom, Operator, Pattern, Stmt, StmtAnnAssign, StmtAssert,
-    StmtAssign, StmtAugAssign, StmtClassDef, StmtFor, StmtFunctionDef, StmtIf, StmtMatch,
-    StmtRaise, StmtTry, StmtWhile, StmtWith,
+    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprName, ExprYield, ExprYieldFrom, Operator,
+    Pattern, Stmt, StmtAnnAssign, StmtAssert, StmtAssign, StmtAugAssign, StmtClassDef, StmtFor,
+    StmtFunctionDef, StmtIf, StmtMatch, StmtRaise, StmtTry, StmtWhile, StmtWith,
 };
 use ruff_text_size::{Ranged, TextRange};
 
-use super::{resolve::Context, unwind::HirUnwind};
+pub(crate) use super::expr::{ExprId, HirExpr, HirExprNode};
+use super::{expr, resolve::Context, unwind::HirUnwind};
 use crate::analysis::{
     self,
     aliases::{self, TypeName},
     flow,
 };
-use crate::rust_type::RustType;
 use crate::syntax;
 
 /// Typed index into [`HirBody::stmts`].
 pub(crate) type StmtId<'a> = Idx<HirStmtNode<'a>>;
-
-/// Typed index into [`HirBody::exprs`].
-pub(crate) type ExprId<'a> = Idx<HirExprNode<'a>>;
 
 /// Typed index into [`HirBody::blocks`].
 pub(crate) type BlockId<'a> = Idx<HirBlock<'a>>;
@@ -269,35 +265,6 @@ pub(crate) enum HirStmt<'a> {
     Unsupported,
 }
 
-/// Lowered statement-level expression node in [`HirBody`].
-#[derive(Clone)]
-#[allow(dead_code)] // `range`, `ty`, and `kind` support both codegen and HIR analysis passes.
-pub(crate) struct HirExprNode<'a> {
-    pub(crate) range: TextRange,
-    pub(crate) ty: Option<RustType>,
-    pub(crate) kind: HirExprKind<'a>,
-    pub(crate) ast: &'a Expr,
-}
-
-/// High-level classification of a lowered statement-level expression.
-#[derive(Clone)]
-#[allow(dead_code)] // Used by codegen dispatch and HIR analysis passes.
-pub(crate) enum HirExprKind<'a> {
-    Name(&'a ExprName),
-    Attribute(&'a ExprAttribute),
-    Subscript(&'a ExprSubscript),
-    BoolLiteral(bool),
-    Call(&'a ExprCall),
-    Await(&'a ExprAwait),
-    Yield(&'a ExprYield),
-    YieldFrom(&'a ExprYieldFrom),
-    Named {
-        target: ExprId<'a>,
-        value: ExprId<'a>,
-    },
-    Other,
-}
-
 struct Builder<'a, 'b, 'db> {
     ctx: &'b Context<'b, 'db>,
     blocks: Arena<HirBlock<'a>>,
@@ -308,29 +275,7 @@ struct Builder<'a, 'b, 'db> {
 
 impl<'a> Builder<'a, '_, '_> {
     fn alloc_expr(&mut self, expr: &'a Expr) -> ExprId<'a> {
-        let ty = self.ctx.ty(expr).ok();
-        let kind = match expr {
-            Expr::Name(name) => HirExprKind::Name(name),
-            Expr::Attribute(attr) => HirExprKind::Attribute(attr),
-            Expr::Subscript(sub) => HirExprKind::Subscript(sub),
-            Expr::BooleanLiteral(lit) => HirExprKind::BoolLiteral(lit.value),
-            Expr::Call(call) => HirExprKind::Call(call),
-            Expr::Await(awaited) => HirExprKind::Await(awaited),
-            Expr::Yield(item) => HirExprKind::Yield(item),
-            Expr::YieldFrom(delegation) => HirExprKind::YieldFrom(delegation),
-            Expr::Named(named) => {
-                let target = self.alloc_expr(&named.target);
-                let value = self.alloc_expr(&named.value);
-                HirExprKind::Named { target, value }
-            }
-            _ => HirExprKind::Other,
-        };
-        self.exprs.alloc(HirExprNode {
-            range: expr.range(),
-            ty,
-            kind,
-            ast: expr,
-        })
+        expr::lower_expr(self.ctx, &mut self.exprs, expr)
     }
 
     fn alloc_stmt(&mut self, stmt: &'a Stmt, kind: HirStmt<'a>) -> StmtId<'a> {
@@ -540,7 +485,7 @@ impl<'a> Builder<'a, '_, '_> {
             HirExprStmtKind::Inert
         } else if expr.is_call_expr() || expr.is_await_expr() {
             HirExprStmtKind::CallOrAwait
-        } else if let HirExprKind::Named { target, value } = self.exprs[value].kind {
+        } else if let HirExpr::Named { target, value, .. } = self.exprs[value].kind {
             HirExprStmtKind::Named { target, value }
         } else if let Expr::Yield(item) = expr {
             HirExprStmtKind::Yield(item)

@@ -18,7 +18,7 @@ use super::{
 };
 use crate::analysis::{self, decorators, named, ownership::Operations};
 use crate::hir::body::{
-    BlockId, ExprId, HirBody, HirElifElse, HirExprKind, HirExprStmtKind, HirStmt, StmtId,
+    BlockId, ExprId, HirBody, HirElifElse, HirExpr, HirExprStmtKind, HirStmt, StmtId,
 };
 use crate::rust_type::RustType;
 
@@ -144,7 +144,7 @@ impl Emitter<'_, '_> {
         let mut before = self.bound.clone();
         let test = self.condition(test_expr)?;
         self.bind_named(&before, test_expr, Some(true));
-        if matches!(test_node.kind, HirExprKind::BoolLiteral(true)) && elif_else.is_empty() {
+        if matches!(test_node.kind, HirExpr::Bool(true)) && elif_else.is_empty() {
             let body = self.block(hir_body, then_block)?;
             self.push(quote!({ #body }));
             return Ok(());
@@ -393,7 +393,7 @@ impl Emitter<'_, '_> {
         assign: &StmtAugAssign,
     ) -> Result<()> {
         match &hir_body.expr(target).kind {
-            HirExprKind::Name(name)
+            HirExpr::Name(name)
                 if op == Operator::Add
                     && self.append(
                         name,
@@ -403,13 +403,13 @@ impl Emitter<'_, '_> {
             {
                 Ok(())
             }
-            HirExprKind::Name(name) => {
-                let left = self.expr(hir_body.expr(target).ast)?;
+            HirExpr::Name(name) => {
+                let left = self.expr_id(hir_body, target)?;
                 let (value, ty) = self.augmented(assign, left)?;
                 self.assign(name, value, ty)
             }
-            HirExprKind::Subscript(sub) => self.augment_item(assign, sub),
-            HirExprKind::Attribute(attr) => self.augment_attribute(assign, attr),
+            HirExpr::Subscript { raw: sub, .. } => self.augment_item(assign, sub),
+            HirExpr::Attribute { raw: attr, .. } => self.augment_attribute(assign, attr),
             _ => bail!(
                 "{}: unsupported assignment target",
                 self.location(range.start())
@@ -453,7 +453,7 @@ impl Emitter<'_, '_> {
             HirExprStmtKind::Inert => Ok(()),
             HirExprStmtKind::CallOrAwait => self.call_statement(hir_body.expr(value).ast),
             HirExprStmtKind::Named { target, value } => {
-                let (value, ty) = self.expr(hir_body.expr(*value).ast)?;
+                let (value, ty) = self.expr_id(hir_body, *value)?;
                 self.assign_target(hir_body.expr(*target).ast, value, Source::Typed(ty))
             }
             HirExprStmtKind::Yield(item) => self.yield_item(item),
@@ -474,12 +474,12 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         match (&hir_body.expr(target).kind, value) {
             // An annotation alone declares a type and binds nothing.
-            (HirExprKind::Name(_) | HirExprKind::Attribute(_), None) => Ok(()),
+            (HirExpr::Name(_) | HirExpr::Attribute { .. }, None) => Ok(()),
             // The annotation of an attribute declares it for ty only.
-            (HirExprKind::Attribute(attr), Some(value)) => {
+            (HirExpr::Attribute { raw: attr, .. }, Some(value)) => {
                 self.assign_attribute(attr, hir_body.expr(value).ast)
             }
-            (HirExprKind::Name(name), Some(value)) => {
+            (HirExpr::Name(name), Some(value)) => {
                 // Only the entry module, which no module imports, can skip
                 // the module state of a constant.
                 if self.module == 0 && self.returns.is_none() && self.is_final_constant(name) {
