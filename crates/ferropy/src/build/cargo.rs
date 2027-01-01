@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use cargo_config2::{Config, Flags};
 use cargo_metadata::{Artifact, CrateType, Message, camino::Utf8PathBuf};
 use etcetera::BaseStrategy;
 
@@ -95,7 +96,9 @@ fn artifacts(
         cargo.env("CARGO_BUILD_BUILD_DIR", intermediates);
     }
     if profile == Profile::Release {
-        cargo.arg("--release");
+        cargo
+            .arg("--release")
+            .env("CARGO_ENCODED_RUSTFLAGS", release_flags(dir)?);
     }
     let output = cargo
         .stderr(Stdio::inherit())
@@ -112,6 +115,53 @@ fn artifacts(
             _ => None,
         })
         .collect()
+}
+
+// Flags that give the directories of this machine, which panic messages name,
+// the same short name everywhere, then the flags that Cargo would pass to rustc
+// in `dir`. The last mapping of a path wins, so the user's own come last. Ours
+// are the same for every program, so that builds share dependencies. Cargo's
+// `trim-paths` is not stable yet. A debug build keeps the paths for debuggers.
+fn release_flags(dir: &Path) -> Result<String> {
+    let config = Config::load_with_cwd(dir).context("cannot read Cargo's configuration")?;
+    let triple = match config.build.target.as_deref() {
+        Some([target, ..]) => target.triple().to_owned(),
+        _ => config.host_triple()?.to_owned(),
+    };
+    let configured = config.rustflags(triple.as_str())?.unwrap_or_default();
+    let output = Command::from(config.rustc())
+        .current_dir(dir)
+        .args(["--print", "sysroot"])
+        .output()
+        .context("cannot run rustc")?;
+    if !output.status.success() {
+        bail!(
+            "rustc cannot name its directory: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let sysroot = String::from_utf8(output.stdout).context("rustc's directory is not UTF-8")?;
+    let home = config.cargo_home().context("cannot find Cargo's home")?;
+    let build = config.build.build_dir.clone().map(|dir| (dir, "/build"));
+    let mut flags = Flags::default();
+    for (directory, name) in [
+        (PathBuf::from(sysroot.trim_end()), "/rust"),
+        (home.to_path_buf(), "/cargo"),
+        (target_dir()?, "/target"),
+    ]
+    .into_iter()
+    .chain(build)
+    {
+        let real = dunce::canonicalize(&directory).unwrap_or_else(|_| directory.clone());
+        for directory in [&directory, &real] {
+            let directory = directory
+                .to_str()
+                .with_context(|| format!("{} is not valid UTF-8", directory.display()))?;
+            flags.push(format!("--remap-path-prefix={directory}={name}"));
+        }
+    }
+    flags.flags.extend(configured.flags);
+    Ok(flags.encode()?)
 }
 
 /// `CARGO_TARGET_DIR`, or ferropy's cache directory. Cargo runs in the
@@ -133,3 +183,6 @@ fn missing_cargo(command: &Command, error: &io::Error) -> anyhow::Error {
         anyhow!("cannot run `{program}`: {error}")
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -19,6 +19,7 @@ per_release!(free_threaded:
 per_release!(default:
     reports_only_why_a_build_falls_back,
     rejects_missing_data_when_a_program_compiles_to_rust,
+    release_builds_omit_local_paths,
 );
 
 #[cfg(unix)]
@@ -64,6 +65,76 @@ fn rejects_missing_data_when_a_program_compiles_to_rust(python: &str) {
         assert_eq!(output.status.code(), Some(1), "{error}");
         assert!(error.contains(expected), "{error}");
         assert!(!dir.join(".ferropy").exists());
+    }
+}
+
+fn release_builds_omit_local_paths(python: &str) {
+    let dir = support::test_dir();
+    let library = dir.join("library.py");
+    fs::write(
+        &library,
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("strict.py"),
+        "from library import add\n\nprint(add(1, 2))\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("mixed.py"),
+        indoc! {"
+            from library import add
+
+            def untyped(x):
+                return x
+
+            print(untyped(add(1, 2)))
+        "},
+    )
+    .unwrap();
+    for (name, entry, args) in [
+        ("strict", "strict.py", &["--strict"][..]),
+        ("mixed", "mixed.py", &[]),
+        ("source", "mixed.py", &["--backend", "source"]),
+        ("c", "library.py", &["--c-abi"]),
+        ("extension", "library.py", &["--python"]),
+    ] {
+        let output = dir.join("out").join(name);
+        fs::create_dir_all(&output).unwrap();
+        let target = if matches!(name, "c" | "extension") {
+            output.clone()
+        } else {
+            output.join(support::exe(name))
+        };
+        support::stdout(
+            support::ferropy(&dir)
+                .env_remove("VIRTUAL_ENV")
+                .env_remove("CONDA_PREFIX")
+                .args(["build", "--python-version", python])
+                .args(args)
+                .arg("-o")
+                .arg(target)
+                .arg(entry),
+        );
+        for file in fs::read_dir(&output).unwrap() {
+            let file = file.unwrap().path();
+            let mut text = String::from_utf8_lossy(&fs::read(&file).unwrap()).into_owned();
+            // The entry of an extension runs under its build path, which its
+            // tracebacks name.
+            if name == "extension" {
+                text = text.replace(library.to_str().unwrap(), "");
+            }
+            let home = etcetera::home_dir().unwrap();
+            for local in [&*dir, &home, &support::target()] {
+                let local = local.to_str().unwrap();
+                let found = text.find(local).map(|at| {
+                    let found: String = text[at..].chars().take(200).collect();
+                    found
+                });
+                assert_eq!(found, None, "{}", file.display());
+            }
+        }
     }
 }
 
