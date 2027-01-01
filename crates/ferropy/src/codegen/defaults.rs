@@ -1,9 +1,9 @@
 //! Default values of parameters.
 
+use crate::hir::span::{Offset, Spanned};
 use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextSize};
 
 use super::functions::boundary;
 use super::{
@@ -125,12 +125,7 @@ impl Emitter<'_, '_> {
 
     // The default a call passes for parameter `index`, which it gives no
     // argument.
-    pub(super) fn fallback(
-        &mut self,
-        sig: &Signature,
-        index: usize,
-        at: TextSize,
-    ) -> Result<Typed> {
+    pub(super) fn fallback(&mut self, sig: &Signature, index: usize, at: Offset) -> Result<Typed> {
         Ok(match &sig.defaults[index] {
             Some(Fallback::Stored(key)) => {
                 let (path, storage) = self.global(sig.module, key, sig.params[index]);

@@ -14,6 +14,7 @@ use crate::analysis::{
     exceptions,
 };
 use crate::hir::nodes::ExprNode;
+use crate::hir::span::Offset;
 
 /// A built-in class or built-in exception class named by an expression.
 pub(crate) enum BuiltinClass {
@@ -28,9 +29,12 @@ pub(crate) fn class_of<'e>(
     expr: impl Into<ExprNode<'e>>,
 ) -> Result<Option<(usize, bool)>> {
     let expr = expr.into().as_ast();
-    let ty = expr
-        .inferred_type(ctx.model)
-        .ok_or_else(|| anyhow!("{}: missing type", ctx.location(expr.start())))?;
+    let ty = expr.inferred_type(ctx.model).ok_or_else(|| {
+        anyhow!(
+            "{}: missing type",
+            ctx.location(Offset::from_text_size(expr.start()))
+        )
+    })?;
     // A value of a union with `Self` has the class that `rust_type` gives it,
     // also in a copy of the method for a subclass, which other members of
     // the union may not inherit from.

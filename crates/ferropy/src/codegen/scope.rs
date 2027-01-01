@@ -6,10 +6,10 @@ use std::{
     rc::Rc,
 };
 
+use crate::hir::span::{Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange};
 
 use super::comprehensions::Variable;
 use super::{
@@ -17,7 +17,7 @@ use super::{
     expr::{self, Typed, casts},
     functions, stmt, unwind,
 };
-use crate::analysis::{self, ownership::Operations};
+use crate::analysis::ownership::Operations;
 use crate::hir::{
     nodes::{ExprNode, LambdaNode, NameNode, NamedExprNode},
     resolve,
@@ -510,7 +510,7 @@ impl Emitter<'_, '_> {
 
     // Read the first parameter of the function being emitted for the code at
     // `range`, unless the function shares or deletes it.
-    pub(super) fn first_parameter(&mut self, range: TextRange, owned: bool) -> Option<Typed> {
+    pub(super) fn first_parameter(&mut self, range: Span, owned: bool) -> Option<Typed> {
         let (name, local) = self
             .locals
             .iter()
@@ -522,9 +522,9 @@ impl Emitter<'_, '_> {
         let value = if owned && self.outlives(local, ty) {
             quote!(#id.clone())
         } else if owned {
-            self.ownership.read(id, range)
+            self.ownership.read(id, range.into_text_range())
         } else {
-            self.ownership.borrow(id, range)
+            self.ownership.borrow(id, range.into_text_range())
         };
         Some((value, ty))
     }
@@ -587,12 +587,12 @@ impl Emitter<'_, '_> {
         if !parameter && let Some(value) = self.class_reference_name(name)? {
             return Ok(value);
         }
-        if !parameter && analysis::implicit(&self.model, name.as_ast()) {
+        if !parameter && self.resolve().is_implicit(name) {
             return self.module_attribute(name);
         }
         // The gate rejected the read. Continue with ty's type to collect
         // further rejections.
-        if !parameter && self.program.reads_alias_name(self.module, name.as_ast()) {
+        if !parameter && self.resolve().reads_alias_name(name) {
             return Ok((quote!(unreachable!()), self.ty(&name)?));
         }
         // A lambda's parameter is a local, even in module code.
@@ -659,9 +659,9 @@ impl Emitter<'_, '_> {
             if owned && kept {
                 quote!(#id.clone())
             } else if owned {
-                self.ownership.read(id.clone(), range)
+                self.ownership.read(id.clone(), range.into_text_range())
             } else {
-                self.ownership.borrow(id.clone(), range)
+                self.ownership.borrow(id.clone(), range.into_text_range())
             }
         })
     }
@@ -849,7 +849,7 @@ impl Emitter<'_, '_> {
     }
 
     // Widen a local's storage so it also holds `ty`, and return the storage.
-    pub(super) fn widen(&mut self, key: &str, node: TextRange, ty: RustType) -> Result<RustType> {
+    pub(super) fn widen(&mut self, key: &str, node: Span, ty: RustType) -> Result<RustType> {
         let local = &self.locals[key];
         let joined = local.ty.join(ty);
         if joined == local.ty {
@@ -896,7 +896,7 @@ impl Emitter<'_, '_> {
     pub(super) fn bind(
         &mut self,
         key: &str,
-        node: TextRange,
+        node: Span,
         value: TokenStream,
         ty: RustType,
     ) -> Result<()> {
@@ -967,7 +967,7 @@ impl Emitter<'_, '_> {
     pub(super) fn bind_caught(
         &mut self,
         key: &str,
-        range: TextRange,
+        range: Span,
         value: TokenStream,
         ty: RustType,
     ) -> Result<()> {

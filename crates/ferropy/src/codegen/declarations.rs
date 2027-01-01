@@ -2,8 +2,8 @@
 
 use std::{collections::HashSet, rc::Rc};
 
+use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::{Result, anyhow, bail};
-use ruff_text_size::{Ranged, TextRange, TextSize};
 use strum::IntoEnumIterator;
 
 use super::defaults::default_key;
@@ -14,22 +14,20 @@ use super::{
     operands::Operand,
     state::{Capture, Coroutine},
 };
-use crate::analysis::{
-    self,
-    classes::{Lookup, Role},
-    decorators,
-    dunder::Dunder,
-};
+use crate::analysis::dunder::Dunder;
 pub(super) use crate::hir::decl::nested_key;
 use crate::hir::decl::{HirClass, HirClassRole, HirFunction, HirParameter, HirProgram};
-use crate::hir::nodes::ExprNode;
-use crate::hir::resolve::call_free::{self, Reads, call_free};
+use crate::hir::nodes::{ExprNode, StmtNode};
+use crate::hir::resolve::{
+    Lookup, Role,
+    call_free::{self, Reads, call_free},
+};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
     pub(super) fn declare_all(&mut self, hir: &HirProgram, module_index: usize) -> Result<()> {
         let hir_module = &hir.modules[module_index];
-        let mut last_effect = TextSize::default();
+        let mut last_effect = Offset::default();
         // A display hashes the value that a name holds, which runs the
         // `__hash__` and `__eq__` of the program's classes.
         let reads = if self.classes.compares() {
@@ -42,7 +40,7 @@ impl Emitter<'_, '_> {
         let mut fn_cursor = 0;
         for (stmt_index, &stmt) in hir_module.reachable.iter().enumerate() {
             // Replacing a global can drop a value, which runs code.
-            let names = analysis::stored_names(stmt);
+            let names = self.resolve().stored_names(StmtNode::from_ast(stmt));
             let drops = self.classes.finalizes()
                 && call_free::is_assignment(stmt)
                 && names
@@ -70,14 +68,14 @@ impl Emitter<'_, '_> {
             }
         }
         for &class_index in &hir_module.local_classes {
-            self.declare_class(&hir.classes[class_index], TextSize::default())?;
+            self.declare_class(&hir.classes[class_index], Offset::default())?;
         }
         Ok(())
     }
 
     // Declare a class, whose signature only says when its name is bound, and
     // the functions in its body.
-    fn declare_class(&mut self, hir_class: &HirClass, last_effect: TextSize) -> Result<()> {
+    fn declare_class(&mut self, hir_class: &HirClass, last_effect: Offset) -> Result<()> {
         let index = hir_class.index;
         let class_key = hir_class.key.clone();
         let signature = Signature {
@@ -155,9 +153,9 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         for nested in nested_fns {
             let key = nested.key.clone();
-            let declared = self.captures(chain, nested).and_then(|captures| {
-                self.declare(nested, key, Some(captures), TextSize::default())
-            });
+            let declared = self
+                .captures(chain, nested)
+                .and_then(|captures| self.declare(nested, key, Some(captures), Offset::default()));
             if self.undeclared(nested.def.name.range(), declared)? {
                 chain.push(nested);
                 self.declare_nested(chain, &nested.nested)?;
@@ -169,7 +167,7 @@ impl Emitter<'_, '_> {
 
     // Record a def that failed to declare in a rejected program, whose body
     // is then only checked, and report whether it declared.
-    fn undeclared(&mut self, name_range: TextRange, declared: Result<()>) -> Result<bool> {
+    fn undeclared(&mut self, name_range: Span, declared: Result<()>) -> Result<bool> {
         let Err(error) = declared else {
             return Ok(true);
         };
@@ -187,9 +185,7 @@ impl Emitter<'_, '_> {
         match hir_fn.role {
             None => top || nested || !hir_fn.decorated,
             Some(Role::Static) => true,
-            Some(Role::Decorated) if decorators::descriptor(&self.model, hir_fn.def).is_some() => {
-                false
-            }
+            Some(Role::Decorated) if self.resolve().is_descriptor_def(hir_fn.def_node()) => false,
             Some(_) => !args.posonlyargs.is_empty() || !args.args.is_empty(),
         }
     }
@@ -244,7 +240,7 @@ impl Emitter<'_, '_> {
         hir_fn: &HirFunction,
         key: String,
         captures: Option<Vec<(Capture, RustType)>>,
-        last_effect: TextSize,
+        last_effect: Offset,
     ) -> Result<()> {
         let def = hir_fn.def;
         let role = hir_fn.role;

@@ -1,22 +1,20 @@
 //! Call the methods that Python runs once the body of a class statement ends.
 
+use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::{Ranged, TextRange};
 use syn::Index;
 
 use super::class_values::program_class;
 use super::invocation::Receiver;
 use super::projection::Consumption;
 use super::{Emitter, Mismatch, Unsupported, expr::Typed, imports};
-use crate::analysis::{
-    classes::{Base, Lookup, Role},
-    dunder::Dunder,
-};
+use crate::analysis::dunder::Dunder;
 use crate::hir::{
     nodes::{CallNode, ClassDefNode, FunctionDefNode, NameNode},
     ops::HirPythonVersion,
+    resolve::{Base, Lookup, Role},
 };
 use crate::rust_type::{Receivers, RustType};
 
@@ -109,7 +107,7 @@ impl Emitter<'_, '_> {
         &mut self,
         owner: usize,
         key: &str,
-        range: TextRange,
+        range: Span,
         receivers: Receivers,
     ) -> Result<TokenStream> {
         let wraps = self.python() < HirPythonVersion::PY312;
@@ -184,7 +182,7 @@ impl Emitter<'_, '_> {
 
     // Reject a value of type `ty` that a class body binds, if it can be an object
     // whose `__set_name__` the type does not show.
-    pub(super) fn check_unnamed(&self, node: &impl Ranged, ty: RustType) -> Result<()> {
+    pub(super) fn check_unnamed(&self, node: &impl Spanned, ty: RustType) -> Result<()> {
         if self.classes.names_values() && self.can_hold_named(ty) {
             return Err(Unsupported::planned(
                 node,
@@ -359,7 +357,7 @@ impl Emitter<'_, '_> {
         sig: super::Signature,
         first: Typed,
         extra_kw: &[(String, Typed)],
-        at: ruff_text_size::TextSize,
+        at: Offset,
     ) -> Result<TokenStream> {
         let positional = [
             first,

@@ -4,22 +4,21 @@
 //! attribute. An attribute that the program does not declare goes to storage
 //! that only the classes that such a call can reach have.
 
+use crate::hir::span::{Offset, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use ruff_text_size::{Ranged, TextSize};
 
 use super::{
     Emitter, Unsupported, classes, expr, expr::Typed, functions, operands::Operand,
     projection::Consumption, stmt,
 };
 use crate::{
-    analysis::{
-        classes::{Lookup, MemberKind, Role},
-        dunder::Dunder,
-        ownership::Operations,
+    analysis::{dunder::Dunder, ownership::Operations},
+    hir::{
+        nodes::FunctionDefNode,
+        resolve::{Lookup, MemberKind, Role, types as resolve_types},
     },
-    hir::{nodes::FunctionDefNode, resolve::types as resolve_types},
     rust_type::{Class, Receivers, RustType},
     syntax,
 };
@@ -86,7 +85,7 @@ impl Emitter<'_, '_> {
     // `setattr`, a value or, for `getattr`, a default.
     pub(super) fn reflect(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         access: Access,
         [object, name]: [&Operand; 2],
         value: Option<&Operand>,
@@ -191,7 +190,7 @@ impl Emitter<'_, '_> {
     // Use the attribute whose name the call computes.
     fn access_computed(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         access: Access,
         (concrete, object): (usize, &TokenStream),
     ) -> Result<TokenStream> {
@@ -233,7 +232,7 @@ impl Emitter<'_, '_> {
     // Use the attribute `name` of `object`, whose own class is `concrete`.
     fn access_named(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         access: Access,
         (concrete, object): (usize, &TokenStream),
         name: &str,
@@ -344,7 +343,7 @@ impl Emitter<'_, '_> {
         if let Lookup::Value { owner, .. } = self.classes.lookup(concrete, name) {
             self.class_value(owner, name, storage);
         }
-        let value = self.converted(value, storage, TextSize::default())?;
+        let value = self.converted(value, storage, Offset::default())?;
         Ok((field, value))
     }
 
@@ -352,7 +351,7 @@ impl Emitter<'_, '_> {
     // defines.
     fn reflect_property(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         access: Access,
         (concrete, object): (usize, &TokenStream),
         owner: usize,
@@ -407,7 +406,7 @@ impl Emitter<'_, '_> {
     // `object` has storage for it.
     fn access_undeclared(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         access: Access,
         (concrete, object): (usize, &TokenStream),
         name: &TokenStream,
@@ -471,6 +470,6 @@ fn fixed(ty: RustType) -> bool {
     ) || ty.is_numeric()
 }
 
-fn special(node: &impl Ranged, name: &str) -> anyhow::Error {
+fn special(node: &impl Spanned, name: &str) -> anyhow::Error {
     Unsupported::planned(node, format!("attribute `{name}`"))
 }

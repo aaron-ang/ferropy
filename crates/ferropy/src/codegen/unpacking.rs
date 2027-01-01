@@ -2,10 +2,10 @@
 
 use std::mem;
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::functions::held;
 use super::invocation::{Binding, Bound, Receiver, created};
@@ -17,7 +17,6 @@ use super::{
     projection::Consumption,
     state::Kind,
 };
-use crate::analysis;
 use crate::hir::nodes::{CallNode, ExprNode, StarredNode};
 use crate::hir::resolve::projection::ContainerKind;
 use crate::rust_type::RustType;
@@ -60,7 +59,7 @@ impl Emitter<'_, '_> {
                 continue;
             };
             sources[index] = Some(arg);
-            if analysis::unreachable(&self.model, arg.range()) {
+            if self.resolve().is_unreachable(arg.range()) {
                 reachable[index] = false;
                 let value = (quote!(unreachable!()), sig.params[index]);
                 arguments[index] = Some((arg.start(), value));

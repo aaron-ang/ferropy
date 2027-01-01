@@ -8,14 +8,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::hir::resolve;
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 
 use super::{Signature, functions};
 use crate::db::TranspilerDb;
 use crate::hir::decl::{HirExport, HirProgram};
-use crate::program::Program;
+use crate::hir::resolve::{self, Program};
 use crate::rust_type::RustType;
 
 mod docs;

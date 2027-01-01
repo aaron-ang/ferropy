@@ -1,12 +1,11 @@
-use ruff_text_size::{Ranged, TextRange, TextSize};
+use crate::hir::span::{Offset, Span, Spanned};
 
 use crate::codegen::{defaults::takes_given, operands::Operand};
 use crate::diagnostics::Report;
 use crate::hir::decl::{HirExport, HirProgram};
 use crate::hir::nodes::ExprNode;
-use crate::hir::resolve::File;
 pub(super) use crate::hir::resolve::c_abi::{AbiType as Type, Scalar};
-use crate::program::Program;
+use crate::hir::resolve::{File, Program};
 use crate::syntax;
 
 const UNSUPPORTED_ANNOTATION: &str = "a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None`";
@@ -36,7 +35,7 @@ pub(super) fn check<'a>(
         reject(
             report,
             file,
-            TextRange::empty(TextSize::ZERO),
+            Span::empty(Offset::ZERO),
             "a C ABI module name that is not a portable C identifier",
         );
     }
@@ -54,7 +53,7 @@ pub(super) fn check<'a>(
         reject(
             report,
             file,
-            TextRange::empty(TextSize::ZERO),
+            Span::empty(Offset::ZERO),
             "a C ABI module without exported functions",
         );
     }
@@ -135,10 +134,10 @@ fn check_export<'a>(
     })
 }
 
-fn reject(report: &mut Report, file: File, range: TextRange, construct: &str) {
+fn reject(report: &mut Report, file: File, range: Span, construct: &str) {
     report.add(
         file,
-        range,
+        range.into_text_range(),
         "unsupported-syntax",
         syntax::Unsupported::new(construct.to_owned(), false).message(),
     );

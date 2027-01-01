@@ -6,9 +6,11 @@ use std::collections::{HashMap, HashSet};
 use ruff_python_ast::{
     Alias, Expr, ExprName, Identifier, Stmt, StmtClassDef, StmtFunctionDef, StmtImportFrom,
 };
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::Type;
+
+use crate::hir::span::Span;
 
 use super::{Context, call_free};
 use crate::analysis::{
@@ -89,7 +91,7 @@ pub(crate) fn early_bindings(
 
 /// A strict-gate rejection discovered while resolving import semantics.
 pub(crate) struct ImportRejection {
-    pub(crate) range: TextRange,
+    pub(crate) range: Span,
     pub(crate) construct: String,
 }
 
@@ -132,7 +134,7 @@ pub(crate) fn plan_import_from_alias(
     {
         let module = &ctx.program.modules[module].name;
         return Err(ImportRejection {
-            range: alias.range(),
+            range: Span::from_text_range(alias.range()),
             construct: format!(
                 "importing `{}`, which `{module}` binds in a block",
                 alias.name
@@ -143,7 +145,7 @@ pub(crate) fn plan_import_from_alias(
         || source.is_some_and(|source| ctx.program.names_alias(source, &alias.name));
     if type_name && stores_value {
         return Err(ImportRejection {
-            range: alias.range(),
+            range: Span::from_text_range(alias.range()),
             construct: format!("importing the type variable or alias `{name}` over a value"),
         });
     }
@@ -157,7 +159,12 @@ pub(crate) fn plan_import_from_alias(
         && (source.is_some_and(|source| ctx.program.modules[source].cyclic)
             || !matches!(binding, Some(Binding::Module | Binding::External)));
     if reexport && let Some(source) = source {
-        check_reexport(ctx, source, alias.name.as_str(), alias.range())?;
+        check_reexport(
+            ctx,
+            source,
+            alias.name.as_str(),
+            Span::from_text_range(alias.range()),
+        )?;
     }
     let marker = type_name || function || class || matches!(ty, Some(Type::ModuleLiteral(_)));
     let source_lazy = source.is_some_and(|source| {
@@ -185,7 +192,7 @@ pub(crate) fn check_reexport(
     ctx: &Context<'_, '_>,
     module: usize,
     name: &str,
-    range: TextRange,
+    range: Span,
 ) -> Result<(), ImportRejection> {
     let module = &ctx.program.modules[module];
     if module.cyclic && analysis::global_definitions(&module.model, name).len() > 1 {
@@ -263,7 +270,7 @@ pub(crate) fn submodule_imported_on_all_paths(
 /// is an import, returning its defining `(module, name)`.
 pub(crate) fn resolve_imported_function(
     ctx: &Context<'_, '_>,
-    call_range: TextRange,
+    call_range: Span,
     name: &ExprName,
     verb: &str,
 ) -> Result<Option<(usize, String)>, ImportRejection> {

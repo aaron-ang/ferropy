@@ -1,9 +1,9 @@
 //! `bytes`: the constructor, methods, and the encoding of `str`.
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::arguments::{Arguments, KeywordArg};
 use super::expr::{self, Typed};
@@ -21,7 +21,7 @@ impl Emitter<'_, '_> {
     // Emit `bytes.fromhex` or `bytes.maketrans`.
     pub(super) fn bytes_class_method(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: &str,
         args: &[Operand],
     ) -> Result<Typed> {
@@ -50,7 +50,7 @@ impl Emitter<'_, '_> {
     // Emit `bytes(...)`.
     pub(super) fn bytes_constructor(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         args: Vec<Operand>,
         keywords: Vec<KeywordArg<'_>>,
     ) -> Result<Typed> {
@@ -92,7 +92,7 @@ impl Emitter<'_, '_> {
     // Emit a call of a method of `bytes`, or of `str.encode`.
     pub(super) fn bytes_method(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         receiver: &Operand,
         name: &str,
         args: Vec<Operand>,
@@ -108,7 +108,7 @@ impl Emitter<'_, '_> {
     // Emit method `name` of a receiver whose Python type is `python`.
     pub(super) fn bytes_method_of(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         (mut value, ty): Typed,
         python: &str,
         name: &str,
@@ -324,7 +324,7 @@ impl Emitter<'_, '_> {
 
 // The runtime has few encodings, so the code must show which one it
 // uses. `CPython` ignores case and treats `-` and `_` alike.
-fn encoding(node: &impl Ranged, operand: Option<&Operand>) -> Result<TokenStream> {
+fn encoding(node: &impl Spanned, operand: Option<&Operand>) -> Result<TokenStream> {
     let Some(name) = literal(node, operand, "encoding")? else {
         return Ok(quote!(rt::Encoding::Utf8));
     };
@@ -338,7 +338,7 @@ fn encoding(node: &impl Ranged, operand: Option<&Operand>) -> Result<TokenStream
     Ok(quote!(rt::Encoding::#encoding))
 }
 
-fn errors(node: &impl Ranged, operand: Option<&Operand>) -> Result<TokenStream> {
+fn errors(node: &impl Spanned, operand: Option<&Operand>) -> Result<TokenStream> {
     let errors = match literal(node, operand, "errors")? {
         None | Some("strict") => "Strict",
         Some("ignore") => "Ignore",
@@ -357,7 +357,7 @@ fn errors(node: &impl Ranged, operand: Option<&Operand>) -> Result<TokenStream> 
 }
 
 fn literal<'e>(
-    node: &impl Ranged,
+    node: &impl Spanned,
     operand: Option<&Operand<'e>>,
     parameter: &str,
 ) -> Result<Option<&'e str>> {

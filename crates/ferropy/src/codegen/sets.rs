@@ -1,9 +1,9 @@
 //! Sets and frozensets: displays, methods, operators and comparisons.
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::expr::{ExprContext, Typed, unbox};
 use super::{Emitter, Unsupported, operands::Operand, stmt};
@@ -76,7 +76,7 @@ impl Emitter<'_, '_> {
     // Emit a call of `set` or `frozenset`.
     pub(super) fn set_constructor(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: &str,
         args: &[Operand],
     ) -> Result<Typed> {
@@ -101,7 +101,7 @@ impl Emitter<'_, '_> {
     /// Emit method `name` of a set whose Python type is `python`.
     pub(super) fn set_method_of(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         (value, receiver): Typed,
         python: &str,
         name: &str,

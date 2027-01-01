@@ -3,16 +3,15 @@
 
 use std::{collections::HashSet, mem};
 
+use crate::hir::span::{Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange};
 
 use super::{
     Emitter, exceptions,
     expr::{self, Typed},
 };
-use crate::analysis::class_patterns;
 use crate::hir::body::{ExprId, HirBody, HirMatchCase};
 use crate::hir::nodes::{
     ExprNode, HirPattern, HirSingleton, MatchClassNode, MatchMapNode, MatchOrNode, MatchSeqNode,
@@ -30,7 +29,7 @@ struct Tested {
 }
 
 struct Capture<'e> {
-    name: (&'e str, TextRange),
+    name: (&'e str, Span),
     value: Typed,
 }
 
@@ -396,7 +395,7 @@ impl Emitter<'_, '_> {
             let mut attributes = self.resolve().class_pattern_attributes(index, pattern)?;
             attributes.retain(|(name, pattern)| {
                 !pattern.is_ignored_wildcard()
-                    || !class_patterns::plain(self.program, self.classes, index, name)
+                    || !self.resolve().is_plain_class_attribute(index, name)
             });
             (self.program.classes.object(index), attributes)
         } else {
@@ -446,7 +445,7 @@ impl Emitter<'_, '_> {
         tested: &Tested,
         test: &mut Test<'e>,
     ) -> Result<()> {
-        let mut names: Vec<(&'e str, TextRange)> = Vec::new();
+        let mut names: Vec<(&'e str, Span)> = Vec::new();
         let mut branches = TokenStream::new();
         let mut conditions = Vec::new();
         for pattern in pattern.patterns() {

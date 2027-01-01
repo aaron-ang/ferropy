@@ -2,21 +2,21 @@
 
 use std::{rc::Rc, str::FromStr};
 
+use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::captures::inherited_key;
 use super::{
     Emitter, Signature, class_values::program_class, classes, expr, operands::Operand,
     scope::Storage, state::ClassParameter,
 };
-use crate::analysis::{self, classes::Role, dunder::Dunder};
+use crate::analysis::dunder::Dunder;
 use crate::hir::{
     decl::{self, HirFunction},
     nodes::{ExprNode, FunctionDefNode},
-    resolve::iteration,
+    resolve::{Role, iteration},
 };
 use crate::rust_type::RustType;
 
@@ -412,7 +412,7 @@ impl Emitter<'_, '_> {
         expr: ExprNode<'_>,
         target: RustType,
     ) -> Result<TokenStream> {
-        if analysis::unreachable(&self.model, expr.range()) {
+        if self.resolve().is_unreachable(expr.range()) {
             return Ok(expr::mismatch());
         }
         // The runtime reads `None` as `NotImplemented`.

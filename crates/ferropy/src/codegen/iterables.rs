@@ -1,10 +1,10 @@
 //! The builtins that read every item of an iterable: `list`, `tuple`, `any`,
 //! `all` and `sum`, and `math.prod`.
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
@@ -12,7 +12,7 @@ use super::operands::Operand;
 use super::operators::{self, Operation};
 use super::{Emitter, Unsupported};
 use crate::{
-    analysis::{self, dunder::Dunder},
+    analysis::{dunder::Dunder, operators as analysis_operators},
     hir::ops::HirOperator,
     rust_type::{self, Class, RustType},
 };
@@ -53,7 +53,7 @@ impl Emitter<'_, '_> {
     // Emit a call of `list`, `tuple`, `any` or `all`.
     pub(super) fn iterable_builtin(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: &str,
         args: &[Operand],
     ) -> Result<Typed> {
@@ -112,7 +112,7 @@ impl Emitter<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn fold(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         args: &[Operand],
         keywords: &[KeywordArg<'_>],
         kinds: Option<Vec<RustType>>,
@@ -211,7 +211,7 @@ impl Emitter<'_, '_> {
     // with each later one. An empty source gives the start.
     fn fold_objects(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         fold: &Fold,
         iterable: &Operand,
         start: Option<&Operand>,
@@ -232,7 +232,7 @@ impl Emitter<'_, '_> {
             self.iterable_source_operand(iterable, &format_ident!("iterable"), false)?;
         let operation = Operation {
             range: node.range(),
-            kind: analysis::operators::Operation::Binary(fold.operator),
+            kind: analysis_operators::Operation::Binary(fold.operator),
         };
         if !self.keeps_type(operation, start_ty, object, object)
             || !self.keeps_type(operation, object, object, object)

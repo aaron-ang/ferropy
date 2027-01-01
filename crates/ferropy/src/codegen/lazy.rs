@@ -4,17 +4,18 @@
 
 use std::slice;
 
+use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, enums, iteration};
-use crate::analysis::{dunder::Dunder, iterables::Form};
+use crate::analysis::dunder::Dunder;
 use crate::hir::nodes::{CallNode, ExprNode};
+use crate::hir::resolve::Form;
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -24,7 +25,7 @@ impl Emitter<'_, '_> {
     // `__index__` can run code.
     pub(super) fn lazy_builtin(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         args: &[Operand],
         keywords: &[KeywordArg<'_>],
         name: &str,

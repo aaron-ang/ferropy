@@ -2,7 +2,7 @@
 //! and sequence comparisons.
 
 use ruff_python_ast::{Expr, ExprCall};
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::Ranged;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType};
 use ty_python_semantic::{Db, ImportAliasResolution};
@@ -16,6 +16,7 @@ use crate::analysis::{
     operators,
 };
 use crate::hir::ops::HirCmpOp;
+use crate::hir::span::Span;
 use crate::program::{Module, Program};
 use crate::rust_type::{self, RustType};
 
@@ -23,8 +24,8 @@ const CALL: &str = "__call__";
 
 /// A strict-gate rejection discovered while resolving ordering semantics.
 pub(crate) enum OrderRejection {
-    Operation { range: TextRange, construct: String },
-    Planned { range: TextRange, construct: String },
+    Operation { range: Span, construct: String },
+    Planned { range: Span, construct: String },
 }
 
 /// Resolved element types for an ordering call, opaque to `codegen/`.
@@ -142,7 +143,7 @@ impl<'db> OrderItems<'db> {
         let environment = ctx.model.program_environment();
         let Some(types) = &self.0 else {
             return Err(OrderRejection::Planned {
-                range: iterable.range(),
+                range: Span::from_text_range(iterable.range()),
                 construct: format!("`{name}` over `{}`", ctx.python_type(iterable)),
             });
         };
@@ -152,7 +153,7 @@ impl<'db> OrderItems<'db> {
             return Ok(());
         };
         Err(OrderRejection::Operation {
-            range: call.range(),
+            range: Span::from_text_range(call.range()),
             construct: format!(
                 "ordering `{}` values with `{name}`",
                 ty.display(db, &environment)
@@ -213,7 +214,7 @@ impl<'db> OrderItems<'db> {
         };
         let Some(types) = types else {
             return Err(OrderRejection::Planned {
-                range: function.range(),
+                range: Span::from_text_range(function.range()),
                 construct: format!("`{name}` as a function of values whose types are not known"),
             });
         };
@@ -221,7 +222,7 @@ impl<'db> OrderItems<'db> {
             let db = ctx.model.db();
             let ty = ty.display(db, &ctx.model.program_environment()).to_string();
             return Err(OrderRejection::Operation {
-                range: function.range(),
+                range: Span::from_text_range(function.range()),
                 construct: format!("ordering `{ty}` values with `{name}`"),
             });
         }
@@ -289,7 +290,7 @@ pub(crate) fn check_key_return(
         _ => returned_types(ctx, key),
     }
     .ok_or_else(|| OrderRejection::Planned {
-        range: key.range(),
+        range: Span::from_text_range(key.range()),
         construct: "a `key` function whose return type is not known".to_owned(),
     })?;
     if let Some(ty) = types
@@ -297,7 +298,7 @@ pub(crate) fn check_key_return(
         .find(|&ty| !orderable(ctx, HirCmpOp::Lt, ty))
     {
         return Err(OrderRejection::Operation {
-            range: call.range(),
+            range: Span::from_text_range(call.range()),
             construct: format!(
                 "ordering by `{}` keys with `{name}`",
                 ty.display(db, &environment)
@@ -523,7 +524,7 @@ fn check_ordered_items<'db>(
         return Ok(());
     }
     Err(OrderRejection::Operation {
-        range: node.range(),
+        range: Span::from_text_range(node.range()),
         construct: format!(
             "ordering `{}` values with `{op}`",
             both.display(db, &environment)

@@ -6,14 +6,9 @@ use std::collections::HashMap;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::Ranged;
 
 use super::{CALL, ClassGuard, copy_key, method_key};
 use crate::{
-    analysis::{
-        classes::{MemberKind, Role},
-        decorators,
-    },
     codegen::{
         Emitter, Mismatch, Unsupported,
         class_hooks::Bound,
@@ -27,6 +22,8 @@ use crate::{
     hir::{
         decl::HirFunction,
         nodes::{ClassDefNode, FunctionDefNode, NameNode, StmtNode},
+        resolve::{MemberKind, Role},
+        span::Spanned,
     },
     rust_type::RustType,
     syntax,
@@ -137,7 +134,7 @@ impl Emitter<'_, '_> {
         }
         let assign_target = stmt
             .as_assign()
-            .and_then(|assign| assign.targets().first().map(Ranged::range));
+            .and_then(|assign| assign.targets().first().map(Spanned::range));
         if self.member_statement(class, assign_target)? {
             return Ok(None);
         }
@@ -322,7 +319,7 @@ impl Emitter<'_, '_> {
     // when the method is not declared.
     pub(super) fn method_item(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         owner: usize,
         concrete: usize,
         name: &str,
@@ -339,11 +336,7 @@ impl Emitter<'_, '_> {
         let Some(sig) = self.method_signature(owner, owner, name, role) else {
             return Ok(None);
         };
-        if decorators::overloaded_method(
-            &self.program.modules[module].model,
-            self.classes.entries[owner].statement,
-            name,
-        ) {
+        if self.resolve().is_overloaded_method(module, owner, name) {
             return Err(Unsupported::operation(
                 node,
                 "an overloaded method as a value",

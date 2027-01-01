@@ -7,10 +7,10 @@
 
 use std::mem;
 
+use crate::hir::span::Span;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::TextRange;
 
 use super::operands::Operand;
 use super::sequence::Sequence;
@@ -20,14 +20,13 @@ use super::{
     expr::{self, Typed, discard},
     functions, iteration,
 };
-use crate::hir::nodes::{CallNode, ExprNode};
-use crate::hir::ops::HirPythonVersion;
+use crate::hir::{
+    nodes::{CallNode, ExprNode},
+    ops::HirPythonVersion,
+    resolve::{Form, Lookup, Role},
+};
 use crate::{
-    analysis::{
-        classes::{Lookup, Role},
-        dunder::Dunder,
-        iterables::Form,
-    },
+    analysis::dunder::Dunder,
     rust_type::{Receivers, RustType},
 };
 
@@ -50,7 +49,7 @@ impl Emitter<'_, '_> {
     // the plain test.
     pub(super) fn truth_of(
         &mut self,
-        range: TextRange,
+        range: Span,
         code: &TokenStream,
         ty: RustType,
     ) -> Result<TokenStream> {
@@ -113,7 +112,7 @@ impl Emitter<'_, '_> {
     // `__bool__`, else its `__len__`, else true.
     fn object_truth(
         &mut self,
-        range: TextRange,
+        range: Span,
         object: &TokenStream,
         receivers: Receivers,
     ) -> Result<TokenStream> {
@@ -168,7 +167,7 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `len(arg)`.
-    pub(super) fn length(&mut self, range: TextRange, arg: &Operand) -> Result<TokenStream> {
+    pub(super) fn length(&mut self, range: Span, arg: &Operand) -> Result<TokenStream> {
         match self.operand_form(arg) {
             Form::Range(call) => {
                 let (operands, start, end, step) =
@@ -220,7 +219,7 @@ impl Emitter<'_, '_> {
             RustType::Value | RustType::Union(_) => quote!(#value.length()?),
             _ => {
                 return Err(Unsupported::operation(
-                    &TextRange::empty(arg.start()),
+                    &Span::empty(arg.start()),
                     "`len` of a value that has no length",
                 ));
             }
@@ -229,7 +228,7 @@ impl Emitter<'_, '_> {
 
     // The length of the object that `object` evaluates to. A class without a
     // `__len__` raises `TypeError`.
-    fn object_length(&mut self, range: TextRange, (object, ty): Typed) -> Result<TokenStream> {
+    fn object_length(&mut self, range: Span, (object, ty): Typed) -> Result<TokenStream> {
         let Some(receivers) = ty.receivers() else {
             unreachable!("only an object has a `__len__` to call")
         };
@@ -254,7 +253,7 @@ impl Emitter<'_, '_> {
     // `None` for a class without one.
     fn checked_length(
         &mut self,
-        range: TextRange,
+        range: Span,
         concrete: usize,
         handle: &TokenStream,
     ) -> Result<Option<TokenStream>> {
@@ -272,7 +271,7 @@ impl Emitter<'_, '_> {
     // Emit `needle in haystack`. Python evaluates the needle first.
     pub(super) fn membership(
         &mut self,
-        range: TextRange,
+        range: Span,
         needle: &Operand,
         haystack: &Operand,
     ) -> Result<TokenStream> {
@@ -332,7 +331,7 @@ impl Emitter<'_, '_> {
     // has no representation with a test of its own.
     fn iterated_membership(
         &mut self,
-        range: TextRange,
+        range: Span,
         needle: &Operand,
         haystack: &Operand,
     ) -> Result<TokenStream> {
@@ -366,7 +365,7 @@ impl Emitter<'_, '_> {
             kind => {
                 let Some(pass) = self.pass(kind, place)? else {
                     return Err(Unsupported::operation(
-                        &TextRange::empty(haystack.start()),
+                        &Span::empty(haystack.start()),
                         "`in` on a value that is not a container",
                     ));
                 };
@@ -381,7 +380,7 @@ impl Emitter<'_, '_> {
     // or in a tagged one a value of another type.
     fn object_membership(
         &mut self,
-        range: TextRange,
+        range: Span,
         (needle, needle_ty): Typed,
         (haystack, haystack_ty): Typed,
         receivers: Receivers,
@@ -408,7 +407,7 @@ impl Emitter<'_, '_> {
     // class without one is searched by iteration.
     fn object_contains(
         &mut self,
-        range: TextRange,
+        range: Span,
         (needle, needle_ty): &Typed,
         haystack: &TokenStream,
         receivers: Receivers,
@@ -440,7 +439,7 @@ impl Emitter<'_, '_> {
 
     // Reject a `__contains__` that borrows a function as its needle, because `in`
     // passes a stored one. Only the signature tells, which the body can widen.
-    fn check_searched(&mut self, range: TextRange, concrete: usize) -> Result<()> {
+    fn check_searched(&mut self, range: Span, concrete: usize) -> Result<()> {
         let dunder = Dunder::Contains;
         let Some((owner, _)) = self.classes.defined(concrete, dunder) else {
             return Ok(());
@@ -471,7 +470,7 @@ impl Emitter<'_, '_> {
     // its result to `ty`, or return `None` for a class without the method.
     fn method_result(
         &mut self,
-        range: TextRange,
+        range: Span,
         dunder: Dunder,
         concrete: usize,
         handle: &TokenStream,
@@ -517,11 +516,7 @@ impl Emitter<'_, '_> {
     }
 
     // As `object_index`, for a bound that `None` leaves open.
-    pub(super) fn optional_index(
-        &mut self,
-        range: TextRange,
-        (code, ty): Typed,
-    ) -> Result<TokenStream> {
+    pub(super) fn optional_index(&mut self, range: Span, (code, ty): Typed) -> Result<TokenStream> {
         if ty.receivers().is_some() {
             let index = self.object_index(range, (code, ty))?;
             return Ok(quote!(Some(#index)));
@@ -534,11 +529,7 @@ impl Emitter<'_, '_> {
     // repeat count takes, by calling its `__index__`. A class without one
     // raises `TypeError`. The runtime tells an object from an `int` in a value
     // that can be either.
-    pub(super) fn object_index(
-        &mut self,
-        range: TextRange,
-        (code, ty): Typed,
-    ) -> Result<TokenStream> {
+    pub(super) fn object_index(&mut self, range: Span, (code, ty): Typed) -> Result<TokenStream> {
         let Some(receivers) = ty.receivers() else {
             let value = expr::boxed((code, ty));
             return Ok(quote!(#value.index()?));
@@ -570,11 +561,7 @@ impl Emitter<'_, '_> {
     // object: its class's `__iter__`, which a generator serves as it is. An
     // iterator that is an object yields items through its `__next__`, and
     // `StopIteration` ends them.
-    pub(super) fn object_items(
-        &mut self,
-        range: TextRange,
-        (code, ty): Typed,
-    ) -> Result<TokenStream> {
+    pub(super) fn object_items(&mut self, range: Span, (code, ty): Typed) -> Result<TokenStream> {
         let Some(receivers) = ty.receivers() else {
             unreachable!("only an object has an `__iter__` to call")
         };
@@ -616,7 +603,7 @@ impl Emitter<'_, '_> {
     // emitted call needs.
     pub(super) fn object_iterator(
         &mut self,
-        range: TextRange,
+        range: Span,
         method: Dunder,
         (code, ty): Typed,
     ) -> Result<Typed> {
@@ -646,7 +633,7 @@ impl Emitter<'_, '_> {
 
     // Await the `__anext__` of an `async` iterator, which lets its exceptions
     // through. The item is tagged when the classes give items of different types.
-    pub(super) fn awaited_item(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+    pub(super) fn awaited_item(&mut self, range: Span, (code, ty): Typed) -> Result<Typed> {
         let Some(receivers) = ty.receivers() else {
             // Validation rejects an `__aiter__` that returns anything else.
             return self.undeclared_class(&range, RustType::Value);
@@ -675,7 +662,7 @@ impl Emitter<'_, '_> {
     // through, and convert its result to `inferred`.
     pub(super) fn object_next(
         &mut self,
-        range: TextRange,
+        range: Span,
         (code, ty): Typed,
         inferred: RustType,
     ) -> Result<Typed> {
@@ -700,7 +687,7 @@ impl Emitter<'_, '_> {
 
     // Call the `__await__` of an object, which gives the generator that an
     // `await` delegates to.
-    pub(super) fn object_await(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+    pub(super) fn object_await(&mut self, range: Span, (code, ty): Typed) -> Result<Typed> {
         let Some(receivers) = ty.receivers() else {
             return Err(Unsupported::operation(
                 &range,
@@ -728,7 +715,7 @@ impl Emitter<'_, '_> {
     // different types.
     pub(super) fn object_enter(
         &mut self,
-        range: TextRange,
+        range: Span,
         method: Dunder,
         (code, ty): Typed,
     ) -> Result<Typed> {
@@ -757,7 +744,7 @@ impl Emitter<'_, '_> {
     // `None`.
     pub(super) fn object_exit(
         &mut self,
-        range: TextRange,
+        range: Span,
         method: Dunder,
         (code, ty): Typed,
         arguments: &[Typed],
@@ -838,7 +825,7 @@ impl Emitter<'_, '_> {
     // Emit `int(object)`, which calls the class's `__int__`, else its `__index__`,
     // and before Python 3.14 else its `__trunc__`. A class with none of them
     // raises `TypeError`.
-    pub(super) fn object_int(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+    pub(super) fn object_int(&mut self, range: Span, (code, ty): Typed) -> Result<Typed> {
         let Some(receivers) = ty.receivers() else {
             unreachable!("only an object has a conversion to call")
         };
@@ -886,7 +873,7 @@ impl Emitter<'_, '_> {
     // Emit `float(object)`, which calls the class's `__float__`, else its
     // `__index__`, whose integer converts to a float. A class with neither
     // raises `TypeError`.
-    pub(super) fn object_float(&mut self, range: TextRange, (code, ty): Typed) -> Result<Typed> {
+    pub(super) fn object_float(&mut self, range: Span, (code, ty): Typed) -> Result<Typed> {
         let Some(receivers) = ty.receivers() else {
             unreachable!("only an object has a conversion to call")
         };
@@ -927,7 +914,7 @@ impl Emitter<'_, '_> {
     // object among them, with statements that bind `real` and `imaginary`.
     pub(super) fn object_parts(
         &mut self,
-        range: TextRange,
+        range: Span,
         real: &Operand,
         imaginary: &Operand,
     ) -> Result<(TokenStream, TokenStream)> {
@@ -954,7 +941,7 @@ impl Emitter<'_, '_> {
     // `__round__`.
     pub(super) fn object_round(
         &mut self,
-        range: TextRange,
+        range: Span,
         (code, ty): Typed,
         digits: Option<&Typed>,
         inferred: RustType,
@@ -1001,7 +988,7 @@ impl Emitter<'_, '_> {
     // `async` one in place, as Python awaits its result.
     fn awaited_result(
         &mut self,
-        range: TextRange,
+        range: Span,
         dunder: Dunder,
         concrete: usize,
         receiver: &TokenStream,
@@ -1021,7 +1008,7 @@ impl Emitter<'_, '_> {
     // object at `receiver`, or return `None` when its copy is not declared.
     pub(super) fn method_call(
         &mut self,
-        range: TextRange,
+        range: Span,
         dunder: Dunder,
         concrete: usize,
         receiver: &TokenStream,

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
+use crate::hir::span::{Span, Spanned};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::{Ranged, TextRange};
 
 use super::{
     Emitter, Shared, Unsupported,
@@ -95,7 +95,7 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn independent_rejections(&mut self, stmt: StmtSite<'_>) {
         // Each probe owns its transient state: collecting diagnostics cannot
         // widen signatures or change ownership decisions in normal emission.
-        let mut checked: Vec<TextRange> = Vec::new();
+        let mut checked: Vec<Span> = Vec::new();
         for (expression, condition, poisoned) in self.probe_candidates_site(stmt) {
             if checked
                 .iter()

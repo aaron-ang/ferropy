@@ -1,19 +1,17 @@
 //! The methods that change or copy a list or a dict, and the `dict` constructor.
 
+use crate::hir::span::{Span, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange};
 
 use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, classes, state::Shared};
 use crate::{
-    analysis::{
-        classes::{Lookup, Role},
-        ownership::Operations,
-    },
+    analysis::ownership::Operations,
+    hir::resolve::{Lookup, Role},
     rust_type::{
         Receivers,
         RustType::{self, Dict, List},
@@ -143,7 +141,7 @@ impl Emitter<'_, '_> {
     // Emit `dict.update` with its positional and keyword arguments.
     pub(super) fn dict_update(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         receiver: &Operand,
         args: &[Operand],
         keywords: &[KeywordArg<'_>],
@@ -161,7 +159,7 @@ impl Emitter<'_, '_> {
     // and any keyword arguments.
     pub(super) fn dict_constructor(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         args: &[Operand],
         keywords: &[KeywordArg<'_>],
     ) -> Result<Typed> {
@@ -187,7 +185,7 @@ impl Emitter<'_, '_> {
     // the value of one, with the `keys` and `__getitem__` methods of its class.
     fn mapping_entries(
         &mut self,
-        range: TextRange,
+        range: Span,
         receivers: Receivers,
     ) -> Result<(TokenStream, TokenStream)> {
         let (keys, _) = self.dispatch(
@@ -226,7 +224,7 @@ impl Emitter<'_, '_> {
 
     // Note that code can call `dict` through the value that `at` gives, unless
     // the code around it cannot. That call can read any object as a mapping.
-    pub(super) fn dict_called_later(&mut self, at: &impl Ranged) {
+    pub(super) fn dict_called_later(&mut self, at: &impl Spanned) {
         if self.uncalled.contains(&at.range()) {
             return;
         }
@@ -266,7 +264,7 @@ impl Emitter<'_, '_> {
     // entries of a dict, a mapping or an iterable of pairs, and yields the dict.
     pub(super) fn dict_augmented_union(
         &mut self,
-        range: TextRange,
+        range: Span,
         python: String,
         target: TokenStream,
         (b, r): Typed,
@@ -287,7 +285,11 @@ impl Emitter<'_, '_> {
     // Emit `dict.fromkeys` with its iterable of keys and its value, which is
     // `None` when the call gives none.
     // Python evaluates the value before it calls `iter` on the keys.
-    pub(super) fn dict_from_keys(&mut self, node: &impl Ranged, args: &[Operand]) -> Result<Typed> {
+    pub(super) fn dict_from_keys(
+        &mut self,
+        node: &impl Spanned,
+        args: &[Operand],
+    ) -> Result<Typed> {
         let code = match args {
             [keys] => {
                 let keys = self.source_operand(keys)?;
@@ -323,7 +325,7 @@ impl Emitter<'_, '_> {
 
     // The one positional argument of a `dict` call or `dict.update`, if any.
     fn positional_argument<'a>(
-        node: &impl Ranged,
+        node: &impl Spanned,
         args: &'a [Operand<'a>],
     ) -> Result<Option<&'a Operand<'a>>> {
         match args {

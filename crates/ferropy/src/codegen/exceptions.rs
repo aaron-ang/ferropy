@@ -1,9 +1,9 @@
 use std::{collections::HashSet, mem};
 
+use crate::hir::span::Spanned;
 use anyhow::{Context, Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::{
     Emitter, Unsupported,
@@ -13,14 +13,14 @@ use super::{
     operands::Operand,
     stmt, unwind,
 };
-use crate::analysis::{classes::Lookup, dunder::Dunder, exceptions::Attribute};
+use crate::analysis::dunder::Dunder;
 use crate::hir::{
     body::{BlockId, HirBody, HirExceptHandler},
     nodes::{
         AssertNode, AttrNode, CallNode, ExprNode, OwnedCallNode, RaiseNode, TryNode, WithItemNode,
         WithNode,
     },
-    resolve::exceptions as resolve_exceptions,
+    resolve::{ExceptionAttribute as Attribute, Lookup, exceptions as resolve_exceptions},
 };
 use crate::rust_type::{Class, RustType};
 

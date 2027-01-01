@@ -3,10 +3,10 @@
 
 use std::{collections::HashSet, rc::Rc};
 
+use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::arguments::KeywordArg;
 use super::class_values::BuiltinClassAction;
@@ -21,16 +21,7 @@ use super::stmt::Source;
 use super::stored::Passing;
 use super::{Emitter, Unsupported, sequence::Sequence};
 use crate::{
-    analysis::{
-        self,
-        aliases::InferredType,
-        asynchronous::{self, Kind as AsyncKind},
-        classes::specializes,
-        deletions,
-        dunder::Dunder,
-        exceptions::Attribute,
-        iterables::Form,
-    },
+    analysis::dunder::Dunder,
     hir::{
         body::{BlockId, HirBody, StmtId},
         nodes::{
@@ -39,7 +30,7 @@ use crate::{
         },
         ops::HirCmpOp,
         resolve::{
-            builtins,
+            AsyncKind, ExceptionAttribute as Attribute, Form, InferredType, builtins,
             classes::{self as resolve_classes, BuiltinClass},
             iteration as resolve_iteration,
             ordering::{self as resolve_ordering, OrderItems},
@@ -55,7 +46,7 @@ use crate::{
 pub(super) enum Operand<'e> {
     Expr(ExprNode<'e>),
     /// A value that is already evaluated, with where the code passes it.
-    Value(Typed, TextSize),
+    Value(Typed, Offset),
     /// A value that is already evaluated from an expression.
     Read(Typed, ExprNode<'e>),
     /// A value from an expression that a temporary holds, so that the code
@@ -89,17 +80,17 @@ impl<'e> Operand<'e> {
         }
     }
 
-    pub(super) fn start(&self) -> TextSize {
+    pub(super) fn start(&self) -> Offset {
         match self {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => expr.start(),
             Operand::Value(_, at) => *at,
         }
     }
 
-    pub(super) fn range(&self) -> TextRange {
+    pub(super) fn range(&self) -> Span {
         match self {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => expr.range(),
-            Operand::Value(_, at) => TextRange::empty(*at),
+            Operand::Value(_, at) => Span::empty(*at),
         }
     }
 
@@ -152,7 +143,7 @@ impl<'e> Operand<'e> {
         matches!(self, Operand::Expr(expr) if expr.is_sequence_target())
     }
 
-    pub(super) fn source_range(&self) -> Option<TextRange> {
+    pub(super) fn source_range(&self) -> Option<Span> {
         match self {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
                 Some(expr.range())
@@ -166,8 +157,8 @@ pub(super) fn positional_arg_nodes<'e>(args: &[ExprNode<'e>]) -> Vec<Operand<'e>
     args.iter().copied().map(Operand::Expr).collect()
 }
 
-impl Ranged for Operand<'_> {
-    fn range(&self) -> TextRange {
+impl Spanned for Operand<'_> {
+    fn span(&self) -> Span {
         Operand::range(self)
     }
 }
@@ -186,9 +177,9 @@ impl<'e> CallSite<'e> {
     }
 }
 
-impl Ranged for CallSite<'_> {
-    fn range(&self) -> TextRange {
-        self.0.range()
+impl Spanned for CallSite<'_> {
+    fn span(&self) -> Span {
+        self.0.span()
     }
 }
 
@@ -216,9 +207,9 @@ impl<'e> SubscriptSite<'e> {
     }
 }
 
-impl Ranged for SubscriptSite<'_> {
-    fn range(&self) -> TextRange {
-        self.0.range()
+impl Spanned for SubscriptSite<'_> {
+    fn span(&self) -> Span {
+        self.0.span()
     }
 }
 
@@ -232,9 +223,9 @@ impl<'e> StmtSite<'e> {
     }
 }
 
-impl Ranged for StmtSite<'_> {
-    fn range(&self) -> TextRange {
-        self.0.range()
+impl Spanned for StmtSite<'_> {
+    fn span(&self) -> Span {
+        self.0.span()
     }
 }
 
@@ -435,7 +426,7 @@ impl<'db> Emitter<'_, 'db> {
                 let value = self.value_operand(operand)?;
                 self.source_of(value, expr.range(), Some(self.python_type(*expr)))
             }
-            Operand::Value(value, at) => self.source_of(value.clone(), TextRange::empty(*at), None),
+            Operand::Value(value, at) => self.source_of(value.clone(), Span::empty(*at), None),
         }
     }
 
@@ -665,7 +656,7 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn builtin_method_target<'e>(
         &self,
         operand: &Operand<'e>,
-    ) -> Option<(TextRange, Operand<'e>, &'e str)> {
+    ) -> Option<(Span, Operand<'e>, &'e str)> {
         let Operand::Expr(expr) = operand else {
             return None;
         };
@@ -1097,23 +1088,18 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn async_operation_operand<'e>(
         &self,
         operand: &Operand<'e>,
-    ) -> Option<(TextRange, bool, AsyncKind, Operand<'e>, Vec<Operand<'e>>)> {
+    ) -> Option<(Span, bool, AsyncKind, Operand<'e>, Vec<Operand<'e>>)> {
         let Operand::Expr(expr) = operand else {
             return None;
         };
         let call = expr.as_call()?;
-        let environment = self.model.program_environment();
-        let operation = asynchronous::operation(&self.model, &environment, call.as_ast())?;
-        let arguments = operation
-            .arguments
-            .iter()
-            .map(|arg| Operand::Expr(ExprNode::from_ast(arg)))
-            .collect();
+        let (kind, iterator, arguments) = self.resolve().async_operation(call)?;
+        let arguments = arguments.into_iter().map(Operand::Expr).collect();
         Some((
             call.range(),
             call.has_keywords(),
-            operation.kind,
-            Operand::Expr(ExprNode::from_ast(operation.iterator)),
+            kind,
+            Operand::Expr(iterator),
             arguments,
         ))
     }
@@ -1165,7 +1151,7 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(expr) = operand else {
             return None;
         };
-        analysis::dataclasses::container(&self.model, expr.as_ast())
+        self.resolve().dataclass_container(*expr)
     }
 
     pub(super) fn check_item_site(&self, sub: SubscriptSite<'_>) -> Result<()> {
@@ -1239,9 +1225,7 @@ impl<'db> Emitter<'_, 'db> {
         &self,
         body: StmtSlice<'e>,
     ) -> (HashSet<&'e str>, HashSet<&'e str>) {
-        let model = &self.model;
-        let deleted = deletions::in_loop(body.0.as_ast(), &|call| analysis::never(model, call));
-        (deleted.repeated, deleted.broken)
+        self.resolve().loop_deletions(body.0)
     }
 
     pub(super) fn for_generator_site(
@@ -1388,7 +1372,7 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn has_aliased_builtin_operand(&self, operand: &Operand) -> bool {
         matches!(
             operand,
-            Operand::Expr(expr) if self.program.aliased_builtin(self.module, expr.as_ast()).is_some()
+            Operand::Expr(expr) if self.resolve().is_aliased_builtin(*expr)
         )
     }
 
@@ -1402,7 +1386,7 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn program_names_class_statically(&self, operand: &Operand) -> bool {
         matches!(
             operand,
-            Operand::Expr(expr) if self.program.names_class_statically(self.module, expr.as_ast())
+            Operand::Expr(expr) if self.resolve().names_class_statically(*expr)
         )
     }
 
@@ -1428,7 +1412,7 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn specializes_operand(&self, operand: &Operand) -> bool {
-        matches!(operand, Operand::Expr(expr) if specializes(&self.model, expr.as_ast()))
+        matches!(operand, Operand::Expr(expr) if self.resolve().specializes(*expr))
     }
 
     pub(super) fn held_classes_operand(&self, operand: &Operand) -> Option<Vec<usize>> {
@@ -1516,7 +1500,7 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn coroutine_method_target<'e>(
         &self,
         operand: &Operand<'e>,
-    ) -> Option<(TextRange, Operand<'e>, &'e str)> {
+    ) -> Option<(Span, Operand<'e>, &'e str)> {
         let Operand::Expr(expr) = operand else {
             return None;
         };

@@ -13,10 +13,11 @@ use ruff_python_ast::{
     StmtClassDef, StmtFor, StmtFunctionDef, StmtImport, StmtImportFrom, StmtRaise, StmtTry,
     StmtWhile, StmtWith, WithItem,
 };
-use ruff_text_size::{Ranged, TextRange, TextSize};
+use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::types::Type;
 
 use super::ops::{HirBoolOp, HirOperator, HirUnaryOp};
+use super::span::{Offset, Span};
 use crate::analysis::{Model, aliases::InferredType, flow};
 use crate::{program, syntax};
 
@@ -138,7 +139,7 @@ pub(crate) enum HirPattern<'a> {
     Mapping(MatchMapNode<'a>),
     As {
         pattern: Option<PatternNode<'a>>,
-        name: Option<(&'a str, TextRange)>,
+        name: Option<(&'a str, Span)>,
     },
     Or(MatchOrNode<'a>),
     Class(MatchClassNode<'a>),
@@ -696,8 +697,8 @@ impl<'a> FunctionDefNode<'a> {
         self.0.name.as_str()
     }
 
-    pub(crate) fn name_range(self) -> TextRange {
-        self.0.name.range()
+    pub(crate) fn name_range(self) -> Span {
+        Span::from_text_range(self.0.name.range())
     }
 
     pub(crate) fn is_async(self) -> bool {
@@ -763,8 +764,8 @@ impl<'a> ParameterNode<'a> {
         self.0.name.as_str()
     }
 
-    pub(crate) fn name_range(self) -> TextRange {
-        self.0.name.range()
+    pub(crate) fn name_range(self) -> Span {
+        Span::from_text_range(self.0.name.range())
     }
 
     pub(crate) fn annotation(self) -> Option<ExprNode<'a>> {
@@ -929,14 +930,8 @@ impl<'a> ForNode<'a> {
         Self(stmt)
     }
 
-    pub(crate) fn start(self) -> TextSize {
-        self.0.start()
-    }
-}
-
-impl<'a> StmtSliceNode<'a> {
-    pub(crate) fn as_ast(self) -> &'a [Stmt] {
-        self.0
+    pub(crate) fn start(self) -> Offset {
+        Offset::from_text_size(self.0.start())
     }
 }
 
@@ -973,10 +968,10 @@ impl<'a> PatternNode<'a> {
         self.0.is_match_star()
     }
 
-    pub(crate) fn capture_name(self) -> Option<(&'a str, TextRange)> {
+    pub(crate) fn capture_name(self) -> Option<(&'a str, Span)> {
         self.0
             .capture_name()
-            .map(|name| (name.id.as_str(), name.range()))
+            .map(|name| (name.id.as_str(), Span::from_text_range(name.range())))
     }
 
     pub(crate) fn kind(self) -> HirPattern<'a> {
@@ -991,7 +986,9 @@ impl<'a> PatternNode<'a> {
             Pattern::MatchMapping(pattern) => HirPattern::Mapping(MatchMapNode(pattern)),
             Pattern::MatchAs(PatternMatchAs { pattern, name, .. }) => HirPattern::As {
                 pattern: pattern.as_deref().map(PatternNode),
-                name: name.as_ref().map(|id| (id.id.as_str(), id.range())),
+                name: name
+                    .as_ref()
+                    .map(|id| (id.id.as_str(), Span::from_text_range(id.range()))),
             },
             Pattern::MatchOr(pattern) => HirPattern::Or(MatchOrNode(pattern)),
             Pattern::MatchClass(pattern) => HirPattern::Class(MatchClassNode(pattern)),
@@ -1021,8 +1018,10 @@ impl<'a> MatchMapNode<'a> {
             .map(|(key, pattern)| (ExprNode(key), PatternNode(pattern)))
     }
 
-    pub(crate) fn rest(self) -> Option<(&'a str, TextRange)> {
-        self.0.rest().map(|name| (name.id.as_str(), name.range()))
+    pub(crate) fn rest(self) -> Option<(&'a str, Span)> {
+        self.0
+            .rest()
+            .map(|name| (name.id.as_str(), Span::from_text_range(name.range())))
     }
 }
 
@@ -1092,9 +1091,9 @@ impl<'a> AliasNode<'a> {
         self.0.asname.as_deref()
     }
 
-    pub(crate) fn bound_ident(self) -> (&'a str, TextRange) {
+    pub(crate) fn bound_ident(self) -> (&'a str, Span) {
         let ident = self.0.asname.as_ref().unwrap_or(&self.0.name);
-        (ident.as_str(), ident.range())
+        (ident.as_str(), Span::from_text_range(ident.range()))
     }
 
     pub(crate) fn bound_name(self, from: bool) -> &'a str {
@@ -1267,11 +1266,11 @@ impl<'a> ExceptHandlerNode<'a> {
         self.0.name.as_deref()
     }
 
-    pub(crate) fn name_ident(self) -> Option<(&'a str, TextRange)> {
+    pub(crate) fn name_ident(self) -> Option<(&'a str, Span)> {
         self.0
             .name
             .as_ref()
-            .map(|ident| (ident.as_str(), ident.range()))
+            .map(|ident| (ident.as_str(), Span::from_text_range(ident.range())))
     }
 
     pub(crate) fn body(self) -> StmtSliceNode<'a> {
@@ -1316,8 +1315,8 @@ impl<'a> ClassDefNode<'a> {
         self.0.name.as_str()
     }
 
-    pub(crate) fn name_range(self) -> TextRange {
-        self.0.name.range()
+    pub(crate) fn name_range(self) -> Span {
+        Span::from_text_range(self.0.name.range())
     }
 
     pub(crate) fn bases(self) -> Vec<ExprNode<'a>> {

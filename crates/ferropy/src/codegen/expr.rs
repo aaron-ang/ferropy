@@ -1,15 +1,15 @@
+use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::{Result, bail};
 use la_arena::Arena;
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::sequence::Sequence;
 use super::{
     Emitter, Mismatch, Unsupported, classes, functions, imports, operands::Operand,
     projection::Consumption, scope::Access, stdlib, stmt,
 };
-use crate::analysis::{self, ownership::Operations};
+use crate::analysis::{operators as analysis_operators, ownership::Operations};
 use crate::hir::{
     body::{ExprId, HirBody},
     expr::{self as hir_expr, HirExpr, HirExprNode},
@@ -49,7 +49,7 @@ impl<'b, 'a> ExprContext<'b, 'a> {
         ExprNode::from_ast(self.node(id).ast)
     }
 
-    pub(super) fn range(self, id: ExprId<'a>) -> TextRange {
+    pub(super) fn range(self, id: ExprId<'a>) -> Span {
         self.node(id).range
     }
 }
@@ -523,12 +523,12 @@ impl Emitter<'_, '_> {
         &self,
         value: Typed,
         target: RustType,
-        at: TextSize,
+        at: Offset,
     ) -> Result<TokenStream> {
         let found = value.1;
         if target.is_tagged() && found == RustType::Iterable {
             return Err(Unsupported::operation(
-                &TextRange::empty(at),
+                &Span::empty(at),
                 "type variable or `object` that stands for an `Iterable`",
             ));
         }
@@ -540,7 +540,7 @@ impl Emitter<'_, '_> {
                     "bool | None"
                 };
                 Unsupported::operation(
-                    &TextRange::empty(at),
+                    &Span::empty(at),
                     format!(
                         "implicitly converting a value with an unproven runtime kind to `{target}`"
                     ),
@@ -558,7 +558,7 @@ impl Emitter<'_, '_> {
     // each operand of `and` and `or` once.
     pub(super) fn truth<'e>(&mut self, expr: impl Into<ExprNode<'e>>) -> Result<TokenStream> {
         let expr = expr.into();
-        if analysis::unreachable(&self.model, expr.range()) {
+        if self.resolve().is_unreachable(expr.range()) {
             return Ok(mismatch());
         }
         if let Some(boolean) = expr.as_boolop() {
@@ -582,7 +582,7 @@ impl Emitter<'_, '_> {
     // that `and` or `or` gives a second time, which only an object can observe.
     pub(super) fn value_truth<'e>(&mut self, expr: impl Into<ExprNode<'e>>) -> Result<TokenStream> {
         let expr = expr.into();
-        if analysis::unreachable(&self.model, expr.range()) {
+        if self.resolve().is_unreachable(expr.range()) {
             return Ok(mismatch());
         }
         if let Some(operand) = expr.as_unary_not() {
@@ -613,7 +613,7 @@ impl Emitter<'_, '_> {
             let last = index + 1 == values.len();
             let repeats = !last
                 && !value.is_boolop()
-                && !analysis::unreachable(&self.model, value.range())
+                && !self.resolve().is_unreachable(value.range())
                 && self.runs_truth(self.ty(&value)?);
             operands.push(if repeats {
                 let mut sequence = Sequence::default();
@@ -665,7 +665,10 @@ impl Emitter<'_, '_> {
     pub(super) fn borrowed<'e>(&mut self, expr: impl Into<ExprNode<'e>>) -> Result<Typed> {
         let expr = expr.into();
         if let Some(name) = expr.as_name()
-            && !matches!(self.dynamic.get(&expr.range()), Some(Some(_)))
+            && !matches!(
+                self.dynamic.get(&expr.range().into_text_range()),
+                Some(Some(_))
+            )
         {
             match self.function_value(expr)? {
                 Some(function) => Ok(function),
@@ -712,7 +715,10 @@ impl Emitter<'_, '_> {
     pub(super) fn borrowed_id(&mut self, hir_body: &HirBody, id: ExprId) -> Result<Typed> {
         let node = hir_body.expr(id);
         if let HirExpr::Name(name) = &node.kind
-            && !matches!(self.dynamic.get(&node.range), Some(Some(_)))
+            && !matches!(
+                self.dynamic.get(&node.range.into_text_range()),
+                Some(Some(_))
+            )
         {
             match self.function_value(ExprNode::from_ast(node.ast))? {
                 Some(function) => Ok(function),
@@ -1012,7 +1018,7 @@ impl Emitter<'_, '_> {
         self.bind_named(&before, expr, None);
 
         let ty = widest(inferred, [&body_val, &orelse_val]);
-        let convert = |operand: Option<Typed>, at: TextSize| {
+        let convert = |operand: Option<Typed>, at: Offset| {
             operand.map_or(Ok(mismatch()), |value| self.converted(value, ty, at))
         };
         let body = convert(body_val, ctx.range(body).start())?;
@@ -1026,7 +1032,7 @@ impl Emitter<'_, '_> {
         id: ExprId,
         target: RustType,
     ) -> Result<Option<Typed>> {
-        if analysis::unreachable(&self.model, ctx.range(id)) {
+        if self.resolve().is_unreachable(ctx.range(id)) {
             return Ok(None);
         }
         let value = if target == RustType::Iterable {
@@ -1039,7 +1045,7 @@ impl Emitter<'_, '_> {
 
     // Emit an expression that `target` holds, unless it never runs.
     fn operand(&mut self, expr: ExprNode<'_>, target: RustType) -> Result<Option<Typed>> {
-        if analysis::unreachable(&self.model, expr.range()) {
+        if self.resolve().is_unreachable(expr.range()) {
             return Ok(None);
         }
         let value = if target == RustType::Iterable {
@@ -1170,7 +1176,7 @@ impl Emitter<'_, '_> {
         }
         let (value, ty) = self.expr_in(ctx, operand)?;
         if ty.receivers().is_some()
-            && let Some(dunder) = analysis::operators::unary_method(op)
+            && let Some(dunder) = analysis_operators::unary_method(op)
         {
             let label = format!("unary {op}");
             return self.object_unary(expr.range(), dunder, &label, (value, ty), inferred);
@@ -1239,7 +1245,7 @@ impl Emitter<'_, '_> {
                 attr.start(),
             );
         }
-        if let Some(module) = self.program.module_of(self.module, value_ast) {
+        if let Some(module) = self.resolve().module_of(value_node) {
             let guard = self.guard_module(value_node)?;
             let read = self.read_global(module, name, inferred, Access::Attribute)?;
             return Ok(imports::guarded(guard, read));

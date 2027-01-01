@@ -10,6 +10,8 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::Type;
 
+use crate::hir::span::Span;
+
 use super::{Context, types};
 use crate::analysis::{self, aliases::InferredType, named};
 use crate::rust_type::{self, RustType};
@@ -70,7 +72,8 @@ pub(crate) fn probe_bindings(ctx: &Context<'_, '_>, expr: &Expr) -> Vec<(String,
 }
 
 /// The range of the top-level function definition containing `range`, if any.
-pub(crate) fn enclosing_unit(ctx: &Context<'_, '_>, range: TextRange) -> Option<TextRange> {
+pub(crate) fn enclosing_unit(ctx: &Context<'_, '_>, range: Span) -> Option<Span> {
+    let range = range.into_text_range();
     ctx.program.modules[ctx.module]
         .parsed
         .suite()
@@ -79,7 +82,7 @@ pub(crate) fn enclosing_unit(ctx: &Context<'_, '_>, range: TextRange) -> Option<
             if let Stmt::FunctionDef(def) = stmt
                 && def.range().contains_range(range)
             {
-                return Some(def.range());
+                return Some(Span::from_text_range(def.range()));
             }
             None
         })
@@ -89,14 +92,14 @@ pub(crate) fn enclosing_unit(ctx: &Context<'_, '_>, range: TextRange) -> Option<
 /// rejected class member.
 pub(crate) fn has_partial_types(
     ctx: &Context<'_, '_>,
-    gated: &[Vec<TextRange>],
-    undeclared: &[(usize, TextRange)],
+    gated: &[Vec<Span>],
+    undeclared: &[(usize, Span)],
     stmt: &Stmt,
 ) -> bool {
     struct PartialTypes<'a, 'b, 'db> {
         ctx: &'a Context<'b, 'db>,
-        gated: &'a [Vec<TextRange>],
-        undeclared: &'a [(usize, TextRange)],
+        gated: &'a [Vec<Span>],
+        undeclared: &'a [(usize, Span)],
         partial: bool,
     }
 
@@ -104,11 +107,10 @@ pub(crate) fn has_partial_types(
         fn is_gated(&self, module: usize, defined: TextRange) -> bool {
             self.gated[module]
                 .iter()
-                .any(|range| range.intersect(defined).is_some())
-                || self
-                    .undeclared
-                    .iter()
-                    .any(|&(owner, name)| owner == module && defined.contains_range(name))
+                .any(|range| range.into_text_range().intersect(defined).is_some())
+                || self.undeclared.iter().any(|&(owner, name)| {
+                    owner == module && defined.contains_range(name.into_text_range())
+                })
         }
 
         fn rejected_member(&self, attr: &ExprAttribute) -> bool {
@@ -173,7 +175,7 @@ pub(crate) struct ProbeCandidate<'a> {
 struct ProbeExpressions<'a, 'b> {
     found: Vec<(&'a Expr, bool)>,
     called: HashSet<TextRange>,
-    gated: &'b [TextRange],
+    gated: &'b [Span],
 }
 
 impl<'a> ProbeExpressions<'a, '_> {
@@ -255,10 +257,12 @@ impl<'a> Visitor<'a> for ProbeExpressions<'a, '_> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         if let Expr::Lambda(lambda) = expr
             && let Some(parameters) = &lambda.parameters
-            && self
-                .gated
-                .iter()
-                .any(|range| range.intersect(parameters.range()).is_some())
+            && self.gated.iter().any(|range| {
+                range
+                    .into_text_range()
+                    .intersect(parameters.range())
+                    .is_some()
+            })
         {
             return;
         }
@@ -271,7 +275,7 @@ impl<'a> Visitor<'a> for ProbeExpressions<'a, '_> {
 /// gated, unreachable, or untyped.
 pub(crate) fn probe_candidates<'a>(
     ctx: &Context<'_, '_>,
-    gated: &[TextRange],
+    gated: &[Span],
     stmt: &'a Stmt,
 ) -> Vec<ProbeCandidate<'a>> {
     let mut expressions = ProbeExpressions {
@@ -302,9 +306,12 @@ pub(crate) fn probe_candidates<'a>(
                     && analysis::builtin(ctx.model, &call.func, "print"))
             || analysis::unreachable(ctx.model, expression.range())
             || ctx.ty(expression).is_err()
-            || gated
-                .iter()
-                .any(|range| range.intersect(expression.range()).is_some())
+            || gated.iter().any(|range| {
+                range
+                    .into_text_range()
+                    .intersect(expression.range())
+                    .is_some()
+            })
         {
             continue;
         }

@@ -7,6 +7,7 @@ use ruff_text_size::Ranged;
 use super::Context;
 use crate::analysis::{self, closure};
 use crate::hir::decl::{self, HirFunction};
+use crate::hir::span::Offset;
 use crate::program::FunctionRead;
 use crate::rust_type::RustType;
 
@@ -45,7 +46,7 @@ pub(crate) fn free_captures<'a>(
             .ok_or_else(|| {
                 anyhow!(
                     "{}: capture from outside the enclosing functions",
-                    ctx.location(free.name.start())
+                    ctx.location(Offset::from_text_size(free.name.start()))
                 )
             })?;
         let binder = binder_fn.def;

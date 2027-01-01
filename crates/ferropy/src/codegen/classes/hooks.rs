@@ -8,13 +8,12 @@ use quote::{format_ident, quote};
 
 use super::{CALL, copy_key, method_key};
 use crate::{
-    analysis::{
-        classes::{Classes, Lookup, Role},
-        dunder::Dunder,
-    },
+    analysis::dunder::Dunder,
     codegen::{Shared, Signature, coroutines, expr, stored},
-    hir::ops::HirPythonVersion,
-    program::Program,
+    hir::{
+        ops::HirPythonVersion,
+        resolve::{Classes, Lookup, Program, Role},
+    },
     rust_type::RustType,
 };
 

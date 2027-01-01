@@ -1,10 +1,10 @@
 //! The builtins and methods that order values, which the runtime's `order`
 //! module runs.
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::arguments::KeywordArg;
 use super::expr::{self, Typed};

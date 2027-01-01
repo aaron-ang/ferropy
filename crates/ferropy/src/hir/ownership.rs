@@ -543,7 +543,9 @@ impl<'a> Lower<'_, 'a> {
     fn expr(&mut self, id: ExprId<'a>) {
         let node = self.hir.expr(id);
         match &node.kind {
-            HirExpr::Name(name) => self.use_name(name.id.as_str(), node.range, true),
+            HirExpr::Name(name) => {
+                self.use_name(name.id.as_str(), node.range.into_text_range(), true);
+            }
             HirExpr::Named { target, value, .. } => {
                 self.expr(*value);
                 self.assign_target(*target, None);

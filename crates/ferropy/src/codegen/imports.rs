@@ -3,16 +3,17 @@
 
 use std::rc::Rc;
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::{
     Emitter, Signature, Unsupported,
     expr::{self, Typed},
     scope::{Access, BoundGlobal},
 };
+use crate::hir::resolve::{Binding, Source};
 use crate::hir::{
     decl::HirModule,
     nodes::{
@@ -21,7 +22,6 @@ use crate::hir::{
     },
     resolve::imports::{self as resolve, ImportRejection},
 };
-use crate::program::{self, Binding, Source};
 use crate::rust_type::RustType;
 
 // Run `guard`, if any, before evaluating `value`.
@@ -66,13 +66,13 @@ impl Emitter<'_, '_> {
                 for alias in import.names() {
                     if import.is_lazy() {
                         let modules = if alias.asname().is_none() && alias.name().contains('.') {
-                            self.program.import_top_level(self.module, alias.as_ast())
+                            self.resolve().import_top_level(alias)
                         } else {
-                            self.program.import_alias(self.module, alias.as_ast())
+                            self.resolve().import_alias(alias)
                         };
                         self.bind_lazy_marker(alias.bound_name(false), &modules, None);
                     } else {
-                        self.run_imports(self.program.import_alias(self.module, alias.as_ast()));
+                        self.run_imports(self.resolve().import_alias(alias));
                         self.bind_import(alias.bound_name(false));
                     }
                 }
@@ -94,9 +94,9 @@ impl Emitter<'_, '_> {
             return self.library_import(&aliases, &module);
         }
         if !import.is_lazy() {
-            self.run_imports(self.program.import_from(self.module, import.as_ast()));
+            self.run_imports(self.resolve().import_from(import));
         }
-        let source = self.program.source_index(self.module, import.as_ast());
+        let source = self.resolve().source_index(import);
         for alias in import.names() {
             self.import_from_alias(import, source, alias)?;
         }
@@ -151,7 +151,7 @@ impl Emitter<'_, '_> {
                     self.bind_import(name);
                 }
             }
-            None if program::imports_type_checking(import.as_ast(), alias.as_ast()) => {
+            None if self.resolve().imports_type_checking(import, alias) => {
                 self.bind(name, name_range, quote!(false), RustType::Bool)?;
             }
             _ => self.bind_import(name),
@@ -169,9 +169,7 @@ impl Emitter<'_, '_> {
         needs_check: bool,
     ) -> Result<()> {
         let (name, name_range) = alias.bound_ident();
-        let modules = self
-            .program
-            .import_from_alias(self.module, import.as_ast(), alias.as_ast());
+        let modules = self.resolve().import_from_alias(import, alias);
         match source {
             Some(source) if !marker => {
                 self.bind_lazy_value(name, source, alias, &modules)?;
@@ -190,7 +188,7 @@ impl Emitter<'_, '_> {
                     self.unbind_valued_type(name);
                 }
             }
-            None if program::imports_type_checking(import.as_ast(), alias.as_ast()) => {
+            None if self.resolve().imports_type_checking(import, alias) => {
                 self.bind(name, name_range, quote!(false), RustType::Bool)?;
             }
             None => self.bind_import(name),
@@ -278,7 +276,7 @@ impl Emitter<'_, '_> {
     // Reject a read at `node` of a module that `module` binds as `name` more
     // than once in an import cycle, where the read can run between them. Uses
     // of a module resolve to the last one.
-    fn check_reexport(&self, module: usize, name: &str, node: &impl Ranged) -> Result<()> {
+    fn check_reexport(&self, module: usize, name: &str, node: &impl Spanned) -> Result<()> {
         resolve::check_reexport(&self.resolve(), module, name, node.range()).map_err(reject_import)
     }
 
@@ -374,7 +372,7 @@ impl Emitter<'_, '_> {
     pub(super) fn attribute_checks(&mut self, attr: AttrNode<'_>) -> Result<TokenStream> {
         let guard = self.guard_module(attr.value())?;
         let mut checks = quote!(#guard);
-        if let Some(module) = self.program.module_of(self.module, attr.value().as_ast()) {
+        if let Some(module) = self.resolve().module_of(attr.value()) {
             let name = attr.attr();
             if self.program.modules[module].cyclic
                 || self.program.modules[module].lazy_names.contains(name)
@@ -463,7 +461,7 @@ impl Emitter<'_, '_> {
         for (expr, step) in steps.into_iter().rev() {
             dotted = format!("{dotted}.{}", step.attr());
             self.check_submodule(name, expr, step, &dotted)?;
-            let Some(parent) = self.program.module_of(self.module, step.value().as_ast()) else {
+            let Some(parent) = self.resolve().module_of(step.value()) else {
                 continue;
             };
             let package = &self.program.modules[parent].name;
@@ -513,7 +511,7 @@ impl Emitter<'_, '_> {
         step: AttrNode<'_>,
         dotted: &str,
     ) -> Result<()> {
-        let Some(package_index) = self.program.module_of(self.module, step.value().as_ast()) else {
+        let Some(package_index) = self.resolve().module_of(step.value()) else {
             return Ok(());
         };
         let package = &self.program.modules[package_index];
@@ -526,7 +524,7 @@ impl Emitter<'_, '_> {
         // Another module that the package imports in a block is bound only
         // on the paths that ran the import.
         let submodule = format!("{}.{}", package.name, step.attr());
-        let target = self.program.module_of(self.module, expr.as_ast());
+        let target = self.resolve().module_of(expr);
         if target.is_some_and(|target| self.program.modules[target].name != submodule) {
             return Err(Unsupported::unbound(
                 &step,
@@ -562,7 +560,7 @@ impl Emitter<'_, '_> {
     // `verb` names what the code does with the function in a rejection.
     pub(super) fn imported_function(
         &mut self,
-        call: &impl Ranged,
+        call: &impl Spanned,
         name: NameNode<'_>,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {

@@ -22,7 +22,6 @@ use std::rc::Rc;
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextSize};
 
 pub(super) use structs::define;
 
@@ -36,13 +35,11 @@ use super::{
     stmt,
 };
 use crate::{
-    analysis::{
-        classes::{Lookup, Role, Scope},
-        ownership::Operations,
-    },
+    analysis::ownership::Operations,
     hir::{
         nodes::{ExprNode, NameNode},
-        resolve::classes as resolve_classes,
+        resolve::{Lookup, Role, Scope, classes as resolve_classes},
+        span::{Offset, Spanned},
     },
     rust_type::{Class, Receivers, RustType, Union},
 };
@@ -132,7 +129,11 @@ impl Emitter<'_, '_> {
 
     // A class that did not declare, or whose name a rejected statement binds,
     // is in a rejected program, which reported it. Go on with ty's type.
-    pub(super) fn undeclared_class(&self, node: &impl Ranged, inferred: RustType) -> Result<Typed> {
+    pub(super) fn undeclared_class(
+        &self,
+        node: &impl Spanned,
+        inferred: RustType,
+    ) -> Result<Typed> {
         if self.shared.rejected() || !self.poisoned.is_empty() {
             return Ok((quote!(unreachable!()), inferred));
         }
@@ -325,7 +326,7 @@ impl Emitter<'_, '_> {
     // Emit `emit` for the class of `object`, given the receivers and the handle.
     pub(super) fn dispatch(
         &mut self,
-        at: TextSize,
+        at: Offset,
         object: &TokenStream,
         receivers: Receivers,
         emit: impl FnMut(&mut Self, usize, TokenStream) -> Result<Typed>,
@@ -341,7 +342,7 @@ impl Emitter<'_, '_> {
     // raises a type error.
     fn dispatch_union(
         &mut self,
-        at: TextSize,
+        at: Offset,
         object: &TokenStream,
         union: &'static Union,
         mut emit: impl FnMut(&mut Self, usize, TokenStream) -> Result<Typed>,
@@ -377,7 +378,7 @@ impl Emitter<'_, '_> {
     // Emit `emit` for the class of `object`, given the class and the handle.
     fn dispatch_class(
         &mut self,
-        at: TextSize,
+        at: Offset,
         object: &TokenStream,
         class: &'static Class,
         mut emit: impl FnMut(&mut Self, usize, TokenStream) -> Result<Typed>,
@@ -506,7 +507,7 @@ impl Emitter<'_, '_> {
     }
 
     // Reject a value that no attribute can store.
-    pub(super) fn storable(node: &impl Ranged, ty: RustType) -> Result<()> {
+    pub(super) fn storable(node: &impl Spanned, ty: RustType) -> Result<()> {
         if matches!(ty, RustType::Callable(_) | RustType::Iterable) {
             return Err(Unsupported::planned(
                 node,

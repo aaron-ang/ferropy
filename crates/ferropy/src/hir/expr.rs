@@ -13,10 +13,11 @@ use ruff_python_ast::{
     ExprStringLiteral, ExprSubscript, ExprTuple, ExprUnaryOp, ExprYield, ExprYieldFrom,
     FStringPartRef, InterpolatedStringElement, InterpolatedStringElements,
 };
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::Ranged;
 
 use super::ops::{HirBoolOp, HirCmpOp, HirOperator, HirUnaryOp};
 use super::resolve::Context;
+use super::span::Span;
 use crate::rust_type::RustType;
 
 /// Typed index into a [`HirBody`](super::body::HirBody) expression arena.
@@ -25,7 +26,7 @@ pub(crate) type ExprId<'a> = Idx<HirExprNode<'a>>;
 /// A lowered expression node stored in a `la_arena::Arena`.
 #[derive(Clone)]
 pub(crate) struct HirExprNode<'a> {
-    pub(crate) range: TextRange,
+    pub(crate) range: Span,
     pub(crate) ty: Option<RustType>,
     pub(crate) kind: HirExpr<'a>,
     pub(crate) ast: &'a Expr,
@@ -200,7 +201,7 @@ impl HirExpr<'_> {
 pub(crate) fn lower_shallow<'a>(arena: &mut Arena<HirExprNode<'a>>, expr: &'a Expr) -> ExprId<'a> {
     let kind = lower_kind(arena, expr, &mut alloc_leaf);
     arena.alloc(HirExprNode {
-        range: expr.range(),
+        range: Span::from_text_range(expr.range()),
         ty: None,
         kind,
         ast: expr,
@@ -218,7 +219,7 @@ pub(crate) fn lower_expr<'a>(
         lower_expr(ctx, arena, child)
     });
     arena.alloc(HirExprNode {
-        range: expr.range(),
+        range: Span::from_text_range(expr.range()),
         ty,
         kind,
         ast: expr,
@@ -227,7 +228,7 @@ pub(crate) fn lower_expr<'a>(
 
 fn alloc_leaf<'a>(arena: &mut Arena<HirExprNode<'a>>, child: &'a Expr) -> ExprId<'a> {
     arena.alloc(HirExprNode {
-        range: child.range(),
+        range: Span::from_text_range(child.range()),
         ty: None,
         kind: HirExpr::Unsupported,
         ast: child,

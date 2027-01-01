@@ -9,4 +9,5 @@ pub(crate) mod ops;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod ownership;
 pub(crate) mod resolve;
+pub(crate) mod span;
 pub(crate) mod unwind;

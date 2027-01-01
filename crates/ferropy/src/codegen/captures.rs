@@ -1,8 +1,8 @@
 //! The values that a nested function reads from the functions around it.
 
+use crate::hir::span::{Offset, Span};
 use anyhow::{Result, anyhow};
 use quote::quote;
-use ruff_text_size::{TextRange, TextSize};
 
 use super::declarations::nested_key;
 use super::functions::{boundary, held};
@@ -106,7 +106,7 @@ impl Emitter<'_, '_> {
         &mut self,
         capture: &Capture,
         ty: RustType,
-        at: TextSize,
+        at: Offset,
     ) -> Result<Option<Typed>> {
         let key = self.capture_key(capture);
         if !self.locals.contains_key(&key) {
@@ -122,7 +122,7 @@ impl Emitter<'_, '_> {
         } else {
             joined
         };
-        let ty = self.widen(&key, TextRange::empty(at), joined)?;
+        let ty = self.widen(&key, Span::empty(at), joined)?;
         Ok(Some((quote!(#cell.clone()), ty)))
     }
 
@@ -147,8 +147,8 @@ impl Emitter<'_, '_> {
     pub(super) fn capture_arguments(
         &mut self,
         sig: &mut Signature,
-        at: TextSize,
-    ) -> Result<Vec<Option<(TextSize, Typed)>>> {
+        at: Offset,
+    ) -> Result<Vec<Option<(Offset, Typed)>>> {
         let mut arguments = vec![None; sig.params.len()];
         for (index, capture) in sig.captures.iter().enumerate() {
             let mut value = if capture.cell {
@@ -160,7 +160,7 @@ impl Emitter<'_, '_> {
             let outlives = self.generating > 0 || sig.params[index] == RustType::Function;
             if outlives && held(value.1) != value.1 {
                 let key = self.capture_key(capture);
-                value.1 = self.widen(&key, TextRange::empty(at), RustType::Function)?;
+                value.1 = self.widen(&key, Span::empty(at), RustType::Function)?;
             }
             // ty types a capture as narrowed where the def runs, so a later
             // call can pass a wider value. A wide value from a wide body goes

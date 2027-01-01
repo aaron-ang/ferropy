@@ -29,7 +29,7 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_python_stdlib::{builtins as stdlib_builtins, identifiers};
-use ruff_text_size::{Ranged, TextRange, TextSize};
+use ruff_text_size::TextRange;
 use ty_python_semantic::types::Type;
 
 use super::nodes::{
@@ -38,19 +38,32 @@ use super::nodes::{
     StmtSliceNode, TryNode, WithItemNode, WithNode,
 };
 use super::ops::HirPythonVersion;
+use super::span::{Offset, Span, Spanned};
 
-use crate::analysis::{
-    self, Model as AnalysisModel,
-    aliases::InferredType,
-    class_patterns,
-    classes::{Classes, Role},
-    closure, decorators,
-    dunder::Dunder,
-    enums::Enumeration,
-    flow, managers, named, rebinding,
+pub(crate) use crate::analysis::aliases::InferredType;
+pub(crate) use crate::analysis::asynchronous::Kind as AsyncKind;
+pub(crate) use crate::analysis::classes::{
+    Base, Classes, Descriptor, Lookup, MemberKind, Role, Scope,
 };
+pub(crate) use crate::analysis::dataclasses::{
+    Default as DataclassDefault, Field as DataclassField,
+};
+pub(crate) use crate::analysis::dynamic::Uses;
+pub(crate) use crate::analysis::enums::{Enumeration, Given as EnumGiven};
+pub(crate) use crate::analysis::exceptions::Attribute as ExceptionAttribute;
+pub(crate) use crate::analysis::iterables::Form;
+pub(crate) use crate::analysis::rebinding::Rebound;
+use crate::analysis::{
+    self, Model as AnalysisModel, class_patterns, closure, decorators, dunder::Dunder, flow,
+    managers, named, rebinding,
+};
+#[cfg(test)]
+pub(crate) use crate::analysis::{Purpose, open};
+use crate::db::TranspilerDb;
 use crate::diagnostics;
-use crate::program::{self, Module, Program};
+use crate::library;
+use crate::program;
+pub(crate) use crate::program::{Binding, FunctionRead, Module, Program, Root, Source};
 use crate::rust_type::{self, RustType, UnsupportedType};
 
 /// Opaque semantic model handle passed through `codegen/` without importing `ty_*`.
@@ -86,8 +99,54 @@ pub(crate) fn is_identifier(name: &str) -> bool {
     identifiers::is_identifier(name)
 }
 
+/// Return whether `module` mentions `StopIteration`.
+pub(crate) fn names_stop_iteration(module: &Module<'_>) -> bool {
+    analysis::exceptions::names_stop_iteration(&module.model, module.parsed.suite())
+}
+
+/// Return the dynamic (`Any`) expression uses for `module`.
+pub(crate) fn dynamic_uses<'db>(
+    program: &Program<'db>,
+    classes: &Classes<'_, 'db>,
+    module: usize,
+) -> Uses<'db> {
+    analysis::dynamic::uses(program, classes, module)
+}
+
+/// Return the dynamic module loads found in `module`.
+pub(crate) fn module_loads<'db>(
+    module: &Module<'db>,
+    resolver: ty_module_resolver::ResolverEnvironment<'db>,
+) -> Vec<program::Load> {
+    program::loads(&module.model, resolver, &module.dead)
+        .into_iter()
+        .map(|(_, load)| load)
+        .collect()
+}
+
+/// Return the imported module names referenced by doctests in `module`.
+pub(crate) fn doctest_imported_names(
+    db: &TranspilerDb,
+    module: &Module<'_>,
+    version: PythonVersion,
+) -> Vec<ModuleName> {
+    let importing = module.model.file();
+    program::doctests::imports(module.parsed.suite(), &module.dead, version)
+        .into_iter()
+        .flat_map(|(stmt, _)| program::imported_names(db, importing, &stmt))
+        .collect()
+}
+
+/// Return whether any module in `programs` imports `doctest`.
+pub(crate) fn runs_doctests(programs: &[Program<'_>]) -> bool {
+    programs
+        .iter()
+        .flat_map(|program| &program.modules)
+        .any(|module| program::doctests::runs(module.parsed.suite(), &module.dead))
+}
+
 /// Return the `(module_name, range)` pairs for runtime imports in `module`.
-pub(crate) fn runtime_import_names<'a>(module: &'a Module<'_>) -> Vec<(&'a str, TextRange)> {
+pub(crate) fn runtime_import_names<'a>(module: &'a Module<'_>) -> Vec<(&'a str, Span)> {
     let mut found = Vec::new();
     for (stmt, _) in program::runtime_imports(module.parsed.suite(), &module.dead) {
         match stmt {
@@ -96,7 +155,7 @@ pub(crate) fn runtime_import_names<'a>(module: &'a Module<'_>) -> Vec<(&'a str, 
                     import
                         .names
                         .iter()
-                        .map(|alias| (alias.name.as_str(), alias.range())),
+                        .map(|alias| (alias.name.as_str(), alias.span())),
                 );
             }
             Stmt::ImportFrom(import) if import.level == 0 => {
@@ -104,7 +163,7 @@ pub(crate) fn runtime_import_names<'a>(module: &'a Module<'_>) -> Vec<(&'a str, 
                     import
                         .module
                         .iter()
-                        .map(|name| (name.as_str(), name.range())),
+                        .map(|name| (name.as_str(), name.span())),
                 );
             }
             _ => {}
@@ -130,8 +189,9 @@ pub(crate) struct Context<'a, 'db> {
 }
 
 impl<'a, 'db> Context<'a, 'db> {
-    pub(crate) fn location(&self, offset: TextSize) -> String {
-        let position = diagnostics::position(self.model.db(), self.model.file(), offset);
+    pub(crate) fn location(&self, offset: Offset) -> String {
+        let position =
+            diagnostics::position(self.model.db(), self.model.file(), offset.into_text_size());
         format!("{}:{position}", self.program.modules[self.module].path)
     }
 
@@ -160,11 +220,13 @@ impl<'a, 'db> Context<'a, 'db> {
         rust_type::to_rust_type(self.model.db(), &environment, classes, ty)
     }
 
-    pub(crate) fn ty(&self, node: &(impl InferredType + Ranged)) -> Result<RustType> {
+    pub(crate) fn ty(&self, node: &(impl InferredType + Spanned)) -> Result<RustType> {
         let ty = node
             .inferred_type(self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;
-        if managers::opaque_type(self.model, ty) && self.exit_parameter(node.range()) {
+        if managers::opaque_type(self.model, ty)
+            && self.exit_parameter(node.span().into_text_range())
+        {
             return Ok(RustType::Exception.optional());
         }
         self.rust_type(ty)
@@ -194,7 +256,7 @@ impl<'a, 'db> Context<'a, 'db> {
             statement
                 .as_function_def_stmt()
                 .filter(|def| def.name.parse::<Dunder>().is_ok_and(Dunder::exits))
-                .filter(|def| def.range().contains_range(range))
+                .filter(|def| def.span().into_text_range().contains_range(range))
         });
         let Some(exit) = exit else {
             return false;
@@ -205,7 +267,7 @@ impl<'a, 'db> Context<'a, 'db> {
             .filter_map(|param| Some((param.name(), param.annotation()?)))
             .filter(|(_, annotation)| managers::opaque_annotation(self.model, annotation))
             .any(|(name, annotation)| {
-                annotation.range() == range || name.as_str() == &source[range]
+                annotation.span().into_text_range() == range || name.as_str() == &source[range]
             })
     }
 
@@ -330,7 +392,7 @@ impl<'a, 'db> Context<'a, 'db> {
         })
     }
 
-    pub(crate) fn pattern_capture_type(&self, name: &str, range: TextRange) -> RustType {
+    pub(crate) fn pattern_capture_type(&self, name: &str, range: Span) -> RustType {
         struct Reads<'e> {
             name: &'e str,
             found: Vec<&'e ExprName>,
@@ -346,6 +408,7 @@ impl<'a, 'db> Context<'a, 'db> {
                 visitor::walk_expr(self, expr);
             }
         }
+        let range = range.into_text_range();
         let db = self.model.db();
         let parsed = &self.program.modules[self.module].parsed;
         let mut reads = Reads {
@@ -362,7 +425,8 @@ impl<'a, 'db> Context<'a, 'db> {
                     .is_some_and(|reaching| {
                         reaching.definitions().iter().any(|definition| {
                             definition.file(db) == self.model.file()
-                                && definition.focus_range(db, parsed).range() == range
+                                && definition.focus_range(db, parsed).span().into_text_range()
+                                    == range
                         })
                     })
             })
@@ -371,14 +435,11 @@ impl<'a, 'db> Context<'a, 'db> {
             .unwrap_or(RustType::Value)
     }
 
-    pub(crate) fn pattern_captures<'e>(
-        &self,
-        pattern: PatternNode<'e>,
-    ) -> Vec<(&'e str, TextRange)> {
+    pub(crate) fn pattern_captures<'e>(&self, pattern: PatternNode<'e>) -> Vec<(&'e str, Span)> {
         let _ = self;
         named::captures(pattern.0)
             .into_iter()
-            .map(|id| (id.id.as_str(), id.range()))
+            .map(|id| (id.id.as_str(), id.span()))
             .collect()
     }
 
@@ -529,8 +590,8 @@ impl<'a, 'db> Context<'a, 'db> {
         analysis::classes::generic_base(self.model, expr.0)
     }
 
-    pub(crate) fn is_unreachable(&self, range: TextRange) -> bool {
-        analysis::unreachable(self.model, range)
+    pub(crate) fn is_unreachable(&self, range: Span) -> bool {
+        analysis::unreachable(self.model, range.into_text_range())
     }
 
     pub(crate) fn reads_alias_name(&self, name: NameNode<'_>) -> bool {
@@ -558,23 +619,23 @@ impl<'a, 'db> Context<'a, 'db> {
         rust_type::holds_only_objects(self.model.db(), &environment, classes, ty)
     }
 
-    pub(crate) fn names_class_parameter(&self, name: NameNode<'_>, range: TextRange) -> bool {
+    pub(crate) fn names_class_parameter(&self, name: NameNode<'_>, range: Span) -> bool {
         let parsed = &self.program.modules[self.module].parsed;
-        analysis::names_parameter(self.model, parsed, name.0, range)
+        analysis::names_parameter(self.model, parsed, name.0, range.into_text_range())
     }
 
     pub(crate) fn can_read_class_parameter(
         &self,
         name: NameNode<'_>,
         param_name: &str,
-        range: TextRange,
+        range: Span,
     ) -> bool {
         let parsed = &self.program.modules[self.module].parsed;
         analysis::can_read_parameter(
             self.model,
             parsed,
             name.0,
-            &ruff_python_ast::Identifier::new(param_name.to_owned(), range),
+            &ruff_python_ast::Identifier::new(param_name.to_owned(), range.into_text_range()),
         )
     }
 
@@ -625,17 +686,17 @@ impl<'a, 'db> Context<'a, 'db> {
         analysis::stored_names(stmt.0)
     }
 
-    pub(crate) fn stmt_is_gated(&self, stmt: StmtNode<'_>, gated: &[TextRange]) -> bool {
-        struct Nested(Vec<TextRange>);
+    pub(crate) fn stmt_is_gated(&self, stmt: StmtNode<'_>, gated: &[Span]) -> bool {
+        struct Nested(Vec<Span>);
         impl<'e> Visitor<'e> for Nested {
             fn visit_stmt(&mut self, stmt: &'e Stmt) {
-                self.0.push(stmt.range());
+                self.0.push(stmt.span());
             }
         }
         let _ = self;
         let mut nested = Nested(Vec::new());
         visitor::walk_stmt(&mut nested, stmt.0);
-        let outer = stmt.range();
+        let outer = stmt.span();
         gated.iter().any(|&range| {
             range.contains_range(outer)
                 || (outer.contains_range(range)
@@ -671,9 +732,132 @@ impl<'a, 'db> Context<'a, 'db> {
 
     pub(crate) fn binding_callable_name(&self, module: usize, name: &str) -> Option<(usize, &str)> {
         match self.program.binding(module, name) {
-            program::Binding::Function(source, def) => Some((source, def.name.as_str())),
-            program::Binding::Class(source, class) => Some((source, class.name.as_str())),
+            Binding::Function(source, def) => Some((source, def.name.as_str())),
+            Binding::Class(source, class) => Some((source, class.name.as_str())),
             _ => None,
         }
+    }
+
+    pub(crate) fn library_function(
+        &self,
+        func: ExprNode<'_>,
+    ) -> Option<&'static library::Function> {
+        self.program.library_function(self.module, func.0)
+    }
+
+    pub(crate) fn reads_overload(&self, name: NameNode<'_>) -> bool {
+        self.program.reads_overload(self.module, name.0)
+    }
+
+    pub(crate) fn function_read(&self, expr: ExprNode<'_>) -> FunctionRead {
+        self.program.function_read(self.module, expr.0)
+    }
+
+    pub(crate) fn is_aliased_builtin(&self, expr: ExprNode<'_>) -> bool {
+        self.program.aliased_builtin(self.module, expr.0).is_some()
+    }
+
+    pub(crate) fn names_class_statically(&self, expr: ExprNode<'_>) -> bool {
+        self.program.names_class_statically(self.module, expr.0)
+    }
+
+    pub(crate) fn import_top_level(&self, alias: super::nodes::AliasNode<'_>) -> Vec<usize> {
+        self.program.import_top_level(self.module, alias.0)
+    }
+
+    pub(crate) fn import_alias(&self, alias: super::nodes::AliasNode<'_>) -> Vec<usize> {
+        self.program.import_alias(self.module, alias.0)
+    }
+
+    pub(crate) fn import_from(&self, import: super::nodes::ImportFromNode<'_>) -> Vec<usize> {
+        self.program.import_from(self.module, import.0)
+    }
+
+    pub(crate) fn import_from_alias(
+        &self,
+        import: super::nodes::ImportFromNode<'_>,
+        alias: super::nodes::AliasNode<'_>,
+    ) -> Vec<usize> {
+        self.program
+            .import_from_alias(self.module, import.0, alias.0)
+    }
+
+    pub(crate) fn source_index(&self, import: super::nodes::ImportFromNode<'_>) -> Option<usize> {
+        self.program.source_index(self.module, import.0)
+    }
+
+    pub(crate) fn imports_type_checking(
+        &self,
+        import: super::nodes::ImportFromNode<'_>,
+        alias: super::nodes::AliasNode<'_>,
+    ) -> bool {
+        let _ = self;
+        program::imports_type_checking(import.0, alias.0)
+    }
+
+    pub(crate) fn is_object_setattr(&self, func: ExprNode<'_>) -> bool {
+        analysis::object_setattr(self.model, func.0)
+    }
+
+    pub(crate) fn names_function(&self, name: NameNode<'_>) -> bool {
+        analysis::names_function(self.model, name.0)
+    }
+
+    pub(crate) fn is_implicit(&self, name: NameNode<'_>) -> bool {
+        analysis::implicit(self.model, name.0)
+    }
+
+    pub(crate) fn is_overloaded(&self, module: usize, name: &str) -> bool {
+        decorators::overloaded(self.program, module, name)
+    }
+
+    pub(crate) fn is_overloaded_method(&self, module: usize, owner: usize, name: &str) -> bool {
+        decorators::overloaded_method(
+            &self.program.modules[module].model,
+            self.classes.entries[owner].statement,
+            name,
+        )
+    }
+
+    pub(crate) fn is_descriptor_def(&self, def: FunctionDefNode<'_>) -> bool {
+        decorators::descriptor(self.model, def.0).is_some()
+    }
+
+    pub(crate) fn class_attribute_type(&self, class: usize, name: &str) -> Option<Type<'db>> {
+        class_patterns::attribute_type(self.program, self.classes, class, name)
+    }
+
+    pub(crate) fn is_plain_class_attribute(&self, class: usize, name: &str) -> bool {
+        class_patterns::plain(self.program, self.classes, class, name)
+    }
+
+    pub(crate) fn dataclass_container(&self, expr: ExprNode<'_>) -> Option<&'static str> {
+        analysis::dataclasses::container(self.model, expr.0)
+    }
+
+    pub(crate) fn loop_deletions<'e>(
+        &self,
+        body: StmtSliceNode<'e>,
+    ) -> (HashSet<&'e str>, HashSet<&'e str>) {
+        let model = self.model;
+        let deleted = analysis::deletions::in_loop(body.0, &|call| analysis::never(model, call));
+        (deleted.repeated, deleted.broken)
+    }
+
+    pub(crate) fn async_operation<'e>(
+        &self,
+        call: super::nodes::CallNode<'e>,
+    ) -> Option<(AsyncKind, ExprNode<'e>, Vec<ExprNode<'e>>)> {
+        let environment = self.model.program_environment();
+        let operation = analysis::asynchronous::operation(self.model, &environment, call.0)?;
+        Some((
+            operation.kind,
+            ExprNode(operation.iterator),
+            operation.arguments.iter().map(ExprNode).collect(),
+        ))
+    }
+
+    pub(crate) fn specializes(&self, expr: ExprNode<'_>) -> bool {
+        analysis::classes::specializes(self.model, expr.0)
     }
 }

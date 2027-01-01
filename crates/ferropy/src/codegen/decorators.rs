@@ -1,9 +1,9 @@
 //! Run the decorators of functions.
 
+use crate::hir::span::Span;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::TextRange;
 
 use super::{Emitter, Unsupported, expr, operands::Operand, stmt, stored};
 use crate::rust_type::RustType;
@@ -17,10 +17,10 @@ impl Emitter<'_, '_> {
     pub(super) fn decorated_definition(
         &mut self,
         name: &str,
-        name_range: TextRange,
+        name_range: Span,
         key: &str,
         ty: RustType,
-        decorators: &[(TextRange, Operand<'_>)],
+        decorators: &[(Span, Operand<'_>)],
         store_defaults: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
         // Only a rejected nested def is undeclared, and its rejection is reported.
@@ -38,7 +38,7 @@ impl Emitter<'_, '_> {
     // What `decorators` make of the function that `make` returns.
     pub(super) fn decorate(
         &mut self,
-        decorators: &[(TextRange, Operand<'_>)],
+        decorators: &[(Span, Operand<'_>)],
         store_defaults: impl FnOnce(&mut Self) -> Result<()>,
         make: impl FnOnce(&mut Self) -> Result<TokenStream>,
     ) -> Result<TokenStream> {

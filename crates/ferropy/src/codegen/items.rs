@@ -4,10 +4,10 @@
 
 use std::slice;
 
+use crate::hir::span::{Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::{Ranged, TextRange};
 
 use super::{
     Emitter, Unsupported,
@@ -439,7 +439,7 @@ impl Emitter<'_, '_> {
     // key. A class without one raises `TypeError`.
     pub(super) fn object_get(
         &mut self,
-        range: TextRange,
+        range: Span,
         receivers: Receivers,
         key: &Typed,
         inferred: RustType,
@@ -508,7 +508,7 @@ impl Emitter<'_, '_> {
     // the method raises `TypeError`.
     fn object_update(
         &mut self,
-        range: TextRange,
+        range: Span,
         receivers: Receivers,
         dunder: Dunder,
         operation: &str,

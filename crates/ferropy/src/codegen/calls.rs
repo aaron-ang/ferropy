@@ -1,9 +1,9 @@
 use std::iter;
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::attributes;
 use super::expr::{self, Typed};
@@ -14,13 +14,13 @@ use super::{
     Emitter, Signature, Unsupported, bytes, imports, iterables, projection::Consumption,
     scope::Access, strings,
 };
-use crate::analysis::{self, dunder::Dunder, exceptions, operators as analysis_operators};
+use crate::analysis::{dunder::Dunder, operators as analysis_operators};
+use crate::hir::resolve::{Binding, exceptions as resolve_exceptions};
 use crate::hir::{
     nodes::{AttrNode, CallNode, ExprNode, NameNode},
     ops::HirOperator,
     resolve::{builtins, types as resolve_types},
 };
-use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
@@ -41,7 +41,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let args = call.args_vec();
         let func = call.func();
-        if analysis::object_setattr(&self.model, func.as_ast()) {
+        if self.resolve().is_object_setattr(func) {
             return self.object_setattr(call);
         }
         if self.held_class(&Operand::from_node(func)) {
@@ -55,7 +55,7 @@ impl Emitter<'_, '_> {
             let inferred = self.result_type(inferred);
             return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
-        if let Some(function) = self.program.library_function(self.module, func.as_ast()) {
+        if let Some(function) = self.resolve().library_function(func) {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             let passing = if super::unpacking::unpacks(call) {
@@ -78,12 +78,12 @@ impl Emitter<'_, '_> {
             );
         }
         let variable = if let Some(name) = func.as_name() {
-            !analysis::builtin(&self.model, func.as_ast(), name.id())
+            !self.resolve().is_builtin(func, name.id())
         } else if let Some(attr) = func.as_attr() {
             self.program
                 .module_of(self.module, attr.value().as_ast())
                 .is_some()
-                || analysis::is_super(&self.model, attr.value().as_ast())
+                || self.resolve().is_super(attr.value())
                 || self.class_of(attr.value().as_ast())?.is_some()
         } else {
             true
@@ -102,7 +102,7 @@ impl Emitter<'_, '_> {
         let Some(name) = func.as_name() else {
             bail!("{}: expected direct call", self.location(call.start()))
         };
-        if analysis::builtin(&self.model, func.as_ast(), name.id()) {
+        if self.resolve().is_builtin(func, name.id()) {
             return self.builtin_call(call, name, inferred);
         }
         let Some((sig, guard)) = self.named_function(&call, name, "calling")? else {
@@ -267,11 +267,11 @@ impl Emitter<'_, '_> {
     // rejection.
     pub(super) fn module_attribute_function(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         attr: AttrNode<'_>,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {
-        let Some(module) = self.program.module_of(self.module, attr.value().as_ast()) else {
+        let Some(module) = self.resolve().module_of(attr.value()) else {
             return Ok(None);
         };
         let found = self
@@ -311,7 +311,7 @@ impl Emitter<'_, '_> {
     // rejected.
     pub(super) fn named_function(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: NameNode<'_>,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {
@@ -323,7 +323,7 @@ impl Emitter<'_, '_> {
         let nested = self
             .nested
             .get(name.id())
-            .filter(|_| analysis::names_function(&self.model, name.as_ast()));
+            .filter(|_| self.resolve().names_function(name));
         let (sig, guard) = if let Some(key) = nested {
             // A nested function that did not declare is in a rejected
             // program.
@@ -352,7 +352,7 @@ impl Emitter<'_, '_> {
     // that its def has run.
     fn module_function(
         &mut self,
-        call: &impl Ranged,
+        call: &impl Spanned,
         name: NameNode<'_>,
         verb: &str,
     ) -> Result<(Signature, Option<TokenStream>)> {
@@ -371,7 +371,7 @@ impl Emitter<'_, '_> {
         // Python binds the name to a signature until the implementation runs.
         let signature = self.returns.is_none()
             && !self.bound.contains(name.id())
-            && self.program.reads_overload(self.module, name.as_ast());
+            && self.resolve().reads_overload(name);
         if self.unbound(name) || signature {
             return Err(unrun(name, verb));
         }
@@ -426,7 +426,7 @@ impl Emitter<'_, '_> {
             let args: Vec<_> = args.iter().copied().map(Operand::from_node).collect();
             return self.set_method_of(&attr, receiver, &python, attr.attr(), &args, inferred);
         }
-        if receiver == RustType::Exception && exceptions::is_group_method(attr.attr()) {
+        if receiver == RustType::Exception && resolve_exceptions::is_group_method(attr.attr()) {
             return self.group_method(attr, args, inferred);
         }
         let kind = match receiver {
@@ -472,7 +472,7 @@ impl Emitter<'_, '_> {
     )]
     pub(super) fn method_of(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         receiver: &Operand,
         python: &str,
         name: &str,
@@ -612,7 +612,7 @@ impl Emitter<'_, '_> {
     // any other call.
     fn object_builtin(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: &str,
         args: &[Operand],
         inferred: RustType,
@@ -699,7 +699,7 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `divmod(a, b)`.
-    fn divmod_call(&mut self, node: &impl Ranged, a: &Operand, b: &Operand) -> Result<Typed> {
+    fn divmod_call(&mut self, node: &impl Spanned, a: &Operand, b: &Operand) -> Result<Typed> {
         if self.object_operand(a) || self.object_operand(b) {
             return Err(Unsupported::planned(node, "`divmod` on an object"));
         }
@@ -722,7 +722,7 @@ impl Emitter<'_, '_> {
     // Emit `pow(base, exp)` or `pow(base, exp, mod)`.
     fn pow_call(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         base: &Operand,
         exp: &Operand,
         modulus: Option<&Operand>,
@@ -857,7 +857,7 @@ impl Emitter<'_, '_> {
     // Emit `complex(value)` or `complex(real, imaginary)`.
     fn complex_call(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         value: &Operand,
         imaginary: Option<&Operand>,
     ) -> Result<TokenStream> {
@@ -893,7 +893,7 @@ impl Emitter<'_, '_> {
     // object's methods serve in `object_builtin`.
     fn iteration(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: &str,
         args: &[Operand],
         inferred: RustType,
@@ -952,7 +952,7 @@ impl Emitter<'_, '_> {
     // method of an object gives it.
     pub(super) fn builtin(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: &str,
         args: &[Operand],
         inferred: RustType,
@@ -1196,7 +1196,7 @@ impl Emitter<'_, '_> {
 
     fn number_or_char_builtin(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: &str,
         args: &[Operand],
         inferred: RustType,

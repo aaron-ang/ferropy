@@ -1,9 +1,9 @@
 use std::mem;
 
+use crate::hir::span::{Span, Spanned};
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange};
 
 use super::sequence::Sequence;
 use super::{
@@ -436,7 +436,7 @@ impl Emitter<'_, '_> {
     fn aug_assign(
         &mut self,
         hir_body: &HirBody,
-        range: TextRange,
+        range: Span,
         target: ExprId,
         op: HirOperator,
         value: ExprId,
@@ -482,7 +482,7 @@ impl Emitter<'_, '_> {
     fn return_stmt(
         &mut self,
         hir_body: &HirBody,
-        range: TextRange,
+        range: Span,
         value: Option<ExprId>,
     ) -> Result<()> {
         let value = match (value, self.returns) {
@@ -507,7 +507,7 @@ impl Emitter<'_, '_> {
     fn expr_stmt(
         &mut self,
         hir_body: &HirBody,
-        range: TextRange,
+        range: Span,
         kind: &HirExprStmtKind,
         value: ExprId,
     ) -> Result<()> {
@@ -544,7 +544,7 @@ impl Emitter<'_, '_> {
     fn ann_assign(
         &mut self,
         hir_body: &HirBody,
-        range: TextRange,
+        range: Span,
         target: ExprId,
         annotation: ExprId,
         value: Option<ExprId>,

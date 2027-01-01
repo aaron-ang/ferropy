@@ -1,9 +1,9 @@
 use std::{collections::HashSet, mem};
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
-use ruff_text_size::Ranged;
 use syn::Lifetime;
 
 use super::operands::{CallSite, ForLoopSite, Operand, StmtSlice, WhileLoopSite};

@@ -2,10 +2,10 @@
 
 use std::mem;
 
+use crate::hir::span::{Offset, Spanned};
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::{Ranged, TextSize};
 
 use super::functions::{boundary, held};
 use super::operands::Operand;
@@ -16,7 +16,6 @@ use super::{
     expr::{self, Typed},
     state::Kind,
 };
-use crate::analysis;
 use crate::hir::nodes::{CallNode, ExprNode, KeywordNode};
 use crate::rust_type::RustType;
 
@@ -166,7 +165,7 @@ impl Emitter<'_, '_> {
                 continue;
             }
             sources[index] = Some(arg);
-            if analysis::unreachable(&self.model, arg.range()) {
+            if self.resolve().is_unreachable(arg.range()) {
                 reachable[index] = false;
                 arguments[index] = Some((arg.start(), (quote!(unreachable!()), sig.params[index])));
                 continue;
@@ -290,7 +289,7 @@ impl Emitter<'_, '_> {
         call: CallNode<'_>,
         class: usize,
         sig: Signature,
-        mut arguments: Vec<Option<(TextSize, Typed)>>,
+        mut arguments: Vec<Option<(Offset, Typed)>>,
         reachable: &[bool],
         sources: &[Option<ExprNode<'_>>],
     ) -> Result<Typed> {
@@ -336,7 +335,7 @@ impl Emitter<'_, '_> {
 
     // Evaluate an argument that the call collects or binds as a tagged value.
     pub(super) fn collected(&mut self, arg: ExprNode<'_>) -> Result<TokenStream> {
-        if !analysis::unreachable(&self.model, arg.range())
+        if !self.resolve().is_unreachable(arg.range())
             && matches!(self.ty(&arg), Err(_) | Ok(RustType::Iterable))
         {
             return Err(Unsupported::planned(
@@ -352,7 +351,7 @@ impl Emitter<'_, '_> {
     pub(super) fn call_copy(
         &mut self,
         mut sig: Signature,
-        arguments: Vec<Option<(TextSize, Typed)>>,
+        arguments: Vec<Option<(Offset, Typed)>>,
         reachable: &[bool],
         sources: &[Option<ExprNode<'_>>],
     ) -> Result<Typed> {
@@ -469,10 +468,10 @@ pub(super) fn keyword_item(
 // the arguments which no other parameter takes.
 pub(super) fn collect(
     sig: &Signature,
-    at: TextSize,
+    at: Offset,
     positional: &[TokenStream],
     keywords: &[TokenStream],
-    arguments: &mut [Option<(TextSize, Typed)>],
+    arguments: &mut [Option<(Offset, Typed)>],
 ) {
     if let Some(index) = sig.variadic(Kind::Variadic) {
         let tuple = quote!(PyTuple::new(vec![#(#positional),*]));
@@ -491,6 +490,6 @@ pub(super) type Bound<'c> = Vec<(usize, ExprNode<'c>)>;
 pub(super) type Binding<'c> = (Bound<'c>, Vec<bool>);
 
 // Reject the value that `at` passes for a type variable.
-pub(super) fn unrepresented(at: &impl Ranged) -> anyhow::Error {
+pub(super) fn unrepresented(at: &impl Spanned) -> anyhow::Error {
     Unsupported::operation(at, "type variable or `object` that stands for a class")
 }

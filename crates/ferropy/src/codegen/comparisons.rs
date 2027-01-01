@@ -1,7 +1,7 @@
+use crate::hir::span::Span;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::TextRange;
 
 use super::expr::{ExprContext, comparator, discard, number, supports_comparison};
 use super::sequence::Sequence;
@@ -13,7 +13,7 @@ use crate::rust_type::RustType::{self, Dict, List, Tuple};
 #[derive(Clone, Copy)]
 struct Comparison<'b, 'a> {
     ctx: ExprContext<'b, 'a>,
-    range: TextRange,
+    range: Span,
     ops: &'b [HirCmpOp],
     operands: &'b [ExprId<'a>],
 }
@@ -22,7 +22,7 @@ impl Emitter<'_, '_> {
     pub(super) fn comparison(
         &mut self,
         ctx: ExprContext,
-        range: TextRange,
+        range: Span,
         ops: &[HirCmpOp],
         operands: &[ExprId],
     ) -> Result<TokenStream> {
@@ -275,12 +275,7 @@ impl Emitter<'_, '_> {
         })
     }
 
-    fn is_none(
-        &mut self,
-        range: TextRange,
-        left: &Operand,
-        right: &Operand,
-    ) -> Result<TokenStream> {
+    fn is_none(&mut self, range: Span, left: &Operand, right: &Operand) -> Result<TokenStream> {
         let operand = if right.is_none_literal() {
             left
         } else if left.is_none_literal() {
