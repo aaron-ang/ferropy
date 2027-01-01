@@ -80,6 +80,7 @@ fn tree(dir: &Path) -> Vec<PathBuf> {
 }
 
 // Match severity at the location boundary so quoted diagnostic text stays intact.
+// Locations use forward slashes on every platform.
 pub fn errors(report: &str) -> String {
     report
         .lines()
@@ -88,6 +89,9 @@ pub fn errors(report: &str) -> String {
                 .split_once(": ")
                 .is_some_and(|(_, rest)| rest.starts_with("info["))
         })
-        .flat_map(|line| [line, "\n"])
+        .map(|line| match line.split_once(": ") {
+            Some((location, rest)) => format!("{}: {rest}\n", location.replace('\\', "/")),
+            None => format!("{line}\n"),
+        })
         .collect()
 }

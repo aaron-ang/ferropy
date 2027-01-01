@@ -728,7 +728,7 @@ fn rejects_first_party_stubs() {
         // A package's stub is reached through its submodule.
         ("typed/__init__.py", ""),
         ("typed/__init__.pyi", ""),
-        // The package's stub hides its submodules, so ferropy does not load them.
+        // The package's stub hides its submodules from ty, but the program runs them.
         ("typed/mod.py", indoc! {"
             from . import missing
 
@@ -738,6 +738,8 @@ fn rejects_first_party_stubs() {
     input.py:1:8: error[unsupported-syntax] importing `util` from a stub file is not supported
     input.py:2:17: error[unsupported-syntax] importing `pkg.core` from a stub file is not supported
     input.py:3:8: error[unsupported-syntax] importing `typed` from a stub file is not supported
+    typed/mod.py:1:1: error[unsupported-syntax] importing `typed` from a stub file is not supported
+    typed/mod.py:1:15: error[missing-module-member] Module `typed` has no member `missing`
     ");
 }
 

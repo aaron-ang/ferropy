@@ -6,7 +6,8 @@ use indoc::{formatdoc, indoc};
 use crate::support::{self, Program, per_release};
 
 use super::common::{
-    assert_same, build, build_natively, cpython, native, other_release, run, try_build, venv,
+    assert_same, build, build_natively, cpython, native, other_release, run, try_build,
+    try_build_with, venv,
 };
 
 per_release!(free_threaded:
@@ -19,6 +20,7 @@ per_release!(free_threaded:
     skips_doctest_imports_of_absent_modules,
     checks_standard_library_includes,
     bundles_local_typing_extensions,
+    bundles_modules_beside_stubs,
     bundles_what_type_checking_hides,
     follows_a_local_type_checking_constant,
     bundles_the_native_marker,
@@ -350,6 +352,19 @@ fn bundles_local_typing_extensions(python: &str) {
         let binary =
             try_build(&dir, program, python, args).unwrap_or_else(|error| panic!("{error}"));
         let expected = cpython(python, &dir, entry, &[]);
+        assert_same(python, &run(&mut native(&binary)), &expected);
+    }
+}
+
+// ty reads the stub beside a module, while the program runs the module. A
+// stub alone gives the program nothing to import.
+fn bundles_modules_beside_stubs(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::fixture("fallback/stubs", "app.py");
+    for backend in ["source", "auto"] {
+        let (binary, _) = try_build_with(&dir, &program, python, &["--backend", backend], &[])
+            .unwrap_or_else(|error| panic!("{error}"));
+        let expected = cpython(python, &dir, program.entry(), &[]);
         assert_same(python, &run(&mut native(&binary)), &expected);
     }
 }

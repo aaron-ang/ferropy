@@ -1,12 +1,12 @@
 use ruff_db::{files::File, system::SystemPath};
 use ruff_python_ast::{Alias, Expr, Stmt, StmtImportFrom};
 use ruff_text_size::{Ranged as _, TextRange};
-use ty_module_resolver::{Module as ResolvedModule, ModuleName, SearchPath};
+use ty_module_resolver::{ImportingFile, Module as ResolvedModule, ModuleName, SearchPath};
 use ty_python_semantic::{SemanticModel, types::Type};
 
-use super::Program;
+use super::{Program, imports::imported_names};
 
-use crate::{analysis::aliases::InferredType, library};
+use crate::{analysis::aliases::InferredType, db::TranspilerDb, library, third_party};
 
 /// Where an import statement finds a module.
 pub(crate) enum Source {
@@ -144,6 +144,45 @@ fn first_party(db: &dyn ty_module_resolver::Db, module: ResolvedModule) -> bool 
 /// Report whether ty resolves a module to a first-party stub file.
 pub(crate) fn stub(db: &dyn ty_module_resolver::Db, module: ResolvedModule) -> bool {
     first_party(db, module) && module.file(db).is_some_and(|file| file.is_stub(db))
+}
+
+/// Return the modules with source that the interpreter imports for `stmt`,
+/// where ty reads stubs.
+pub(super) fn beside_stubs<'db>(
+    db: &'db TranspilerDb,
+    root: &SystemPath,
+    model: &SemanticModel<'db>,
+    stmt: &Stmt,
+) -> Vec<ResolvedModule<'db>> {
+    let file = model.file();
+    let local = |name: &ModuleName| third_party::local(db, root, file, name);
+    // `from package import name` imports a submodule only if the package does
+    // not bind the name. In the package's own source, the import may itself be
+    // what binds it.
+    let bound = |name: &ModuleName| {
+        let Stmt::ImportFrom(import) = stmt else {
+            return false;
+        };
+        let importing = ImportingFile::File(file, db.program().resolver_environment(db));
+        let Ok(package) = ModuleName::from_import_statement(db, importing, import) else {
+            return false;
+        };
+        name.parent().as_ref() == Some(&package)
+            && local(&package)
+                .filter(|package| package.file(db) != Some(file))
+                .and_then(|package| {
+                    let name = name.components().next_back()?;
+                    model.definitions_for_module_global(package, name)
+                })
+                .is_some_and(|resolution| {
+                    resolution.identifies_all_bindings() && !resolution.definitions().is_empty()
+                })
+    };
+    imported_names(db, file, stmt)
+        .iter()
+        .filter(|name| !bound(name))
+        .filter_map(local)
+        .collect()
 }
 
 /// Report whether ty reaches a module through a first-party stub file: its

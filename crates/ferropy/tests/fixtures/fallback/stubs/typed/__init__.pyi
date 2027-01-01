@@ -1,0 +1,2 @@
+NAME: str
+shadowed: int
