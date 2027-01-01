@@ -130,10 +130,17 @@ impl Emitter<'_, '_> {
         if self.gated(stmt) || analysis::unreachable(&self.model, stmt.range()) {
             return Ok(None);
         }
-        if self.member_statement(class, stmt)? {
+        let assign_target = match stmt {
+            Stmt::Assign(assign) => Some(assign.targets[0].range()),
+            _ => None,
+        };
+        if self.member_statement(class, assign_target)? {
             return Ok(None);
         }
-        let field = self.field_statement(class, stmt)?;
+        let ann_assign_target = stmt
+            .as_ann_assign_stmt()
+            .map(|assign| assign.target.range());
+        let field = self.field_statement(class, ann_assign_target)?;
         if matches!(field, Some(Given::Other)) {
             return Ok(None);
         }
@@ -158,12 +165,12 @@ impl Emitter<'_, '_> {
                     .map(|()| None);
             }
             Stmt::Assign(assign) if let [target] = assign.targets.as_slice() => {
-                (target, assign.value.as_ref())
+                (target, Operand::Expr(assign.value.as_ref()))
             }
             Stmt::AnnAssign(assign) => match &assign.value {
                 Some(value) => match field {
                     Some(Given::Value(value)) => (assign.target.as_ref(), value),
-                    _ => (assign.target.as_ref(), value.as_ref()),
+                    _ => (assign.target.as_ref(), Operand::Expr(value.as_ref())),
                 },
                 None => return Ok(None),
             },
@@ -182,8 +189,10 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         let value = match stmt {
-            Stmt::AnnAssign(assign) => self.annotated(value, &assign.annotation)?,
-            _ => self.expr(value)?,
+            Stmt::AnnAssign(assign) => {
+                self.annotated(&value, &Operand::Expr(&assign.annotation))?
+            }
+            _ => self.value_operand(&value)?,
         };
         let ty = value.1;
         self.write_class(name, class, &key, value)?;

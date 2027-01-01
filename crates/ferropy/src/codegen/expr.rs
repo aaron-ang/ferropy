@@ -7,8 +7,11 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::sequence::Sequence;
 use super::{
-    Emitter, Mismatch, Unsupported, classes, functions, imports, operands::Operand,
-    projection::Consumption, scope::Access, stdlib, stmt,
+    Emitter, Mismatch, Unsupported, classes, functions, imports,
+    operands::{Operand, SubscriptSite},
+    projection::Consumption,
+    scope::Access,
+    stdlib, stmt,
 };
 use crate::analysis::{self, ownership::Operations};
 use crate::hir::{
@@ -865,12 +868,16 @@ impl Emitter<'_, '_> {
             // Cloning a list or dict handle aliases it, as Python binding does.
             HirExpr::Name(name) => return self.read(name, true),
             HirExpr::Call { raw, .. } => return self.call(raw, inferred, consumption),
-            HirExpr::Await { raw, .. } => return self.awaited(raw, inferred, consumption),
+            HirExpr::Await { raw, .. } => {
+                return self.awaited(*raw, &Operand::Expr(&raw.value), inferred, consumption);
+            }
             HirExpr::Attribute { value, attr, raw } => {
                 return self.attribute(ctx, *value, attr, raw, inferred, consumption);
             }
             HirExpr::Named { raw, .. } => return self.named(raw),
-            HirExpr::Subscript { raw, .. } => return self.item(raw, inferred, consumption),
+            HirExpr::Subscript { raw, .. } => {
+                return self.item(SubscriptSite(raw), inferred, consumption);
+            }
             HirExpr::UnaryOp {
                 op: HirUnaryOp::Not,
                 operand,
@@ -896,8 +903,16 @@ impl Emitter<'_, '_> {
                 test, body, orelse, ..
             } => return self.choice(ctx, node.ast, *test, *body, *orelse, inferred),
             HirExpr::FString { parts } => self.fstring(ctx, parts)?,
-            HirExpr::Yield { raw, .. } => return self.sent(raw, inferred),
-            HirExpr::YieldFrom { raw, .. } => return self.delegated(raw, inferred),
+            HirExpr::Yield { raw, .. } => {
+                return self.sent(
+                    *raw,
+                    raw.value.as_deref().map(Operand::Expr).as_ref(),
+                    inferred,
+                );
+            }
+            HirExpr::YieldFrom { raw, .. } => {
+                return self.delegated(*raw, &Operand::Expr(&raw.value), inferred);
+            }
             _ => bail!(
                 "{}: unsupported expression",
                 self.location(node.range.start())
@@ -958,7 +973,7 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         let value = if target == RustType::Iterable {
-            self.iterable(ctx.ast(id))?
+            self.iterable(&Operand::Expr(ctx.ast(id)))?
         } else {
             self.expr_in(ctx, id)?
         };
@@ -971,7 +986,7 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         let value = if target == RustType::Iterable {
-            self.iterable(expr)?
+            self.iterable(&Operand::Expr(expr))?
         } else {
             self.expr(expr)?
         };
@@ -1143,7 +1158,8 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         if inferred == RustType::Class
-            && let Some(value) = self.class_expr_value(&Expr::Attribute(attr.clone()))?
+            && let Some(value) =
+                self.class_expr_value(&Operand::Expr(&Expr::Attribute(attr.clone())))?
         {
             return Ok(value);
         }

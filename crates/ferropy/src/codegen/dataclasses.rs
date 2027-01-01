@@ -6,8 +6,7 @@ use std::rc::Rc;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprName, Stmt};
-use ruff_text_size::{Ranged, TextSize};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::{
     Emitter, Signature, Unsupported,
@@ -16,12 +15,12 @@ use super::{
     defaults::default_key,
     expr,
     functions::{boundary, held, wide_id},
+    operands::Operand,
     projection::Consumption,
     state::{Fallback, Kind},
     stmt,
 };
 use crate::analysis::{
-    self,
     classes::Role,
     dataclasses::{Default, Field},
     dunder::Dunder,
@@ -47,7 +46,7 @@ const METHODS: [Dunder; 10] = [
 // What a statement in the body of a dataclass gives a field.
 pub(super) enum Given<'a> {
     // The value of the class attribute.
-    Value(&'a Expr),
+    Value(Operand<'a>),
     // A function that makes the value for each object, or nothing.
     Other,
 }
@@ -174,24 +173,24 @@ impl<'a> Emitter<'a, '_> {
                 Some(Fallback::Stored(key))
             }
             Default::Value(value) => {
-                Some(self.declare_default(&super::operands::Operand::Expr(value), ty, key, None)?)
+                Some(self.declare_default(&Operand::Expr(value), ty, key, None)?)
             }
-            Default::Factory(factory) => Some(match self.empty_container(factory) {
-                Some(value) => Fallback::Constant(value),
-                None => Fallback::Called(key),
-            }),
+            Default::Factory(factory) => {
+                Some(match self.empty_container(&Operand::Expr(factory)) {
+                    Some(value) => Fallback::Constant(value),
+                    None => Fallback::Called(key),
+                })
+            }
         })
     }
 
     // The container that a call of `factory` makes, if it names a built-in class.
-    fn empty_container(&self, factory: &Expr) -> Option<expr::Typed> {
-        Some(
-            match analysis::dataclasses::container(&self.model, factory)? {
-                "list" => (quote!(PyList::new(Vec::new())), RustType::List),
-                "dict" => (quote!(PyDict::new()), RustType::Dict),
-                _ => (quote!(PySet::new()), RustType::Set),
-            },
-        )
+    fn empty_container(&self, factory: &Operand) -> Option<expr::Typed> {
+        Some(match self.dataclass_container_operand(factory)? {
+            "list" => (quote!(PyList::new(Vec::new())), RustType::List),
+            "dict" => (quote!(PyDict::new()), RustType::Dict),
+            _ => (quote!(PySet::new()), RustType::Set),
+        })
     }
 
     // Check that the names from the standard library that the class statement at
@@ -215,15 +214,12 @@ impl<'a> Emitter<'a, '_> {
     pub(super) fn field_statement(
         &mut self,
         index: usize,
-        stmt: &Stmt,
+        ann_assign_target: Option<TextRange>,
     ) -> Result<Option<Given<'a>>> {
         let Some(dataclass) = &self.classes.entries[index].dataclass else {
             return Ok(None);
         };
-        let Some(target) = stmt
-            .as_ann_assign_stmt()
-            .map(|assign| assign.target.range())
-        else {
+        let Some(target) = ann_assign_target else {
             return Ok(None);
         };
         let mut fields = dataclass.fields.iter();
@@ -231,10 +227,10 @@ impl<'a> Emitter<'a, '_> {
             return Ok(None);
         };
         Ok(Some(match field.default {
-            Default::Value(value) => Given::Value(value),
+            Default::Value(value) => Given::Value(Operand::Expr(value)),
             Default::Required => Given::Other,
             Default::Factory(factory) => {
-                if self.empty_container(factory).is_some() {
+                if self.empty_container(&Operand::Expr(factory)).is_some() {
                     let checks = self.check_bound(factory)?;
                     self.push(checks);
                 } else {
@@ -431,7 +427,7 @@ impl<'a> Emitter<'a, '_> {
         field: &Field,
         object: &TokenStream,
     ) -> Result<TokenStream> {
-        let target: &ExprName = field.target;
+        let target = field.target;
         let ty = held(self.annotation(field.annotation)?);
         let read = self.read_member(
             target,

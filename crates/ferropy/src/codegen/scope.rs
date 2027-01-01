@@ -578,7 +578,7 @@ impl Emitter<'_, '_> {
         if !parameter && let Some(value) = self.class_name(name)? {
             return Ok(value);
         }
-        if !parameter && let Some(value) = self.class_reference(name)? {
+        if !parameter && let Some(value) = self.class_reference_name(name)? {
             return Ok(value);
         }
         if !parameter && analysis::implicit(&self.model, name) {

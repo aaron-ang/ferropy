@@ -8,6 +8,7 @@ use quote::quote;
 use ruff_python_ast::{Expr, ExprCall};
 use ruff_text_size::{Ranged, TextSize};
 
+use super::operands::Operand;
 use super::sequence::Sequence;
 use super::{
     Emitter, Mismatch, Signature, Unsupported, classes, coroutines,
@@ -316,7 +317,7 @@ impl Emitter<'_, '_> {
                 let (setup, function) = self.function_argument(arg, callable)?;
                 (setup, (function, sig.params[index]))
             }
-            RustType::Iterable => (TokenStream::new(), self.iterable(arg)?),
+            RustType::Iterable => (TokenStream::new(), self.iterable(&Operand::Expr(arg))?),
             RustType::Function if matches!(self.ty(arg), Ok(RustType::Class)) => {
                 let function = self.expected(arg, RustType::Function)?;
                 (TokenStream::new(), (function, RustType::Function))

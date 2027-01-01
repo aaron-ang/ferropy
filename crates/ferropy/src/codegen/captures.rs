@@ -1,86 +1,81 @@
 //! The values that a nested function reads from the functions around it.
 
 use anyhow::{Result, anyhow};
-
 use quote::quote;
-use ruff_python_ast::{Expr, StmtFunctionDef};
-use ruff_text_size::{Ranged, TextRange, TextSize};
-
-use super::{Emitter, Signature, expr::Typed, state::Capture};
-use crate::analysis::{self, closure};
-use crate::program::FunctionRead;
+use ruff_text_size::{TextRange, TextSize};
 
 use super::declarations::nested_key;
 use super::functions::{boundary, held};
+use super::{Emitter, Signature, expr::Typed, state::Capture};
+use crate::hir::decl::HirFunction;
+use crate::hir::resolve::captures::{self, ResolvedCapture};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
     // The values that `nested` reads from the functions in `chain` around
     // it, with their types, including those that the functions it calls
     // read.
-    pub(super) fn captures(
+    pub(super) fn captures<'a>(
         &self,
-        chain: &[(&StmtFunctionDef, String)],
-        nested: &StmtFunctionDef,
+        chain: &[&HirFunction<'a>],
+        nested: &HirFunction<'a>,
     ) -> Result<Vec<(Capture, RustType)>> {
-        let parsed = &self.program.modules[self.module].parsed;
-        let outlives = nested.is_async || analysis::yields(nested);
+        let outlives = nested.kind.is_async() || nested.kind.yields();
         let mut captures: Vec<(Capture, RustType)> = Vec::new();
-        for free in closure::free_names(&self.model, parsed, nested) {
-            if self
-                .program
-                .names_class_statically(self.module, &Expr::Name(free.name.clone()))
-            {
-                continue;
-            }
-            let name = free.name.id.as_str();
-            let (binder, binder_key) = chain
-                .iter()
-                .find(|(outer, _)| Some(outer.range()) == free.binder)
-                .ok_or_else(|| {
-                    anyhow!(
-                        "{}: capture from outside the enclosing functions",
-                        self.location(free.name.start())
-                    )
-                })?;
-            let direct = self
-                .program
-                .function_read(self.module, &Expr::Name(free.name.clone()))
-                == FunctionRead::Direct;
-            let found = if direct
-                && let Some(sibling) = self.functions.get(&nested_key(binder_key, name))
-            {
-                sibling
-                    .captures
-                    .iter()
-                    .map(|capture| Capture {
-                        direct: false,
-                        ..capture.clone()
-                    })
-                    .zip(sibling.params.iter().copied())
-                    .collect()
-            } else {
-                // ty types a `Callable` parameter as a function, which
-                // only its annotation gives a representation.
-                let callable = binder
-                    .parameters
-                    .iter_non_variadic_params()
-                    .find(|param| param.name() == name)
-                    .and_then(|param| param.annotation())
-                    .filter(|annotation| {
-                        analysis::callable_annotation(&self.model, annotation).is_some()
-                    });
-                let ty = match callable {
-                    Some(annotation) => self.annotation(annotation)?,
-                    None => self.ty(free.name)?,
-                };
-                let capture = Capture {
-                    local: name.to_owned(),
-                    id: format!("{binder_key}.<locals>.{name}"),
-                    direct: true,
-                    cell: closure::shared_with_functions(&self.model, parsed, binder, name),
-                };
-                vec![(capture, ty)]
+        for resolved in captures::free_captures(&self.resolve(), chain, nested)? {
+            let found = match resolved {
+                ResolvedCapture::Sibling { binder_key, name } => {
+                    if let Some(sibling) = self.functions.get(&nested_key(&binder_key, &name)) {
+                        sibling
+                            .captures
+                            .iter()
+                            .map(|capture| Capture {
+                                direct: false,
+                                ..capture.clone()
+                            })
+                            .zip(sibling.params.iter().copied())
+                            .collect()
+                    } else {
+                        let ResolvedCapture::Direct {
+                            local,
+                            id,
+                            cell,
+                            ty,
+                        } = captures::fallback_direct_capture(
+                            &self.resolve(),
+                            chain,
+                            nested,
+                            &binder_key,
+                            &name,
+                        )?
+                        else {
+                            unreachable!("fallback_direct_capture returns Direct");
+                        };
+                        vec![(
+                            Capture {
+                                local,
+                                id,
+                                direct: true,
+                                cell,
+                            },
+                            ty,
+                        )]
+                    }
+                }
+                ResolvedCapture::Direct {
+                    local,
+                    id,
+                    cell,
+                    ty,
+                } => vec![(
+                    Capture {
+                        local,
+                        id,
+                        direct: true,
+                        cell,
+                    },
+                    ty,
+                )],
             };
             for (capture, ty) in found {
                 // A cell and a generator outlive the call.

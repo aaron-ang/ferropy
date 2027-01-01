@@ -4,6 +4,8 @@
 pub(crate) mod builtin_methods;
 pub(crate) mod builtins;
 pub(crate) mod c_abi;
+pub(crate) mod call_free;
+pub(crate) mod captures;
 pub(crate) mod classes;
 pub(crate) mod exceptions;
 pub(crate) mod imports;

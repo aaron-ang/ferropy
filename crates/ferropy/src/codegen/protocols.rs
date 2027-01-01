@@ -12,7 +12,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_text_size::TextRange;
 
-use super::operands::Operand;
+use super::operands::{CallSite, Operand};
 use super::sequence::Sequence;
 use super::state::{Awaiting, Kind};
 use super::{
@@ -148,7 +148,7 @@ impl Emitter<'_, '_> {
     pub(super) fn iterable_truth(&mut self, operand: &Operand) -> Result<Option<TokenStream>> {
         Ok(match self.operand_form(operand) {
             Form::Range(call) => {
-                let (operands, start, end, step) = self.range_parts(call)?;
+                let (operands, start, end, step) = self.range_parts(CallSite(call))?;
                 let test = quote!(rt::range_truth(&#start, &#end, #step));
                 Some(operands.value(test))
             }
@@ -158,7 +158,7 @@ impl Emitter<'_, '_> {
             }
             // A class without a `__bool__` in its metaclass is true.
             Form::Members(class) => {
-                let members = self.enum_members(class)?;
+                let members = self.enum_members(&Operand::Expr(class))?;
                 Some(quote!({ let _ = #members; true }))
             }
             Form::Generator(_) | Form::Value => None,
@@ -169,7 +169,7 @@ impl Emitter<'_, '_> {
     pub(super) fn length(&mut self, range: TextRange, arg: &Operand) -> Result<TokenStream> {
         match self.operand_form(arg) {
             Form::Range(call) => {
-                let (operands, start, end, step) = self.range_parts(call)?;
+                let (operands, start, end, step) = self.range_parts(CallSite(call))?;
                 let length = quote!(rt::range_length(#start, #end, #step)?);
                 return Ok(operands.value(length));
             }
@@ -178,7 +178,7 @@ impl Emitter<'_, '_> {
                 return Ok(quote!(#dict.length()));
             }
             Form::Members(class) => {
-                let members = self.enum_members(class)?;
+                let members = self.enum_members(&Operand::Expr(class))?;
                 return Ok(quote!(#members.length()));
             }
             Form::Generator(_) | Form::Value => {}
@@ -335,7 +335,7 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         let form = self.operand_form(haystack);
         if let Form::Members(class) = form
-            && Some(self.operand_type(needle)?) != self.member_type(class)
+            && Some(self.operand_type(needle)?) != self.member_type(&Operand::Expr(class))
         {
             // Python 3.12 and later look for a member with the value too.
             let construct = "`in` on an enum for a value that ty does not type as its member";
@@ -344,13 +344,13 @@ impl Emitter<'_, '_> {
         let mut sequence = Sequence::default();
         let needle = sequence.bind("needle", self.boxed_operand(needle)?);
         if let Form::Range(call) = form {
-            let (operands, start, end, step) = self.range_parts(call)?;
+            let (operands, start, end, step) = self.range_parts(CallSite(call))?;
             sequence.append(operands);
             let test = quote!(rt::range_contains(#start, #end, #step, &#needle)?);
             return Ok(sequence.value(test));
         }
         if let Form::Members(class) = form {
-            let members = self.enum_members(class)?;
+            let members = self.enum_members(&Operand::Expr(class))?;
             return Ok(sequence.value(quote!({ let _ = (&#needle, #members); true })));
         }
         let iterated = self.iterated_operand(haystack)?;

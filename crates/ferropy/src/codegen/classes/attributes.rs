@@ -313,8 +313,9 @@ impl Emitter<'_, '_> {
         if analysis::is_super(&self.model, &attr.value) {
             return self.super_member(attr, narrowed, consumption).map(Some);
         }
-        if let Some(classes) = self.held_classes(&attr.value) {
-            let class = self.inspected(&attr.value)?;
+        let receiver = Operand::Expr(&attr.value);
+        if let Some(classes) = self.held_classes(&receiver) {
+            let class = self.inspected(&receiver)?;
             let name = self.classes.mangled(self.defining, &attr.attr);
             return self
                 .read_through_class(attr, (&class, &classes), &name, narrowed, consumption)
@@ -501,8 +502,9 @@ impl Emitter<'_, '_> {
 
     // What an attribute target sets, unless its class did not declare.
     fn target(&mut self, attr: &ExprAttribute) -> Result<Option<Target>> {
-        if let Some(classes) = self.held_classes(&attr.value) {
-            return Ok(Some(Target::Held(self.inspected(&attr.value)?, classes)));
+        let receiver = Operand::Expr(&attr.value);
+        if let Some(classes) = self.held_classes(&receiver) {
+            return Ok(Some(Target::Held(self.inspected(&receiver)?, classes)));
         }
         if let Some((exception, attribute)) = self.exception_attribute(attr)? {
             return Ok(Some(Target::Exception(exception, attribute)));

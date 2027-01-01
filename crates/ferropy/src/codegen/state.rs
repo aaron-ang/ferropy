@@ -7,7 +7,6 @@ use std::{
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{ExprRef, Identifier};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::comprehensions::Frame;
@@ -303,6 +302,18 @@ impl Signature {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct ClassParameter {
+    pub(super) name: String,
+    pub(super) range: TextRange,
+}
+
+impl ClassParameter {
+    pub(super) fn as_str(&self) -> &str {
+        self.name.as_str()
+    }
+}
+
 pub(super) struct Emitter<'a, 'db> {
     pub(super) program: &'a Program<'db>,
     pub(super) module: usize,
@@ -318,7 +329,7 @@ pub(super) struct Emitter<'a, 'db> {
     // The class whose own statements are being emitted.
     pub(super) class_body: Option<usize>,
     // The `cls` of the function being emitted, if it is a class method. It has no Rust parameter: it reads as the class being emitted.
-    pub(super) class_parameter: Option<Identifier>,
+    pub(super) class_parameter: Option<ClassParameter>,
     // The expressions whose class value the code around them only compares,
     // tests or names, so that no call reaches the class through it.
     pub(super) uncalled: Rc<HashSet<TextRange>>,
@@ -483,10 +494,6 @@ impl<'db> Emitter<'_, 'db> {
 
     pub(super) fn converts_fstring_after_spec(&self) -> bool {
         self.python() < hir::ops::HirPythonVersion::PY313
-    }
-
-    pub(super) fn python_type<'e>(&self, expr: impl Into<ExprRef<'e>>) -> String {
-        self.resolve().python_type(expr)
     }
 
     pub(super) fn push(&mut self, statement: TokenStream) {

@@ -12,17 +12,44 @@ use crate::analysis::{
     dunder::Dunder,
 };
 use crate::program::Program;
-
 use crate::syntax;
 
+pub(crate) fn is_assignment(stmt: &Stmt) -> bool {
+    matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_))
+}
+
+// Report whether a top-level statement runs no code that can read the
+// module's names. An imported module cannot reach this one: the gate
+// rejects imports of the entry module and eager import cycles. The emitter
+// skips this analysis for every module that participates in a cycle
+// through a function.
+pub(crate) fn inert(program: &Program, module: usize, stmt: &Stmt) -> bool {
+    let model = &program.modules[module].model;
+    match stmt {
+        _ if aliases::type_name(model, stmt).is_some() => true,
+        Stmt::FunctionDef(def) => {
+            literal_defaults(def) && !decorators::decorated(program, module, def)
+        }
+        Stmt::ClassDef(class) => {
+            class.arguments.is_none() && class.body.iter().all(|stmt| inert(program, module, stmt))
+        }
+        Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
+        Stmt::Expr(s) => syntax::inert(&s.value),
+        // Storing in an element or attribute evaluates the target.
+        Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && syntax::constant(&s.value),
+        Stmt::AnnAssign(s) => s.value.as_deref().is_none_or(syntax::constant),
+        _ => false,
+    }
+}
+
 // Report whether running a top-level statement cannot call any function.
-// An imported module cannot reach this one, for the reasons `finals::inert`
+// An imported module cannot reach this one, for the reasons `inert`
 // gives. A def runs its decorators and defaults, and before Python 3.14 its
 // annotations and those of annotated assignments, while a subscript target
 // can call a function even with a literal value.
 // `checked` says that the caller has already checked the decorators of a
 // `def`.
-pub(super) fn call_free(
+pub(crate) fn call_free(
     program: &Program,
     classes: &Classes,
     module: usize,
@@ -93,7 +120,7 @@ pub(super) fn call_free(
 
 // Report whether a def's defaults hold only literals and displays of them,
 // which neither call a function nor read a name.
-pub(super) fn literal_defaults(def: &StmtFunctionDef) -> bool {
+fn literal_defaults(def: &StmtFunctionDef) -> bool {
     def.parameters
         .iter_non_variadic_params()
         .filter_map(|param| param.default.as_deref())
@@ -118,7 +145,7 @@ fn plain_annotation(expr: &Expr) -> bool {
 
 // What an expression may read besides literals and displays.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reads {
+pub(crate) enum Reads {
     None,
     // Reading a name raises at worst and calls no function.
     Names,
