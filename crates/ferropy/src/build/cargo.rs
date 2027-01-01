@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use cargo_config2::{Config, Flags};
+use cargo_config2::{Config, Flags, TargetTriple};
 use cargo_metadata::{Artifact, CrateType, Message, camino::Utf8PathBuf};
 use etcetera::BaseStrategy;
 
@@ -85,6 +85,7 @@ fn artifacts(
     intermediates: Option<&Path>,
 ) -> Result<Vec<Artifact>> {
     let config = Config::load_with_cwd(dir).context("cannot read Cargo's configuration")?;
+    let triple = only_target(&config)?;
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo
         .current_dir(dir)
@@ -97,9 +98,10 @@ fn artifacts(
         cargo.env("CARGO_BUILD_BUILD_DIR", intermediates);
     }
     if profile == Profile::Release {
-        cargo
-            .arg("--release")
-            .env("CARGO_ENCODED_RUSTFLAGS", release_flags(&config, dir)?);
+        cargo.arg("--release").env(
+            "CARGO_ENCODED_RUSTFLAGS",
+            release_flags(&config, &triple, dir)?,
+        );
     }
     let output = cargo
         .stderr(Stdio::inherit())
@@ -118,17 +120,28 @@ fn artifacts(
         .collect()
 }
 
+// The target that Cargo builds for. A build writes one file, so several targets
+// would leave all but one of their outputs unused.
+fn only_target(config: &Config) -> Result<TargetTriple> {
+    let mut targets = config.build_target_for_config::<_, &str>([])?;
+    if targets.len() > 1 {
+        let names: Vec<_> = targets.iter().map(TargetTriple::triple).collect();
+        bail!(
+            "Cargo's `build.target` setting lists several targets ({}), but a build writes one file; \
+             set one target",
+            names.join(", ")
+        );
+    }
+    targets.pop().context("Cargo has no target to build for")
+}
+
 // Flags that give the directories of this machine, which panic messages name,
 // the same short name everywhere, then the flags that Cargo would pass to rustc
 // in `dir`. The last mapping of a path wins, so the user's own come last. Ours
 // are the same for every program, so that builds share dependencies. Cargo's
 // `trim-paths` is not stable yet. A debug build keeps the paths for debuggers.
-fn release_flags(config: &Config, dir: &Path) -> Result<String> {
-    let triple = match config.build.target.as_deref() {
-        Some([target, ..]) => target.triple().to_owned(),
-        _ => config.host_triple()?.to_owned(),
-    };
-    let configured = config.rustflags(triple.as_str())?.unwrap_or_default();
+fn release_flags(config: &Config, target: &TargetTriple, dir: &Path) -> Result<String> {
+    let configured = config.rustflags(target)?.unwrap_or_default();
     let output = Command::from(config.rustc())
         .current_dir(dir)
         .args(["--print", "sysroot"])
