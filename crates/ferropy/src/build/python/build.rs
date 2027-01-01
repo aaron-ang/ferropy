@@ -20,4 +20,9 @@ fn main() {
         "Cargo changed the selected Python interpreter; remove target-affecting Cargo environment overrides"
     );
     pyo3_build_config::add_extension_module_link_args();
+    if cfg!(target_os = "macos") {
+        // The linker would record the path of the build instead.
+        let name = env::var("CARGO_PKG_NAME").unwrap();
+        println!("cargo::rustc-cdylib-link-arg=-Wl,-install_name,@rpath/{name}.so");
+    }
 }

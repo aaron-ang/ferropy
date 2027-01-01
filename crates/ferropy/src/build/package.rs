@@ -31,19 +31,8 @@ pub(super) fn write_cdylib(
     dependencies: &toml::Table,
     build_dependencies: Option<&toml::Table>,
 ) -> Result<()> {
-    write_shared(dir, name, code, dependencies, build_dependencies, false)
-}
-
-fn write_shared(
-    dir: &Path,
-    name: &str,
-    code: &str,
-    dependencies: &toml::Table,
-    build_dependencies: Option<&toml::Table>,
-    rpath: bool,
-) -> Result<()> {
     let src = prepare(dir)?;
-    let manifest = cdylib::manifest(dir, name, dependencies, build_dependencies, rpath)?;
+    let manifest = cdylib::manifest(dir, name, dependencies, build_dependencies)?;
     write_if_changed(&dir.join("Cargo.toml"), manifest)?;
     write_if_changed(&src.join("lib.rs"), code)
 }
@@ -73,7 +62,18 @@ pub(super) fn write_c_abi(dir: &Path, name: &str, code: &str, runtime: &Path) ->
     let dependencies = toml::toml! {
         "ferropy-runtime" = { path = (runtime), "default-features" = false }
     };
-    write_shared(dir, name, code, &dependencies, None, true)
+    write_cdylib(dir, name, code, &dependencies, None)?;
+    if cfg!(target_os = "macos") {
+        // Programs find the library through their own search paths. Cargo's
+        // `rpath` names it the same way, but also records the toolchain's
+        // directory.
+        let argument = format!("-Wl,-install_name,@rpath/lib{}.dylib", crate_name(name));
+        let script = format!(
+            "fn main() {{\n    println!(\"cargo::rustc-cdylib-link-arg={argument}\");\n}}\n"
+        );
+        write_if_changed(&dir.join("build.rs"), script)?;
+    }
+    Ok(())
 }
 
 fn prepare(dir: &Path) -> Result<PathBuf> {
