@@ -11,7 +11,7 @@ use ruff_text_size::Ranged;
 
 use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
-use super::operands::Operand;
+use super::operands::{CallSite, Operand};
 use super::{Emitter, Unsupported, enums, iteration};
 use crate::analysis::{dunder::Dunder, iterables::Form};
 use crate::rust_type::RustType;
@@ -201,8 +201,7 @@ impl Emitter<'_, '_> {
     fn reversed(&mut self, iterable: &Operand) -> Result<Typed> {
         match self.operand_form(iterable) {
             Form::Range(call) => {
-                let (sequence, start, end, step) =
-                    self.range_parts(super::operands::CallSite(call))?;
+                let (sequence, start, end, step) = self.range_parts(CallSite(call))?;
                 let code = sequence.block(quote!(rt::lazy::reversed_range(#start, #end, #step)));
                 return Ok((code, RustType::Generator));
             }

@@ -1,7 +1,7 @@
 //! Closure capture resolution for nested functions.
 
 use anyhow::{Result, anyhow};
-use ruff_python_ast::Expr;
+use ruff_python_ast::{Expr, ExprName, StmtFunctionDef};
 use ruff_text_size::Ranged;
 
 use super::Context;
@@ -100,8 +100,8 @@ pub(crate) fn fallback_direct_capture<'a>(
 
 fn direct_capture_type(
     ctx: &Context<'_, '_>,
-    binder: &ruff_python_ast::StmtFunctionDef,
-    free_name: &ruff_python_ast::ExprName,
+    binder: &StmtFunctionDef,
+    free_name: &ExprName,
 ) -> Result<RustType> {
     let name = free_name.id.as_str();
     // ty types a `Callable` parameter as a function, which only its annotation

@@ -14,7 +14,7 @@ use ruff_text_size::{Ranged, TextSize};
 
 use super::expr::{self, Typed};
 use super::functions::{self, boundary};
-use super::operands::Operand;
+use super::operands::{self, Operand};
 use super::state::{Capture, Fallback, Kind};
 use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
@@ -838,8 +838,8 @@ impl Emitter<'_, '_> {
     // The arguments of a call of a function that a variable, a container or a
     // class holds.
     pub(super) fn passing(&mut self, call: &ExprCall) -> Result<Passing> {
-        let pos = super::operands::positional_args(&call.arguments.args);
-        let kw = super::operands::keyword_args(&call.arguments.keywords);
+        let pos = operands::positional_args(&call.arguments.args);
+        let kw = operands::keyword_args(&call.arguments.keywords);
         self.check_enum_call(call, &Operand::Expr(&call.func), &pos, &kw)?;
         if unpacks(call) {
             return self.merged(call).map(Passing::Merged);

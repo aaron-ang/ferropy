@@ -7,8 +7,11 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::sequence::Sequence;
 use super::{
-    Emitter, Mismatch, Unsupported, classes, functions, imports, operands::Operand,
-    projection::Consumption, scope::Access, stdlib, stmt,
+    Emitter, Mismatch, Unsupported, classes, functions, imports,
+    operands::{Operand, SubscriptSite},
+    projection::Consumption,
+    scope::Access,
+    stdlib, stmt,
 };
 use crate::analysis::{self, ownership::Operations};
 use crate::hir::{
@@ -873,7 +876,7 @@ impl Emitter<'_, '_> {
             }
             HirExpr::Named { raw, .. } => return self.named(raw),
             HirExpr::Subscript { raw, .. } => {
-                return self.item(super::operands::SubscriptSite(raw), inferred, consumption);
+                return self.item(SubscriptSite(raw), inferred, consumption);
             }
             HirExpr::UnaryOp {
                 op: HirUnaryOp::Not,

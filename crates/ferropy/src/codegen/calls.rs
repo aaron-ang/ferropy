@@ -8,7 +8,7 @@ use ruff_text_size::Ranged;
 
 use super::attributes;
 use super::expr::{self, Typed};
-use super::operands::Operand;
+use super::operands::{self, CallSite, Operand};
 use super::operators;
 use super::sequence::Sequence;
 use super::{
@@ -44,19 +44,15 @@ impl Emitter<'_, '_> {
             return self.object_setattr(call);
         }
         if self.held_class(&Operand::Expr(&call.func)) {
-            return self.call_held_class(
-                super::operands::CallSite(call),
-                &Operand::Expr(&call.func),
-                inferred,
-            );
+            return self.call_held_class(CallSite(call), &Operand::Expr(&call.func), inferred);
         }
         if let Some(called) = self.class_call(call, inferred)? {
             let inferred = self.result_type(inferred);
             return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
         if let Some(function) = self.program.library_function(self.module, &call.func) {
-            let pos = super::operands::positional_args(&call.arguments.args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let pos = operands::positional_args(&call.arguments.args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
             let passing = if super::unpacking::unpacks(call) {
                 Some(self.passing(call)?)
             } else {
@@ -119,8 +115,8 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         if matches!(self.ty(attr.value.as_ref()), Ok(RustType::Future)) {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
             return self.future_method(
                 call,
                 attr,
@@ -138,41 +134,36 @@ impl Emitter<'_, '_> {
         }
         if builtins::dict_class_method(&self.model, &call.func) {
             self.check_no_keywords(call)?;
-            let args = super::operands::positional_args(args);
+            let args = operands::positional_args(args);
             return self.dict_from_keys(call, &args);
         }
         if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
-            return self.sort(
-                super::operands::CallSite(call),
-                &Operand::Expr(&attr.value),
-                &pos,
-                &kw,
-            );
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
+            return self.sort(CallSite(call), &Operand::Expr(&attr.value), &pos, &kw);
         }
         if builtins::bytes_class_method(&self.model, &call.func) {
-            let args = super::operands::positional_args(args);
+            let args = operands::positional_args(args);
             return self.bytes_class_method(attr, &attr.attr, &args);
         }
         if builtins::str_class_method(&self.model, &call.func) {
             self.check_no_keywords(call)?;
-            let args = super::operands::positional_args(args);
+            let args = operands::positional_args(args);
             return self.str_maketrans(call, &args);
         }
         if bytes::method(self.ty(attr.value.as_ref())?, &attr.attr) {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
             return self.bytes_method(attr, &Operand::Expr(&attr.value), &attr.attr, pos, kw);
         }
         if strings::method(self.ty(attr.value.as_ref())?, &attr.attr) {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
             return self.str_method(call, attr, &Operand::Expr(&attr.value), &attr.attr, pos, kw);
         }
         if attr.attr.as_str() == "update" && self.ty(attr.value.as_ref())? == Dict {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
             return self.dict_update(call, &Operand::Expr(&attr.value), &pos, &kw);
         }
         self.check_no_keywords(call)?;
@@ -191,15 +182,9 @@ impl Emitter<'_, '_> {
             return Ok((quote!(#made.shared()), RustType::Exception));
         }
         if matches!(name.id.as_str(), "min" | "max") {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
-            return self.extreme(
-                super::operands::CallSite(call),
-                &pos,
-                &kw,
-                name.id.as_str(),
-                inferred,
-            );
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
+            return self.extreme(CallSite(call), &pos, &kw, name.id.as_str(), inferred);
         }
         if name.id.as_str() == "aiter"
             && let [iterable] = args
@@ -207,17 +192,17 @@ impl Emitter<'_, '_> {
             return self.aiter(&Operand::Expr(iterable), inferred);
         }
         if name.id.as_str() == "sorted" {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
-            return self.sorted(super::operands::CallSite(call), &pos, &kw);
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
+            return self.sorted(CallSite(call), &pos, &kw);
         }
         if name.id.as_str() == "print" {
             let print = self.print(call)?;
             return Ok((quote!({ #print }), RustType::None));
         }
         if name.id.as_str() == "bytes" {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
             return self.bytes_constructor(call, pos, kw);
         }
         if name.id.as_str() == "pow" && !call.arguments.keywords.is_empty() {
@@ -227,28 +212,28 @@ impl Emitter<'_, '_> {
             return self.round_keyword_call(call, inferred);
         }
         if name.id.as_str() == "sum" {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
             let kinds = resolve_types::fold_kinds(&self.resolve(), call);
             let python = self.python_type(call);
             return self.fold(call, &pos, &kw, kinds, &python, &iterables::SUM);
         }
         if name.id.as_str() == "dict" {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
             return self.dict_constructor(call, &pos, &kw);
         }
         if matches!(
             name.id.as_str(),
             "enumerate" | "zip" | "map" | "filter" | "reversed"
         ) {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
             return self.lazy_builtin(call, &pos, &kw, name.id.as_str());
         }
         if name.id.as_str() == "iter" && args.len() == 2 {
-            let pos = super::operands::positional_args(args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let pos = operands::positional_args(args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
             return self.lazy_builtin(call, &pos, &kw, "iter");
         }
         self.check_no_keywords(call)?;
@@ -440,7 +425,7 @@ impl Emitter<'_, '_> {
             _ => None,
         };
         if let Some(kind) = kind {
-            let pos = super::operands::positional_args(args);
+            let pos = operands::positional_args(args);
             return self.generator_method(
                 attr,
                 &Operand::Expr(&attr.value),
@@ -716,7 +701,7 @@ impl Emitter<'_, '_> {
             None,
             "pow",
             args,
-            super::operands::keyword_args(&call.arguments.keywords),
+            operands::keyword_args(&call.arguments.keywords),
             None,
         )?;
         let (Some(base), Some(exp)) = (bound.get(0), bound.get(1)) else {
@@ -815,7 +800,7 @@ impl Emitter<'_, '_> {
             None,
             "round",
             args,
-            super::operands::keyword_args(&call.arguments.keywords),
+            operands::keyword_args(&call.arguments.keywords),
             None,
         )?;
         let Some(number) = bound.get(0) else {

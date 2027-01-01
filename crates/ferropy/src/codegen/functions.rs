@@ -9,7 +9,10 @@ use ruff_python_ast::{Expr, Parameter, StmtFunctionDef};
 use ruff_text_size::Ranged;
 
 use super::captures::inherited_key;
-use super::{Emitter, Signature, class_values::program_class, classes, expr, scope::Storage};
+use super::{
+    Emitter, Signature, class_values::program_class, classes, expr, operands::Operand,
+    scope::Storage, state::ClassParameter,
+};
 use crate::analysis::{self, classes::Role, closure, decorators, dunder::Dunder, flow, rebinding};
 use crate::hir::{
     decl::{self, HirFunction},
@@ -56,7 +59,7 @@ impl Emitter<'_, '_> {
                 }
                 Implicit::Class if index == 0 => {
                     let param_name = param.name();
-                    self.class_parameter = Some(super::state::ClassParameter {
+                    self.class_parameter = Some(ClassParameter {
                         name: param_name.as_str().to_owned(),
                         range: param_name.range(),
                     });
@@ -217,7 +220,7 @@ impl Emitter<'_, '_> {
             (Implicit::Class, Some(param)) => {
                 let param_name = param.name();
                 self.bound.insert(param_name.to_string());
-                Some(super::state::ClassParameter {
+                Some(ClassParameter {
                     name: param_name.as_str().to_owned(),
                     range: param_name.range(),
                 })
@@ -419,7 +422,7 @@ impl Emitter<'_, '_> {
             return Ok(quote!(None));
         }
         let value = if target == RustType::Iterable {
-            self.iterable(&super::operands::Operand::Expr(expr))?
+            self.iterable(&Operand::Expr(expr))?
         } else {
             self.expr(expr)?
         };

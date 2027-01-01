@@ -193,18 +193,17 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn implicit_object_type(
-        &self,
-        class: usize,
-        def: &StmtFunctionDef,
-        role: Option<Role>,
-    ) -> RustType {
+    fn implicit_object_type(&self, class: usize, hir_fn: &HirFunction) -> RustType {
         if self.classes.is_metaclass(class) {
             RustType::Class
         } else if self.defining.is_some_and(|owner| {
-            role == Some(Role::Method)
+            hir_fn.role == Some(Role::Method)
                 && class == owner
-                && self.is_shared_method(owner, &self.classes.role_of(owner, def).0, Role::Method)
+                && self.is_shared_method(
+                    owner,
+                    &self.classes.role_of(owner, hir_fn.def).0,
+                    Role::Method,
+                )
         }) {
             self.program.classes.object(class)
         } else {
@@ -280,7 +279,7 @@ impl Emitter<'_, '_> {
                     class_parameter = name;
                 } else {
                     let class = self.class.expect("a class holds its methods");
-                    let ty = self.implicit_object_type(class, def, role);
+                    let ty = self.implicit_object_type(class, hir_fn);
                     params.push(ty);
                     annotated.push((ty, None));
                     names.push(name);

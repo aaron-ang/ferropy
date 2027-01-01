@@ -10,6 +10,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 
+use super::operands::{self, ForLoopSite, Operand, StmtSite, SubscriptSite, WhileLoopSite};
 use super::sequence::Sequence;
 use super::{
     Emitter, Unsupported, classes, expr,
@@ -70,10 +71,7 @@ impl Emitter<'_, '_> {
                 // rejection must not hide an internal error in a proven unit.
                 match error.downcast::<Unsupported>() {
                     Ok(rejection) if !gated => self.rejected.push(rejection),
-                    Err(error)
-                        if !self.shared.rejected()
-                            || !self.partial_unit(super::operands::StmtSite(stmt)) =>
-                    {
+                    Err(error) if !self.shared.rejected() || !self.partial_unit(StmtSite(stmt)) => {
                         return Err(error);
                     }
                     Err(_) if !gated => self.silenced.push(node.range),
@@ -82,7 +80,7 @@ impl Emitter<'_, '_> {
                 (self.loop_depth, self.bound, self.poisoned) = (loop_depth, bound, poisoned);
             }
         }
-        self.independent_rejections(super::operands::StmtSite(stmt));
+        self.independent_rejections(StmtSite(stmt));
         // A def's defaults assign no names, and its body binds its own. A
         // rejected nested def or class leaves its name without storage.
         match &node.kind {
@@ -212,13 +210,13 @@ impl Emitter<'_, '_> {
             self.print(call)?
         } else if let Expr::Call(call) = expr
             && let Some(driven) = self.drive(
-                &super::operands::Operand::Expr(&call.func),
-                &super::operands::positional_args(&call.arguments.args),
+                &Operand::Expr(&call.func),
+                &operands::positional_args(&call.arguments.args),
             )?
         {
             quote!(#driven;)
         } else if let Expr::Await(awaited) = expr {
-            let value = super::operands::Operand::Expr(&awaited.value);
+            let value = Operand::Expr(&awaited.value);
             if analysis::never(&self.model, expr) {
                 let code = self.await_statement(&value, RustType::None)?;
                 quote!(#code unreachable!();)
@@ -262,7 +260,7 @@ impl Emitter<'_, '_> {
         if decorators::decorated(self.program, self.module, def) {
             let decs: Vec<_> = decorators::running(self.program, self.module, def)
                 .into_iter()
-                .map(|d| (d.range(), super::operands::Operand::Expr(&d.expression)))
+                .map(|d| (d.range(), Operand::Expr(&d.expression)))
                 .collect();
             let ty = self.ty(def)?;
             let defaults = self.def_default_operands(def);
@@ -355,25 +353,13 @@ impl Emitter<'_, '_> {
                 orelse,
                 raw: stmt,
                 ..
-            } => self.for_loop(
-                hir_body,
-                stmt_id,
-                super::operands::ForLoopSite(stmt),
-                *body,
-                *orelse,
-            ),
+            } => self.for_loop(hir_body, stmt_id, ForLoopSite(stmt), *body, *orelse),
             HirStmt::While {
                 body,
                 orelse,
                 raw: stmt,
                 ..
-            } => self.while_loop(
-                hir_body,
-                stmt_id,
-                super::operands::WhileLoopSite(stmt),
-                *body,
-                *orelse,
-            ),
+            } => self.while_loop(hir_body, stmt_id, WhileLoopSite(stmt), *body, *orelse),
             HirStmt::If {
                 test,
                 body,
@@ -441,17 +427,17 @@ impl Emitter<'_, '_> {
                 let left = self.expr_id(hir_body, target)?;
                 let (value, ty) = self.augmented(
                     assign.op.into(),
-                    &super::operands::Operand::Expr(&assign.target),
-                    &super::operands::Operand::Expr(&assign.value),
+                    &Operand::Expr(&assign.target),
+                    &Operand::Expr(&assign.value),
                     left,
                 )?;
                 self.assign(name, value, ty)
             }
             HirExpr::Subscript { raw: sub, .. } => self.augment_item(
                 assign.op.into(),
-                &super::operands::Operand::Expr(&assign.target),
-                &super::operands::Operand::Expr(&assign.value),
-                super::operands::SubscriptSite(sub),
+                &Operand::Expr(&assign.target),
+                &Operand::Expr(&assign.value),
+                SubscriptSite(sub),
             ),
             HirExpr::Attribute { raw: attr, .. } => self.augment_attribute(assign, attr),
             _ => bail!(
@@ -500,14 +486,11 @@ impl Emitter<'_, '_> {
                 let (value, ty) = self.expr_id(hir_body, *value)?;
                 self.assign_target(hir_body.expr(*target).ast, value, Source::Typed(ty))
             }
-            HirExprStmtKind::Yield(item) => self.yield_item(
-                item.value
-                    .as_deref()
-                    .map(super::operands::Operand::Expr)
-                    .as_ref(),
-            ),
+            HirExprStmtKind::Yield(item) => {
+                self.yield_item(item.value.as_deref().map(Operand::Expr).as_ref())
+            }
             HirExprStmtKind::YieldFrom(delegation) => {
-                self.yield_from(&super::operands::Operand::Expr(&delegation.value))
+                self.yield_from(&Operand::Expr(&delegation.value))
             }
             HirExprStmtKind::Other => {
                 bail!("{}: unsupported statement", self.location(range.start()))
@@ -545,8 +528,8 @@ impl Emitter<'_, '_> {
                     self.ty(annotation)?;
                 }
                 let (value, ty) = self.annotated(
-                    &super::operands::Operand::Expr(hir_body.expr(value).ast),
-                    &super::operands::Operand::Expr(annotation),
+                    &Operand::Expr(hir_body.expr(value).ast),
+                    &Operand::Expr(annotation),
                 )?;
                 self.assign(name, value, ty)
             }
@@ -573,10 +556,9 @@ impl Emitter<'_, '_> {
                 let (value, ty) = self.expr(&assign.value)?;
                 self.assign(name, value, ty)?;
             }
-            Expr::Subscript(sub) => self.assign_item(
-                super::operands::SubscriptSite(sub),
-                &super::operands::Operand::Expr(&assign.value),
-            )?,
+            Expr::Subscript(sub) => {
+                self.assign_item(SubscriptSite(sub), &Operand::Expr(&assign.value))?;
+            }
             Expr::Attribute(attr) => self.assign_attribute(attr, &assign.value)?,
             Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
                 self.unpack_assignment(elts, &assign.value)?;
@@ -742,18 +724,16 @@ impl Emitter<'_, '_> {
         Ok(match args {
             _ if !args.iter().any(Expr::is_starred_expr) => None,
             [Expr::Starred(starred)] if evaluated > 0 => {
-                let iterable = temporaries.bind(
-                    "p0",
-                    self.starred(&super::operands::Operand::Expr(&starred.value))?,
-                );
+                let iterable =
+                    temporaries.bind("p0", self.starred(&Operand::Expr(&starred.value))?);
                 Some(quote!(#iterable.starred()?))
             }
             _ if evaluated == 0 => {
-                let args = super::operands::positional_args(args);
+                let args = operands::positional_args(args);
                 Some(self.elements(&args)?)
             }
             _ => {
-                let args = super::operands::positional_args(args);
+                let args = operands::positional_args(args);
                 Some(temporaries.bind("p0", self.elements(&args)?))
             }
         })
@@ -827,7 +807,7 @@ impl Emitter<'_, '_> {
                     self.delete(element)?;
                 }
             }
-            Expr::Subscript(sub) => self.delete_item(super::operands::SubscriptSite(sub))?,
+            Expr::Subscript(sub) => self.delete_item(SubscriptSite(sub))?,
             Expr::Attribute(attr) => self.delete_attribute(attr)?,
             _ => bail!(
                 "{}: unsupported deletion target",
@@ -856,7 +836,7 @@ impl Emitter<'_, '_> {
                     Source::Typed(ty) => ty,
                     Source::Boxed => RustType::Value,
                 };
-                self.set_item(super::operands::SubscriptSite(sub), (value, ty))
+                self.set_item(SubscriptSite(sub), (value, ty))
             }
             Expr::Attribute(attr) => self.set_attribute(attr, value, source),
             _ => bail!(
@@ -937,8 +917,7 @@ impl Emitter<'_, '_> {
                 }
             }
             _ => {
-                let Iterated { value: code, kind } =
-                    self.iterated(&super::operands::Operand::Expr(value))?;
+                let Iterated { value: code, kind } = self.iterated(&Operand::Expr(value))?;
                 let code = match kind {
                     Kind::Typed(RustType::Tuple | RustType::Value | RustType::Union(_), _) => code,
                     Kind::Typed(ty, _)
