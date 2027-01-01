@@ -178,7 +178,7 @@ impl Emitter<'_, '_> {
         }
         let (a, l) = self.borrowed_operand(left)?;
         let (b, r) = self.borrowed_operand(right)?;
-        if l == r && !ordering && matches!(l, List | Dict | Tuple) {
+        if l == r && !ordering && matches!(l, List | Dict | Tuple | RustType::WeakRef) {
             let test = quote!(#a.equals(&#b)?);
             return Ok(negate_if(*op != CmpOp::Eq, test));
         }

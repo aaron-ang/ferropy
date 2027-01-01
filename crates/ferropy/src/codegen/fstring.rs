@@ -119,6 +119,7 @@ impl Emitter<'_, '_> {
             | RustType::Generator
             | RustType::AsyncGenerator
             | RustType::Future
+            | RustType::WeakRef
             | RustType::Exception
                 if boxed =>
             {
@@ -211,6 +212,7 @@ impl Emitter<'_, '_> {
             | RustType::Generator
             | RustType::AsyncGenerator
             | RustType::Future
+            | RustType::WeakRef
             | RustType::Exception
             | RustType::None
             | RustType::Optional(_) => {

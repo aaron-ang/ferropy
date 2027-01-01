@@ -71,6 +71,8 @@ pub enum RustType {
     AsyncGenerator,
     /// A future or a task of `asyncio`.
     Future,
+    /// A weak reference (`weakref.ref`).
+    WeakRef,
     /// An iterable that a parameter receives. Each pass over a container
     /// restarts it, while passes over a generator share its items.
     Iterable,
@@ -464,7 +466,8 @@ impl RustType {
             | RustType::Coroutine
             | RustType::Generator
             | RustType::AsyncGenerator
-            | RustType::Future => true,
+            | RustType::Future
+            | RustType::WeakRef => true,
             RustType::Optional(inner) => inner.is_object_or_none(),
             _ => false,
         }
@@ -520,6 +523,7 @@ impl RustType {
             RustType::Coroutine => &RustType::Coroutine,
             RustType::AsyncGenerator => &RustType::AsyncGenerator,
             RustType::Future => &RustType::Future,
+            RustType::WeakRef => &RustType::WeakRef,
             RustType::Generator => &RustType::Generator,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
@@ -613,6 +617,7 @@ impl fmt::Display for RustType {
             RustType::Coroutine => f.write_str("Coroutine"),
             RustType::AsyncGenerator => f.write_str("AsyncGenerator"),
             RustType::Future => f.write_str("Future"),
+            RustType::WeakRef => f.write_str("WeakRef"),
             RustType::Iterable => f.write_str("Iterable"),
             RustType::Object(class) => f.write_str(&class.name),
             RustType::Exception => f.write_str("Exception"),
@@ -650,6 +655,7 @@ impl ToTokens for RustType {
             RustType::Coroutine => quote!(rt::Coroutine),
             RustType::AsyncGenerator => quote!(rt::AsyncGenerator),
             RustType::Future => quote!(rt::asyncio::Future),
+            RustType::WeakRef => quote!(rt::WeakRef),
             RustType::Iterable => quote!(rt::Iterable),
             RustType::Object(class) => {
                 let extended = class.extended;
@@ -729,7 +735,8 @@ pub(crate) fn holds_only_objects<'db>(
                 | RustType::Coroutine
                 | RustType::Generator
                 | RustType::AsyncGenerator
-                | RustType::Future)
+                | RustType::Future
+                | RustType::WeakRef)
         )
     })
 }
@@ -818,6 +825,9 @@ pub fn to_rust_type<'db>(
     if let Some(awaitable) = awaitable(db, environment, ty) {
         return Ok(awaitable);
     }
+    if weakref(db, environment, ty) {
+        return Ok(RustType::WeakRef);
+    }
     if let Some((iterable, _)) = async_iterable(db, environment, ty) {
         return Ok(iterable);
     }
@@ -898,6 +908,30 @@ pub(crate) fn awaitable<'db>(
     } else {
         None
     }
+}
+
+/// Report whether `ty` is an instance of `weakref.ReferenceType` (`weakref.ref`).
+pub(crate) fn weakref<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> bool {
+    let Some(ty) = included(db, ty) else {
+        return false;
+    };
+    if !matches!(aliases::expand(db, ty), Type::NominalInstance(_)) {
+        return false;
+    }
+    builtin_class(
+        db,
+        environment,
+        ty,
+        &[
+            ("ReferenceType", "_weakref"),
+            ("ReferenceType", "weakref"),
+            ("ref", "weakref"),
+        ],
+    )
 }
 
 /// The class of `asyncio` that `ty` is an instance of: `Future` or `Task`.
@@ -1122,6 +1156,9 @@ const BUILTIN_CLASSES: &[(&str, &str)] = &[
     ("object", "builtins"),
     ("type", "builtins"),
     ("NoneType", "types"),
+    ("ReferenceType", "_weakref"),
+    ("ReferenceType", "weakref"),
+    ("ref", "weakref"),
 ];
 
 // Report whether `ty` is a class that the typeshed module `module` defines under
@@ -1427,7 +1464,8 @@ fn hashed<'db>(
                 | RustType::Coroutine
                 | RustType::Generator
                 | RustType::AsyncGenerator
-                | RustType::Future)
+                | RustType::Future
+                | RustType::WeakRef)
         )
     {
         return Some(Vec::new());

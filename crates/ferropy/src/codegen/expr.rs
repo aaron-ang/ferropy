@@ -78,7 +78,8 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
         | RustType::Coroutine
         | RustType::Generator
         | RustType::AsyncGenerator
-        | RustType::Future => {
+        | RustType::Future
+        | RustType::WeakRef => {
             quote!(Value::from(#value.clone()).to_str()?)
         }
         RustType::None | RustType::Optional(_) => {
@@ -129,6 +130,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::Coroutine => ("coroutine", ty),
             RustType::AsyncGenerator => ("async_generator", ty),
             RustType::Future => ("future", ty),
+            RustType::WeakRef => ("weakref", ty),
             RustType::Iterable => ("iterable", ty),
             RustType::Exception => ("exception", ty),
             RustType::Object(_) => return Ok((quote!(object::<#ty>), ty)),
@@ -260,6 +262,7 @@ impl Emitter<'_, '_> {
                         quote!(rt::Class::Program(&rt::asyncio::FUTURE))
                     }
                 }
+                RustType::WeakRef => quote!(rt::Class::WeakRef),
                 RustType::Object(class) => {
                     let description = classes::description(class.index);
                     quote!(rt::Class::Program(&#description))
@@ -981,6 +984,17 @@ impl Emitter<'_, '_> {
             self.only_inspects([attr.value.as_ref()]);
             let class = self.expected(&attr.value, RustType::Class)?;
             return Ok((quote!(#class.name().to_owned()), RustType::String));
+        }
+        if attr.attr.as_str() == "__callback__"
+            && self.ty(attr.value.as_ref())? == RustType::WeakRef
+        {
+            self.only_inspects([attr.value.as_ref()]);
+            let (weak, _) = self.borrowed(&attr.value)?;
+            return self.widened(
+                (quote!(#weak.callback()), RustType::Function.optional()),
+                inferred,
+                attr.start(),
+            );
         }
         if let Some(module) = self.program.module_of(self.module, &attr.value) {
             let guard = self.guard_module(&attr.value)?;

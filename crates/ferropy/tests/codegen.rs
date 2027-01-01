@@ -117,3 +117,5 @@ mod strings;
 mod support;
 #[path = "codegen/unpacking_calls.rs"]
 mod unpacking_calls;
+#[path = "codegen/weakref.rs"]
+mod weakref;

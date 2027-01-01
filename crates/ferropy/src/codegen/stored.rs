@@ -705,6 +705,16 @@ impl Emitter<'_, '_> {
         if self.direct(function)? {
             return Ok(None);
         }
+        if matches!(self.ty(function.as_ref()), Ok(RustType::WeakRef)) {
+            let (callee, _) = self.borrowed(function)?;
+            if call.arguments.is_empty() {
+                return expr::checked(quote!(#callee.call()), inferred).map(Some);
+            }
+            let passing = self.passing(call)?;
+            let callee = quote!(Value::WeakRef(#callee.clone()).function()?);
+            let code = passing.evaluated(&callee);
+            return expr::checked(code, inferred).map(Some);
+        }
         // The caller reports a call of any other value, such as an object. A value
         // that is a function or an object has no type of its own.
         if !matches!(

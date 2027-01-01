@@ -83,7 +83,10 @@ impl<'a> Validator<'a, '_> {
     fn holds_callable(&self, callee: &Expr) -> bool {
         let ty = callee.inferred_type(self.model);
         let function = ty.is_some_and(|ty| {
-            matches!(self.rust_type(ty), Ok(RustType::Function | RustType::Value))
+            matches!(
+                self.rust_type(ty),
+                Ok(RustType::Function | RustType::WeakRef | RustType::Value)
+            )
         });
         function
             && match callee {

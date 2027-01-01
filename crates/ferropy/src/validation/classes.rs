@@ -1351,6 +1351,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.visit_expr(&attr.value);
             return true;
         }
+        if attr.attr.as_str() == "__callback__"
+            && attr.ctx.is_load()
+            && !called
+            && matches!(self.rust_type(ty), Ok(RustType::WeakRef))
+        {
+            self.visit_expr(&attr.value);
+            return true;
+        }
         let found = self.classes.of_type(self.model, ty, self.class);
         if found.is_empty() {
             let held = matches!(self.rust_type(ty), Ok(RustType::Class))

@@ -137,6 +137,15 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
             }
         });
         let finalizer = finalizer.map(|_| quote!(finalizer: rt::Finalizer,));
+        let weakrefable = classes.weakrefable(index);
+        let weakrefs_method = weakrefable.then(|| {
+            quote! {
+                fn weakrefs(&self) -> Option<&rt::WeakRefs> {
+                    Some(&self.weakrefs)
+                }
+            }
+        });
+        let weakrefs = weakrefable.then(|| quote!(weakrefs: rt::WeakRefs,));
         let (id, description) = (format_ident!("C{index}"), format_ident!("D{index}"));
         let name = class.statement.name.as_str();
         let module = &program.modules[class.module].name;
@@ -161,12 +170,13 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
             };
             #[doc = #doc]
             #[derive(Default)]
-            pub(crate) struct #id { #(#fields,)* #extra #raisable #finalizer }
+            pub(crate) struct #id { #(#fields,)* #extra #raisable #finalizer #weakrefs }
             impl rt::Instance for #id {
                 const CLASS: &'static rt::Description = &#description;
                 #state
                 #release
                 #finalize
+                #weakrefs_method
                 #texts
                 #equality
                 #truth

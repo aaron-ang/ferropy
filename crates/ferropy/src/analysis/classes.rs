@@ -303,7 +303,7 @@ impl<'a, 'db> Classes<'a, 'db> {
                     .modules
                     .iter()
                     .map(|module| &**module.parsed.suite()),
-            ),
+            ) || uses_weakref(program),
         };
         for (module, loaded) in program.modules.iter().enumerate() {
             let mut finder = Finder {
@@ -748,6 +748,16 @@ impl<'a, 'db> Classes<'a, 'db> {
         self.line(class).into_iter().any(|class| {
             self.slots(class)
                 .is_none_or(|slots| slots.iter().any(|slot| slot == name || slot == "__dict__"))
+        })
+    }
+
+    /// Report whether instances of `class` support weak references. A class
+    /// without `__slots__` (or inheriting from one) or with `"__weakref__"` in
+    /// its `__slots__` is weakrefable.
+    pub(crate) fn weakrefable(&self, class: usize) -> bool {
+        self.line(class).into_iter().any(|class| {
+            self.slots(class)
+                .is_none_or(|slots| slots.iter().any(|slot| slot == "__weakref__"))
         })
     }
 
@@ -1453,6 +1463,39 @@ pub(crate) fn mangle(class: &str, name: &str) -> String {
     } else {
         format!("_{class}{name}")
     }
+}
+
+// Report whether any module imports `weakref`, whose callbacks run when an
+// object drops and can observe drop order.
+fn uses_weakref(program: &Program) -> bool {
+    struct ImportsWeakref(bool);
+
+    impl<'a> StatementVisitor<'a> for ImportsWeakref {
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            if self.0 {
+                return;
+            }
+            match stmt {
+                Stmt::Import(import)
+                    if import.names.iter().any(|alias| alias.name.as_str() == "weakref") =>
+                {
+                    self.0 = true;
+                }
+                Stmt::ImportFrom(import)
+                    if import.level == 0 && import.module.as_deref() == Some("weakref") =>
+                {
+                    self.0 = true;
+                }
+                _ => ruff_python_ast::statement_visitor::walk_stmt(self, stmt),
+            }
+        }
+    }
+
+    let mut finder = ImportsWeakref(false);
+    for module in &program.modules {
+        finder.visit_body(module.parsed.suite());
+    }
+    finder.0
 }
 
 #[cfg(test)]
