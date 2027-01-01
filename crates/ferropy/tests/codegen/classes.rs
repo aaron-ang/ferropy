@@ -3394,6 +3394,65 @@ fn local_classes_with_same_name_and_nested_readers() {
 }
 
 #[test]
+fn mixins_forward_init_arguments_through_super() {
+    differential::compare(indoc! {r#"
+        class Base:
+            def __init__(self, x: int, y: str = "default", *, ratio: float = 1.5) -> None:
+                self.order: list[str] = ["Base"]
+                self.x = x
+                self.y = y
+                self.ratio = ratio
+
+
+        class Tagged:
+            def __init__(self, tag: str, *args: object, **kwargs: object) -> None:
+                super().__init__(*args, **kwargs)
+                self.tag = tag
+                self.log: list[str] = ["Tagged"]
+
+
+        class Counted:
+            def __init__(self, *args: object, count: int = 0, **kwargs: object) -> None:
+                super().__init__(*args, **kwargs)
+                self.count = count
+
+
+        class Item(Tagged, Counted, Base):
+            pass
+
+
+        a = Item("first", 10, "hi", count=3, ratio=2)
+        print(a.tag, a.count, a.x, a.y, a.ratio, a.order)
+
+        b = Item("second", 20)
+        print(b.tag, b.count, b.x, b.y, b.ratio)
+
+        # Direct instantiation of mixins reaches object.__init__.
+        t = Tagged("alone")
+        print(t.tag, t.log)
+        for bad in [1]:
+            try:
+                Tagged("alone", bad)
+            except TypeError:
+                print("extra positional")
+            try:
+                Tagged("alone", unknown=bad)
+            except TypeError:
+                print("extra keyword")
+
+        # Missing required and unexpected keyword arguments in a subclass raise TypeError.
+        try:
+            Item("missing")
+        except TypeError:
+            print("missing x")
+        try:
+            Item("extra", 1, nope=2)
+        except TypeError:
+            print("unexpected kw")
+    "#});
+}
+
+#[test]
 fn local_dataclass_and_exception_class() {
     differential::compare(indoc! {r"
         from dataclasses import dataclass
@@ -3422,4 +3481,80 @@ fn local_dataclass_and_exception_class() {
         print(run(6))
         print(run(9))
     "});
+}
+
+#[test]
+fn cooperative_mixins_consume_typed_init_parameters_in_mro_order() {
+    differential::compare(indoc! {r#"
+        class Left:
+            def __init__(self, a: int, **kwargs: int | str) -> None:
+                super().__init__(**kwargs)
+                self.a = a
+
+
+        class Right:
+            def __init__(self, b: str, **kwargs: int | str) -> None:
+                super().__init__(**kwargs)
+                self.b = b
+
+
+        class Both(Left, Right):
+            pass
+
+
+        class Swapped(Right, Left):
+            pass
+
+
+        x = Both(a=1, b="two")
+        y = Swapped(b="three", a=4)
+        print(x.a, x.b, y.a, y.b)
+
+
+        class Pair:
+            def __init__(self, first: int, second: str = "s") -> None:
+                self.first = first
+                self.second = second
+
+
+        class Wrap:
+            def __init__(self, *args: int, **kwargs: str) -> None:
+                super().__init__(*args, **kwargs)
+                self.wrapped = True
+
+
+        class WrappedPair(Wrap, Pair):
+            pass
+
+
+        w = WrappedPair(7, second="ok")
+        print(w.first, w.second, w.wrapped)
+
+
+        class Root:
+            def __init__(self, value: object) -> None:
+                self.seen: list[str] = ["Root"]
+
+
+        class Mid(Root):
+            def __init__(self, value: object, label: str) -> None:
+                super().__init__(value)
+                self.label = label
+                self.seen.append("Mid")
+
+
+        class Target(Root):
+            def __init__(self, value: int) -> None:
+                super().__init__(value)
+                self.value = value
+                self.seen.append("Target")
+
+
+        class Combined(Mid, Target):
+            pass
+
+
+        c = Combined(42, "ans")
+        print(c.value, c.label, c.seen)
+    "#});
 }

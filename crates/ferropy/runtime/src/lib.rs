@@ -62,7 +62,7 @@ pub use class::Class;
 pub use compare::Order;
 pub use dict::{DictIter, PyDict, View};
 use error::raise;
-pub use error::{Error, Exception, ExceptionKind, Exit, Raisable, Result, Unhandled};
+pub use error::{Error, Exception, ExceptionKind, Exit, GroupState, Raisable, Result, Unhandled};
 pub use function::Function;
 pub use generator::{
     AsyncGenerator, Coroutine, Generator, Items, Yields, aiter, chained, generate, skipped, yielded,

@@ -100,9 +100,16 @@ impl Emitter<'_, '_> {
                 _ => None,
             };
             let value = if sig.defaults[index].is_some() {
-                self.unpacked_or_default(call, &sig, index, &slot, item)?
+                self.unpacked_or_default(call, &sig, index, &slot, item, overrides)?
             } else {
-                unpacked(call, quote!(bound.required(#slot)), sig.params[index], item)?
+                unpacked(
+                    call,
+                    quote!(bound.required(#slot)),
+                    &sig,
+                    index,
+                    item,
+                    overrides,
+                )?
             };
             arguments[index] = Some((call.start(), value));
         }
@@ -253,9 +260,10 @@ impl Emitter<'_, '_> {
         index: usize,
         slot: &Literal,
         item: Option<RustType>,
+        overrides: bool,
     ) -> Result<Typed> {
         let default = self.fallback(sig, index, call.start())?;
-        let unpacked = unpacked(call, quote!(value), sig.params[index], item)?;
+        let unpacked = unpacked(call, quote!(value), sig, index, item, overrides)?;
         // An iterable takes every default, but joins no other type.
         let ty = match unpacked.1 {
             RustType::Iterable => RustType::Iterable,
@@ -367,16 +375,26 @@ fn join(a: Option<RustType>, b: Option<RustType>) -> Option<RustType> {
     }
 }
 
-// Read `value`, one of the unpacked values with the type `item`, as `target`.
+// Read `value`, one of the unpacked values with the type `item`, as the type
+// of parameter `index` of `sig`.
 fn unpacked(
     call: &ExprCall,
     value: TokenStream,
-    target: RustType,
+    sig: &Signature,
+    index: usize,
     item: Option<RustType>,
+    overrides: bool,
 ) -> Result<Typed> {
-    let target = held(target);
+    let target = held(sig.params[index]);
     match item {
         Some(item) => Consumption::Typed.project(call, value, target, item),
+        None if overrides => {
+            let admitted = sig
+                .annotated
+                .get(index)
+                .and_then(|(_, admitted)| admitted.as_ref());
+            expr::conforming(value, target, admitted)
+        }
         None => expr::unbox(value, target),
     }
 }

@@ -209,11 +209,20 @@ impl Emitter<'_, '_> {
         let Some((class, true)) = self.class_of(expr)? else {
             let made = self.expected(expr, RustType::Exception)?;
             // A group that a value names needs a new mark, which
-            // `raised_anew` gives it. A value of a class of the program is
+            // `raised_anew` gives it. A non-group class of the program is
             // never a group, and an unknown type may be one.
-            let program = self.ty(expr)?.receivers().is_some();
-            let ty = expr.inferred_type(&self.model);
-            let anew = !program && ty.is_none_or(|ty| exceptions::may_be_group(&self.model, ty));
+            let receivers = self.ty(expr)?.receivers();
+            let anew = match receivers {
+                Some(receivers) => self
+                    .program
+                    .classes
+                    .concrete(receivers)
+                    .into_iter()
+                    .any(|class| self.classes.is_group(class)),
+                None => expr
+                    .inferred_type(&self.model)
+                    .is_none_or(|ty| exceptions::may_be_group(&self.model, ty)),
+            };
             return Ok((made, anew));
         };
         let ClassGuard::Declared(guard) = self.class_guard(expr, "calling")? else {
@@ -279,12 +288,19 @@ impl Emitter<'_, '_> {
         let (new, ty) = (classes::new(class), self.program.classes.exact(class));
         let object = (quote!(object), ty);
         let arguments = self.elements(args)?;
-        let kind = format_ident!("{builtin}");
         let state = state(&object);
+        let init = if self.classes.is_group(class) {
+            let is_exception_group = self.classes.is_exception_group(class);
+            let group = group_state(&object);
+            quote!(#group.initialize(&#state, #is_exception_group, arguments)?;)
+        } else {
+            let kind = format_ident!("{builtin}");
+            quote!(#state.initialize(rt::ExceptionKind::#kind, arguments);)
+        };
         let code = quote!(({
             let arguments = #arguments;
             let object = #new;
-            #state.initialize(rt::ExceptionKind::#kind, arguments);
+            #init
             object
         }));
         Ok((code, ty))
@@ -355,6 +371,17 @@ impl Emitter<'_, '_> {
         given: &[TokenStream],
         unpacked: bool,
     ) -> TokenStream {
+        if self.classes.is_group(class) {
+            let is_exception_group = self.classes.is_exception_group(class);
+            let given = if unpacked {
+                quote!([&[#(#given),*], rest.positional()].concat())
+            } else {
+                quote!(vec![#(#given),*])
+            };
+            return quote! {
+                object.group.initialize(&object.raisable, #is_exception_group, #given)?;
+            };
+        }
         if !self.keeps_arguments(class) {
             return TokenStream::new();
         }
@@ -492,7 +519,45 @@ impl Emitter<'_, '_> {
 
     // Emit `split`, `subgroup` or `derive` on the exception group `attr`
     // reads a method of. Python evaluates the receiver before the argument.
-    pub(super) fn group_method(&mut self, attr: &ExprAttribute, args: &[Expr]) -> Result<Typed> {
+    pub(super) fn group_method(
+        &mut self,
+        attr: &ExprAttribute,
+        args: &[Expr],
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let (receiver, ty) = self.borrowed(&attr.value)?;
+        let receiver = match ty {
+            RustType::Exception => quote!(&#receiver),
+            RustType::Object(_) => quote!(&rt::Exception::from(#receiver.clone())),
+            _ => {
+                let (converted, _) = expr::unbox(quote!(#receiver.clone()), RustType::Exception)?;
+                quote!(&#converted)
+            }
+        };
+        self.run_group_method(attr, &receiver, args, false, inferred)
+    }
+
+    // Emit `super().split`, `super().subgroup` or `super().derive` against the
+    // built-in `BaseExceptionGroup` implementation.
+    pub(super) fn super_group_method(
+        &mut self,
+        attr: &ExprAttribute,
+        object: &TokenStream,
+        args: &[Expr],
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let receiver = quote!(&rt::Exception::from(#object));
+        self.run_group_method(attr, &receiver, args, true, inferred)
+    }
+
+    fn run_group_method(
+        &mut self,
+        attr: &ExprAttribute,
+        receiver: &TokenStream,
+        args: &[Expr],
+        default_derive: bool,
+        inferred: RustType,
+    ) -> Result<Typed> {
         let [arg] = args else {
             bail!(
                 "{}: `{}` with other than one argument",
@@ -500,14 +565,24 @@ impl Emitter<'_, '_> {
                 attr.attr
             );
         };
-        let (receiver, _) = self.borrowed(&attr.value)?;
         if attr.attr.as_str() == "derive" {
             let sequence = self.boxed(arg)?;
+            let method = if default_derive {
+                quote!(derive_default)
+            } else {
+                quote!(derive)
+            };
             let code = quote!({
-                let group = &#receiver;
-                group.derive(#sequence)?
+                let group = #receiver;
+                group.#method(#sequence)?
             });
-            return Ok((code, RustType::Exception));
+            let result = (code, RustType::Exception);
+            return if matches!(inferred, RustType::Object(_) | RustType::Union(_)) {
+                let code = self.converted(result, inferred, attr.start())?;
+                Ok((code, inferred))
+            } else {
+                Ok(result)
+            };
         }
         let error = format_ident!("error");
         let (guards, test) = self.exception_test(&error, arg, &quote!(rt::Class::matched))?;
@@ -517,7 +592,7 @@ impl Emitter<'_, '_> {
             (quote!(subgroup), RustType::Exception.optional())
         };
         let code = quote!({
-            let group = &#receiver;
+            let group = #receiver;
             #guards
             group.#method(|#error| #test)?
         });
@@ -970,6 +1045,14 @@ fn state((exception, ty): &Typed) -> TokenStream {
     }
 }
 
+fn group_state((exception, ty): &Typed) -> TokenStream {
+    match ty {
+        RustType::Object(class) if class.extended => quote!(#exception.group()),
+        RustType::Object(_) => quote!(#exception.group),
+        _ => unreachable!("group_state called on non-object"),
+    }
+}
+
 // Read the attribute `name` of `exception`, which a built-in class defines.
 pub(super) fn inherited(exception: &Typed, name: &str) -> Result<Typed> {
     let attribute = Attribute::named(name).context("not an attribute of an exception")?;
@@ -979,11 +1062,19 @@ pub(super) fn inherited(exception: &Typed, name: &str) -> Result<Typed> {
 // Read an attribute that a built-in class defines, of `exception`.
 pub(super) fn read(exception: &Typed, attribute: Attribute) -> Typed {
     let state = state(exception);
-    let (code, _) = exception;
+    let (code, ty) = exception;
     match attribute {
         Attribute::Args => (quote!(#state.args()), RustType::Tuple),
         Attribute::Cause => (quote!(#state.cause()), RustType::Exception.optional()),
         Attribute::Code | Attribute::Value => (quote!(#state.kept()), RustType::Value),
+        Attribute::Message if matches!(ty, RustType::Object(_)) => {
+            let group = group_state(exception);
+            (quote!(#group.message()), RustType::String)
+        }
+        Attribute::Exceptions if matches!(ty, RustType::Object(_)) => {
+            let group = group_state(exception);
+            (quote!(#group.children()), RustType::Tuple)
+        }
         Attribute::Message => (quote!(#code.group_message()?), RustType::String),
         Attribute::Exceptions => (quote!(#code.exceptions()?), RustType::Tuple),
     }

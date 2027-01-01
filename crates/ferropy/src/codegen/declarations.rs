@@ -18,7 +18,7 @@ use super::{
 };
 use crate::analysis::{
     self,
-    classes::{Role, Scope},
+    classes::{Lookup, Role, Scope},
     decorators,
     dunder::Dunder,
 };
@@ -127,6 +127,19 @@ impl Emitter<'_, '_> {
                 let key = classes::copy_key(key, owner, index);
                 Rc::make_mut(&mut self.shared.inherited).insert((owner_class.module, key));
             }
+        }
+        if self.classes.is_group(index)
+            && let Lookup::Function {
+                owner,
+                role: Role::Method,
+                ..
+            } = self.classes.lookup(index, "derive")
+            && owner != index
+        {
+            let owner_class = &self.classes.entries[owner];
+            let key = classes::method_key(&owner_class.statement.name, "derive", Role::Method);
+            let key = classes::copy_key(key, owner, index);
+            Rc::make_mut(&mut self.shared.inherited).insert((owner_class.module, key));
         }
         Ok(())
     }

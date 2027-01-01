@@ -624,7 +624,7 @@ pub(crate) fn inherited(object: &AnyObject) -> Result<String> {
         if !seen.insert(object.id()) {
             return Err(raise!(RecursionError, "maximum recursion depth exceeded"));
         }
-        if let Some(group) = Group::of(&object) {
+        if let Some(group) = object.group() {
             return Ok(group.summary());
         }
         let shown = match (formatter(object.class()), state.args().values()) {
@@ -727,7 +727,7 @@ impl fmt::Display for Exception {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&line(self.class(), &self.message()))?;
         if let Repr::Object(object) = &self.0
-            && let Some(group) = Group::of(object)
+            && let Some(group) = object.group()
         {
             group.write_nested(f)?;
         }
@@ -804,7 +804,7 @@ pub type Result<T> = result::Result<T, Exception>;
 mod group;
 mod unhandled;
 
-pub(crate) use group::Group;
+pub use group::GroupState;
 pub use unhandled::Unhandled;
 
 #[cfg(test)]

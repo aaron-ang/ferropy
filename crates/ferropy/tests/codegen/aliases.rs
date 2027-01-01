@@ -696,14 +696,18 @@ fn aliases_name_exception_groups() {
 }
 
 #[test]
-fn rejects_a_base_class_through_an_alias_of_a_group() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
+fn subclasses_a_base_class_through_an_alias_of_a_group() {
+    differential::compare(indoc! {r#"
         Group = ExceptionGroup
 
 
         class Errors(Group):
             pass
-    "}), @"input.py:4:14: error[unsupported-syntax] class that inherits from `ExceptionGroup` is not supported yet");
+
+
+        err = Errors("batch", [ValueError("a"), TypeError("b")])
+        print(type(err).__name__, err.message, len(err.exceptions), isinstance(err, Group))
+    "#});
 }
 
 #[test]

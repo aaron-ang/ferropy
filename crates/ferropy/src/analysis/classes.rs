@@ -573,6 +573,19 @@ impl<'a, 'db> Classes<'a, 'db> {
             .collect()
     }
 
+    /// Report whether `class` inherits from `BaseExceptionGroup` or
+    /// `ExceptionGroup`.
+    pub(crate) fn is_group(&self, class: usize) -> bool {
+        self.exceptions(class)
+            .iter()
+            .any(|&name| exceptions::is_group(name))
+    }
+
+    /// Report whether `class` inherits from `ExceptionGroup`.
+    pub(crate) fn is_exception_group(&self, class: usize) -> bool {
+        self.exceptions(class).contains(&"ExceptionGroup")
+    }
+
     /// Report whether a built-in exception that `class` inherits from defines
     /// `name`.
     pub(crate) fn inherits_builtin(&self, class: usize, name: &str) -> bool {

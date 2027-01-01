@@ -115,12 +115,19 @@ pub(crate) fn hierarchy<'db>(
     };
     if !known.contains_key(name) {
         let source = SemanticModel::new(db, definition.program_file(db));
-        let base = class.bases().first();
+        let base = class.bases().first().map(|base| match base {
+            Expr::Subscript(subscript) => subscript.value.as_ref(),
+            _ => base,
+        });
         let base = base.and_then(|base| base.inferred_type(&source));
         let base = base.and_then(|base| hierarchy(&source, base, known));
         let mut members = classes::names(&source, class);
         if initializes(name) {
             members.insert("__init__".to_owned());
+        }
+        // Stubs declare these only as `@overload`, which `classes::names` skips.
+        if name == "BaseExceptionGroup" {
+            members.extend(["derive", "split", "subgroup"].map(str::to_owned));
         }
         members.extend(texts(name).iter().map(Dunder::to_string));
         known.insert(name, Builtin { base, members });

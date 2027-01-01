@@ -81,6 +81,12 @@ impl<'a> Validator<'a, '_> {
             {
                 let construct = format!("{matcher} `{name}`");
                 self.unsupported(class.range(), &Unsupported::new(construct, false));
+            } else if let Some(index) = self.named_class(class)
+                && self.classes.is_group(index)
+            {
+                let name = &self.classes.entries[index].statement.name;
+                let construct = format!("{matcher} `{name}`");
+                self.unsupported(class.range(), &Unsupported::new(construct, false));
             }
         }
     }

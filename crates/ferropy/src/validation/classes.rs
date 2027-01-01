@@ -191,20 +191,22 @@ impl<'a, 'db> Validator<'a, 'db> {
                     "base class other than the name of a class"
                 }
                 Base::Class(_) => continue,
-                // Groups are supported, but a class cannot inherit from one yet.
-                Base::Exception(name) => {
-                    match exceptions::uncreatable(name)
-                        .or(exceptions::is_group(name).then_some(true))
-                    {
-                        Some(planned) => {
-                            let construct = format!("class that inherits from `{name}`");
-                            self.unsupported(expr.range(), &Unsupported::new(construct, planned));
-                            continue;
-                        }
-                        None if expr.is_name_expr() => continue,
-                        None => "base class other than the name of a class",
+                Base::Exception(name) => match exceptions::uncreatable(name) {
+                    Some(planned) => {
+                        let construct = format!("class that inherits from `{name}`");
+                        self.unsupported(expr.range(), &Unsupported::new(construct, planned));
+                        continue;
                     }
-                }
+                    None if expr.is_name_expr() => continue,
+                    None if exceptions::is_group(name)
+                        && expr
+                            .as_subscript_expr()
+                            .is_some_and(|sub| sub.value.is_name_expr()) =>
+                    {
+                        continue;
+                    }
+                    None => "base class other than the name of a class",
+                },
                 Base::External(_) if analysis::builtin(self.model, expr, "object") => continue,
                 Base::External(_) if analysis::builtin(self.model, expr, "type") => continue,
                 Base::External(_) => "base class from outside the program",
@@ -241,6 +243,20 @@ impl<'a, 'db> Validator<'a, 'db> {
                         self.unsupported(range, &Unsupported::new(construct, true));
                     }
                 }
+            } else if name == "derive" && classes.is_group(index) {
+                if let MemberKind::Function(def, Role::Method) = member.kind {
+                    let parameters = &def.parameters;
+                    let positional = parameters.posonlyargs.len() + parameters.args.len();
+                    if positional != 2 || parameters.len() != 2 {
+                        let construct =
+                            "`derive` with parameters other than `self` and the exceptions";
+                        self.unsupported(member.range, &Unsupported::new(construct, false));
+                    }
+                } else {
+                    let construct = "binding `derive`, which a built-in exception defines, \
+                                     to something other than a method";
+                    self.unsupported(member.range, &Unsupported::new(construct, false));
+                }
             } else if !syntax::special_name(name) && classes.inherits_builtin(index, name) {
                 let construct = format!(
                     "binding `{name}`, which a built-in exception defines, in a class body"
@@ -269,6 +285,20 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // Report whether every value of `ty` is an instance of `BaseExceptionGroup`
+    // or a subclass of it defined in the program.
+    fn is_group_type(&self, ty: Type<'db>) -> bool {
+        exceptions::instance_of(self.model, ty, "BaseExceptionGroup")
+            || match self.rust_type(ty) {
+                Ok(RustType::Object(class)) => self.classes.is_group(class.index),
+                Ok(RustType::Union(union)) => union
+                    .members
+                    .iter()
+                    .all(|class| self.classes.is_group(class.index)),
+                _ => false,
+            }
+    }
+
     // Check a method of an exception group that `call` calls, and report
     // whether the argument is a class or classes, which the caller must not
     // visit as a value.
@@ -284,13 +314,31 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Some(ty) = attr.value.inferred_type(self.model) else {
             return false;
         };
-        if !exceptions::instance_of(self.model, ty, "BaseExceptionGroup") {
+        if !self.is_group_type(ty) {
             return false;
         }
         let [argument] = call.arguments.args.as_ref() else {
             return false;
         };
         if attr.attr.as_str() == "derive" {
+            // A subclass that overrides `derive` accepts whatever parameter
+            // type its method declares.
+            let overrides = match self.rust_type(ty) {
+                Ok(RustType::Object(class)) => matches!(
+                    self.classes.lookup(class.index, "derive"),
+                    Lookup::Function { .. }
+                ),
+                Ok(RustType::Union(union)) => union.members.iter().all(|class| {
+                    matches!(
+                        self.classes.lookup(class.index, "derive"),
+                        Lookup::Function { .. }
+                    )
+                }),
+                _ => false,
+            };
+            if overrides {
+                return false;
+            }
             // ty already rejects a call that no overload accepts.
             let sequence = argument
                 .inferred_type(self.model)
@@ -1541,9 +1589,9 @@ impl<'a, 'db> Validator<'a, 'db> {
     // a class holds, rather than one of the class's methods.
     pub(super) fn holds_function(&self, attr: &ExprAttribute) -> bool {
         !syntax::special_name(&attr.attr)
-            && self
-                .found(attr)
-                .is_some_and(|lookup| !matches!(lookup, Lookup::Function { .. }))
+            && self.found(attr).is_some_and(|lookup| {
+                !matches!(lookup, Lookup::Function { .. } | Lookup::Exception(_))
+            })
             && attr.inferred_type(self.model).is_some_and(|ty| {
                 rust_type::is_function(self.model.db(), ty)
                     || self.rust_type(ty) == Ok(RustType::Class)
@@ -1599,7 +1647,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     ) -> bool {
         let named = exceptions::builtin_line(self.model, &attr.value).is_some();
         let attribute = Attribute::named(&attr.attr);
-        let group = exceptions::instance_of(self.model, ty, "BaseExceptionGroup");
+        let group = self.is_group_type(ty);
         let several = match self.rust_type(ty) {
             Ok(RustType::Exception) => true,
             Ok(RustType::Object(class)) => {
@@ -1710,7 +1758,10 @@ impl<'a, 'db> Validator<'a, 'db> {
         let dunder = name.parse::<Dunder>().ok();
         let text = dunder.is_some_and(Dunder::converts_to_text);
         if let Lookup::Exception(_) = lookup {
-            let runs = called && (on_class && dunder == Some(Dunder::Init) || text);
+            let runs = called
+                && (on_class && dunder == Some(Dunder::Init)
+                    || text
+                    || !on_class && exceptions::is_group_method(name));
             let available = !called && !on_class && !attr.ctx.is_del();
             if available && attr.ctx.is_load() && Attribute::named(name) == Some(Attribute::Value) {
                 return Some(unread_value());
@@ -1945,7 +1996,8 @@ impl Validator<'_, '_> {
         let meta_type_hook = self.classes.is_metaclass(class)
             && matches!(dunder, Some(Dunder::New | Dunder::Init | Dunder::Call));
         if let Lookup::Exception(_) = found {
-            let known = called && (!on_class && default || ends);
+            let known =
+                called && (!on_class && (default || exceptions::is_group_method(&name)) || ends);
             return (!known).then(|| builtin_attribute(&name));
         }
         if syntax::special_name(&name) && !(called && dunder.is_some()) {
