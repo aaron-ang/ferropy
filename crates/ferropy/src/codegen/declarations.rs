@@ -16,7 +16,12 @@ use super::{
     Emitter, Signature, classes,
     state::{Capture, Coroutine, Kind},
 };
-use crate::analysis::{self, classes::Role, decorators, dunder::Dunder};
+use crate::analysis::{
+    self,
+    classes::{Role, Scope},
+    decorators,
+    dunder::Dunder,
+};
 use crate::exports;
 use crate::rust_type::RustType;
 
@@ -62,6 +67,16 @@ impl Emitter<'_, '_> {
                 }
             }
         }
+        let local_classes: Vec<&StmtClassDef> = self
+            .classes
+            .entries
+            .iter()
+            .filter(|entry| entry.module == self.module && matches!(entry.scope, Scope::Function))
+            .map(|entry| entry.statement)
+            .collect();
+        for class in local_classes {
+            self.declare_class(class, TextSize::default())?;
+        }
         Ok(())
     }
 
@@ -69,9 +84,10 @@ impl Emitter<'_, '_> {
     // the functions in its body.
     fn declare_class(&mut self, class: &StmtClassDef, last_effect: TextSize) -> Result<()> {
         let index = self.classes.defined_by(&self.model, class);
+        let class_key = self.classes.entries[index].key.clone();
         let signature = Signature {
             module: self.module,
-            name: class.name.to_string(),
+            name: class_key.clone(),
             last_effect,
             index: self.functions.len(),
             block: false,
@@ -85,10 +101,9 @@ impl Emitter<'_, '_> {
             returns: self.program.classes.object(index),
             needs_wide: false,
             stored: false,
-            decorated: false,
             coroutine: None,
         };
-        Rc::make_mut(&mut self.functions).insert(class.name.to_string(), signature);
+        Rc::make_mut(&mut self.functions).insert(class_key, signature);
         // Each class that inherits a method has its own copy, whose `self` has
         // the type of that class's objects.
         for concrete in self.program.classes.family(index).collect::<Vec<_>>() {
@@ -108,8 +123,7 @@ impl Emitter<'_, '_> {
                 && owner != index
             {
                 let owner_class = &self.classes.entries[owner];
-                let key =
-                    classes::method_key(&owner_class.statement.name, name.into(), Role::Method);
+                let key = classes::method_key(&owner_class.key, name.into(), Role::Method);
                 let key = classes::copy_key(key, owner, index);
                 Rc::make_mut(&mut self.shared.inherited).insert((owner_class.module, key));
             }
@@ -292,7 +306,6 @@ impl Emitter<'_, '_> {
                 && top
                 && exports::selected(self.program, def),
             stored: false,
-            decorated: role.is_none() && decorators::decorated(self.program, self.module, def),
             coroutine: Coroutine::of(def, &key),
         };
         Rc::make_mut(&mut self.functions).insert(key, signature);

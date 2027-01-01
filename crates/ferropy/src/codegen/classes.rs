@@ -44,7 +44,7 @@ use crate::analysis::{
     self,
     aliases::{self, InferredType},
     class_patterns,
-    classes::{Base, Classes, Lookup, MemberKind, Role, generic_base},
+    classes::{Base, Classes, Lookup, MemberKind, Role, Scope, generic_base},
     decorators,
     dunder::Dunder,
     exceptions::Attribute,
@@ -241,7 +241,7 @@ fn hook<'a>(
 ) -> Option<&'a Signature> {
     let defining = classes.method_owner(index, name)?;
     let owner = &classes.entries[defining];
-    let key = method_key(&owner.statement.name, name.into(), Role::Method);
+    let key = method_key(&owner.key, name.into(), Role::Method);
     shared.signatures[owner.module].get(&copy_key(key, defining, index))
 }
 
@@ -269,7 +269,7 @@ fn callable(classes: &Classes, shared: &Shared, index: usize) -> Option<TokenStr
     }
     let (defining, _) = classes.defined(index, Dunder::Call)?;
     let owner = &classes.entries[defining];
-    let key = method_key(&owner.statement.name, CALL, Role::Method);
+    let key = method_key(&owner.key, CALL, Role::Method);
     let global = (owner.module, stored::value_key(&key));
     // A class that the gate rejects stores no function.
     let (slot, _) = shared.globals.get(&global)?;
@@ -885,13 +885,35 @@ impl Emitter<'_, '_> {
         };
         let class = &self.classes.entries[class];
         let declared = &self.shared.signatures;
-        let name = class.statement.name.as_str();
+        let name = class.key.as_str();
         let known = match declared.get(class.module) {
             Some(functions) => functions.contains_key(name),
             None => self.functions.contains_key(name),
         };
         if !known && self.shared.rejected() {
             return Ok(ClassGuard::Undeclared);
+        }
+        if matches!(class.scope, Scope::Function)
+            && let Expr::Name(name) = expr
+        {
+            if self.poisoned.contains(name.id.as_str()) {
+                return Ok(ClassGuard::Undeclared);
+            }
+            if self.locals.contains_key(name.id.as_str())
+                || self.comprehension_variable(name.id.as_str()).is_some()
+            {
+                return Err(Unsupported::operation(
+                    name,
+                    format!("{verb} `{}` where a local variable shadows it", name.id),
+                ));
+            }
+            let own = self.function.as_deref().is_some_and(|enclosing| {
+                class.key == format!("{enclosing}.<locals>.{}", class.statement.name)
+            });
+            if own && !self.bound.contains(name.id.as_str()) {
+                return Err(calls::unrun(name, verb));
+            }
+            return Ok(ClassGuard::Declared(None));
         }
         // The type gives the class that an alias names, so only the alias itself
         // needs a check.
@@ -930,7 +952,7 @@ impl Emitter<'_, '_> {
         role: Role,
     ) -> Option<Signature> {
         let class = &self.classes.entries[owner];
-        let key = method_key(&class.statement.name, name, role);
+        let key = method_key(&class.key, name, role);
         let key = copy_key(key, owner, concrete);
         let sig = if class.module == self.module {
             self.functions.get(&key).cloned()
@@ -1809,7 +1831,7 @@ impl Emitter<'_, '_> {
     // `name`, widened to also hold `ty`.
     pub(super) fn class_value(&mut self, class: usize, name: &str, ty: RustType) -> Typed {
         let class = &self.classes.entries[class];
-        let key = format!("{}.{name}", class.statement.name);
+        let key = format!("{}.{name}", class.key);
         let (path, _) = self.global(class.module, &key, ty);
         let storage = self.widen_global(class.module, &key, ty);
         (path, storage)
@@ -2576,7 +2598,11 @@ impl Emitter<'_, '_> {
         self.class_body = outer;
         self.init_subclass(class, body?)?;
         self.store_field_defaults(index)?;
-        self.bind_import(&class.name);
+        if self.returns.is_some() {
+            self.bound.insert(class.name.to_string());
+        } else {
+            self.bind_import(&class.name);
+        }
         Ok(())
     }
 
@@ -2599,7 +2625,7 @@ impl Emitter<'_, '_> {
             Stmt::FunctionDef(def) => {
                 self.check_markers(&def.decorator_list)?;
                 let (name, role) = self.classes.role_of(class, def);
-                let owner = &self.classes.entries[class].statement.name;
+                let owner = &self.classes.entries[class].key;
                 let key = method_key(owner, &name, role);
                 if role == Role::Decorated {
                     return self
@@ -2691,7 +2717,7 @@ impl Emitter<'_, '_> {
         if !own.stored && !called {
             return Ok(());
         }
-        let owner = &self.classes.entries[class].statement.name;
+        let owner = &self.classes.entries[class].key;
         let key = method_key(owner, name, role);
         let at = def.name.start();
         let mut values = Vec::new();
@@ -2750,7 +2776,7 @@ impl Emitter<'_, '_> {
             return Ok(Some(quote!(rt::Global::get(&#path))));
         }
         let module = self.classes.entries[owner].module;
-        let key = method_key(&self.classes.entries[owner].statement.name, name, role);
+        let key = method_key(&self.classes.entries[owner].key, name, role);
         let Some(sig) = self.method_signature(owner, owner, name, role) else {
             return Ok(None);
         };
@@ -2854,7 +2880,11 @@ impl Emitter<'_, '_> {
             .filter(|def| !decorators::overload(&self.model, def))
             .map(|def| {
                 let (name, role) = self.classes.role_of(index, def);
-                (def, method_key(&class.name, &name, role), role)
+                (
+                    def,
+                    method_key(&self.classes.entries[index].key, &name, role),
+                    role,
+                )
             })
             .collect()
     }

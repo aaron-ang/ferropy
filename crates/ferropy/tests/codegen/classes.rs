@@ -3285,3 +3285,141 @@ fn an_override_whose_first_parameter_an_unpacked_keyword_names_raises() {
             run(Child(), {name: 1})
     "#});
 }
+
+#[test]
+fn classes_defined_in_functions() {
+    differential::compare(indoc! {r#"
+        def trace_size(offset: int) -> int:
+            print("body", offset)
+            return offset + 3
+
+
+        def outer(offset: int) -> int:
+            print("before", offset)
+
+            class Local:
+                size = trace_size(offset)
+
+                def __init__(self, v: int) -> None:
+                    self.v = v
+
+                def val(self, extra: int = offset) -> int:
+                    return self.v + extra + self.size
+
+                @classmethod
+                def from_double(cls, v: int) -> "Local":
+                    return cls(v * 2)
+
+                @staticmethod
+                def tag() -> int:
+                    return 7
+
+            make = Local
+            kinds = [Local]
+            a = make(2)
+            b = Local.from_double(3)
+            print("after", a.val(), b.val(1), Local.size, Local.tag(), len(kinds))
+            return a.val() + b.val(1)
+
+
+        print(outer(10))
+        print(outer(20))
+    "#});
+}
+
+#[test]
+fn local_class_inheritance_and_returning_base() {
+    differential::compare(indoc! {r"
+        class Base:
+            def value(self) -> int:
+                return 0
+
+
+        def make(n: int) -> Base:
+            class Step(Base):
+                def __init__(self, v: int) -> None:
+                    self.v = v
+
+                def value(self) -> int:
+                    return super().value() + self.v
+
+            class Double(Step):
+                def value(self) -> int:
+                    return super().value() * 2
+
+            return Double(n)
+
+
+        a = make(3)
+        b = make(5)
+        print(a.value(), b.value(), isinstance(a, Base))
+    "});
+}
+
+#[test]
+fn local_classes_with_same_name_and_nested_readers() {
+    differential::compare(indoc! {r#"
+        class Item:
+            label = "module"
+
+
+        def first() -> str:
+            class Item:
+                label = "first"
+
+                def get(self) -> str:
+                    return self.label
+
+            def read() -> str:
+                return Item().get()
+
+            return read()
+
+
+        def second() -> str:
+            def inner() -> str:
+                class Item:
+                    label = "second"
+
+                    def get(self) -> str:
+                        return self.label
+
+                return Item().get()
+
+            return inner()
+
+
+        print(Item.label, first(), second())
+    "#});
+}
+
+#[test]
+fn local_dataclass_and_exception_class() {
+    differential::compare(indoc! {r"
+        from dataclasses import dataclass
+
+
+        def run(scale: int) -> int:
+            @dataclass
+            class Pair:
+                a: int
+                b: int = scale
+
+                def total(self) -> int:
+                    return self.a + self.b
+
+            class LocalError(Exception):
+                def __init__(self, code: int) -> None:
+                    self.code = code
+
+            p = Pair(4)
+            try:
+                raise LocalError(p.total())
+            except LocalError as err:
+                return err.code
+
+
+        print(run(6))
+        print(run(9))
+    "});
+}

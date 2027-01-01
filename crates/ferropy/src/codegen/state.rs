@@ -161,8 +161,6 @@ pub(super) struct Signature {
     pub(super) needs_wide: bool,
     // Whether code reads the function as a value.
     pub(super) stored: bool,
-    // Whether the function's `def` runs decorators that bind its name as a value.
-    pub(super) decorated: bool,
     // The coroutines that calls of an `async` function make, whose result is
     // `returns`.
     pub(super) coroutine: Option<Coroutine>,

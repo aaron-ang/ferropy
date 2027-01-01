@@ -836,7 +836,7 @@ pub(super) fn specialized((code, ty): Typed, inferred: RustType) -> Result<Typed
 
 // Reject `verb` applied to the function or class `name` where some path may
 // not have run its definition.
-fn unrun(name: &ExprName, verb: &str) -> anyhow::Error {
+pub(super) fn unrun(name: &ExprName, verb: &str) -> anyhow::Error {
     Unsupported::unbound(
         name,
         format!("{verb} `{}` where its definition may not have run", name.id),

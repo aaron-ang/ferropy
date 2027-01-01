@@ -3,11 +3,12 @@
 use anyhow::{Result, anyhow};
 
 use quote::quote;
-use ruff_python_ast::StmtFunctionDef;
+use ruff_python_ast::{Expr, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::{Emitter, Signature, expr::Typed, state::Capture};
 use crate::analysis::{self, closure};
+use crate::program::FunctionRead;
 
 use super::declarations::nested_key;
 use super::functions::{boundary, held};
@@ -26,6 +27,12 @@ impl Emitter<'_, '_> {
         let outlives = nested.is_async || analysis::yields(nested);
         let mut captures: Vec<(Capture, RustType)> = Vec::new();
         for free in closure::free_names(&self.model, parsed, nested) {
+            if self
+                .program
+                .names_class_statically(self.module, &Expr::Name(free.name.clone()))
+            {
+                continue;
+            }
             let name = free.name.id.as_str();
             let (binder, binder_key) = chain
                 .iter()
@@ -36,10 +43,12 @@ impl Emitter<'_, '_> {
                         self.location(free.name.start())
                     )
                 })?;
-            let found = if let Some(sibling) = self
-                .functions
-                .get(&nested_key(binder_key, name))
-                .filter(|sig| !sig.decorated)
+            let direct = self
+                .program
+                .function_read(self.module, &Expr::Name(free.name.clone()))
+                == FunctionRead::Direct;
+            let found = if direct
+                && let Some(sibling) = self.functions.get(&nested_key(binder_key, name))
             {
                 sibling
                     .captures
