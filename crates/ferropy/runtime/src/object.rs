@@ -14,7 +14,7 @@ use std::{
     fmt, iter,
     ops::Deref,
     ptr,
-    rc::Rc,
+    rc::{Rc, Weak},
     result,
     thread::LocalKey,
 };
@@ -23,8 +23,8 @@ use num_traits::Zero;
 
 use crate::{
     Class, Exception, ExceptionKind, Function, Generator, Global, Order, PyDict, PyInt, PyNumber,
-    PyTuple, Raisable, Result, Value, compare, deferred, eprintln, error, function::Passed, hash,
-    key::Refusal, raise, repr, value,
+    PyTuple, Raisable, Result, Value, WeakRefs, compare, deferred, eprintln, error,
+    function::Passed, hash, key::Refusal, raise, repr, value,
 };
 
 mod extra;
@@ -95,6 +95,11 @@ pub trait Instance: Sized + 'static {
 
     /// The state of the instance's `__del__`, for a class that has one.
     fn finalizer(&self) -> Option<&Finalizer> {
+        None
+    }
+
+    /// Weak references registered on the instance, for a weakrefable class.
+    fn weakrefs(&self) -> Option<&WeakRefs> {
         None
     }
 
@@ -461,10 +466,15 @@ pub struct Object<T: Instance>(Rc<Body<T>>);
 
 struct Body<T: Instance>(T);
 
-// Runs once no handle is left. Values nested in the attributes are released
-// from a list, so a long chain of objects does not overflow the stack.
+// Runs once no handle is left. Weakref callbacks run first (with strong count
+// already zero, so every reference sees `None`), then nested attribute values
+// are released from a list so a long chain of objects does not overflow the
+// stack.
 impl<T: Instance> Drop for Body<T> {
     fn drop(&mut self) {
+        if let Some(weakrefs) = self.0.weakrefs() {
+            weakrefs.clear();
+        }
         let mut values = Vec::new();
         self.0.release(&mut values);
         value::release(values);
@@ -582,9 +592,10 @@ impl<T: Instance> fmt::Debug for Object<T> {
 /// An object whose class is known only at run time.
 pub struct AnyObject(Rc<dyn Erased>);
 
-trait Erased: Any {
+pub(crate) trait Erased: Any {
     fn class(&self) -> &'static Description;
     fn raisable(&self) -> Option<&Raisable>;
+    fn weakrefs(&self) -> Option<&WeakRefs>;
     fn finalizes(&self) -> bool;
     fn finalize(self: Rc<Self>);
     fn release(&self, values: &mut Vec<Value>);
@@ -623,6 +634,10 @@ impl<T: Instance> Erased for Body<T> {
 
     fn raisable(&self) -> Option<&Raisable> {
         self.0.raisable()
+    }
+
+    fn weakrefs(&self) -> Option<&WeakRefs> {
+        self.0.weakrefs()
     }
 
     fn finalizes(&self) -> bool {
@@ -749,6 +764,18 @@ impl AnyObject {
 
     pub(crate) fn raisable(&self) -> Option<&Raisable> {
         self.0.raisable()
+    }
+
+    pub(crate) fn weakrefs(&self) -> Option<&WeakRefs> {
+        self.0.weakrefs()
+    }
+
+    pub(crate) fn downgrade(&self) -> Weak<dyn Erased> {
+        Rc::downgrade(&self.0)
+    }
+
+    pub(crate) fn upgrade(weak: &Weak<dyn Erased>) -> Option<Self> {
+        weak.upgrade().map(Self)
     }
 
     pub(crate) fn class(&self) -> &'static Description {

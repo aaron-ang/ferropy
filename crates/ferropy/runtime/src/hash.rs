@@ -76,6 +76,7 @@ fn single(value: &Value) -> Result<i64, Refusal> {
             future.hash(&mut state);
             signed(state.finish().cast_signed())
         }
+        Value::WeakRef(weak) => weak.hash()?,
         Value::Tuple(tuple) => sequence(tuple)?,
         Value::List(_) | Value::Dict(_) | Value::Set(_) => {
             return Err(Refusal::Unhashable(value.type_name()));

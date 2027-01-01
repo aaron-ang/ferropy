@@ -60,6 +60,8 @@ pub enum Class {
     Set,
     /// `frozenset`.
     FrozenSet,
+    /// `weakref.ReferenceType` (`weakref.ref`).
+    WeakRef,
     /// A class of the program, or a built-in exception class.
     Program(&'static Description),
 }
@@ -121,6 +123,7 @@ impl Class {
             Self::Tuple => "tuple",
             Self::Set => "set",
             Self::FrozenSet => "frozenset",
+            Self::WeakRef => "ReferenceType",
             Self::Program(class) => class.name,
         }
     }
@@ -132,6 +135,7 @@ impl Class {
         match self {
             Self::Program(class) => class.module,
             Self::EnumType => "enum",
+            Self::WeakRef => "weakref",
             _ => "builtins",
         }
     }

@@ -5,7 +5,7 @@ use std::array;
 
 use crate::{
     Class, Complex64, Encoding, Errors, Exception, ExceptionKind, PyBytes, PyDict, PyFrozenSet,
-    PyInt, PyList, PyNumber, PySet, PyTuple, Result, Source, Truth, TryTruth, Value,
+    PyInt, PyList, PyNumber, PySet, PyTuple, Result, Source, Truth, TryTruth, Value, WeakRef,
     arguments::{Arguments, Kind, Parameter},
     function::{self, Passed},
     identity, lazy, object, parse, raise,
@@ -130,6 +130,21 @@ impl Class {
             Self::Set => PySet::from_source(source(optional(arguments)?)?)?.into(),
             Self::FrozenSet => PyFrozenSet::from_source(source(optional(arguments)?)?)?.into(),
             Self::Dict => dict(arguments)?.into(),
+            Self::WeakRef => {
+                let parameters = [
+                    Parameter::new("object", OPTIONAL, true),
+                    Parameter::new("callback", OPTIONAL, false),
+                ];
+                let mut bound = function::collect(name, arguments)?.bind(
+                    name,
+                    &parameters,
+                    &[false, false],
+                    0,
+                )?;
+                let object = bound.take(0).expect("required argument");
+                let callback = bound.take(1);
+                WeakRef::new(object, callback)?.into()
+            }
             Self::Program(class) => {
                 if let Some(construct) = class.construct {
                     return construct(arguments);

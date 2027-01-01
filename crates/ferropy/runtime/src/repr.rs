@@ -193,6 +193,7 @@ fn write(value: &Value, out: &mut String) -> Step {
         Value::AsyncGenerator(generator) => out.push_str(&generator.repr()),
         Value::Future(future) => out.push_str(&future.repr()),
         Value::Generator(generator) => out.push_str(&generator.repr()),
+        Value::WeakRef(weak) => out.push_str(&weak.repr()),
         number => {
             let number = number.as_number().expect("remaining kinds are numeric");
             return Step::Scalar(number.to_str().map(|text| out.push_str(&text)));
