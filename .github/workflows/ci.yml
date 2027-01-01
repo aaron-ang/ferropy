@@ -45,6 +45,8 @@ jobs:
         run: cargo clippy --locked --all-targets --all-features
       - name: Check generated manifests
         run: cargo xtask codegen --check
+      - name: Check repository conventions
+        run: cargo test --locked -p ferropy --test conventions
       - name: Check public API documentation
         run: cargo doc --locked --no-deps --all-features
 
