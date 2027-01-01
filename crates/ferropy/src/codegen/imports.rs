@@ -10,13 +10,10 @@ use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Alias, Decorator, Expr, ExprAttribute, ExprList, ExprName, ExprTuple, Identifier, Stmt,
-    StmtClassDef, StmtFunctionDef, StmtImportFrom,
+    Alias, Decorator, Expr, ExprAttribute, ExprList, ExprName, ExprTuple, Stmt, StmtFunctionDef,
+    StmtImportFrom,
 };
 use ruff_text_size::Ranged;
-use ty_module_resolver::Module as ResolvedModule;
-use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::types::Type;
 
 use super::{
     Emitter, Signature, Unsupported,
@@ -24,11 +21,8 @@ use super::{
     finals,
     scope::{Access, BoundGlobal},
 };
-use crate::analysis::{
-    self, Annotations,
-    aliases::{self, InferredType},
-    decorators, exceptions,
-};
+use crate::analysis::{self, Annotations, decorators};
+use crate::hir::resolve::imports::{self as resolve, ImportRejection};
 use crate::program::{self, Binding, Source, bound_name};
 use crate::rust_type::RustType;
 
@@ -55,6 +49,10 @@ pub(super) fn guarded(guard: Option<TokenStream>, (value, ty): Typed) -> Typed {
         Some(guard) => (quote!({ #guard #value }), ty),
         None => (value, ty),
     }
+}
+
+fn reject_import(rejection: ImportRejection) -> anyhow::Error {
+    Unsupported::operation(&rejection.range, rejection.construct)
 }
 
 impl Emitter<'_, '_> {
@@ -156,11 +154,8 @@ impl Emitter<'_, '_> {
             self.run_imports(self.program.import_from(self.module, import));
         }
         let source = self.program.source_index(self.module, import);
-        let package = self
-            .model
-            .resolve_module(import.module.as_deref(), import.level);
         for alias in &import.names {
-            self.import_from_alias(import, source, package, alias)?;
+            self.import_from_alias(import, source, alias)?;
         }
         Ok(())
     }
@@ -169,66 +164,23 @@ impl Emitter<'_, '_> {
         &mut self,
         import: &StmtImportFrom,
         source: Option<usize>,
-        package: Option<ResolvedModule<'_>>,
         alias: &Alias,
     ) -> Result<()> {
         let name = alias.asname.as_ref().unwrap_or(&alias.name);
-        let ty = alias.inferred_type(&self.model);
-        let binding = source.map(|source| self.program.binding(source, &alias.name));
-        // A variable can hold a function too.
-        let function = source.map_or_else(
-            || matches!(ty, Some(Type::FunctionLiteral(_))),
-            |source| self.program.names_function(source, &alias.name),
-        );
-        // A module holds an exception class of `asyncio` as a value.
-        let library = matches!(binding, Some(Binding::External))
-            && ty.is_some_and(|ty| exceptions::nearest(&self.model, ty).is_some());
-        let class = !library && matches!(ty, Some(Type::ClassLiteral(_)));
-        // Calls reach a function by path, so the function a module binds
-        // must not depend on the path the module took.
-        if (function || class)
-            && let Some(Binding::Block(module)) = binding
-        {
-            let module = &self.program.modules[module].name;
-            return Err(Unsupported::operation(
-                alias,
-                format!(
-                    "importing `{}`, which `{module}` binds in a block",
-                    alias.name
-                ),
-            ));
-        }
-        let type_name = ty.is_some_and(|ty| aliases::is_type_object(&self.model, ty))
-            || source.is_some_and(|source| self.program.names_alias(source, &alias.name));
-        if type_name && self.returns.is_none() && self.stores_value(name) {
-            return Err(Unsupported::operation(
-                alias,
-                format!("importing the type variable or alias `{name}` over a value"),
-            ));
-        }
-        // Importing a submodule needs no name that the package binds.
-        // Another module needs a check unless the source always binds it.
-        let reexport = matches!(ty, Some(Type::ModuleLiteral(_)))
-            && package
-                .is_some_and(|package| program::submodule(&self.model, package, alias).is_none())
-            && (source.is_some_and(|source| self.program.modules[source].cyclic)
-                || !matches!(binding, Some(Binding::Module | Binding::External)));
-        if reexport && let Some(source) = source {
-            self.check_reexport(source, alias.name.as_str(), alias)?;
-        }
-        let marker = type_name || function || class || matches!(ty, Some(Type::ModuleLiteral(_)));
-        let source_lazy = source.is_some_and(|source| {
-            self.program.modules[source]
-                .lazy_names
-                .contains(alias.name.as_str())
-        });
-        let needs_check = source.is_some_and(|source| {
-            type_name
-                || reexport
-                || source_lazy
-                || (self.program.modules[source].cyclic || self.block_function(source, alias))
-                    && (function || class)
-        });
+        let stores_value = self.returns.is_none() && self.stores_value(name);
+        let block_function = source.is_some_and(|source| self.block_function(source, alias));
+        let plan = resolve::plan_import_from_alias(
+            &self.resolve(),
+            import,
+            source,
+            alias,
+            stores_value,
+            block_function,
+        )
+        .map_err(reject_import)?;
+        let marker = plan.marker;
+        let type_name = plan.type_name;
+        let needs_check = plan.needs_check;
         if import.is_lazy {
             return self.bind_lazy_from_alias(
                 import,
@@ -387,15 +339,7 @@ impl Emitter<'_, '_> {
     // than once in an import cycle, where the read can run between them. Uses
     // of a module resolve to the last one.
     fn check_reexport(&self, module: usize, name: &str, node: &impl Ranged) -> Result<()> {
-        let module = &self.program.modules[module];
-        if module.cyclic && analysis::global_definitions(&module.model, name).len() > 1 {
-            let module = &module.name;
-            return Err(Unsupported::operation(
-                node,
-                format!("reading the module `{name}`, which `{module}` binds more than once"),
-            ));
-        }
-        Ok(())
+        resolve::check_reexport(&self.resolve(), module, name, node.range()).map_err(reject_import)
     }
 
     // Check that the names of the typing decorators in `decorators` are bound.
@@ -447,18 +391,6 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    // Report whether `name`, in a class body, reads what the body binds.
-    fn reads_member(&self, name: &ExprName) -> bool {
-        let db: &dyn ty_python_core::Db = self.model.db();
-        let scope = self.model.scope(name.into());
-        self.model
-            .reaching_definitions(name)
-            .is_some_and(|reaching| {
-                let mut definitions = reaching.definitions().iter();
-                definitions.any(|definition| Some(definition.file_scope(db)) == scope)
-            })
-    }
-
     // Return the checks that the names in `value`, a type or a default that
     // nothing uses, are bound, which Python makes when it evaluates it.
     pub(super) fn check_bound(&mut self, value: &Expr) -> Result<TokenStream> {
@@ -466,27 +398,13 @@ impl Emitter<'_, '_> {
         match value {
             Expr::Name(name) => {
                 if self.class_body.is_some()
-                    && self.reads_member(name)
+                    && resolve::reads_member(&self.resolve(), name)
                     && let Some((value, _)) = self.class_name(name)?
                 {
                     return Ok(quote!(let _ = #value;));
                 }
                 // A type parameter is bound wherever code can name it.
-                let db: &dyn ty_python_core::Db = self.model.db();
-                let bound = self
-                    .model
-                    .reaching_definitions(name)
-                    .is_none_or(|reaching| {
-                        let mut definitions = reaching.definitions().iter();
-                        definitions.all(|definition| {
-                            matches!(
-                                definition.kind(db),
-                                DefinitionKind::TypeVar(_)
-                                    | DefinitionKind::ParamSpec(_)
-                                    | DefinitionKind::TypeVarTuple(_)
-                            )
-                        })
-                    });
+                let bound = resolve::is_type_parameter(&self.resolve(), name);
                 if !bound && !self.poisoned.contains(name.id.as_str()) {
                     let guard = self.guard(name)?;
                     checks.extend(quote!(#guard));
@@ -712,25 +630,7 @@ impl Emitter<'_, '_> {
         {
             return Ok(());
         }
-        let db: &dyn ty_python_core::Db = self.model.db();
-        let parsed = &self.program.modules[self.module].parsed;
-        let imported = self
-            .model
-            .reaching_definitions(base)
-            .is_some_and(|reaching| {
-                let definitions = reaching.definitions();
-                !definitions.is_empty()
-                    && definitions
-                        .iter()
-                        .all(|definition| match definition.kind(db) {
-                            DefinitionKind::Import(kind) => {
-                                let alias = kind.alias(parsed);
-                                alias.asname.is_none() && covers(&alias.name)
-                            }
-                            _ => false,
-                        })
-            });
-        if imported {
+        if resolve::submodule_imported_on_all_paths(&self.resolve(), base, dotted) {
             return Ok(());
         }
         Err(Unsupported::unbound(
@@ -747,69 +647,14 @@ impl Emitter<'_, '_> {
         name: &ExprName,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {
-        let db: &dyn ty_python_core::Db = self.model.db();
-        let Some(reaching) = self.model.reaching_definitions(name) else {
+        let Some((source, defined)) =
+            resolve::resolve_imported_function(&self.resolve(), call.range(), name, verb)
+                .map_err(reject_import)?
+        else {
             return Ok(None);
         };
-        let definitions = reaching.definitions();
-        if definitions.is_empty()
-            || !definitions
-                .iter()
-                .all(|definition| definition.kind(db).is_import())
-        {
-            return Ok(None);
-        }
-        let parsed = &self.program.modules[self.module].parsed;
-        let mut found = None;
-        for definition in definitions {
-            let binding = match definition.kind(db) {
-                DefinitionKind::ImportFrom(kind) => {
-                    match self.program.source_index(self.module, kind.import(parsed)) {
-                        Some(source) => self
-                            .program
-                            .binding(source, kind.alias(parsed).name.as_str()),
-                        None => Binding::External,
-                    }
-                }
-                _ => Binding::Other,
-            };
-            let construct = match binding {
-                Binding::Function(module, StmtFunctionDef { name: defined, .. })
-                | Binding::Class(module, StmtClassDef { name: defined, .. })
-                    if found.is_none_or(|(other, name): (usize, &Identifier)| {
-                        other == module && name.range() == defined.range()
-                    }) =>
-                {
-                    found = Some((module, defined));
-                    continue;
-                }
-                Binding::Function(..) | Binding::Class(..) | Binding::Library(_) => format!(
-                    "{verb} `{}`, which imports bind to different definitions",
-                    name.id
-                ),
-                Binding::Block(module) => format!(
-                    "{verb} `{}`, which `{}` binds in a block",
-                    name.id, self.program.modules[module].name
-                ),
-                Binding::External => {
-                    format!("{verb} `{}`, which this module does not define", name.id)
-                }
-                Binding::Module | Binding::Other => {
-                    format!("{verb} `{}`, which is not a function", name.id)
-                }
-            };
-            return Err(Unsupported::operation(call, construct));
-        }
-        let signature = found
-            .and_then(|(source, name)| self.shared.signatures[source].get(name.as_str()).cloned());
-        let Some(signature) = signature else {
-            if found.is_some() {
-                bail!("{}: undeclared function", self.location(call.start()));
-            }
-            return Err(Unsupported::operation(
-                call,
-                format!("{verb} `{}`, which is not a function", name.id),
-            ));
+        let Some(signature) = self.shared.signatures[source].get(&defined).cloned() else {
+            bail!("{}: undeclared function", self.location(call.start()));
         };
         let guard = self.guard(name)?;
         Ok(Some((signature, guard)))

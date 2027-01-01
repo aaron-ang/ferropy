@@ -14,10 +14,11 @@ use super::operands::Operand;
 use super::operators;
 use super::sequence::Sequence;
 use super::{
-    Emitter, Signature, Unsupported, bytes, containers, imports, iterables,
-    projection::Consumption, scope::Access, strings,
+    Emitter, Signature, Unsupported, bytes, imports, iterables, projection::Consumption,
+    scope::Access, strings,
 };
 use crate::analysis::{self, dunder::Dunder, exceptions, operators as analysis_operators};
+use crate::hir::resolve::builtins;
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
@@ -77,7 +78,7 @@ impl Emitter<'_, '_> {
                 let called = specialized(called, self.result_type(inferred))?;
                 return Ok(imports::guarded(guard, called));
             }
-            if containers::dict_class_method(&self.model, &call.func) {
+            if builtins::dict_class_method(&self.model, &call.func) {
                 self.check_no_keywords(call)?;
                 let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
                 return self.dict_from_keys(call, &args);
@@ -85,10 +86,10 @@ impl Emitter<'_, '_> {
             if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
                 return self.sort(call, attr);
             }
-            if bytes::class_method(&self.model, &call.func) {
+            if builtins::bytes_class_method(&self.model, &call.func) {
                 return self.bytes_class_method(attr, args);
             }
-            if strings::class_method(&self.model, &call.func) {
+            if builtins::str_class_method(&self.model, &call.func) {
                 self.check_no_keywords(call)?;
                 let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
                 return self.str_maketrans(call, &args);

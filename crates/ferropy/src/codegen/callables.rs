@@ -14,8 +14,9 @@ use super::functions::boundary;
 use super::operands::Operand;
 use super::state::Kind;
 use super::unpacking::unpacks;
-use super::{Emitter, Mismatch, Signature, Unsupported, strings};
+use super::{Emitter, Mismatch, Signature, Unsupported};
 use crate::analysis;
+use crate::hir::resolve::builtins;
 use crate::rust_type::{Callable, RustType};
 
 // What a function value returns for its arguments.
@@ -238,7 +239,7 @@ impl Emitter<'_, '_> {
                 // The caller converts the result to `returns`.
                 self.builtin(function, &name.id, &args, RustType::Value)
             }
-            Expr::Attribute(_) if strings::class_method(&self.model, function) => {
+            Expr::Attribute(_) if builtins::str_class_method(&self.model, function) => {
                 let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
                 self.str_maketrans(function, &args)
             }

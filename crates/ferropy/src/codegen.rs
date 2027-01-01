@@ -1,10 +1,10 @@
 //! Emit a Rust program linked with ferropy-runtime from ty's typed syntax tree.
 
-pub(crate) mod arguments;
+mod arguments;
 mod asyncio;
 mod attributes;
 mod builtin_methods;
-pub(crate) mod bytes;
+mod bytes;
 pub(crate) mod c_abi;
 mod call_free;
 mod callables;
@@ -16,7 +16,7 @@ mod classes;
 mod collections;
 mod comparisons;
 mod comprehensions;
-pub(crate) mod containers;
+mod containers;
 mod conversions;
 mod coroutines;
 mod dataclasses;
@@ -54,7 +54,7 @@ mod state;
 mod stdlib;
 mod stmt;
 mod stored;
-pub(crate) mod strings;
+mod strings;
 mod unpacking;
 mod unwind;
 
@@ -79,7 +79,6 @@ use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange};
 use ty_module_resolver::ModuleName;
 
-pub(crate) use self::expr::signed_literal;
 use self::module::{declare_globals, emit_module, identifiers, reads_functions, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
 use crate::analysis::{classes::Classes, dunder::Dunder, ownership::Operations};

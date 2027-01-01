@@ -28,6 +28,7 @@ use crate::analysis::{
     rebinding::Rebound,
 };
 use crate::diagnostics;
+use crate::hir;
 use crate::program::{Module, Program};
 use crate::rust_type::{self, RustType, UnsupportedType};
 
@@ -479,6 +480,17 @@ impl<'a, 'db> Emitter<'a, 'db> {
 }
 
 impl<'db> Emitter<'_, 'db> {
+    pub(super) fn resolve(&self) -> hir::resolve::Context<'_, 'db> {
+        hir::resolve::Context {
+            program: self.program,
+            module: self.module,
+            model: &self.model,
+            classes: self.classes,
+            class: self.class,
+            defining: self.defining,
+        }
+    }
+
     pub(super) fn location(&self, offset: TextSize) -> String {
         let position = diagnostics::position(self.model.db(), self.model.file(), offset);
         format!("{}:{position}", self.program.modules[self.module].path)

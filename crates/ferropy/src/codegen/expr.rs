@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    BoolOp, CmpOp, Expr, ExprAttribute, ExprBoolOp, ExprIf, ExprUnaryOp, Int, Number, UnaryOp,
+    BoolOp, CmpOp, Expr, ExprAttribute, ExprBoolOp, ExprIf, ExprUnaryOp, Number, UnaryOp,
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::types::Type;
@@ -17,6 +17,7 @@ use super::{
 use crate::analysis::{
     self, aliases::InferredType, dunder::Dunder, exceptions, ownership::Operations,
 };
+use crate::hir::resolve::builtins;
 use crate::library;
 use crate::rust_type::{
     self,
@@ -955,7 +956,7 @@ impl Emitter<'_, '_> {
     }
 
     fn unary(&mut self, expr: &Expr, unary: &ExprUnaryOp, inferred: RustType) -> Result<Typed> {
-        if let Some(value) = signed_literal(expr) {
+        if let Some(value) = builtins::signed_literal(expr) {
             return Ok((quote!(PyInt::from(#value)), RustType::Int));
         }
         let (value, ty) = self.expr(&unary.operand)?;
@@ -1071,26 +1072,4 @@ impl Emitter<'_, '_> {
 // allocates one.
 pub(super) fn fresh(code: &TokenStream) -> TokenStream {
     quote!(rt::fresh(#code))
-}
-
-// The AST stores the minus sign separately, so the magnitude of i64::MIN
-// is the one supported positive operand that does not itself fit in i64.
-pub(crate) fn signed_literal(expr: &Expr) -> Option<i64> {
-    let (literal, negative) = match expr {
-        Expr::UnaryOp(u) if matches!(u.op, UnaryOp::USub | UnaryOp::UAdd) => {
-            (u.operand.as_ref(), u.op == UnaryOp::USub)
-        }
-        _ => (expr, false),
-    };
-    let Expr::NumberLiteral(n) = literal else {
-        return None;
-    };
-    let Number::Int(i) = &n.value else {
-        return None;
-    };
-    if negative && *i == Int::from(i64::MIN.unsigned_abs()) {
-        return Some(i64::MIN);
-    }
-    i.as_i64()
-        .map(|value| if negative { -value } else { value })
 }

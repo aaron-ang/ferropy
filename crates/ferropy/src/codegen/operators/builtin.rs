@@ -10,7 +10,7 @@ use ruff_text_size::Ranged;
 use super::{
     super::{
         Emitter,
-        expr::{self, Typed, convert, number, signed_literal},
+        expr::{self, Typed, convert, number},
         sequence::Sequence,
         sets,
     },
@@ -21,6 +21,7 @@ use crate::{
         operators::{Builtin, Side},
         ownership::Operations,
     },
+    hir::resolve::builtins,
     rust_type::RustType::{self, Bool, Complex, Dict, F64, List},
 };
 
@@ -39,7 +40,7 @@ impl Emitter<'_, '_> {
         let (a, b) = (left.code, right.code);
         Ok(match builtin {
             Builtin::Arithmetic(op) => {
-                let exponent = right.expr.and_then(signed_literal);
+                let exponent = right.expr.and_then(builtins::signed_literal);
                 arithmetic((a, l), op, (b, r), exponent)
             }
             Builtin::Bitwise(op) => bitwise((a, l), op, (b, r)),

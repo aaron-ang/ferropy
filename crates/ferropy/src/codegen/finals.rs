@@ -8,6 +8,7 @@ use super::{Emitter, Shared, call_free, expr::Typed};
 use crate::rust_type::RustType;
 use crate::{
     analysis::{self, aliases, decorators},
+    hir::resolve::builtins,
     program::Program,
     syntax,
 };
@@ -29,7 +30,7 @@ impl Constant {
 
 // Return the Rust type and value of a literal a constant can hold.
 fn literal(expr: &Expr) -> Option<(TokenStream, TokenStream, RustType)> {
-    if let Some(value) = super::expr::signed_literal(expr) {
+    if let Some(value) = builtins::signed_literal(expr) {
         return Some((quote!(i64), quote!(#value), RustType::Int));
     }
     Some(match expr {

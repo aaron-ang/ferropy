@@ -5,26 +5,17 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
-use ty_python_semantic::SemanticModel;
 
-use super::arguments::{Arguments, parameters};
+use super::arguments::Arguments;
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, operands::Operand};
-use crate::analysis;
+use crate::hir::resolve::builtins;
 use crate::rust_type::RustType;
 
 /// Report whether [`Emitter::bytes_method_of`] emits method `name` of a value
 /// of type `receiver`.
 pub(super) fn method(receiver: RustType, name: &str) -> bool {
     receiver == RustType::Bytes || (receiver, name) == (RustType::String, "encode")
-}
-
-/// Report whether `callee` is a method that `bytes` itself provides.
-pub(crate) fn class_method(model: &SemanticModel, callee: &Expr) -> bool {
-    callee.as_attribute_expr().is_some_and(|attr| {
-        matches!(attr.attr.as_str(), "fromhex" | "maketrans")
-            && analysis::builtin(model, &attr.value, "bytes")
-    })
 }
 
 impl Emitter<'_, '_> {
@@ -121,7 +112,7 @@ impl Emitter<'_, '_> {
         args: Vec<Operand>,
         keywords: &[Keyword],
     ) -> Result<Typed> {
-        let names = parameters(Some(ty), name).unwrap_or_default();
+        let names = builtins::method_parameters(Some(ty), name).unwrap_or_default();
         let count = args.len() + keywords.len();
         let arguments = self.arguments(Some(ty), name, args, keywords, Some(&mut value))?;
         let first = arguments.get(0);

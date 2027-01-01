@@ -7,7 +7,7 @@ use ruff_text_size::Ranged;
 use ty_python_semantic::types::Type;
 
 use super::{Validator, names};
-use crate::codegen::containers;
+use crate::hir::resolve::builtins;
 use crate::{
     analysis::{
         self,
@@ -249,7 +249,7 @@ impl<'a> Validator<'a, '_> {
     // is not an iterable.
     pub(super) fn consumes_argument(&self, call: &ExprCall, index: usize) -> bool {
         if analysis::builtin(self.model, &call.func, "sum")
-            || containers::dict_class_method(self.model, &call.func)
+            || builtins::dict_class_method(self.model, &call.func)
         {
             return index == 0;
         }
@@ -315,7 +315,7 @@ impl<'a> Validator<'a, '_> {
         );
         let list_extend = attr.attr.as_str() == "extend" && receiver == Some(RustType::List);
         let dict_update = attr.attr.as_str() == "update" && receiver == Some(RustType::Dict);
-        let dict_fromkeys = containers::dict_class_method(self.model, &call.func);
+        let dict_fromkeys = builtins::dict_class_method(self.model, &call.func);
         list_extend
             || dict_update
             || dict_fromkeys

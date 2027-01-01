@@ -19,17 +19,13 @@ use crate::analysis::{
 };
 
 use super::captures::inherited_key;
+use crate::hir::resolve::iteration;
 use crate::rust_type::RustType;
 
 // The type that holds any argument an annotation admits, such as a `bool`
 // for `int`. An annotation never coerces the argument.
 pub(super) fn boundary(ty: RustType) -> RustType {
-    match ty {
-        // ty already expands float and complex annotations to numeric unions.
-        RustType::Int => RustType::Number,
-        RustType::Optional(inner) => boundary(*inner).optional(),
-        other => other,
-    }
+    iteration::boundary(ty)
 }
 
 // The type of a parameter that keeps the function it receives, instead of

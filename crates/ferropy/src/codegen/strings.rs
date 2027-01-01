@@ -6,12 +6,10 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
-use ty_python_semantic::SemanticModel;
 
 use super::arguments::Arguments;
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, operands::Operand, sequence::Sequence};
-use crate::analysis;
 use crate::rust_type::RustType;
 
 // The methods that [`Emitter::str_method_of`] emits.
@@ -66,14 +64,6 @@ const METHODS: &[&str] = &[
 /// type `receiver`.
 pub(super) fn method(receiver: RustType, name: &str) -> bool {
     receiver == RustType::String && METHODS.contains(&name)
-}
-
-/// Report whether `callee` is `str.maketrans`, which `str` itself provides.
-pub(crate) fn class_method(model: &SemanticModel, callee: &Expr) -> bool {
-    callee.as_attribute_expr().is_some_and(|attr| {
-        attr.attr.as_str() == "maketrans"
-            && analysis::builtin_class(model, &attr.value) == Some("Str")
-    })
 }
 
 impl Emitter<'_, '_> {

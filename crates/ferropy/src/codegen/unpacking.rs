@@ -8,8 +8,8 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, ExprStarred};
 use ruff_text_size::Ranged;
 
-use ty_python_semantic::types::KnownClass;
-
+use super::functions::held;
+use super::invocation::{Binding, Bound, Receiver, created};
 use super::sequence::Sequence;
 use super::{
     Emitter, Signature, Unsupported, classes,
@@ -18,9 +18,7 @@ use super::{
     state::Kind,
 };
 use crate::analysis::{self, aliases::InferredType};
-
-use super::functions::held;
-use super::invocation::{Binding, Bound, Receiver, created};
+use crate::hir::resolve::projection::ContainerKind;
 use crate::rust_type::{self, RustType};
 
 impl Emitter<'_, '_> {
@@ -242,10 +240,10 @@ impl Emitter<'_, '_> {
             RustType::Tuple | RustType::Object(_) | RustType::Union(_) => return Ok(None),
             RustType::String => return Ok(Some(RustType::String)),
             RustType::Bytes | RustType::Range => return Ok(Some(RustType::Int)),
-            RustType::List => KnownClass::List,
-            RustType::Dict => KnownClass::Dict,
-            RustType::Set => KnownClass::Set,
-            RustType::FrozenSet => KnownClass::FrozenSet,
+            RustType::List => ContainerKind::List,
+            RustType::Dict => ContainerKind::Dict,
+            RustType::Set => ContainerKind::Set,
+            RustType::FrozenSet => ContainerKind::FrozenSet,
             _ => return Ok(Some(RustType::Value)),
         };
         self.type_argument(iterable, class, 0).map(Some)

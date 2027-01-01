@@ -17,7 +17,7 @@ use crate::{
         literals::Uses,
         rebinding,
     },
-    codegen,
+    hir::resolve::builtins,
     program::Module,
     rust_type::{self, RustType},
     syntax::Unsupported,
@@ -231,7 +231,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             assign.op,
             Operator::BitAnd | Operator::BitOr | Operator::BitXor
         );
-        let exponent = codegen::signed_literal(&assign.value);
+        let exponent = builtins::signed_literal(&assign.value);
         let element = |ty: Type<'db>| {
             [KnownClass::Set, KnownClass::FrozenSet]
                 .into_iter()
