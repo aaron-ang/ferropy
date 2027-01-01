@@ -14,6 +14,9 @@ use crate::hir::resolve::SystemPath;
 use crate::hir::span::SpanExt;
 use crate::units;
 
+#[doc(hidden)]
+pub const SUPPORT: &str = include_str!("c_abi/support.rs.in");
+
 pub(crate) fn emit(
     program: &Program,
     db: &TranspilerDb,
@@ -49,7 +52,7 @@ pub(crate) fn emit(
             .into());
     }
     let code = code.context("internal error: a rejected C ABI library had no diagnostics")?;
-    let support = syn::parse_str::<syn::File>(include_str!("c_abi/support.rs.in"))
+    let support = syn::parse_str::<syn::File>(SUPPORT)
         .context("internal error: invalid C ABI boundary support")?;
     let strings = functions
         .iter()
