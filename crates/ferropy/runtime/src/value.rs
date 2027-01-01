@@ -799,10 +799,22 @@ impl Value {
             Self::Class(class) if let Some(members) = class.members() => {
                 unpack(members.values(), false)
             }
-            Self::List(list) => unpack(&list.snapshot(), true),
-            Self::Dict(dict) => unpack(&dict.keys(), true),
-            Self::Set(set) => unpack(&set.keys(), false),
-            Self::FrozenSet(set) => unpack(&set.keys(), false),
+            Self::List(list) => {
+                check_unpack_len::<N>(list.len(), true)?;
+                unpack(&list.snapshot(), true)
+            }
+            Self::Dict(dict) => {
+                check_unpack_len::<N>(dict.len(), true)?;
+                unpack(&dict.keys(), true)
+            }
+            Self::Set(set) => {
+                check_unpack_len::<N>(set.len(), false)?;
+                unpack(&set.keys(), false)
+            }
+            Self::FrozenSet(set) => {
+                check_unpack_len::<N>(set.len(), false)?;
+                unpack(&set.keys(), false)
+            }
             Self::Range(range) => unpack(
                 &range.iter().take(N + 1).map(Self::from).collect::<Vec<_>>(),
                 false,
@@ -810,8 +822,18 @@ impl Value {
             Self::DictView(view) => {
                 unpack(&view.iter().take(N + 1).collect::<Result<Vec<_>>>()?, false)
             }
-            Self::Str(s) => unpack(&characters(&s), false),
-            Self::Bytes(bytes) => unpack(&bytes.elements(), false),
+            Self::Str(s) => {
+                let items: Vec<Value> = s
+                    .chars()
+                    .take(N + 1)
+                    .map(|c| Value::Str(c.into()))
+                    .collect();
+                unpack(&items, false)
+            }
+            Self::Bytes(bytes) => {
+                check_unpack_len::<N>(bytes.contents().len(), false)?;
+                unpack(&bytes.elements(), false)
+            }
             // One item more than `N` shows that there are too many.
             Self::Object(object) => unpack(
                 &object_items(&object)?
@@ -1020,8 +1042,7 @@ impl Value {
 }
 
 // The error reports the length of a sized container that has too many values.
-pub(crate) fn unpack<const N: usize>(values: &[Value], sized: bool) -> Result<[Value; N]> {
-    let len = values.len();
+fn check_unpack_len<const N: usize>(len: usize, sized: bool) -> Result<()> {
     if len > N {
         let got = if sized {
             format!(", got {len}")
@@ -1039,6 +1060,11 @@ pub(crate) fn unpack<const N: usize>(values: &[Value], sized: bool) -> Result<[V
             "not enough values to unpack (expected {N}, got {len})"
         ));
     }
+    Ok(())
+}
+
+pub(crate) fn unpack<const N: usize>(values: &[Value], sized: bool) -> Result<[Value; N]> {
+    check_unpack_len::<N>(values.len(), sized)?;
     Ok(array::from_fn(|i| values[i].clone()))
 }
 
