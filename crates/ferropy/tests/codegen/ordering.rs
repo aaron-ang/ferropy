@@ -131,17 +131,19 @@ fn ordering_floats_and_lists() {
 
 #[test]
 fn ordering_values_of_two_kinds_raises() {
-    let mixed = "mixed: list[int | str] = [1, 'a', 2]\n";
-    differential::compare_errors(&[
-        format!("{mixed}print(min(mixed))\n"),
-        format!("{mixed}print(max(mixed, default=0))\n"),
-        format!("{mixed}print(min(mixed, key=lambda m: [m]))\n"),
-        "print(max([[1, 2], [1, 'a']]))\n".to_owned(),
-        format!("{mixed}print(sorted(mixed))\n"),
-        format!("{mixed}mixed.sort(reverse=True)\n"),
-        format!("{mixed}print(sorted(mixed, key=lambda m: [0, m]))\n"),
-        format!("{mixed}mixed.sort(key=lambda m: (m, 0))\n"),
-    ]);
+    differential::compare_errors_with_prelude(
+        "def mixed() -> list[int | str]:\n    return [1, 'a', 2]\n",
+        &[
+            "print(min(mixed()))\n",
+            "print(max(mixed(), default=0))\n",
+            "print(min(mixed(), key=lambda m: [m]))\n",
+            "print(max([[1, 2], [1, 'a']]))\n",
+            "print(sorted(mixed()))\n",
+            "mixed().sort(reverse=True)\n",
+            "print(sorted(mixed(), key=lambda m: [0, m]))\n",
+            "mixed().sort(key=lambda m: (m, 0))\n",
+        ],
+    );
 }
 
 // Values around a NaN sort in an unspecified order, so print only how many
@@ -424,41 +426,38 @@ fn keys_run_once_in_order() {
 
 #[test]
 fn failing_keys_raise() {
-    let grow_dict = indoc! {"
-        def grow(d: dict[int, int], key: int) -> int:
-            d[key + 10] = key
-            return key
-
-
-        d = {1: 2, 3: 4}
-    "};
-    differential::compare_errors(&[
-        "print(sorted([1, 0], key=lambda v: 1 // v))\n".to_owned(),
-        "xs = [1, 0]\nxs.sort(key=lambda v: 1 // v)\nprint(xs)\n".to_owned(),
+    differential::compare_errors_with_prelude(
         indoc! {"
-            def grow(xs: list[int], value: int) -> int:
-                xs.append(value)
-                return value
+            def grow_dict(d: dict[int, int], key: int) -> int:
+                d[key + 10] = key
+                return key
+        "},
+        &[
+            "print(sorted([1, 0], key=lambda v: 1 // v))\n",
+            "xs = [1, 0]\nxs.sort(key=lambda v: 1 // v)\nprint(xs)\n",
+            indoc! {"
+                def grow(xs: list[int], value: int) -> int:
+                    xs.append(value)
+                    return value
 
 
-            xs = [2, 1]
-            xs.sort(key=lambda v: grow(xs, v))
-        "}
-        .to_owned(),
-        indoc! {"
-            def grow(xs: list[int], value: int) -> int:
-                xs.append(value)
-                return 1 // value
+                xs = [2, 1]
+                xs.sort(key=lambda v: grow(xs, v))
+            "},
+            indoc! {"
+                def grow(xs: list[int], value: int) -> int:
+                    xs.append(value)
+                    return 1 // value
 
 
-            xs = [1, 0]
-            xs.sort(key=lambda v: grow(xs, v))
-        "}
-        .to_owned(),
-        "xs: list[int] = []\nprint(min(xs, key=lambda v: v))\n".to_owned(),
-        format!("{grow_dict}print(min(d, key=lambda k: grow(d, k)))\n"),
-        format!("{grow_dict}print(max(d.items(), key=lambda kv: grow(d, kv[0])))\n"),
-    ]);
+                xs = [1, 0]
+                xs.sort(key=lambda v: grow(xs, v))
+            "},
+            "xs: list[int] = []\nprint(min(xs, key=lambda v: v))\n",
+            "d = {1: 2, 3: 4}\nprint(min(d, key=lambda k: grow_dict(d, k)))\n",
+            "d = {1: 2, 3: 4}\nprint(max(d.items(), key=lambda kv: grow_dict(d, kv[0])))\n",
+        ],
+    );
 }
 
 #[test]
