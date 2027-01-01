@@ -2,9 +2,7 @@ use anyhow::{Result, bail};
 use la_arena::Arena;
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_python_ast::{
-    BoolOp, CmpOp, Expr, ExprAttribute, ExprBoolOp, ExprIf, ExprUnaryOp, Number, UnaryOp,
-};
+use ruff_python_ast::{BoolOp, CmpOp, Expr, ExprAttribute, ExprBoolOp, Number, UnaryOp};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::sequence::Sequence;
@@ -25,6 +23,32 @@ use crate::library;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 
 pub(super) type Typed = (TokenStream, RustType);
+
+/// Arena backing an [`ExprId`] during expression emission: either the full
+/// recursively lowered [`HirBody`] or a single-level shallow arena for callers
+/// that only hold a raw `&Expr`.
+#[derive(Clone, Copy)]
+pub(super) enum ExprContext<'b, 'a> {
+    Body(&'b HirBody<'a>),
+    Shallow(&'b Arena<HirExprNode<'a>>),
+}
+
+impl<'b, 'a> ExprContext<'b, 'a> {
+    pub(super) fn node(self, id: ExprId<'a>) -> &'b HirExprNode<'a> {
+        match self {
+            Self::Body(body) => body.expr(id),
+            Self::Shallow(arena) => &arena[id],
+        }
+    }
+
+    pub(super) fn ast(self, id: ExprId<'a>) -> &'a Expr {
+        self.node(id).ast
+    }
+
+    pub(super) fn range(self, id: ExprId<'a>) -> TextRange {
+        self.node(id).range
+    }
+}
 
 #[derive(Clone, Copy)]
 enum BooleanContext {
@@ -661,16 +685,48 @@ impl Emitter<'_, '_> {
         Ok(boxed(self.expr(expr)?))
     }
 
-    pub(super) fn boxed_id(&mut self, hir_body: &HirBody, id: ExprId) -> Result<TokenStream> {
-        Ok(boxed(self.expr_id(hir_body, id)?))
-    }
-
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Typed> {
         self.expression(expr, Consumption::Typed)
     }
 
     pub(super) fn expr_id(&mut self, hir_body: &HirBody, id: ExprId) -> Result<Typed> {
         self.hir_expression(hir_body, id, Consumption::Typed)
+    }
+
+    pub(super) fn expr_in(&mut self, ctx: ExprContext, id: ExprId) -> Result<Typed> {
+        match ctx {
+            ExprContext::Body(body) => self.expr_id(body, id),
+            ExprContext::Shallow(arena) => self.expr(arena[id].ast),
+        }
+    }
+
+    pub(super) fn borrowed_id(&mut self, hir_body: &HirBody, id: ExprId) -> Result<Typed> {
+        let node = hir_body.expr(id);
+        if let HirExpr::Name(name) = &node.kind
+            && !matches!(self.dynamic.get(&node.range), Some(Some(_)))
+        {
+            match self.function_value(node.ast)? {
+                Some(function) => Ok(function),
+                None => self.read(name, false),
+            }
+        } else {
+            self.expr_id(hir_body, id)
+        }
+    }
+
+    pub(super) fn borrowed_in(&mut self, ctx: ExprContext, id: ExprId) -> Result<Typed> {
+        match ctx {
+            ExprContext::Body(body) => self.borrowed_id(body, id),
+            ExprContext::Shallow(arena) => self.borrowed(arena[id].ast),
+        }
+    }
+
+    pub(super) fn boxed_in(&mut self, ctx: ExprContext, id: ExprId) -> Result<TokenStream> {
+        Ok(boxed(self.expr_in(ctx, id)?))
+    }
+
+    pub(super) fn ty_in(&self, ctx: ExprContext, id: ExprId) -> Result<RustType> {
+        self.ty(ctx.ast(id))
     }
 
     pub(super) fn observed(&mut self, expr: &Expr) -> Result<Typed> {
@@ -695,24 +751,24 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         let node = hir_body.expr(id);
-        self.wrap_expression(node, Some(hir_body), consumption)
+        self.wrap_expression(node, ExprContext::Body(hir_body), consumption)
     }
 
     fn expression(&mut self, expr: &Expr, consumption: Consumption) -> Result<Typed> {
         let mut arena = Arena::new();
         let id = hir_expr::lower_shallow(&mut arena, expr);
-        self.wrap_expression(&arena[id], None, consumption)
+        self.wrap_expression(&arena[id], ExprContext::Shallow(&arena), consumption)
     }
 
     fn wrap_expression(
         &mut self,
         node: &HirExprNode,
-        hir_body: Option<&HirBody>,
+        ctx: ExprContext,
         consumption: Consumption,
     ) -> Result<Typed> {
         let (value, ty) = match self.function_value(node.ast)? {
             Some(function) => function,
-            None => self.emit_hir_expr(node, hir_body, consumption)?,
+            None => self.emit_hir_expr(node, ctx, consumption)?,
         };
         let (value, ty) = self.checked_use(node.ast, (value, ty))?;
         let value = if node.kind.is_literal() {
@@ -728,7 +784,7 @@ impl Emitter<'_, '_> {
     fn emit_hir_expr(
         &mut self,
         node: &HirExprNode,
-        hir_body: Option<&HirBody>,
+        ctx: ExprContext,
         consumption: Consumption,
     ) -> Result<Typed> {
         let inferred = self.ty(node.ast)?;
@@ -745,23 +801,23 @@ impl Emitter<'_, '_> {
                 quote!(PyBytes::new(#value))
             }
             HirExpr::None => quote!(()),
-            HirExpr::List { raw, .. } => {
-                let elements = self.elements(&raw.elts)?;
+            HirExpr::List { elts, .. } => {
+                let elements = self.elements_in(ctx, elts)?;
                 quote!(PyList::new(#elements))
             }
-            HirExpr::Tuple { raw, .. } => {
-                let elements = self.elements(&raw.elts)?;
+            HirExpr::Tuple { elts, .. } => {
+                let elements = self.elements_in(ctx, elts)?;
                 quote!(PyTuple::new(#elements))
             }
             HirExpr::Slice { lower, upper, step } => {
-                return self.emit_slice(node.ast, hir_body, *lower, *upper, *step);
+                return self.emit_slice(ctx, *lower, *upper, *step);
             }
-            HirExpr::Dict { raw, .. } => self.dict(raw)?,
+            HirExpr::Dict { items, .. } => self.dict(ctx, items)?,
             HirExpr::ListComp { raw, .. } => self.list_comprehension(raw)?,
             HirExpr::DictComp { raw, .. } => self.dict_comprehension(raw)?,
             HirExpr::SetComp { raw, .. } => self.set_comprehension(raw)?,
             HirExpr::GeneratorExp { raw, .. } => self.stored_generator(raw)?,
-            HirExpr::Set { raw, .. } => self.set_display(raw)?,
+            HirExpr::Set { elts, .. } => self.set_display(ctx, elts)?,
             // Cloning a list or dict handle aliases it, as Python binding does.
             HirExpr::Name(name) => return self.read(name, true),
             HirExpr::Call { raw, .. } => return self.call(raw, inferred, consumption),
@@ -771,28 +827,29 @@ impl Emitter<'_, '_> {
             HirExpr::Subscript { raw, .. } => return self.item(raw, inferred, consumption),
             HirExpr::UnaryOp {
                 op: UnaryOp::Not,
-                raw,
+                operand,
                 ..
             } => {
-                let test = self.value_truth(&raw.operand)?;
+                let test = self.value_truth(ctx.ast(*operand))?;
                 quote!((!#test))
             }
-            HirExpr::UnaryOp { raw, .. } => return self.unary(node.ast, raw, inferred),
-            HirExpr::BinOp {
-                left, right, raw, ..
-            } => {
-                if let Some(hir_body) = hir_body {
-                    return self.binary_hir(hir_body, *left, *right, raw, inferred);
-                }
-                return self.binary(raw, inferred);
+            HirExpr::UnaryOp { op, operand, .. } => {
+                return self.unary(ctx, node.ast, *op, *operand, inferred);
             }
+            HirExpr::BinOp {
+                left, op, right, ..
+            } => return self.binary(ctx, node.range, *op, *left, *right, inferred),
             HirExpr::BoolOp { raw, .. } if inferred == Bool => {
                 self.boolean(node.ast, raw, BooleanContext::Value)?
             }
             HirExpr::BoolOp { raw, .. } => return self.chosen(node.ast, raw, inferred),
-            HirExpr::Compare { raw, .. } => self.comparison(raw)?,
-            HirExpr::IfExp { raw, .. } => return self.choice(node.ast, raw, inferred),
-            HirExpr::FString { raw, .. } => self.fstring(raw)?,
+            HirExpr::Compare { ops, operands, .. } => {
+                self.comparison(ctx, node.range, ops, operands)?
+            }
+            HirExpr::IfExp {
+                test, body, orelse, ..
+            } => return self.choice(ctx, node.ast, *test, *body, *orelse, inferred),
+            HirExpr::FString { parts } => self.fstring(ctx, parts)?,
             HirExpr::Yield { raw, .. } => return self.sent(raw, inferred),
             HirExpr::YieldFrom { raw, .. } => return self.delegated(raw, inferred),
             _ => bail!(
@@ -805,53 +862,61 @@ impl Emitter<'_, '_> {
 
     fn emit_slice(
         &mut self,
-        ast: &Expr,
-        hir_body: Option<&HirBody>,
+        ctx: ExprContext,
         lower: Option<ExprId>,
         upper: Option<ExprId>,
         step: Option<ExprId>,
     ) -> Result<Typed> {
-        let (lower, upper, step) = if let Some(hir_body) = hir_body {
-            let mut bound = |id: Option<ExprId>| -> Result<TokenStream> {
-                id.map_or_else(|| Ok(quote!(Value::None)), |id| self.boxed_id(hir_body, id))
-            };
-            (bound(lower)?, bound(upper)?, bound(step)?)
-        } else {
-            let Expr::Slice(slice) = ast else {
-                unreachable!("emit_slice called on non-slice expression");
-            };
-            let mut bound = |expr: &Option<Box<Expr>>| -> Result<TokenStream> {
-                expr.as_deref()
-                    .map_or_else(|| Ok(quote!(Value::None)), |expr| self.boxed(expr))
-            };
-            (
-                bound(&slice.lower)?,
-                bound(&slice.upper)?,
-                bound(&slice.step)?,
-            )
+        let mut bound = |id: Option<ExprId>| -> Result<TokenStream> {
+            id.map_or_else(|| Ok(quote!(Value::None)), |id| self.boxed_in(ctx, id))
         };
+        let (lower, upper, step) = (bound(lower)?, bound(upper)?, bound(step)?);
         Ok((quote!(PySlice::new(#lower, #upper, #step)), RustType::Slice))
     }
 
     // Emit a conditional expression as the type that `widest` gives.
-    fn choice(&mut self, expr: &Expr, choice: &ExprIf, inferred: RustType) -> Result<Typed> {
+    fn choice(
+        &mut self,
+        ctx: ExprContext,
+        expr: &Expr,
+        test: ExprId,
+        body: ExprId,
+        orelse: ExprId,
+        inferred: RustType,
+    ) -> Result<Typed> {
         let before = self.bound.clone();
-        let test = self.truth(&choice.test)?;
-        self.bind_named(&before, &choice.test, Some(true));
-        let body = self.operand(&choice.body, inferred)?;
-        self.bind_named(&before, &choice.test, Some(false));
-        let orelse = self.operand(&choice.orelse, inferred)?;
+        let test_ast = ctx.ast(test);
+        let test = self.truth(test_ast)?;
+        self.bind_named(&before, test_ast, Some(true));
+        let body_val = self.operand_in(ctx, body, inferred)?;
+        self.bind_named(&before, test_ast, Some(false));
+        let orelse_val = self.operand_in(ctx, orelse, inferred)?;
         self.bind_named(&before, expr, None);
 
-        let ty = widest(inferred, [&body, &orelse]);
-        let convert = |operand: Option<Typed>, at: &Expr| {
-            operand.map_or(Ok(mismatch()), |value| {
-                self.converted(value, ty, at.start())
-            })
+        let ty = widest(inferred, [&body_val, &orelse_val]);
+        let convert = |operand: Option<Typed>, at: TextSize| {
+            operand.map_or(Ok(mismatch()), |value| self.converted(value, ty, at))
         };
-        let body = convert(body, &choice.body)?;
-        let orelse = convert(orelse, &choice.orelse)?;
+        let body = convert(body_val, ctx.range(body).start())?;
+        let orelse = convert(orelse_val, ctx.range(orelse).start())?;
         Ok((quote!((if #test { #body } else { #orelse })), ty))
+    }
+
+    fn operand_in(
+        &mut self,
+        ctx: ExprContext,
+        id: ExprId,
+        target: RustType,
+    ) -> Result<Option<Typed>> {
+        if analysis::unreachable(&self.model, ctx.range(id)) {
+            return Ok(None);
+        }
+        let value = if target == RustType::Iterable {
+            self.iterable(ctx.ast(id))?
+        } else {
+            self.expr_in(ctx, id)?
+        };
+        Ok(Some(value))
     }
 
     // Emit an expression that `target` holds, unless it never runs.
@@ -968,28 +1033,36 @@ impl Emitter<'_, '_> {
         Ok(quote!((#(#tests)*)))
     }
 
-    fn unary(&mut self, expr: &Expr, unary: &ExprUnaryOp, inferred: RustType) -> Result<Typed> {
+    fn unary(
+        &mut self,
+        ctx: ExprContext,
+        expr: &Expr,
+        op: UnaryOp,
+        operand: ExprId,
+        inferred: RustType,
+    ) -> Result<Typed> {
         if let Some(value) = builtins::signed_literal(expr) {
             return Ok((quote!(PyInt::from(#value)), RustType::Int));
         }
-        let (value, ty) = self.expr(&unary.operand)?;
+        let (value, ty) = self.expr_in(ctx, operand)?;
         if ty.receivers().is_some()
-            && let Some(dunder) = analysis::operators::unary_method(unary.op)
+            && let Some(dunder) = analysis::operators::unary_method(op)
         {
-            let label = format!("unary {}", unary.op);
+            let label = format!("unary {op}");
             return self.object_unary(expr.range(), dunder, &label, (value, ty), inferred);
         }
-        Ok(match (unary.op, ty) {
+        let operand_ast = ctx.ast(operand);
+        Ok(match (op, ty) {
             (UnaryOp::UAdd, RustType::Int | F64 | Complex) => (value, ty),
             (UnaryOp::USub, RustType::Int) => (quote!((-#value)), ty),
             // A negated literal is never NaN, so it needs no identity.
-            (UnaryOp::USub, F64 | Complex) if matches!(*unary.operand, Expr::NumberLiteral(_)) => {
+            (UnaryOp::USub, F64 | Complex) if matches!(operand_ast, Expr::NumberLiteral(_)) => {
                 (quote!((-#value)), ty)
             }
             (UnaryOp::USub, F64 | Complex) => (fresh(&quote!(-#value)), ty),
             (UnaryOp::UAdd | UnaryOp::USub, Bool | RustType::Number) => {
                 let number = number((value, ty));
-                let code = if unary.op == UnaryOp::UAdd {
+                let code = if op == UnaryOp::UAdd {
                     quote!(#number.positive())
                 } else {
                     quote!(#number.negative())
@@ -1003,14 +1076,10 @@ impl Emitter<'_, '_> {
             (UnaryOp::Invert, _) => {
                 return Err(Unsupported::operation(
                     expr,
-                    format!("`~` on `{}`", self.python_type(&unary.operand)),
+                    format!("`~` on `{}`", self.python_type(operand_ast)),
                 ));
             }
-            _ => bail!(
-                "{}: unsupported unary {}",
-                self.location(expr.start()),
-                unary.op
-            ),
+            _ => bail!("{}: unsupported unary {op}", self.location(expr.start())),
         })
     }
 

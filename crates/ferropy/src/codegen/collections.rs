@@ -1,14 +1,15 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprDict, ExprSlice, ExprStarred};
+use ruff_python_ast::{Expr, ExprSlice, ExprStarred};
 use ruff_text_size::Ranged;
 
 use super::{
     Emitter, Unsupported,
-    expr::{self, Typed},
+    expr::{self, ExprContext, Typed},
     sequence::Sequence,
 };
+use crate::hir::expr::{ExprId, HirExpr};
 use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
@@ -155,23 +156,27 @@ impl Emitter<'_, '_> {
     }
 
     // Python evaluates each key before its value.
-    pub(super) fn dict(&mut self, dict: &ExprDict) -> Result<TokenStream> {
-        if dict.items.is_empty() {
+    pub(super) fn dict(
+        &mut self,
+        ctx: ExprContext,
+        items: &[(Option<ExprId>, ExprId)],
+    ) -> Result<TokenStream> {
+        if items.is_empty() {
             return Ok(quote!(PyDict::new()));
         }
         // CPython adds each run of items between mappings once it has
         // evaluated the run.
         let mut runs = Vec::new();
-        for run in dict.items.split_inclusive(|item| item.key.is_none()) {
+        for run in items.split_inclusive(|(key, _)| key.is_none()) {
             let mut pairs = Vec::new();
             let mut unpacked = None;
-            for item in run {
-                if let Some(key) = &item.key {
-                    let key = self.boxed(key)?;
-                    let value = self.boxed(&item.value)?;
+            for &(key, value) in run {
+                if let Some(key) = key {
+                    let key = self.boxed_in(ctx, key)?;
+                    let value = self.boxed_in(ctx, value)?;
                     pairs.push(quote!((#key, #value)));
                 } else {
-                    unpacked = Some(self.unpacked_dict(&item.value)?);
+                    unpacked = Some(self.unpacked_dict(ctx, value)?);
                 }
             }
             runs.push((pairs, unpacked));
@@ -192,18 +197,60 @@ impl Emitter<'_, '_> {
     }
 
     // Borrow the mapping that a dict display unpacks.
-    fn unpacked_dict(&mut self, mapping: &Expr) -> Result<TokenStream> {
-        let (code, ty) = self.borrowed(mapping)?;
+    fn unpacked_dict(&mut self, ctx: ExprContext, mapping: ExprId) -> Result<TokenStream> {
+        let (code, ty) = self.borrowed_in(ctx, mapping)?;
         if ty == Dict {
             return Ok(code);
         }
+        let ast = ctx.ast(mapping);
         Err(Unsupported::operation(
-            mapping,
-            format!(
-                "`**` unpacking a value of type `{}`",
-                self.python_type(mapping)
-            ),
+            ast,
+            format!("`**` unpacking a value of type `{}`", self.python_type(ast)),
         ))
+    }
+
+    // Python extends the display with a starred element's items before it
+    // evaluates the next element.
+    pub(super) fn elements_in(
+        &mut self,
+        ctx: ExprContext,
+        elements: &[ExprId],
+    ) -> Result<TokenStream> {
+        let has_starred = elements.iter().any(|&id| match ctx {
+            ExprContext::Body(_) => matches!(ctx.node(id).kind, HirExpr::Starred { .. }),
+            ExprContext::Shallow(_) => ctx.ast(id).is_starred_expr(),
+        });
+        if !has_starred {
+            let values = elements
+                .iter()
+                .map(|&id| self.boxed_in(ctx, id))
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(quote!(vec![#(#values),*]));
+        }
+        let mut steps = Vec::new();
+        for &id in elements {
+            let starred = match ctx {
+                ExprContext::Body(_) => match &ctx.node(id).kind {
+                    HirExpr::Starred { value, .. } => Some(self.starred_in(ctx, *value)?),
+                    _ => None,
+                },
+                ExprContext::Shallow(_) => match ctx.ast(id) {
+                    Expr::Starred(starred) => Some(self.starred(starred)?),
+                    _ => None,
+                },
+            };
+            if let Some(iterable) = starred {
+                steps.push(quote!(values.extend(#iterable.starred()?);));
+            } else {
+                let value = self.boxed_in(ctx, id)?;
+                steps.push(quote!(values.push(#value);));
+            }
+        }
+        Ok(quote!({
+            let mut values = Vec::new();
+            #(#steps)*
+            values
+        }))
     }
 
     // Python extends the display with a starred element's items before it
@@ -233,9 +280,18 @@ impl Emitter<'_, '_> {
         }))
     }
 
+    fn starred_in(&mut self, ctx: ExprContext, value: ExprId) -> Result<TokenStream> {
+        let typed = self.expr_in(ctx, value)?;
+        self.starred_value(typed, ctx.ast(value))
+    }
+
     // Box the iterable a starred element unpacks.
     pub(super) fn starred(&mut self, starred: &ExprStarred) -> Result<TokenStream> {
-        let (code, ty) = self.expr(&starred.value)?;
+        let typed = self.expr(&starred.value)?;
+        self.starred_value(typed, starred.value.as_ref())
+    }
+
+    fn starred_value(&self, (code, ty): Typed, value: &Expr) -> Result<TokenStream> {
         if !matches!(
             ty,
             RustType::String
@@ -252,11 +308,8 @@ impl Emitter<'_, '_> {
                 | RustType::Union(_)
         ) {
             return Err(Unsupported::operation(
-                starred.value.as_ref(),
-                format!(
-                    "unpacking a value of type `{}`",
-                    self.python_type(&starred.value)
-                ),
+                value,
+                format!("unpacking a value of type `{}`", self.python_type(value)),
             ));
         }
         Ok(expr::boxed((code, ty)))

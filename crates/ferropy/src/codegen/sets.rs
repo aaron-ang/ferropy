@@ -3,11 +3,12 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{CmpOp, ExprAttribute, ExprSet, Operator};
+use ruff_python_ast::{CmpOp, Operator};
 use ruff_text_size::Ranged;
 
-use super::expr::{Typed, unbox};
+use super::expr::{ExprContext, Typed, unbox};
 use super::{Emitter, Unsupported, operands::Operand, stmt};
+use crate::hir::expr::ExprId;
 use crate::rust_type::RustType;
 
 // The set operation an operator performs.
@@ -57,8 +58,8 @@ fn consumed(call: &TokenStream) -> TokenStream {
 }
 
 impl Emitter<'_, '_> {
-    pub(super) fn set_display(&mut self, set: &ExprSet) -> Result<TokenStream> {
-        let elements = self.elements(&set.elts)?;
+    pub(super) fn set_display(&mut self, ctx: ExprContext, elts: &[ExprId]) -> Result<TokenStream> {
+        let elements = self.elements_in(ctx, elts)?;
         Ok(quote!(PySet::from_values(#elements)?))
     }
 
@@ -93,17 +94,6 @@ impl Emitter<'_, '_> {
             }
             _ => bail!("{}: unsupported {name} call", self.location(node.start())),
         })
-    }
-
-    pub(super) fn set_method(
-        &mut self,
-        attr: &ExprAttribute,
-        args: &[Operand],
-        inferred: RustType,
-    ) -> Result<Typed> {
-        let receiver = self.borrowed(&attr.value)?;
-        let python = self.python_type(&attr.value);
-        self.set_method_of(attr, receiver, &python, &attr.attr, args, inferred)
     }
 
     /// Emit method `name` of a set whose Python type is `python`.

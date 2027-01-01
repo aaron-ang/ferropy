@@ -1,35 +1,55 @@
-use super::expr::{discard, supports_comparison};
-use super::sequence::Sequence;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{CmpOp, Expr, ExprCompare};
-use ruff_text_size::Ranged;
+use ruff_python_ast::{CmpOp, Expr};
+use ruff_text_size::{Ranged, TextRange};
 
-use super::expr::{comparator, number};
+use super::expr::{ExprContext, comparator, discard, number, supports_comparison};
+use super::sequence::Sequence;
 use super::{Emitter, Unsupported, operands::Operand};
 use crate::analysis::dunder::Dunder;
+use crate::hir::expr::{ExprId, HirExpr};
 use crate::rust_type::RustType::{self, Dict, List, Tuple};
 
+#[derive(Clone, Copy)]
+struct Comparison<'b, 'a> {
+    ctx: ExprContext<'b, 'a>,
+    range: TextRange,
+    ops: &'b [CmpOp],
+    operands: &'b [ExprId<'a>],
+}
+
 impl Emitter<'_, '_> {
-    pub(super) fn comparison(&mut self, cmp: &ExprCompare) -> Result<TokenStream> {
+    pub(super) fn comparison(
+        &mut self,
+        ctx: ExprContext,
+        range: TextRange,
+        ops: &[CmpOp],
+        operands: &[ExprId],
+    ) -> Result<TokenStream> {
+        let cmp = Comparison {
+            ctx,
+            range,
+            ops,
+            operands,
+        };
         if self.compares_unseen(cmp) {
-            self.only_inspects(&cmp.operands);
+            self.only_inspects(operands.iter().map(|&id| ctx.ast(id)));
         }
-        let first = Operand::Expr(&cmp.operands[0]);
-        if cmp.ops.len() == 1 {
-            return self.compared(cmp, 0, &first, &Operand::Expr(&cmp.operands[1]));
+        let first = Operand::Expr(ctx.ast(operands[0]));
+        if ops.len() == 1 {
+            return self.compared(cmp, 0, &first, &Operand::Expr(ctx.ast(operands[1])));
         }
         // Python evaluates both sides of the first comparison before it
         // compares them.
-        let (first, evaluate) = self.held(0, &cmp.operands[0])?;
+        let (first, evaluate) = self.held(ctx, 0, operands[0])?;
         let tests = self.chain(cmp, 0, &first)?;
         Ok(evaluate.value(tests))
     }
 
     // Report whether no code of the program receives an operand, as a method
     // that a comparison calls would.
-    fn compares_unseen(&self, cmp: &ExprCompare) -> bool {
+    fn compares_unseen(&self, cmp: Comparison) -> bool {
         let methods = |op: &CmpOp| -> &[Dunder] {
             match op {
                 CmpOp::Is | CmpOp::IsNot => &[],
@@ -48,45 +68,61 @@ impl Emitter<'_, '_> {
             || cmp
                 .operands
                 .iter()
-                .all(|operand| self.holds_no_object(operand))
+                .all(|&operand| self.holds_no_object(cmp.ctx, operand))
     }
 
-    // Report whether `expr` is a class or a scalar, or a display of those.
-    fn holds_no_object(&self, expr: &Expr) -> bool {
+    // Report whether `id` is a class or a scalar, or a display of those.
+    fn holds_no_object(&self, ctx: ExprContext, id: ExprId) -> bool {
+        if let ExprContext::Body(_) = ctx {
+            match &ctx.node(id).kind {
+                HirExpr::Tuple { elts, .. }
+                | HirExpr::List { elts, .. }
+                | HirExpr::Set { elts, .. } => {
+                    return elts.iter().all(|&item| self.holds_no_object(ctx, item));
+                }
+                _ => return self.scalar_type_holds_no_object(ctx.ast(id)),
+            }
+        }
+        self.holds_no_object_ast(ctx.ast(id))
+    }
+
+    fn holds_no_object_ast(&self, expr: &Expr) -> bool {
         let items = match expr {
             Expr::Tuple(tuple) => &tuple.elts,
             Expr::List(list) => &list.elts,
             Expr::Set(set) => &set.elts,
-            _ => {
-                return matches!(
-                    self.ty(expr),
-                    Ok(RustType::Class
-                        | RustType::Coroutine
-                        | RustType::AsyncGenerator
-                        | RustType::Future
-                        | RustType::None
-                        | RustType::Bool
-                        | RustType::Int
-                        | RustType::F64
-                        | RustType::Complex
-                        | RustType::String
-                        | RustType::Bytes
-                        | RustType::Range)
-                );
-            }
+            _ => return self.scalar_type_holds_no_object(expr),
         };
-        items.iter().all(|item| self.holds_no_object(item))
+        items.iter().all(|item| self.holds_no_object_ast(item))
+    }
+
+    fn scalar_type_holds_no_object(&self, expr: &Expr) -> bool {
+        matches!(
+            self.ty(expr),
+            Ok(RustType::Class
+                | RustType::Coroutine
+                | RustType::AsyncGenerator
+                | RustType::Future
+                | RustType::None
+                | RustType::Bool
+                | RustType::Int
+                | RustType::F64
+                | RustType::Complex
+                | RustType::String
+                | RustType::Bytes
+                | RustType::Range)
+        )
     }
 
     // Emit the comparisons of a chain from the one at `index`, whose left
     // operand is `left`. Python evaluates each operand once, and stops at the
     // first comparison that is false.
-    fn chain(&mut self, cmp: &ExprCompare, index: usize, left: &Operand) -> Result<TokenStream> {
-        let right = &cmp.operands[index + 1];
+    fn chain(&mut self, cmp: Comparison, index: usize, left: &Operand) -> Result<TokenStream> {
+        let right = cmp.operands[index + 1];
         if index + 1 == cmp.ops.len() {
-            return self.compared(cmp, index, left, &Operand::Expr(right));
+            return self.compared(cmp, index, left, &Operand::Expr(cmp.ctx.ast(right)));
         }
-        let (right, evaluate) = self.held(index + 1, right)?;
+        let (right, evaluate) = self.held(cmp.ctx, index + 1, right)?;
         let test = self.compared(cmp, index, left, &right)?;
         // Later operands run only while the comparisons before them are true.
         let bound = self.bound.clone();
@@ -102,19 +138,25 @@ impl Emitter<'_, '_> {
     // Prepare an operand that a chain compares twice or before another
     // operand runs: the code that evaluates it into a temporary, which an
     // operand that code can read again in place does not need.
-    fn held<'e>(&mut self, index: usize, expr: &'e Expr) -> Result<(Operand<'e>, Sequence)> {
+    fn held<'e>(
+        &mut self,
+        ctx: ExprContext<'_, 'e>,
+        index: usize,
+        id: ExprId<'e>,
+    ) -> Result<(Operand<'e>, Sequence)> {
         let mut sequence = Sequence::default();
+        let expr = ctx.ast(id);
         if self.stable(expr) {
             return Ok((Operand::Expr(expr), sequence));
         }
-        let (code, ty) = self.expr(expr)?;
+        let (code, ty) = self.expr_in(ctx, id)?;
         let held = sequence.bind(&format!("o{index}"), code);
         Ok((Operand::Held((held, ty), expr), sequence))
     }
 
     fn compared(
         &mut self,
-        cmp: &ExprCompare,
+        cmp: Comparison,
         index: usize,
         left: &Operand,
         right: &Operand,
@@ -123,12 +165,12 @@ impl Emitter<'_, '_> {
         if matches!(op, CmpOp::Is | CmpOp::IsNot) {
             let test = match self.identity(left, right)? {
                 Some(test) => test,
-                None => self.is_none(cmp, left, right)?,
+                None => self.is_none(cmp.range, left, right)?,
             };
             return Ok(negate_if(*op != CmpOp::Is, test));
         }
         if matches!(op, CmpOp::In | CmpOp::NotIn) {
-            let test = self.membership(cmp.range(), left, right)?;
+            let test = self.membership(cmp.range, left, right)?;
             return Ok(negate_if(*op != CmpOp::In, test));
         }
         if !matches!(
@@ -137,7 +179,7 @@ impl Emitter<'_, '_> {
         ) {
             bail!(
                 "{}: unsupported comparison {}",
-                self.location(cmp.start()),
+                self.location(cmp.range.start()),
                 op.as_str()
             );
         }
@@ -150,26 +192,18 @@ impl Emitter<'_, '_> {
             return self.dict_view_comparison(*op, left, right);
         }
         let ordering = !matches!(op, CmpOp::Eq | CmpOp::NotEq);
-        // Objects of different classes have different Rust types, and an iterator
-        // or a function may be an object.
-        let union = |ty| {
-            matches!(
-                ty,
-                RustType::Optional(_)
-                    | RustType::Object(_)
-                    | RustType::Exception
-                    | RustType::Function
-                    | RustType::Generator
-            ) || ty.is_tagged()
-        };
         let (l, r) = (self.operand_type(left)?, self.operand_type(right)?);
+        let (left_ast, right_ast) = (
+            cmp.ctx.ast(cmp.operands[index]),
+            cmp.ctx.ast(cmp.operands[index + 1]),
+        );
         if ordering && (l.receivers().is_some() || r.receivers().is_some()) {
-            return self.ordered_objects(cmp, index, left, right);
+            return self.ordered_objects(*op, left_ast, right_ast, left, right);
         }
         // A class can equal a function value that calls it.
         let class = l != r && (l == RustType::Class || r == RustType::Class);
         if !ordering
-            && (union(l) || union(r) || class)
+            && (is_union_like(l) || is_union_like(r) || class)
             && (self.compares(l) || !same_object(l, left, r, right))
         {
             let a = self.tagged_operand(left)?;
@@ -192,17 +226,17 @@ impl Emitter<'_, '_> {
             return Ok(negate_if(*op != CmpOp::Eq, test));
         }
         if l == r && ordering && matches!(l, List | Tuple | RustType::Slice) {
-            self.check_ordered_pair(*op, &cmp.operands[index], &cmp.operands[index + 1])?;
+            self.check_ordered_pair(*op, left_ast, right_ast)?;
             let order = order(*op);
             return Ok(quote!(#a.compare(&#b, #order)?));
         }
         if !supports_comparison(*op, l, r) {
             return Err(Unsupported::operation(
-                cmp,
+                &cmp.range,
                 format!(
                     "comparing `{}` with `{}` using `{}`",
-                    self.python_type(&cmp.operands[index]),
-                    self.python_type(&cmp.operands[index + 1]),
+                    self.python_type(left_ast),
+                    self.python_type(right_ast),
                     op.as_str()
                 ),
             ));
@@ -226,23 +260,22 @@ impl Emitter<'_, '_> {
         Ok(quote!((#a #op #b)))
     }
 
-    // Emit the ordering comparison at `index` of `cmp`, where an operand is an
-    // object: the methods of its class, which the operands evaluate first.
+    // Emit an ordering comparison where an operand is an object: the methods of
+    // its class, which the operands evaluate first.
     fn ordered_objects(
         &mut self,
-        cmp: &ExprCompare,
-        index: usize,
+        op: CmpOp,
+        left_ast: &Expr,
+        right_ast: &Expr,
         left: &Operand,
         right: &Operand,
     ) -> Result<TokenStream> {
-        let range = cmp.operands[index]
-            .range()
-            .cover(cmp.operands[index + 1].range());
+        let range = left_ast.range().cover(right_ast.range());
         let a = self.value_operand(left)?;
         let b = self.value_operand(right)?;
-        let left = self.operator_operand(&cmp.operands[index], a);
-        let right = self.operator_operand(&cmp.operands[index + 1], b);
-        let (code, _) = self.object_ordering(range, cmp.ops[index], left, right)?;
+        let left = self.operator_operand(left_ast, a);
+        let right = self.operator_operand(right_ast, b);
+        let (code, _) = self.object_ordering(range, op, left, right)?;
         // The parentheses keep a block that a chain joins with `&&` an
         // expression.
         Ok(quote!((#code)))
@@ -274,9 +307,9 @@ impl Emitter<'_, '_> {
         })
     }
 
-    pub(super) fn is_none(
+    fn is_none(
         &mut self,
-        cmp: &ExprCompare,
+        range: TextRange,
         left: &Operand,
         right: &Operand,
     ) -> Result<TokenStream> {
@@ -285,7 +318,7 @@ impl Emitter<'_, '_> {
         else {
             bail!(
                 "{}: identity is only supported with None",
-                self.location(cmp.start())
+                self.location(range.start())
             )
         };
         if let Operand::Expr(Expr::Name(name)) = operand
@@ -341,4 +374,17 @@ pub(super) fn order(op: CmpOp) -> TokenStream {
 // Negate `test` when `negated`.
 fn negate_if(negated: bool, test: TokenStream) -> TokenStream {
     if negated { quote!((!#test)) } else { test }
+}
+
+// Objects of different classes have different Rust types, and an iterator or a
+// function may be an object.
+fn is_union_like(ty: RustType) -> bool {
+    matches!(
+        ty,
+        RustType::Optional(_)
+            | RustType::Object(_)
+            | RustType::Exception
+            | RustType::Function
+            | RustType::Generator
+    ) || ty.is_tagged()
 }

@@ -18,7 +18,10 @@ use ruff_python_ast::{
 };
 use ruff_text_size::TextRange;
 
-use super::body::{BlockId, ExprId, HirBody, HirExpr, HirExprStmtKind, HirStmt, StmtId};
+use super::{
+    body::{BlockId, ExprId, HirBody, HirExpr, HirExprStmtKind, HirStmt, StmtId},
+    expr::HirFStringPart,
+};
 use crate::analysis::ownership::{Access, Action, Body, Event, UNKNOWN_OBJECT};
 
 /// Event span recorded for a [`HirBlock`](super::body::HirBlock) in the
@@ -622,8 +625,22 @@ impl<'a> Lower<'_, 'a> {
                     self.expr(value);
                 }
             }
-            HirExpr::FString { interpolations, .. } => self.exprs(&interpolations.clone()),
+            HirExpr::FString { parts } => self.fstring_parts(&parts.clone()),
             _ => {}
+        }
+    }
+
+    fn fstring_parts(&mut self, parts: &[HirFStringPart<'a>]) {
+        for part in parts {
+            if let HirFStringPart::Field {
+                expr, format_spec, ..
+            } = part
+            {
+                self.expr(*expr);
+                if let Some(spec) = format_spec {
+                    self.fstring_parts(spec);
+                }
+            }
         }
     }
 

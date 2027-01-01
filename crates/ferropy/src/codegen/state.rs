@@ -481,6 +481,10 @@ impl<'db> Emitter<'_, 'db> {
         self.resolve().python()
     }
 
+    pub(super) fn converts_fstring_after_spec(&self) -> bool {
+        self.python() < PythonVersion::PY313
+    }
+
     pub(super) fn python_type<'e>(&self, expr: impl Into<ExprRef<'e>>) -> String {
         self.resolve().python_type(expr)
     }

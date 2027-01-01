@@ -1,14 +1,13 @@
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
-use ruff_python_ast::{
-    ConversionFlag, Expr, ExprFString, FStringPartRef, InterpolatedElement,
-    InterpolatedStringElement, InterpolatedStringElements, InterpolatedStringFormatSpec,
-    PythonVersion,
-};
 
-use super::{Emitter, expr, expr::Typed};
+use super::{
+    Emitter,
+    expr::{self, ExprContext, Typed},
+};
 use crate::analysis::ownership::Operations;
+use crate::hir::expr::{ExprId, HirConversion, HirFStringPart};
 use crate::rust_type::RustType;
 
 // A `format!` template and its arguments, in source order.
@@ -40,16 +39,13 @@ impl Template {
 
 impl Emitter<'_, '_> {
     // Render fields before format! so later fields cannot change earlier values.
-    pub(super) fn fstring(&mut self, fstring: &ExprFString) -> Result<TokenStream> {
+    pub(super) fn fstring(
+        &mut self,
+        ctx: ExprContext,
+        parts: &[HirFStringPart],
+    ) -> Result<TokenStream> {
         let mut template = Template::default();
-        for part in &fstring.value {
-            match part {
-                FStringPartRef::Literal(literal) => template.literal(&literal.value),
-                FStringPartRef::FString(fstring) => {
-                    self.template(&fstring.elements, &mut template)?;
-                }
-            }
-        }
+        self.template(ctx, parts, &mut template)?;
         if template.args.is_empty() {
             let text = template.literal;
             return Ok(quote!(String::from(#text)));
@@ -59,40 +55,59 @@ impl Emitter<'_, '_> {
 
     fn template(
         &mut self,
-        elements: &InterpolatedStringElements,
+        ctx: ExprContext,
+        parts: &[HirFStringPart],
         template: &mut Template,
     ) -> Result<()> {
-        for element in elements {
-            match element {
-                InterpolatedStringElement::Literal(literal) => template.literal(&literal.value),
-                InterpolatedStringElement::Interpolation(field) => self.field(field, template)?,
+        for part in parts {
+            match part {
+                HirFStringPart::Literal(text) => template.literal(text),
+                HirFStringPart::Field {
+                    expr,
+                    debug_text,
+                    conversion,
+                    format_spec,
+                } => self.field(
+                    ctx,
+                    *expr,
+                    debug_text.as_deref(),
+                    *conversion,
+                    format_spec.as_deref(),
+                    template,
+                )?,
             }
         }
         Ok(())
     }
 
-    fn field(&mut self, field: &InterpolatedElement, template: &mut Template) -> Result<()> {
+    fn field(
+        &mut self,
+        ctx: ExprContext,
+        value: ExprId,
+        debug_text: Option<&str>,
+        mut conversion: HirConversion,
+        format_spec: Option<&[HirFStringPart]>,
+        template: &mut Template,
+    ) -> Result<()> {
         // `{x=}` writes its source text and, without a conversion or spec,
         // the value's `repr`. An empty spec formats as `str`.
-        let mut conversion = field.conversion;
-        if let Some(debug) = &field.debug_text {
-            template.literal(debug.as_str());
-            if conversion == ConversionFlag::None && field.format_spec.is_none() {
-                conversion = ConversionFlag::Repr;
+        if let Some(debug) = debug_text {
+            template.literal(debug);
+            if conversion == HirConversion::None && format_spec.is_none() {
+                conversion = HirConversion::Repr;
             }
         }
-        let value = &field.expression;
-        let text = match field.format_spec.as_deref() {
-            Some(spec) if !spec.elements.is_empty() => self.formatted(value, conversion, spec)?,
+        let text = match format_spec {
+            Some(spec) if !spec.is_empty() => self.formatted(ctx, value, conversion, spec)?,
             // Python formats an object with `__format__` and the empty spec, which
             // `object` gives as `str`.
-            _ if conversion == ConversionFlag::None && self.formats_by_method(value)? => {
-                let (value, ty) = self.value(value, true)?;
+            _ if conversion == HirConversion::None && self.formats_by_method(ctx, value)? => {
+                let (value, ty) = self.value(ctx, value, true)?;
                 let object = expr::boxed((value, ty));
                 quote!(#object.format("", PYTHON)?)
             }
             _ => {
-                let typed = self.value(value, false)?;
+                let typed = self.value(ctx, value, false)?;
                 converted(typed, conversion, false)?
             }
         };
@@ -103,9 +118,9 @@ impl Emitter<'_, '_> {
     // Read a field's value, borrowing a local unless boxing it to a tagged
     // value would move it. Only an optional boxes on every path; containers
     // box only to call `format`.
-    fn value(&mut self, value: &Expr, boxed: bool) -> Result<Typed> {
-        match self.ty(value)? {
-            RustType::Optional(_) => self.expr(value),
+    fn value(&mut self, ctx: ExprContext, value: ExprId, boxed: bool) -> Result<Typed> {
+        match self.ty_in(ctx, value)? {
+            RustType::Optional(_) => self.expr_in(ctx, value),
             RustType::List
             | RustType::Dict
             | RustType::Tuple
@@ -126,18 +141,18 @@ impl Emitter<'_, '_> {
             | RustType::Exception
                 if boxed =>
             {
-                self.expr(value)
+                self.expr_in(ctx, value)
             }
-            _ => self.borrowed(value),
+            _ => self.borrowed_in(ctx, value),
         }
     }
 
     // Report whether a field without a spec calls a `__format__` of the program,
     // which the value of `ty` may hold.
-    fn formats_by_method(&mut self, value: &Expr) -> Result<bool> {
+    fn formats_by_method(&self, ctx: ExprContext, value: ExprId) -> Result<bool> {
         Ok(self.program_defines_format()
             && matches!(
-                self.ty(value)?,
+                self.ty_in(ctx, value)?,
                 RustType::Object(_)
                     | RustType::Exception
                     | RustType::Optional(_)
@@ -146,14 +161,14 @@ impl Emitter<'_, '_> {
             ))
     }
 
-    fn spec_template(&mut self, spec: &InterpolatedStringFormatSpec) -> Result<Template> {
+    fn spec_template(&mut self, ctx: ExprContext, spec: &[HirFStringPart]) -> Result<Template> {
         let mut template = Template::default();
-        self.template(&spec.elements, &mut template)?;
+        self.template(ctx, spec, &mut template)?;
         Ok(template)
     }
 
-    fn spec(&mut self, spec: &InterpolatedStringFormatSpec) -> Result<TokenStream> {
-        let template = self.spec_template(spec)?;
+    fn spec(&mut self, ctx: ExprContext, spec: &[HirFStringPart]) -> Result<TokenStream> {
+        let template = self.spec_template(ctx, spec)?;
         if template.args.is_empty() {
             let text = template.literal;
             return Ok(quote!(#text));
@@ -168,15 +183,18 @@ impl Emitter<'_, '_> {
     // value can observe.
     fn formatted(
         &mut self,
-        value: &Expr,
-        conversion: ConversionFlag,
-        spec: &InterpolatedStringFormatSpec,
+        ctx: ExprContext,
+        value: ExprId,
+        conversion: HirConversion,
+        spec: &[HirFStringPart],
     ) -> Result<TokenStream> {
-        if conversion != ConversionFlag::None {
-            let dynamic = spec.elements.interpolations().next().is_some();
-            if dynamic && self.python() < PythonVersion::PY313 {
-                let (owned, ty) = self.expr(value)?;
-                let spec = self.spec_template(spec)?.format();
+        if conversion != HirConversion::None {
+            let dynamic = spec
+                .iter()
+                .any(|part| matches!(part, HirFStringPart::Field { .. }));
+            if dynamic && self.converts_fstring_after_spec() {
+                let (owned, ty) = self.expr_in(ctx, value)?;
+                let spec = self.spec_template(ctx, spec)?.format();
                 let text = converted((quote!(value), ty), conversion, true)?;
                 return Ok(quote!({
                     let value = #owned;
@@ -184,13 +202,13 @@ impl Emitter<'_, '_> {
                     rt::format::string(&#text, &spec, PYTHON)?
                 }));
             }
-            let typed = self.value(value, false)?;
+            let typed = self.value(ctx, value, false)?;
             let text = converted(typed, conversion, true)?;
-            let spec = self.spec(spec)?;
+            let spec = self.spec(ctx, spec)?;
             return Ok(quote!(rt::format::string(&#text, #spec, PYTHON)?));
         }
-        let (value, ty) = self.value(value, true)?;
-        let spec = self.spec(spec)?;
+        let (value, ty) = self.value(ctx, value, true)?;
+        let spec = self.spec(ctx, spec)?;
         Ok(match ty {
             RustType::String => quote!(rt::format::string(&#value, #spec, PYTHON)?),
             RustType::Int => quote!(rt::format::int(&#value, #spec, PYTHON)?),
@@ -231,8 +249,8 @@ impl Emitter<'_, '_> {
 
 // Convert a value to text as `str`, `repr` or `ascii` does. With `owned`,
 // the text is a `String` rather than any value that displays as one.
-fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Result<TokenStream> {
-    let quoted = matches!(conversion, ConversionFlag::Repr | ConversionFlag::Ascii);
+fn converted((value, ty): Typed, conversion: HirConversion, owned: bool) -> Result<TokenStream> {
+    let quoted = matches!(conversion, HirConversion::Repr | HirConversion::Ascii);
     // Only text and objects differ between `str` and `repr`, and only they and
     // containers can hold code points outside ASCII.
     let repr = match ty {
@@ -258,7 +276,7 @@ fn converted((value, ty): Typed, conversion: ConversionFlag, owned: bool) -> Res
         _ if ty.is_numeric() => return expr::displayed((value, ty)),
         _ => expr::displayed((value, ty))?,
     };
-    Ok(if conversion == ConversionFlag::Ascii {
+    Ok(if conversion == HirConversion::Ascii {
         quote!(rt::strings::ascii(&#repr))
     } else {
         repr

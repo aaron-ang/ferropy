@@ -9,12 +9,12 @@ mod builtin;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{CmpOp, Expr, ExprBinOp, Operator, StmtAugAssign};
+use ruff_python_ast::{CmpOp, Expr, Operator, StmtAugAssign};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{
     Emitter, Unsupported,
-    expr::{self, Typed},
+    expr::{self, ExprContext, Typed},
     functions,
 };
 use crate::{
@@ -23,7 +23,7 @@ use crate::{
         dunder::Dunder,
         operators::{self, Builtin},
     },
-    hir::body::{ExprId, HirBody},
+    hir::body::ExprId,
     rust_type::{Receivers, RustType},
 };
 
@@ -68,34 +68,23 @@ impl Operation {
 
 impl Emitter<'_, '_> {
     // Emit a binary operation whose value has the type `inferred`.
-    pub(super) fn binary(&mut self, binary: &ExprBinOp, inferred: RustType) -> Result<Typed> {
-        let left = self.expr(&binary.left)?;
-        let right = self.expr(&binary.right)?;
-        let operation = Operation {
-            range: binary.range(),
-            kind: operators::Operation::Binary(binary.op),
-        };
-        let left = self.operator_operand(&binary.left, left);
-        let right = self.operator_operand(&binary.right, right);
-        self.operate(operation, left, right, inferred)
-    }
-
-    pub(super) fn binary_hir(
+    pub(super) fn binary(
         &mut self,
-        hir_body: &HirBody,
+        ctx: ExprContext,
+        range: TextRange,
+        op: Operator,
         left_id: ExprId,
         right_id: ExprId,
-        binary: &ExprBinOp,
         inferred: RustType,
     ) -> Result<Typed> {
-        let left = self.expr_id(hir_body, left_id)?;
-        let right = self.expr_id(hir_body, right_id)?;
+        let left = self.expr_in(ctx, left_id)?;
+        let right = self.expr_in(ctx, right_id)?;
         let operation = Operation {
-            range: binary.range(),
-            kind: operators::Operation::Binary(binary.op),
+            range,
+            kind: operators::Operation::Binary(op),
         };
-        let left = self.operator_operand(&binary.left, left);
-        let right = self.operator_operand(&binary.right, right);
+        let left = self.operator_operand(ctx.ast(left_id), left);
+        let right = self.operator_operand(ctx.ast(right_id), right);
         self.operate(operation, left, right, inferred)
     }
 
