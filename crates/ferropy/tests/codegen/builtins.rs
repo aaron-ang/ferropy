@@ -638,3 +638,106 @@ fn sum_as_a_function_value() {
         print(one(sum), two(sum), join(sum))
     "}));
 }
+
+#[test]
+fn character_and_radix_builtins() {
+    differential::compare(indoc! {"
+        class Index:
+            def __init__(self, value: int) -> None:
+                self.value = value
+
+            def __index__(self) -> int:
+                return self.value
+
+
+        class Label:
+            def __repr__(self) -> str:
+                return 'caf\\u00e9 \\U0001f600'
+
+
+        print(ord('A'), ord('\\u00e9'), ord('\\U0001f600'), ord(b'A'), ord(b'\\xff'))
+        print(chr(65), chr(0xe9), chr(0x1f600), chr(True), chr(Index(97)))
+        print(bin(0), bin(42), bin(-42), bin(True), bin(False), bin(Index(15)), bin(1 << 80))
+        print(oct(0), oct(42), oct(-42), oct(True), oct(Index(15)), oct(1 << 80))
+        print(hex(0), hex(42), hex(-42), hex(True), hex(Index(255)), hex(-(1 << 80)))
+        print(ascii('hello'), ascii('caf\\u00e9'), ascii('\\U0001f600'), ascii(Label()), ascii([1, 'é']))
+        print(list(map(ord, ['a', 'b', 'c'])), list(map(chr, [97, 98, 99])))
+        print(list(map(hex, [0, 10, 255])), list(map(ascii, ['a', 'é'])))
+        fn = ascii
+        print(fn('caf\\u00e9'))
+    "});
+}
+
+#[test]
+fn character_builtin_errors() {
+    differential::compare(indoc! {"
+        for s in ['', 'ab']:
+            try:
+                ord(s)
+            except TypeError:
+                print('ord str TypeError')
+        for b in [b'', b'ab']:
+            try:
+                ord(b)
+            except TypeError:
+                print('ord bytes TypeError')
+        for n in [-1, 0x110000, 1 << 100, -(1 << 100)]:
+            try:
+                chr(n)
+            except (ValueError, OverflowError) as err:
+                print('chr', type(err).__name__)
+    "});
+}
+
+#[test]
+fn divmod_pow_and_round_builtins() {
+    differential::compare(indoc! {"
+        class Box:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __pow__(self, other: int) -> int:
+                return self.n * other + 1
+
+
+        print(divmod(7, 3), divmod(-7, 3), divmod(7, -3), divmod(-7, -3))
+        print(divmod(True, True), divmod(False, 3), divmod(1 << 80, 1 << 40))
+        print(divmod(7.5, 2.5), divmod(-7.5, 2.5), divmod(7, 2.5), divmod(7.5, 2))
+        print(pow(2, 10), pow(2, -2), pow(2.5, 2), pow(1j, 2), pow(Box(3), 4))
+        print(pow(2, 3, 5), pow(2, 3, -5), pow(0, 0, 5), pow(0, 0, -5))
+        print(pow(2, -1, 5), pow(2, -1, -5), pow(3, -3, 11), pow(0, -1, 1), pow(0, -1, -1))
+        print(pow(1 << 80, 1 << 40, 997), pow(2, 3, None))
+        print(pow(base=2, exp=5, mod=7), pow(exp=3, base=2), pow(2, mod=5, exp=3))
+        print(round(3.5, None), round(number=3.5, ndigits=None), round(ndigits=2, number=3.14159))
+        opt: int | None = None
+        print(round(3.5, opt), pow(2, 3, opt))
+        opt = 2
+        print(round(3.14159, opt), pow(2, 3, opt))
+    "});
+}
+
+#[test]
+fn divmod_and_pow_errors() {
+    differential::compare(indoc! {"
+        try:
+            divmod(1, 0)
+        except ZeroDivisionError:
+            print('divmod int zero')
+        try:
+            divmod(1.0, 0.0)
+        except ZeroDivisionError:
+            print('divmod float zero')
+        try:
+            pow(2, 3, 0)
+        except ValueError:
+            print('pow mod zero')
+        try:
+            pow(2, -1, 4)
+        except ValueError:
+            print('pow not invertible')
+        try:
+            pow(0, -1, 5)
+        except ValueError:
+            print('pow zero not invertible')
+    "});
+}

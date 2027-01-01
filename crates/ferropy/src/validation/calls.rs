@@ -418,6 +418,10 @@ impl<'a> Validator<'a, '_> {
             &["strict"]
         } else if builtin("bytes") {
             arguments::parameters(None, "bytes").unwrap_or_default()
+        } else if builtin("pow") {
+            arguments::parameters(None, "pow").unwrap_or_default()
+        } else if builtin("round") {
+            arguments::parameters(None, "round").unwrap_or_default()
         } else if let Expr::Attribute(attr) = callee {
             if attr.attr.as_str() == "cancel" && self.receiver(attr) == Some(RustType::Future) {
                 return &["msg"];

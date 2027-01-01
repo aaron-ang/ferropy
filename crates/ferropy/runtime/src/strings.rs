@@ -8,7 +8,9 @@ use icu_properties::{
 };
 use num_bigint::BigInt;
 
-use crate::{Exception, ExceptionKind, PyInt, Result, Slice, Value, format::MEMORY, raise, repeat};
+use crate::{
+    Exception, ExceptionKind, PyInt, Python, Result, Slice, Value, format::MEMORY, raise, repeat,
+};
 
 mod case;
 mod classify;
@@ -200,4 +202,80 @@ pub fn ascii(repr: &str) -> String {
         out.push_str(&escape);
     }
     out
+}
+
+/// Return the one-character string for Unicode code point `code`, as Python's
+/// `chr` does.
+///
+/// # Errors
+/// Raises `ValueError` outside `0..=0x10ffff` or for lone surrogates, and
+/// `OverflowError` on Python releases before 3.13 when `code` does not fit a
+/// C `long`.
+pub fn chr(code: &PyInt, python: Python) -> Result<String> {
+    if let Some(n) = code.small()
+        && let Ok(n) = u32::try_from(n)
+        && n <= 0x10_ffff
+    {
+        return char::from_u32(n)
+            .map(|c| c.to_string())
+            .ok_or_else(|| raise!(ValueError, "lone surrogate code points are not supported"));
+    }
+    if python < Python::V3_13 && code.small().and_then(|n| i32::try_from(n).ok()).is_none() {
+        return Err(raise!(
+            OverflowError,
+            "Python int too large to convert to C int"
+        ));
+    }
+    Err(raise!(ValueError, "chr() arg not in range(0x110000)"))
+}
+
+/// Return the Unicode code point of a one-character string, as Python's `ord`
+/// does.
+///
+/// # Errors
+/// Raises `TypeError` when `text` does not have length 1.
+pub fn ord_str(text: &str) -> Result<PyInt> {
+    let mut chars = text.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        Ok(PyInt::from(i64::from(u32::from(ch))))
+    } else {
+        Err(raise!(
+            TypeError,
+            "ord() expected a character, but string of length {} found",
+            text.chars().count()
+        ))
+    }
+}
+
+/// Return the byte value of a one-byte `bytes` object, as Python's `ord` does.
+///
+/// # Errors
+/// Raises `TypeError` when `bytes` does not have length 1.
+pub fn ord_bytes(bytes: &[u8]) -> Result<PyInt> {
+    if bytes.len() == 1 {
+        Ok(PyInt::from(i64::from(bytes[0])))
+    } else {
+        Err(raise!(
+            TypeError,
+            "ord() expected a character, but bytes of length {} found",
+            bytes.len()
+        ))
+    }
+}
+
+/// Return the code point or byte value of a one-character `str` or `bytes`, as
+/// Python's `ord` does.
+///
+/// # Errors
+/// Raises `TypeError` for any other type or length.
+pub fn ord(value: &Value) -> Result<PyInt> {
+    match value {
+        Value::Str(text) => ord_str(text),
+        Value::Bytes(bytes) => ord_bytes(bytes.as_ref()),
+        other => Err(raise!(
+            TypeError,
+            "ord() expected string of length 1, but {} found",
+            other.type_name()
+        )),
+    }
 }

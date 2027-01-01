@@ -18,6 +18,8 @@ pub(crate) fn parameters(
 ) -> Option<&'static [&'static str]> {
     Some(match (receiver, method) {
         (None, "bytes") => &["source", "encoding", "errors"],
+        (None, "pow") => &["base", "exp", "mod"],
+        (None, "round") => &["number", "ndigits"],
         (Some(RustType::Bytes), "decode") | (Some(RustType::String), "encode") => {
             &["encoding", "errors"]
         }

@@ -177,9 +177,11 @@ impl<'db> Validator<'_, 'db> {
             Expr::Subscript(subscript) => self.check_container(subscript),
             Expr::Attribute(attribute) => self.check_union(&attribute.value),
             Expr::Call(call)
-                if ["abs", "round", "complex"]
-                    .iter()
-                    .any(|name| analysis::builtin(self.model, &call.func, name)) =>
+                if [
+                    "abs", "round", "complex", "divmod", "pow", "bin", "oct", "hex", "chr",
+                ]
+                .iter()
+                .any(|name| analysis::builtin(self.model, &call.func, name)) =>
             {
                 for arg in &call.arguments.args {
                     self.check_union(arg);

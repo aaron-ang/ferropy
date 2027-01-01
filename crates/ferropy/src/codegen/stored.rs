@@ -24,7 +24,7 @@ use crate::program::FunctionRead;
 use crate::rust_type::{Class, Receivers, RustType};
 
 // The builtin functions that take one argument of any type and can be stored.
-const BUILTINS: [&str; 4] = ["abs", "hash", "len", "repr"];
+const BUILTINS: [&str; 5] = ["abs", "ascii", "hash", "len", "repr"];
 
 // A parameter of a stored function, which receives a tagged value.
 struct Parameter {

@@ -884,6 +884,14 @@ impl Value {
         repr::render(self)
     }
 
+    /// Format the value as Python's `ascii` does.
+    ///
+    /// # Errors
+    /// Raises what [`Self::repr`] raises.
+    pub fn ascii(&self) -> Result<String> {
+        Ok(strings::ascii(&self.repr()?))
+    }
+
     /// Format the value as Python's `str` does.
     ///
     /// # Errors

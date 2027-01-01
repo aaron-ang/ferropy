@@ -3,18 +3,21 @@ use std::iter;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName, StmtClassDef, StmtFunctionDef};
+use ruff_python_ast::{
+    Expr, ExprAttribute, ExprCall, ExprName, Operator, StmtClassDef, StmtFunctionDef,
+};
 use ruff_text_size::Ranged;
 
 use super::attributes;
 use super::expr::{self, Typed};
 use super::operands::Operand;
+use super::operators;
 use super::sequence::Sequence;
 use super::{
     Emitter, Signature, Unsupported, bytes, containers, imports, iterables,
     projection::Consumption, scope::Access, strings,
 };
-use crate::analysis::{self, dunder::Dunder, exceptions};
+use crate::analysis::{self, dunder::Dunder, exceptions, operators as analysis_operators};
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
@@ -145,6 +148,12 @@ impl Emitter<'_, '_> {
         if name.id.as_str() == "bytes" {
             let args = args.iter().map(Operand::Expr).collect();
             return self.bytes_constructor(call, args, &call.arguments.keywords);
+        }
+        if name.id.as_str() == "pow" && !call.arguments.keywords.is_empty() {
+            return self.pow_keyword_call(call, inferred);
+        }
+        if name.id.as_str() == "round" && !call.arguments.keywords.is_empty() {
+            return self.round_keyword_call(call, inferred);
         }
         if name.id.as_str() == "sum" {
             return self.fold(call, &iterables::SUM);
@@ -575,6 +584,182 @@ impl Emitter<'_, '_> {
         }))
     }
 
+    // Emit `ord(c)` for `str`, `bytes`, or a tagged value.
+    fn ord_call(&mut self, arg: &Operand) -> Result<Typed> {
+        let code = match self.operand_type(arg)? {
+            RustType::String => {
+                let (text, _) = self.borrowed_operand(arg)?;
+                quote!(rt::strings::ord_str(&#text)?)
+            }
+            RustType::Bytes => {
+                let (bytes, _) = self.borrowed_operand(arg)?;
+                quote!(rt::strings::ord_bytes(#bytes.as_ref())?)
+            }
+            _ => {
+                let value = self.tagged_operand(arg)?;
+                quote!(rt::strings::ord(&#value)?)
+            }
+        };
+        Ok((code, RustType::Int))
+    }
+
+    // Emit `divmod(a, b)`.
+    fn divmod_call(&mut self, node: &impl Ranged, a: &Operand, b: &Operand) -> Result<Typed> {
+        if self.object_operand(a) || self.object_operand(b) {
+            return Err(Unsupported::planned(node, "`divmod` on an object"));
+        }
+        let left = self.numeric_operand(a)?;
+        let right = self.numeric_operand(b)?;
+        Ok((quote!(#left.divmod(#right)?), Tuple))
+    }
+
+    // Emit `pow(...)` with keyword arguments `base`, `exp`, `mod`.
+    fn pow_keyword_call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
+        let args = call.arguments.args.iter().map(Operand::Expr).collect();
+        let bound = self.arguments(None, "pow", args, &call.arguments.keywords, None)?;
+        let (Some(base), Some(exp)) = (bound.get(0), bound.get(1)) else {
+            bail!("{}: invalid pow call", self.location(call.start()));
+        };
+        let (code, ty) = self.pow_call(call, base, exp, bound.get(2), inferred)?;
+        Ok((bound.setup.block(code), ty))
+    }
+
+    // Emit `pow(base, exp)` or `pow(base, exp, mod)`.
+    fn pow_call(
+        &mut self,
+        node: &impl Ranged,
+        base: &Operand,
+        exp: &Operand,
+        modulus: Option<&Operand>,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let has_mod = match modulus {
+            None => false,
+            Some(m) => self.operand_type(m)? != RustType::None,
+        };
+        if !has_mod {
+            if self.object_operand(base) || self.object_operand(exp) {
+                let left = self.value_operand(base)?;
+                let right = self.value_operand(exp)?;
+                let left = self.pow_operand(base, left);
+                let right = self.pow_operand(exp, right);
+                let operation = operators::Operation {
+                    range: node.range(),
+                    kind: analysis_operators::Operation::Binary(Operator::Pow),
+                };
+                return self.operate(operation, left, right, inferred);
+            }
+            let base = self.numeric_operand(base)?;
+            let exp = self.numeric_operand(exp)?;
+            return Ok((
+                quote!(#base.binary(rt::Op::Pow, #exp, PYTHON)?),
+                RustType::Number,
+            ));
+        }
+        let modulus = modulus.expect("checked above");
+        if self.object_operand(base) || self.object_operand(exp) || self.object_operand(modulus) {
+            return Err(Unsupported::planned(
+                node,
+                "three-argument `pow` on an object",
+            ));
+        }
+        let base = self.numeric_operand(base)?;
+        let exp = self.numeric_operand(exp)?;
+        let modulus = match self.operand_type(modulus)? {
+            RustType::Optional(_) => {
+                let (code, inner) = self.value_operand(modulus)?;
+                let RustType::Optional(inner) = inner else {
+                    unreachable!("checked above");
+                };
+                let conv = self.converted((quote!(m), *inner), RustType::Number, modulus.start())?;
+                quote!(match #code { Some(m) => Some(#conv), None => None })
+            }
+            RustType::Value => {
+                let code = self.tagged_operand(modulus)?;
+                quote!(match #code {
+                    Value::None => None,
+                    other => Some(other.number()?),
+                })
+            }
+            _ => {
+                let code = self.numeric_operand(modulus)?;
+                quote!(Some(#code))
+            }
+        };
+        Ok((
+            quote!(#base.pow_mod(#exp, #modulus, PYTHON)?),
+            RustType::Number,
+        ))
+    }
+
+    fn pow_operand<'e>(&self, operand: &Operand<'e>, (code, ty): Typed) -> operators::Operand<'e> {
+        let (expr, name) = match operand {
+            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
+                (Some(*expr), self.python_type(*expr))
+            }
+            Operand::Value(..) => (None, "object".to_owned()),
+        };
+        operators::Operand {
+            code,
+            ty,
+            name,
+            expr,
+        }
+    }
+
+    // Emit `round(...)` with keyword arguments `number`, `ndigits`.
+    fn round_keyword_call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
+        let args = call.arguments.args.iter().map(Operand::Expr).collect();
+        let bound = self.arguments(None, "round", args, &call.arguments.keywords, None)?;
+        let Some(number) = bound.get(0) else {
+            bail!("{}: invalid round call", self.location(call.start()));
+        };
+        let (code, ty) = if self.object_operand(number) {
+            let value = self.value_operand(number)?;
+            let digits = match bound.get(1) {
+                Some(d) => Some(self.value_operand(d)?),
+                None => None,
+            };
+            self.object_round(call.range(), value, digits.as_ref(), inferred)?
+        } else {
+            self.round_call(number, bound.get(1))?
+        };
+        Ok((bound.setup.block(code), ty))
+    }
+
+    // Emit `round(number)` or `round(number, ndigits)` for built-in numbers.
+    fn round_call(&mut self, arg: &Operand, digits: Option<&Operand>) -> Result<Typed> {
+        self.check_unknown_object(arg, Dunder::Round)?;
+        let n = self.numeric_operand(arg)?;
+        let digits = match digits {
+            None => quote!(None),
+            Some(d) => match self.operand_type(d)? {
+                RustType::None => quote!(None),
+                RustType::Optional(inner) => {
+                    let (code, _) = self.value_operand(d)?;
+                    let conv = if self.converts_index(*inner) {
+                        self.object_index(d.range(), (quote!(d), *inner))?
+                    } else {
+                        self.converted((quote!(d), *inner), RustType::Int, d.start())?
+                    };
+                    quote!(match #code { Some(d) => Some(#conv), None => None })
+                }
+                RustType::Value => {
+                    let code = self.tagged_operand(d)?;
+                    quote!(match #code {
+                        Value::None => None,
+                        other => Some(other.index()?),
+                    })
+                }
+                _ => {
+                    let digits = self.integer_operand(d)?;
+                    quote!(Some(#digits))
+                }
+            },
+        };
+        Ok((quote!(#n.round(#digits)?), RustType::Number))
+    }
+
     // Emit `complex(value)` or `complex(real, imaginary)`.
     fn complex_call(
         &mut self,
@@ -704,6 +889,27 @@ impl Emitter<'_, '_> {
                 let value = self.tagged_operand(arg)?;
                 (quote!(#value.repr()?), RustType::String)
             }
+            ("ascii", [arg]) => {
+                let value = self.tagged_operand(arg)?;
+                (quote!(#value.ascii()?), RustType::String)
+            }
+            ("bin" | "oct" | "hex", [arg]) => {
+                self.check_unknown_object(arg, Dunder::Index)?;
+                let value = self.index_operand(arg)?;
+                let method = format_ident!("{name}");
+                (quote!((#value).#method()), RustType::String)
+            }
+            ("chr", [arg]) => {
+                self.check_unknown_object(arg, Dunder::Index)?;
+                let value = self.index_operand(arg)?;
+                (quote!(rt::strings::chr(#value, PYTHON)?), RustType::String)
+            }
+            ("ord", [arg]) => self.ord_call(arg)?,
+            ("divmod", [a, b]) => self.divmod_call(node, a, b)?,
+            ("pow", [base, exp]) => self.pow_call(node, base, exp, None, inferred)?,
+            ("pow", [base, exp, modulus]) => {
+                self.pow_call(node, base, exp, Some(modulus), inferred)?
+            }
             ("str", []) => (quote!(String::new()), RustType::String),
             ("str", [arg]) => {
                 let value = self.tagged_operand(arg)?;
@@ -718,17 +924,8 @@ impl Emitter<'_, '_> {
                 let value = self.numeric_operand(arg)?;
                 (quote!(#value.absolute()?), RustType::Number)
             }
-            ("round", [arg] | [arg, _]) => {
-                self.check_unknown_object(arg, Dunder::Round)?;
-                let n = self.numeric_operand(arg)?;
-                let digits = if let Some(d) = args.get(1) {
-                    let digits = self.integer_operand(d)?;
-                    quote!(Some(#digits))
-                } else {
-                    quote!(None)
-                };
-                (quote!(#n.round(#digits)?), RustType::Number)
-            }
+            ("round", [arg]) => self.round_call(arg, None)?,
+            ("round", [arg, digits]) => self.round_call(arg, Some(digits))?,
             ("set" | "frozenset", _) => self.set_constructor(node, name, args)?,
             ("slice", [_, ..]) if args.len() <= 3 => self.slice_constructor(args)?,
             ("list" | "tuple" | "any" | "all" | "sum", _) => {

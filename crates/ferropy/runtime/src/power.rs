@@ -1,7 +1,8 @@
 //! Powers, ported from `CPython`'s `long_pow`, `float_pow` and `complex_pow`.
 
+use num_bigint::BigInt;
 use num_integer::Integer;
-use num_traits::Pow;
+use num_traits::{Pow, Zero};
 
 use crate::{Complex64, Exception, PyInt, PyNumber, Python, Result, complex, format, raise};
 
@@ -40,6 +41,43 @@ fn big(base: PyInt, exponent: PyInt, python: Python) -> Result<PyNumber> {
         .ok_or(format::MEMORY)?;
     format::reserve(bits / 8)?;
     Ok(PyInt::from(Pow::pow(result, exponent)).into())
+}
+
+/// Raise `base` to `exponent` modulo `modulus`, as three-argument `pow` does.
+///
+/// # Errors
+/// Raises `ValueError` when `modulus` is zero or when `exponent` is negative
+/// and `base` is not invertible modulo `modulus`.
+pub fn int_mod(base: PyInt, exponent: PyInt, modulus: PyInt) -> Result<PyInt> {
+    if modulus.is_zero() {
+        return Err(raise!(ValueError, "pow() 3rd argument cannot be 0"));
+    }
+    let negative_mod = modulus < PyInt::from(0);
+    let m_abs = if negative_mod { -modulus } else { modulus };
+    if m_abs == PyInt::from(1) {
+        return Ok(PyInt::from(0));
+    }
+    let m_big = m_abs.into_big();
+    let b_big = base.into_big().mod_floor(&m_big);
+    let mut result = if exponent < PyInt::from(0) {
+        let egcd = b_big.extended_gcd(&m_big);
+        if egcd.gcd != BigInt::from(1) {
+            return Err(raise!(
+                ValueError,
+                "base is not invertible for the given modulus"
+            ));
+        }
+        let inv = egcd.x.mod_floor(&m_big);
+        let e_big = (-exponent).into_big();
+        inv.modpow(&e_big, &m_big)
+    } else {
+        let e_big = exponent.into_big();
+        b_big.modpow(&e_big, &m_big)
+    };
+    if negative_mod && !result.is_zero() {
+        result -= m_big;
+    }
+    Ok(PyInt::from(result))
 }
 
 #[expect(clippy::float_cmp, reason = "the remainder is exact")]

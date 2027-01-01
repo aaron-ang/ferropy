@@ -4,7 +4,22 @@ from show import show
 
 
 def unary(n: int) -> object:
-    return -n, +n, ~n, abs(n), not n, bool(n), int(n), str(n), hash(n) == hash(n + 0), round(n)
+    return (
+        -n,
+        +n,
+        ~n,
+        abs(n),
+        not n,
+        bool(n),
+        int(n),
+        str(n),
+        bin(n),
+        oct(n),
+        hex(n),
+        ascii(n),
+        hash(n) == hash(n + 0),
+        round(n),
+    )
 
 
 def formats(n: int) -> object:
@@ -74,6 +89,14 @@ def floor_div(n: int, m: int) -> object:
 
 def modulo(n: int, m: int) -> object:
     return n % m
+
+
+def divmod_ints(n: int, m: int) -> object:
+    return divmod(n, m)
+
+
+def pow_mod(a: int, b: int, m: int) -> object:
+    return pow(a, b, m)
 
 
 def divide(n: int, m: int) -> object:
@@ -269,6 +292,7 @@ pairs: list[Callable[[int, int], object]] = [
     conditions,
     floor_div,
     modulo,
+    divmod_ints,
     divide,
     right_shift,
     in_place,
@@ -346,6 +370,11 @@ for p in [False, True]:
     print(p, show(boolean, p))
     for q in [False, True]:
         print(p, q, show(booleans, p, q), show(floor_div, p, q), show(modulo, p, q))
+
+for a in [-3, -1, 0, 1, 2, 3, 7]:
+    for b in [-3, -1, 0, 1, 2, 5]:
+        for m in [-7, -5, -1, 0, 1, 4, 5, 7]:
+            print(a, b, m, show(pow_mod, a, b, m))
 
 for number in [0.0, -0.0, 0.5, -0.5, 1.5, 2.5, -2.5, 1e15 + 0.5, 1e30, *floats]:
     print(number, show(truncate, number), show(round_float, number))
