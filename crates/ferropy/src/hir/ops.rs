@@ -7,6 +7,8 @@ use std::fmt;
 
 use ruff_python_ast::{BoolOp, CmpOp, Operator, PythonVersion, UnaryOp};
 
+use crate::analysis::dunder::Dunder;
+
 /// Binary or augmented-assignment operator in HIR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum HirOperator {
@@ -45,60 +47,60 @@ impl HirOperator {
         }
     }
 
-    /// Forward dunder method name for this operator.
-    pub(crate) const fn dunder(self) -> &'static str {
+    /// Forward dunder method for this operator.
+    pub(crate) const fn dunder(self) -> Dunder {
         match self {
-            Self::Add => "__add__",
-            Self::Sub => "__sub__",
-            Self::Mult => "__mul__",
-            Self::MatMult => "__matmul__",
-            Self::Div => "__truediv__",
-            Self::Mod => "__mod__",
-            Self::Pow => "__pow__",
-            Self::LShift => "__lshift__",
-            Self::RShift => "__rshift__",
-            Self::BitOr => "__or__",
-            Self::BitXor => "__xor__",
-            Self::BitAnd => "__and__",
-            Self::FloorDiv => "__floordiv__",
+            Self::Add => Dunder::Add,
+            Self::Sub => Dunder::Sub,
+            Self::Mult => Dunder::Mul,
+            Self::MatMult => Dunder::MatMul,
+            Self::Div => Dunder::TrueDiv,
+            Self::Mod => Dunder::Mod,
+            Self::Pow => Dunder::Pow,
+            Self::LShift => Dunder::LShift,
+            Self::RShift => Dunder::RShift,
+            Self::BitOr => Dunder::BitOr,
+            Self::BitXor => Dunder::BitXor,
+            Self::BitAnd => Dunder::BitAnd,
+            Self::FloorDiv => Dunder::FloorDiv,
         }
     }
 
-    /// Reflected dunder method name for this operator.
-    pub(crate) const fn reflected_dunder(self) -> &'static str {
+    /// Reflected dunder method for this operator.
+    pub(crate) const fn reflected_dunder(self) -> Dunder {
         match self {
-            Self::Add => "__radd__",
-            Self::Sub => "__rsub__",
-            Self::Mult => "__rmul__",
-            Self::MatMult => "__rmatmul__",
-            Self::Div => "__rtruediv__",
-            Self::Mod => "__rmod__",
-            Self::Pow => "__rpow__",
-            Self::LShift => "__rlshift__",
-            Self::RShift => "__rrshift__",
-            Self::BitOr => "__ror__",
-            Self::BitXor => "__rxor__",
-            Self::BitAnd => "__rand__",
-            Self::FloorDiv => "__rfloordiv__",
+            Self::Add => Dunder::RAdd,
+            Self::Sub => Dunder::RSub,
+            Self::Mult => Dunder::RMul,
+            Self::MatMult => Dunder::RMatMul,
+            Self::Div => Dunder::RTrueDiv,
+            Self::Mod => Dunder::RMod,
+            Self::Pow => Dunder::RPow,
+            Self::LShift => Dunder::RLShift,
+            Self::RShift => Dunder::RRShift,
+            Self::BitOr => Dunder::RBitOr,
+            Self::BitXor => Dunder::RBitXor,
+            Self::BitAnd => Dunder::RBitAnd,
+            Self::FloorDiv => Dunder::RFloorDiv,
         }
     }
 
-    /// In-place dunder method name for this operator.
-    pub(crate) const fn in_place_dunder(self) -> &'static str {
+    /// In-place dunder method for this operator.
+    pub(crate) const fn in_place_dunder(self) -> Dunder {
         match self {
-            Self::Add => "__iadd__",
-            Self::Sub => "__isub__",
-            Self::Mult => "__imul__",
-            Self::MatMult => "__imatmul__",
-            Self::Div => "__itruediv__",
-            Self::Mod => "__imod__",
-            Self::Pow => "__ipow__",
-            Self::LShift => "__ilshift__",
-            Self::RShift => "__irshift__",
-            Self::BitOr => "__ior__",
-            Self::BitXor => "__ixor__",
-            Self::BitAnd => "__iand__",
-            Self::FloorDiv => "__ifloordiv__",
+            Self::Add => Dunder::IAdd,
+            Self::Sub => Dunder::ISub,
+            Self::Mult => Dunder::IMul,
+            Self::MatMult => Dunder::IMatMul,
+            Self::Div => Dunder::ITrueDiv,
+            Self::Mod => Dunder::IMod,
+            Self::Pow => Dunder::IPow,
+            Self::LShift => Dunder::ILShift,
+            Self::RShift => Dunder::IRShift,
+            Self::BitOr => Dunder::IBitOr,
+            Self::BitXor => Dunder::IBitXor,
+            Self::BitAnd => Dunder::IBitAnd,
+            Self::FloorDiv => Dunder::IFloorDiv,
         }
     }
 
@@ -162,6 +164,18 @@ impl HirCmpOp {
             Self::NotIn => "not in",
         }
     }
+    /// Forward and swapped dunder methods for ordering comparisons.
+    pub(crate) const fn ordering_dunders(self) -> Option<(Dunder, Dunder)> {
+        Some(match self {
+            Self::Lt => (Dunder::Lt, Dunder::Gt),
+            Self::LtE => (Dunder::Le, Dunder::Ge),
+            Self::Gt => (Dunder::Gt, Dunder::Lt),
+            Self::GtE => (Dunder::Ge, Dunder::Le),
+            Self::Eq | Self::NotEq | Self::Is | Self::IsNot | Self::In | Self::NotIn => {
+                return None;
+            }
+        })
+    }
 }
 
 impl fmt::Display for HirCmpOp {
@@ -220,6 +234,15 @@ impl HirUnaryOp {
             Self::Not => "not",
             Self::UAdd => "+",
             Self::USub => "-",
+        }
+    }
+    /// Dunder method for this unary operator, or `None` for `not`.
+    pub(crate) const fn dunder(self) -> Option<Dunder> {
+        match self {
+            Self::USub => Some(Dunder::Neg),
+            Self::UAdd => Some(Dunder::Pos),
+            Self::Invert => Some(Dunder::Invert),
+            Self::Not => None,
         }
     }
 }

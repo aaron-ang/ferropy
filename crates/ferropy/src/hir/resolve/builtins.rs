@@ -1,9 +1,10 @@
 //! Shared builtin method and literal resolution helpers used by both
 //! validation and codegen.
 
-use ruff_python_ast::{Expr, Int, Number, UnaryOp};
+use ruff_python_ast::{Expr, Int, Number};
 
 use crate::analysis::{self, Model};
+use crate::hir::ops::HirUnaryOp;
 use crate::rust_type::RustType;
 
 /// Report whether `callee` is a method that `bytes` itself provides.
@@ -64,9 +65,11 @@ pub(crate) fn method_parameters(
 // is the one supported positive operand that does not itself fit in i64.
 pub(crate) fn signed_literal(expr: &Expr) -> Option<i64> {
     let (literal, negative) = match expr {
-        Expr::UnaryOp(u) if matches!(u.op, UnaryOp::USub | UnaryOp::UAdd) => {
-            (u.operand.as_ref(), u.op == UnaryOp::USub)
-        }
+        Expr::UnaryOp(u) => match HirUnaryOp::from(u.op) {
+            HirUnaryOp::USub => (u.operand.as_ref(), true),
+            HirUnaryOp::UAdd => (u.operand.as_ref(), false),
+            HirUnaryOp::Invert | HirUnaryOp::Not => (expr, false),
+        },
         _ => (expr, false),
     };
     let Expr::NumberLiteral(n) = literal else {

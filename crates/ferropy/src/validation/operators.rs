@@ -5,8 +5,7 @@
 use std::collections::HashMap;
 
 use ruff_python_ast::{
-    CmpOp, Expr, ExprBinOp, ExprCall, ExprCompare, ExprUnaryOp, Operator, StmtAugAssign,
-    StmtFunctionDef,
+    Expr, ExprBinOp, ExprCall, ExprCompare, ExprUnaryOp, StmtAugAssign, StmtFunctionDef,
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{ResolvedDefinition, types::Type};
@@ -20,6 +19,7 @@ use crate::{
         exceptions,
         operators::{self, Attempt, Builtin, Operation, Side},
     },
+    hir::ops::{HirCmpOp, HirOperator},
     rust_type::{self, RustType},
     syntax::Unsupported,
 };
@@ -104,8 +104,10 @@ impl<'a, 'db> Validator<'a, 'db> {
             return None;
         };
         let object = |operand: &Expr| !Self::object_classes(self.operand_type(operand)).is_empty();
-        (binary.op == Operator::MatMult && !object(&binary.left) && !object(&binary.right))
-            .then(|| Unsupported::new("`@` operator", false))
+        (HirOperator::from(binary.op) == HirOperator::MatMult
+            && !object(&binary.left)
+            && !object(&binary.right))
+        .then(|| Unsupported::new("`@` operator", false))
     }
 
     // Check the methods that `binary` calls for each pair of classes its
@@ -126,14 +128,15 @@ impl<'a, 'db> Validator<'a, 'db> {
     // result is a `bool`.
     pub(super) fn check_comparison(&mut self, compare: &ExprCompare) {
         for (index, &op) in compare.ops.iter().enumerate() {
-            if !matches!(op, CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE) {
+            let op = HirCmpOp::from(op);
+            if op.ordering_dunders().is_none() {
                 continue;
             }
             let operands = (&compare.operands[index], &compare.operands[index + 1]);
             let range = operands.0.range().cover(operands.1.range());
             self.check_pairs(
                 range,
-                Operation::Ordering(op.into()),
+                Operation::Ordering(op),
                 None,
                 operands,
                 RustType::Bool,
@@ -146,7 +149,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     // one must define `__iter__`, whose items `in` searches.
     pub(super) fn check_membership(&mut self, compare: &ExprCompare) {
         for (index, &op) in compare.ops.iter().enumerate() {
-            if !matches!(op, CmpOp::In | CmpOp::NotIn) {
+            if !matches!(HirCmpOp::from(op), HirCmpOp::In | HirCmpOp::NotIn) {
                 continue;
             }
             let (needle, haystack) = (&compare.operands[index], &compare.operands[index + 1]);
@@ -240,10 +243,11 @@ impl<'a, 'db> Validator<'a, 'db> {
     // Python tries before it extends or repeats the list that `assign` updates.
     // ty only checks the in-place method of the list.
     fn list_error(&self, assign: &StmtAugAssign) -> Option<String> {
-        if !matches!(assign.op, Operator::Add | Operator::Mult) {
+        let op = HirOperator::from(assign.op);
+        if !matches!(op, HirOperator::Add | HirOperator::Mult) {
             return None;
         }
-        let dunder = operators::method(assign.op.into(), true)?;
+        let dunder = operators::method(op, true);
         let value = self.operand_type(&assign.value)?;
         let classes = Self::object_classes(Some(value));
         // The representation of an iterable only gives its items, but an object of the
@@ -420,11 +424,12 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.operand_type(operand)
                 .is_some_and(|ty| ty.receivers().is_some())
         };
-        let operation = Operation::Augmented(assign.op.into());
+        let op = HirOperator::from(assign.op);
+        let operation = Operation::Augmented(op);
         let builtin = if named(&assign.target) {
             // An object whose methods all give up can count the repetitions of
             // a sequence.
-            assign.op == Operator::Mult
+            op == HirOperator::Mult
                 && self.possible(&assign.target).into_iter().any(|class| {
                     let attempts = operation.attempts(self.program, self.classes, class, None);
                     class.is_some_and(|class| self.classes.defined(class, Dunder::Index).is_some())
@@ -481,14 +486,15 @@ impl<'a, 'db> Validator<'a, 'db> {
             let mut classes = self.possible(&assign.value).into_iter().flatten();
             classes.any(|class| self.classes.defined(class, dunder).is_some())
         };
-        match (self.rust_type(member), assign.op) {
+        let op = HirOperator::from(assign.op);
+        match (self.rust_type(member), op) {
             (Err(_) | Ok(RustType::Value | RustType::Optional(_) | RustType::Iterable), _) => true,
-            (Ok(ty), Operator::Mod) => operators::formats_text(assign.op.into(), ty),
-            (Ok(ty), Operator::Mult) => ty.is_sequence() && defines(Dunder::Index),
-            (Ok(RustType::List), Operator::Add) => {
+            (Ok(ty), HirOperator::Mod) => operators::formats_text(op, ty),
+            (Ok(ty), HirOperator::Mult) => ty.is_sequence() && defines(Dunder::Index),
+            (Ok(RustType::List), HirOperator::Add) => {
                 defines(Dunder::Iter) || defines(Dunder::GetItem)
             }
-            (Ok(ty), Operator::BitOr) => ty == RustType::Dict,
+            (Ok(ty), HirOperator::BitOr) => ty == RustType::Dict,
             _ => false,
         }
     }
@@ -500,14 +506,15 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn always_reflects(&self, assign: &StmtAugAssign, member: Type<'db>, returns: bool) -> bool {
         // A `%` formats text and a `|=` updates a dict before Python tries the
         // method.
+        let op = HirOperator::from(assign.op);
         if !self
             .rust_type(member)
-            .is_ok_and(|ty| matches!(assign.op, Operator::Add | Operator::Mult) && ty.is_sequence())
+            .is_ok_and(|ty| matches!(op, HirOperator::Add | HirOperator::Mult) && ty.is_sequence())
         {
             return false;
         }
         let (db, environment) = (self.model.db(), self.model.program_environment());
-        let operation = Operation::Augmented(assign.op.into());
+        let operation = Operation::Augmented(op);
         self.possible(&assign.value).into_iter().all(|class| {
             let attempts = operation.attempts(self.program, self.classes, None, class);
             let [attempt] = attempts.as_slice() else {
