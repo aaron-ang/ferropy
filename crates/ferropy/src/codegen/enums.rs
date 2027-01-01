@@ -6,7 +6,6 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, ExprSubscript, Stmt};
 use ruff_text_size::Ranged;
-use ty_python_semantic::types::Type;
 
 use super::{
     Emitter, Shared, Unsupported, classes,
@@ -22,6 +21,7 @@ use crate::{
         dunder::Dunder,
         enums::{Enumeration, Given},
     },
+    hir::resolve::classes as resolve_classes,
     rust_type::{Class, RustType},
 };
 
@@ -164,13 +164,7 @@ impl Emitter<'_, '_> {
     // enumeration through a value, only the type of one function, method or other
     // class rules it out.
     pub(super) fn may_hold_enum(&self, function: &Expr) -> bool {
-        let mut held = self.shared.constructed.iter();
-        held.any(|&class| self.classes.entries[class].enumeration.is_some())
-            && match function.inferred_type(&self.model) {
-                Some(Type::FunctionLiteral(_) | Type::BoundMethod(_)) => false,
-                Some(Type::ClassLiteral(_)) => self.enumeration_class(function).is_some(),
-                _ => true,
-            }
+        resolve_classes::may_hold_enum(&self.resolve(), &self.shared.constructed, function)
     }
 
     // Find the member of `class` with the value in the variable `value`.

@@ -7,7 +7,6 @@ use anyhow::{Result, anyhow, bail};
 use ruff_python_ast::{Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
 use strum::IntoEnumIterator;
-use ty_python_semantic::SemanticModel;
 
 use super::call_free::{Reads, call_free};
 use super::defaults::default_key;
@@ -157,7 +156,7 @@ impl Emitter<'_, '_> {
             .last()
             .cloned()
             .expect("a function encloses nested ones");
-        for nested in nested_functions(&self.model, outer) {
+        for nested in self.nested_functions(outer) {
             let key = nested_key(&outer_key, &nested.name);
             let block = !direct(&outer.body, nested);
             let declared = self.captures(chain, nested).and_then(|captures| {
@@ -348,6 +347,14 @@ impl Emitter<'_, '_> {
         Rc::make_mut(&mut self.functions).insert(key, signature);
         Ok(())
     }
+
+    // The functions defined in the scope of `def`.
+    pub(super) fn nested_functions<'a>(
+        &self,
+        def: &'a StmtFunctionDef,
+    ) -> Vec<&'a StmtFunctionDef> {
+        analysis::scope_functions(&self.model, &def.body)
+    }
 }
 
 // Report which parameters a function borrows. It reads its first `captured`
@@ -357,14 +364,6 @@ fn borrows(params: &[RustType], captured: usize, yields: bool) -> Vec<bool> {
     parameters
         .map(|(index, ty)| index >= captured && !ty.is_copy() && !yields)
         .collect()
-}
-
-// The functions defined in the scope of `def`.
-pub(super) fn nested_functions<'a>(
-    model: &SemanticModel,
-    def: &'a StmtFunctionDef,
-) -> Vec<&'a StmtFunctionDef> {
-    analysis::scope_functions(model, &def.body)
 }
 
 // The key of a function defined in the function with key `outer`, which no

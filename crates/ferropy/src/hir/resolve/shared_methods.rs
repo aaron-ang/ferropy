@@ -26,10 +26,7 @@ use crate::{
 
 // Collect `(owner, method_name)` pairs eligible for a single shared `&E{owner}`
 // method instead of per-subclass `copy_key` monomorphization.
-pub(in crate::codegen) fn collect(
-    program: &Program,
-    classes: &Classes,
-) -> HashSet<(usize, String)> {
+pub(crate) fn collect(program: &Program, classes: &Classes) -> HashSet<(usize, String)> {
     let mut shared = HashSet::new();
     for (owner, entry) in classes.entries.iter().enumerate() {
         if classes.is_metaclass(owner) || entry.enumeration.is_some() {

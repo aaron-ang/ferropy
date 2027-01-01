@@ -155,7 +155,8 @@ pub(super) fn emit_functions(
     key: &str,
     visible: &HashMap<String, String>,
 ) -> Result<TokenStream> {
-    let nested = declarations::nested_functions(&emitter.model, def)
+    let nested = emitter
+        .nested_functions(def)
         .into_iter()
         .map(|nested| (nested, declarations::nested_key(key, &nested.name)))
         .collect::<Vec<_>>();

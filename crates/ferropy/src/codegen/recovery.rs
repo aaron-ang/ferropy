@@ -7,11 +7,10 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::{SemanticModel, types::Type};
 
-use super::{Emitter, Shared, Unsupported, comprehensions::Frame, expr::Typed};
+use super::{Emitter, Shared, Unsupported, comprehensions::Frame};
 use crate::analysis::{self, aliases::InferredType, named, ownership::Operations};
+use crate::hir::resolve::{self, recovery as resolve_recovery, types as resolve_types};
 
 struct PartialTypes<'a, 'b, 'db> {
     scope: &'a Emitter<'b, 'db>,
@@ -20,12 +19,7 @@ struct PartialTypes<'a, 'b, 'db> {
 
 impl PartialTypes<'_, '_, '_> {
     fn incomplete(&self, node: &(impl InferredType + Ranged)) -> bool {
-        match node.inferred_type(&self.scope.model) {
-            Some(Type::FunctionLiteral(_) | Type::ModuleLiteral(_) | Type::ClassLiteral(_)) => {
-                false
-            }
-            _ => self.scope.ty(node).is_err(),
-        }
+        resolve_recovery::is_incomplete(&self.scope.resolve(), node)
     }
 
     fn gated(&self, module: usize, defined: TextRange) -> bool {
@@ -186,47 +180,12 @@ impl<'a> Visitor<'a> for Expressions<'a, '_> {
     }
 }
 
-struct ProbeBindings<'a, 'b, 'db> {
-    scope: &'a Emitter<'b, 'db>,
-    range: TextRange,
-    bound: HashMap<String, Typed>,
-}
-
-impl<'a> Visitor<'a> for ProbeBindings<'_, '_, '_> {
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        if let Expr::Name(name) = expr
-            && name.ctx.is_load()
-            && let Some(reaching) = self.scope.model.reaching_definitions(name)
-            && reaching.identifies_all_bindings()
-            && !reaching.definitions().is_empty()
-            && reaching.definitions().iter().all(|definition| {
-                let db = self.scope.model.db();
-                definition.file(db) == self.scope.model.file()
-                    && matches!(
-                        definition.kind(db),
-                        DefinitionKind::Comprehension(_) | DefinitionKind::LambdaParameter(_)
-                    )
-                    && !self.range.contains_range(
-                        definition
-                            .focus_range(db, &self.scope.program.modules[self.scope.module].parsed)
-                            .range(),
-                    )
-            })
-            && let Ok(ty) = self.scope.ty(name)
-        {
-            self.bound
-                .insert(name.id.to_string(), (quote!(unreachable!()), ty));
-        }
-        visitor::walk_expr(self, expr);
-    }
-}
-
 impl<'db> Emitter<'_, 'db> {
     fn diagnostic<'b>(&'b self, shared: &'b mut Shared) -> Emitter<'b, 'db> {
         Emitter {
             program: self.program,
             module: self.module,
-            model: SemanticModel::new(self.model.db(), self.model.program_file()),
+            model: resolve::module_model(self.program, self.module),
             shared,
             classes: self.classes,
             class: self.class,
@@ -272,13 +231,10 @@ impl<'db> Emitter<'_, 'db> {
 
     fn probe_bindings(&mut self, expr: &Expr) {
         // A probe can outlive the lexical frame that bound its names.
-        let mut bindings = ProbeBindings {
-            scope: self,
-            range: expr.range(),
-            bound: HashMap::new(),
-        };
-        bindings.visit_expr(expr);
-        let bound = bindings.bound;
+        let bound: HashMap<_, _> = resolve_recovery::probe_bindings(&self.resolve(), expr)
+            .into_iter()
+            .map(|(name, ty)| (name, (quote!(unreachable!()), ty)))
+            .collect();
         if !bound.is_empty() {
             self.comprehensions.push(Frame::diagnostic(bound));
         }
@@ -338,10 +294,7 @@ impl<'db> Emitter<'_, 'db> {
                 // The call that calls a method of a built-in type reports it.
                 || called.contains(&expression.range())
                     && self.builtin_method_read(expression).is_some()
-                || matches!(
-                    expression.inferred_type(&self.model),
-                    Some(Type::FunctionLiteral(_))
-                )
+                || resolve_types::is_function_literal(&self.resolve(), expression)
                 || matches!((stmt, expression), (Stmt::Expr(statement), Expr::Call(call))
                     if statement.value.range() == expression.range()
                         && analysis::builtin(&self.model, &call.func, "print"))

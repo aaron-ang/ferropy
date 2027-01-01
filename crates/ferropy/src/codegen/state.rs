@@ -18,14 +18,14 @@ use super::{Crate, Unsupported, classes, finals, functions};
 use crate::analysis::{
     self,
     aliases::InferredType,
-    classes::Classes,
+    classes::{Classes, Role},
     dunder::Dunder,
     dynamic::{self, Uses},
     exceptions,
     ownership::Operations,
     rebinding::Rebound,
 };
-use crate::hir;
+use crate::hir::{self, resolve::shared_methods};
 use crate::program::{Module, Program};
 use crate::rust_type::RustType;
 
@@ -97,7 +97,7 @@ impl Shared {
             undeclared: Rc::default(),
             attributes: Rc::default(),
             inherited: Rc::default(),
-            family_methods: Rc::new(classes::shared::collect(program, classes)),
+            family_methods: Rc::new(shared_methods::collect(program, classes)),
             constructed: HashSet::new(),
             mappings: HashSet::new(),
             called: HashSet::new(),
@@ -518,13 +518,8 @@ impl<'db> Emitter<'_, 'db> {
         self.resolve().ty(node)
     }
 
-    pub(super) fn is_shared_method(
-        &self,
-        owner: usize,
-        name: &str,
-        role: analysis::classes::Role,
-    ) -> bool {
-        role == analysis::classes::Role::Method
+    pub(super) fn is_shared_method(&self, owner: usize, name: &str, role: Role) -> bool {
+        role == Role::Method
             && self
                 .shared
                 .family_methods

@@ -4,11 +4,14 @@
 pub(crate) mod builtin_methods;
 pub(crate) mod builtins;
 pub(crate) mod c_abi;
+pub(crate) mod classes;
 pub(crate) mod exceptions;
 pub(crate) mod imports;
 pub(crate) mod iteration;
 pub(crate) mod ordering;
 pub(crate) mod projection;
+pub(crate) mod recovery;
+pub(crate) mod shared_methods;
 pub(crate) mod types;
 
 use anyhow::{Context as _, Result, anyhow};

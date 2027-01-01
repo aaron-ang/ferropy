@@ -9,7 +9,6 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName};
 use ruff_text_size::Ranged;
-use ty_python_semantic::SemanticModel;
 
 use super::classes::{self, ClassGuard};
 use super::dispatch::{Callee, Passed, Selector};
@@ -23,7 +22,10 @@ use crate::analysis::{
     aliases::InferredType,
     classes::{Lookup, Role, specializes},
     dunder::Dunder,
-    exceptions,
+};
+use crate::hir::resolve::{
+    Model,
+    classes::{self as resolve_classes, BuiltinClass},
 };
 use crate::rust_type::RustType;
 
@@ -432,20 +434,17 @@ pub(super) fn program_class(class: usize) -> TokenStream {
 }
 
 // The value of the built-in class that `expr` names, in the module of `model`.
-fn builtin_class(model: &SemanticModel, expr: &Expr) -> Option<TokenStream> {
-    let class = analysis::builtin_class(model, expr).or_else(|| {
-        [("object", "Object"), ("type", "Type")]
-            .into_iter()
-            .find(|(python, _)| analysis::builtin(model, expr, python))
-            .map(|(_, class)| class)
-    });
-    if let Some(class) = class {
-        let class = format_ident!("{class}");
-        return Some(quote!(rt::Class::#class));
+fn builtin_class(model: &Model, expr: &Expr) -> Option<TokenStream> {
+    match resolve_classes::builtin_class(model, expr)? {
+        BuiltinClass::Builtin(class) => {
+            let class = format_ident!("{class}");
+            Some(quote!(rt::Class::#class))
+        }
+        BuiltinClass::Exception(kind) => {
+            let kind = format_ident!("{kind}");
+            Some(quote!(rt::Class::Program(rt::ExceptionKind::#kind.class())))
+        }
     }
-    let line = exceptions::builtin_line(model, expr)?;
-    let kind = format_ident!("{}", line[0]);
-    Some(quote!(rt::Class::Program(rt::ExceptionKind::#kind.class())))
 }
 
 // The function that makes an object of `class`, in the module at `module`, if
