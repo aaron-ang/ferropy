@@ -184,6 +184,9 @@ fn write(value: &Value, out: &mut String) -> Step {
         Value::None => out.push_str("None"),
         Value::Str(s) => out.push_str(&strings::repr(s)),
         Value::Bytes(bytes) => out.push_str(&bytes.to_str()),
+        Value::Range(range) => {
+            return Step::Scalar(range.repr().map(|text| out.push_str(&text)));
+        }
         Value::List(list) => return Step::Enter(Frame::List(list.clone(), 0)),
         Value::Dict(dict) => return Step::Enter(Frame::Dict(dict.clone(), Entries::default())),
         Value::Tuple(tuple) => return Step::Enter(Frame::Tuple(tuple.clone(), 0)),

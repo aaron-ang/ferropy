@@ -220,6 +220,7 @@ const CLASSES: [(&str, &str); 12] = [
     ("set", "Set"),
     ("frozenset", "FrozenSet"),
     ("slice", "Slice"),
+    ("range", "Range"),
 ];
 
 pub(crate) fn builtin_class(model: &SemanticModel, expr: &Expr) -> Option<&'static str> {

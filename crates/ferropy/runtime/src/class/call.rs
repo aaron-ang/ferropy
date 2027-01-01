@@ -5,8 +5,8 @@ use std::array;
 
 use crate::{
     Class, Complex64, Encoding, Errors, Exception, ExceptionKind, PyBytes, PyDict, PyFrozenSet,
-    PyInt, PyList, PyNumber, PySet, PySlice, PyTuple, Result, Source, Truth, TryTruth, Value,
-    WeakRef,
+    PyInt, PyList, PyNumber, PyRange, PySet, PySlice, PyTuple, Result, Source, Truth, TryTruth,
+    Value, WeakRef,
     arguments::{Arguments, Kind, Parameter},
     function::{self, Passed},
     identity, lazy, object, parse, raise,
@@ -172,6 +172,23 @@ impl Class {
             Self::Dict => dict(arguments)?.into(),
             Self::WeakRef => weakref(arguments)?.into(),
             Self::Slice => slice(arguments)?.into(),
+            Self::Range => {
+                let unnamed = function::unnamed(name, arguments)?;
+                let range = match unnamed.leading() {
+                    [stop] => PyRange::from_stop(index(stop)?),
+                    [start, stop] => PyRange::from_bounds(index(start)?, index(stop)?),
+                    [start, stop, step] => PyRange::new(index(start)?, index(stop)?, index(step)?)?,
+                    [] => return Err(raise!(TypeError, "range expected at least 1 argument, got 0")),
+                    args => {
+                        return Err(raise!(
+                            TypeError,
+                            "range expected at most 3 arguments, got {}",
+                            args.len()
+                        ));
+                    }
+                };
+                range.into()
+            }
             Self::Program(class) => {
                 if let Some(construct) = class.construct {
                     return construct(arguments);

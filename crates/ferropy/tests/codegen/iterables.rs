@@ -462,3 +462,88 @@ fn rejects_membership_that_loses_contains() {
     input.py:16:23: error[unsupported-syntax] `in` on an iterator that can be a `Odd` object with a `__contains__` is not supported
     ");
 }
+
+#[test]
+fn first_class_range_values() {
+    differential::compare(indoc! {"
+        class Box:
+            def __init__(self, r: range) -> None:
+                self.r = r
+
+        def make(start: int, stop: int, step: int) -> range:
+            return range(start, stop, step)
+
+        def describe(r: range) -> tuple[int, int, int, int, bool, str]:
+            return (r.start, r.stop, r.step, len(r), bool(r), repr(r))
+
+        r1 = range(5)
+        r2 = range(2, 10, 2)
+        r3 = make(10, 0, -3)
+        empty1 = range(5, 2)
+        empty2 = range(0, 0, 5)
+        box = Box(r2)
+
+        print(describe(r1))
+        print(describe(r2))
+        print(describe(r3))
+        print(describe(empty1))
+        print(describe(box.r))
+
+        ranges: list[range] = [r1, r2, r3, empty1]
+        for r in ranges:
+            print(list(r), list(reversed(r)))
+
+        a, b, c, d = r2
+        print(a, b, c, d)
+
+        print(r2[0], r2[-1], r2[2], r3[1], r3[-2])
+        print(repr(r2[1:3]), list(r2[1:3]))
+        print(repr(r2[::-1]), list(r2[::-1]))
+        print(repr(r1[1:10:2]), list(r1[1:10:2]))
+        print(repr(r3[1:10:2]), list(r3[1:10:2]))
+        print(repr(empty1[1:3]), list(empty1[1:3]))
+
+        big = range(0, 10**30, 3)
+        print(big[10**25], repr(big[10**25 : 10**25 + 4 : 2]))
+
+        print(4 in r2, 5 in r2, 4.0 in r2, 4.5 in r2, True in r1, 'a' in r1)
+        print(r2.count(4), r2.count(5), r1.count(True))
+        print(r2.index(6), r3.index(4), r1.index(True))
+
+        print(empty1 == empty2, range(0, 1, 2) == range(0, 1, 5), range(0, 4, 2) == range(0, 3, 2))
+        def eq_obj(r: range, x: object) -> bool:
+            return r == x
+
+        print(range(0, 4, 2) == range(0, 5, 2), eq_obj(r1, [0, 1, 2, 3, 4]), eq_obj(r1, range(5)))
+
+        seen: dict[range, str] = {empty1: 'empty', range(0, 1, 2): 'one', r2: 'evens'}
+        print(seen[empty2], seen[range(0, 1, 9)], seen[range(2, 9, 2)])
+        print(len({empty1, empty2, range(0, 1, 2), range(0, 1, 5)}))
+        print(isinstance(r1, range), type(r1) is range)
+    "});
+}
+
+#[test]
+fn first_class_range_errors() {
+    differential::compare(indoc! {"
+        r = range(2, 10, 2)
+        for idx in [4, -5]:
+            try:
+                print(r[idx])
+            except IndexError:
+                print('index error', idx)
+        try:
+            print(r[::0])
+        except ValueError:
+            print('slice zero step')
+        try:
+            print(range(1, 5, 0))
+        except ValueError:
+            print('range zero step')
+        for missing in [3, 10, -2]:
+            try:
+                print(r.index(missing))
+            except ValueError:
+                print('not in range', missing)
+    "});
+}

@@ -451,6 +451,14 @@ impl Emitter<'_, '_> {
                 let index = quote!(#value.index(&#item, #start, #stop)?);
                 return Ok((index, RustType::Int));
             }
+            (RustType::Range, "count", [item]) => {
+                let item = self.boxed_operand(item)?;
+                return Ok((quote!(#value.count(&#item)?), RustType::Int));
+            }
+            (RustType::Range, "index", [item]) => {
+                let item = self.boxed_operand(item)?;
+                return Ok((quote!(#value.index(&#item)?), RustType::Int));
+            }
             (Dict, "get", [key]) => {
                 let key = self.boxed_operand(key)?;
                 (
@@ -928,6 +936,51 @@ impl Emitter<'_, '_> {
             ("round", [arg, digits]) => self.round_call(arg, Some(digits))?,
             ("set" | "frozenset", _) => self.set_constructor(node, name, args)?,
             ("slice", [_, ..]) if args.len() <= 3 => self.slice_constructor(args)?,
+            ("range", [stop]) => {
+                let stop = self.index_operand(stop)?;
+                (
+                    quote!(rt::PyRange::from_stop((#stop).clone())),
+                    RustType::Range,
+                )
+            }
+            ("range", [start, stop]) => {
+                if let [Operand::Expr(start), Operand::Expr(stop)] = args {
+                    let (sequence, values) =
+                        self.integer_operands(&[Some(start), Some(stop)], false, &[0, 1])?;
+                    (
+                        sequence.block(quote!(rt::PyRange::from_bounds(#(#values),*))),
+                        RustType::Range,
+                    )
+                } else {
+                    let start = self.index_operand(start)?;
+                    let stop = self.index_operand(stop)?;
+                    (
+                        quote!(rt::PyRange::from_bounds((#start).clone(), (#stop).clone())),
+                        RustType::Range,
+                    )
+                }
+            }
+            ("range", [start, stop, step]) => {
+                if let [Operand::Expr(start), Operand::Expr(stop), Operand::Expr(step)] = args {
+                    let (sequence, values) = self.integer_operands(
+                        &[Some(start), Some(stop), Some(step)],
+                        false,
+                        &[0, 1, 2],
+                    )?;
+                    (
+                        sequence.block(quote!(rt::PyRange::new(#(#values),*)?)),
+                        RustType::Range,
+                    )
+                } else {
+                    let start = self.index_operand(start)?;
+                    let stop = self.index_operand(stop)?;
+                    let step = self.index_operand(step)?;
+                    (
+                        quote!(rt::PyRange::new((#start).clone(), (#stop).clone(), (#step).clone())?),
+                        RustType::Range,
+                    )
+                }
+            }
             ("list" | "tuple" | "any" | "all" | "sum", _) => {
                 self.iterable_builtin(node, name, args)?
             }

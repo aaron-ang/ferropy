@@ -377,6 +377,12 @@ impl From<PyDict> for Source {
     }
 }
 
+impl From<crate::PyRange> for Source {
+    fn from(range: crate::PyRange) -> Self {
+        Self::Iterable(range.into())
+    }
+}
+
 enum TableRef<'a> {
     Cell(Ref<'a, Table>),
     Plain(&'a Table),

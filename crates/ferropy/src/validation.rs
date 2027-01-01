@@ -771,6 +771,16 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         {
             return;
         }
+        if let Expr::Attribute(attr) = expr
+            && matches!(attr.attr.as_str(), "start" | "stop" | "step")
+            && attr
+                .value
+                .inferred_type(self.model)
+                .is_some_and(|ty| self.rust_type(ty) == Ok(RustType::Range))
+        {
+            self.visit_expr(&attr.value);
+            return;
+        }
         if self.named_function(expr) || self.builtin_method(expr) {
             return;
         }

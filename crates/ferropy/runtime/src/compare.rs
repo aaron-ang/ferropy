@@ -62,6 +62,7 @@ pub(crate) fn same_receiver(a: &Value, b: &Value) -> bool {
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Bytes(x), Value::Bytes(y)) => x == y,
+        (Value::Range(x), Value::Range(y)) => x == y,
         (Value::Class(x), Value::Class(y)) => x == y,
         _ => same(a, b),
     }
@@ -113,6 +114,7 @@ pub(crate) fn scalar_equal(a: &Value, b: &Value) -> bool {
         (Value::None, Value::None) => true,
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Bytes(x), Value::Bytes(y)) => x == y,
+        (Value::Range(x), Value::Range(y)) => x == y,
         (Value::Function(x), Value::Function(y)) => x == y,
         (Value::Class(x), Value::Class(y)) => x == y,
         (Value::Coroutine(x), Value::Coroutine(y)) => x == y,

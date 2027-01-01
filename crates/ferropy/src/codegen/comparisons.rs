@@ -70,7 +70,8 @@ impl Emitter<'_, '_> {
                         | RustType::F64
                         | RustType::Complex
                         | RustType::String
-                        | RustType::Bytes)
+                        | RustType::Bytes
+                        | RustType::Range)
                 );
             }
         };

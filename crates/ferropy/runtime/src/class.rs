@@ -79,6 +79,8 @@ pub enum Class {
     WeakRef,
     /// `slice`.
     Slice,
+    /// `range`.
+    Range,
     /// A class of the program, or a built-in exception class.
     Program(&'static Description),
 }
@@ -171,6 +173,7 @@ impl Class {
             Self::FrozenSet => "frozenset",
             Self::WeakRef => "ReferenceType",
             Self::Slice => "slice",
+            Self::Range => "range",
             Self::Program(class) => class.name,
         }
     }

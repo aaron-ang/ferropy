@@ -241,7 +241,7 @@ impl Emitter<'_, '_> {
         let class = match self.ty(iterable)? {
             RustType::Tuple | RustType::Object(_) | RustType::Union(_) => return Ok(None),
             RustType::String => return Ok(Some(RustType::String)),
-            RustType::Bytes => return Ok(Some(RustType::Int)),
+            RustType::Bytes | RustType::Range => return Ok(Some(RustType::Int)),
             RustType::List => KnownClass::List,
             RustType::Dict => KnownClass::Dict,
             RustType::Set => KnownClass::Set,

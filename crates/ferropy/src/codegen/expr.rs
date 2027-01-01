@@ -87,6 +87,7 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
             quote!(#value.to_str()?)
         }
         RustType::Bytes => quote!(#value.to_str()),
+        RustType::Range => quote!(#value.repr()?),
         RustType::Class => quote!(Value::from(#value).to_str()?),
         RustType::String => value,
         RustType::Callable(_) => bail!("a borrowed function has no text"),
@@ -120,6 +121,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             RustType::Set => ("set", ty),
             RustType::FrozenSet => ("frozenset", ty),
             RustType::Slice => ("slice", ty),
+            RustType::Range => ("range", ty),
             RustType::Function => ("function", ty),
             RustType::Class => ("class", ty),
             RustType::None => ("unit", ty),
@@ -241,6 +243,7 @@ impl Emitter<'_, '_> {
                 RustType::Set => quote!(rt::Class::Set),
                 RustType::FrozenSet => quote!(rt::Class::FrozenSet),
                 RustType::Slice => quote!(rt::Class::Slice),
+                RustType::Range => quote!(rt::Class::Range),
                 RustType::None => quote!(rt::Class::NoneType),
                 RustType::Function | RustType::Callable(_) => {
                     // A class, and an object of a class with `__call__`, are callable too.
@@ -367,6 +370,7 @@ pub(super) fn convert((code, ty): Typed, target: RustType) -> Option<TokenStream
             | RustType::Bytes
             | RustType::Set
             | RustType::FrozenSet
+            | RustType::Range
             | RustType::Generator,
             RustType::Iterable,
         ) => {
@@ -452,7 +456,8 @@ pub(super) fn supports_comparison(op: CmpOp, left: RustType, right: RustType) ->
     if matches!(op, CmpOp::Eq | CmpOp::NotEq) {
         return union(left) || union(right) || left == right || numeric;
     }
-    let ordered = !matches!(left, List | Dict | Tuple | RustType::None) && !union(left);
+    let ordered =
+        !matches!(left, List | Dict | Tuple | RustType::Range | RustType::None) && !union(left);
     (left == right && ordered) || numeric
 }
 
@@ -1024,12 +1029,20 @@ impl Emitter<'_, '_> {
         if let Some(read) = self.member(attr, inferred, consumption)? {
             return self.widened(read, inferred, attr.start());
         }
-        if matches!(attr.attr.as_str(), "start" | "stop" | "step")
-            && self.ty(attr.value.as_ref())? == RustType::Slice
-        {
-            let (value, _) = self.borrowed(&attr.value)?;
-            let part = format_ident!("{}", attr.attr.as_str());
-            return unbox(quote!(#value.#part()), inferred);
+        if matches!(attr.attr.as_str(), "start" | "stop" | "step") {
+            match self.ty(attr.value.as_ref())? {
+                RustType::Slice => {
+                    let (value, _) = self.borrowed(&attr.value)?;
+                    let part = format_ident!("{}", attr.attr.as_str());
+                    return unbox(quote!(#value.#part()), inferred);
+                }
+                RustType::Range => {
+                    let (value, _) = self.borrowed(&attr.value)?;
+                    let field = format_ident!("{}", attr.attr.as_str());
+                    return Ok((quote!(#value.#field()), RustType::Int));
+                }
+                _ => {}
+            }
         }
         if !matches!(attr.attr.as_str(), "real" | "imag") {
             bail!("{}: unsupported expression", self.location(attr.start()));

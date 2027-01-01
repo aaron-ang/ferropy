@@ -195,7 +195,8 @@ impl<'a, 'db> Validator<'a, 'db> {
                     | RustType::Tuple
                     | RustType::Set
                     | RustType::FrozenSet
-                    | RustType::Slice,
+                    | RustType::Slice
+                    | RustType::Range,
                 ) => Some(None),
                 Ok(RustType::Object(class)) => Some(Some(class.index)),
                 _ => None,
