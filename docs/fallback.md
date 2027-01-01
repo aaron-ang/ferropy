@@ -53,12 +53,9 @@ operations at run time since 3.11.
 
 The fallback expands coverage to code and installed packages outside the native
 subset, subject to the limits in
-[How a fallback build differs from CPython](differences.md). On Python
-3.12 and later, except on free-threaded builds, supported functions that ty fully
-types can run as native code on CPython's objects. Native coverage grows as
-Ferropy compiles more of the language and more of the standard library.
-Well-typed pure-Python dependencies could compile natively too, as mypyc
-compiles typed packages. Untyped and C-backed dependencies stay on CPython.
+[known differences](differences.md). On Python 3.12 and later, supported
+functions that ty fully types run as native code on CPython's objects while
+untyped and C-backed code stays on CPython.
 
 Pass `--strict` to `ferropy build` or `ferropy run` to fail instead of
 embedding CPython.
