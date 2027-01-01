@@ -46,7 +46,7 @@ fn weakref_tracks_object_lifetime_and_callbacks() {
 
 #[test]
 fn dropped_weakref_does_not_run_callback() {
-    differential::compare(indoc! {r#"
+    differential::compare(indoc! {r"
         import weakref
 
 
@@ -67,7 +67,7 @@ fn dropped_weakref_does_not_run_callback() {
         r = None
         del b
         print(called)
-    "#});
+    "});
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn weakref_respects_slots_and_del_resurrection() {
 
 #[test]
 fn weakref_hash_and_equality() {
-    differential::compare(indoc! {r#"
+    differential::compare(indoc! {r"
         import weakref
 
 
@@ -144,7 +144,7 @@ fn weakref_hash_and_equality() {
         cached = hash(ra)
         del a
         print(hash(ra) == cached, ra == rb, ra == ra)
-    "#});
+    "});
 }
 
 #[test]
@@ -167,17 +167,17 @@ fn weakref_rejects_slotted_class_without_weakref_slot() {
 
 #[test]
 fn weakref_rejects_non_weakrefable_builtin() {
-    differential::compare_error(indoc! {r#"
+    differential::compare_error(indoc! {r"
         import weakref
 
 
         weakref.ref(123)
-    "#});
+    "});
 }
 
 #[test]
 fn hashing_dead_unhashed_weakref_raises_type_error() {
-    differential::compare_error(indoc! {r#"
+    differential::compare_error(indoc! {r"
         import weakref
 
 
@@ -189,5 +189,5 @@ fn hashing_dead_unhashed_weakref_raises_type_error() {
         r = weakref.ref(x)
         del x
         hash(r)
-    "#});
+    "});
 }

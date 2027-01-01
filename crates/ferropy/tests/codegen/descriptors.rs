@@ -107,7 +107,7 @@ fn non_data_descriptor_yields_to_instance_attribute() {
 
 #[test]
 fn data_descriptor_without_delete_raises_attribute_error() {
-    differential::compare_error(indoc! {r#"
+    differential::compare_error(indoc! {"
         class WriteOnly:
             def __get__(self, instance: object | None, owner: type) -> int:
                 return 1
@@ -123,7 +123,7 @@ fn data_descriptor_without_delete_raises_attribute_error() {
         b = Box()
         b.x = 5
         del b.x
-    "#});
+    "});
 }
 
 #[test]

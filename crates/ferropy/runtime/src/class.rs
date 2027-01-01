@@ -131,12 +131,14 @@ impl Class {
     ///
     /// Raises `TypeError` if called outside metaclass class creation.
     pub fn creating() -> Result<Self> {
-        CREATING.with(|stack| stack.borrow().last().copied()).ok_or_else(|| {
-            raise!(
-                TypeError,
-                "dynamic class creation with `type.__new__` is not supported"
-            )
-        })
+        CREATING
+            .with(|stack| stack.borrow().last().copied())
+            .ok_or_else(|| {
+                raise!(
+                    TypeError,
+                    "dynamic class creation with `type.__new__` is not supported"
+                )
+            })
     }
 
     /// The class's name, as its `__name__` gives it.

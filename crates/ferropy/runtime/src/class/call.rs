@@ -169,21 +169,7 @@ impl Class {
             Self::Set => PySet::from_source(source(optional(arguments)?)?)?.into(),
             Self::FrozenSet => PyFrozenSet::from_source(source(optional(arguments)?)?)?.into(),
             Self::Dict => dict(arguments)?.into(),
-            Self::WeakRef => {
-                let parameters = [
-                    Parameter::new("object", OPTIONAL, true),
-                    Parameter::new("callback", OPTIONAL, false),
-                ];
-                let mut bound = function::collect(name, arguments)?.bind(
-                    name,
-                    &parameters,
-                    &[false, false],
-                    0,
-                )?;
-                let object = bound.take(0).expect("required argument");
-                let callback = bound.take(1);
-                WeakRef::new(object, callback)?.into()
-            }
+            Self::WeakRef => weakref(arguments)?.into(),
             Self::Program(class) => {
                 if let Some(construct) = class.construct {
                     return construct(arguments);
@@ -211,6 +197,18 @@ fn bind<const N: usize>(
 
 fn source(value: Option<Value>) -> Result<Source> {
     value.map_or_else(|| Ok(PyTuple::new(Vec::new()).into()), Source::from_value)
+}
+
+fn weakref(arguments: Passed<'_>) -> Result<WeakRef> {
+    let parameters = [
+        Parameter::new("object", OPTIONAL, true),
+        Parameter::new("callback", OPTIONAL, false),
+    ];
+    let mut bound =
+        function::collect("ref", arguments)?.bind("ref", &parameters, &[false, false], 0)?;
+    let object = bound.take(0).expect("required argument");
+    let callback = bound.take(1);
+    WeakRef::new(object, callback)
 }
 
 fn index(value: &Value) -> Result<PyInt> {

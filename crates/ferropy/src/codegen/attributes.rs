@@ -273,8 +273,13 @@ impl Emitter<'_, '_> {
                 let RustType::Object(class) = self.program.classes.exact(concrete) else {
                     unreachable!("a class has objects");
                 };
-                let (read, _) =
-                    self.read_member(node, (object, class), name, RustType::Value, Consumption::Tagged)?;
+                let (read, _) = self.read_member(
+                    node,
+                    (object, class),
+                    name,
+                    RustType::Value,
+                    Consumption::Tagged,
+                )?;
                 quote! {
                     match (|| -> rt::Result<()> { let _ = #read; Ok(()) })() {
                         Ok(()) => true,
