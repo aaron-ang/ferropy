@@ -271,6 +271,7 @@ pub static FUTURE: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 /// The class of tasks.
@@ -280,6 +281,7 @@ pub static TASK: Description = Description {
     bases: &[&FUTURE],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 static GATHERING: Description = Description {
@@ -288,6 +290,7 @@ static GATHERING: Description = Description {
     bases: &[&FUTURE],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 impl fmt::Debug for Future {

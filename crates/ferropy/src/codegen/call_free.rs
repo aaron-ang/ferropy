@@ -61,6 +61,7 @@ pub(super) fn call_free(
             };
             class.bases().iter().all(plain_annotation)
                 && class.keywords().is_empty()
+                && classes.metaclass(index).is_none()
                 && !matches!(hook, Lookup::Function { .. })
                 && class.body.iter().all(|stmt| {
                     let decorated = matches!(stmt, Stmt::FunctionDef(def)

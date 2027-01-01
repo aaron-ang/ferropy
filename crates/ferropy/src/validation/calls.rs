@@ -83,7 +83,10 @@ impl<'a> Validator<'a, '_> {
     fn holds_callable(&self, callee: &Expr) -> bool {
         let ty = callee.inferred_type(self.model);
         let function = ty.is_some_and(|ty| {
-            matches!(self.rust_type(ty), Ok(RustType::Function | RustType::Value))
+            matches!(
+                self.rust_type(ty),
+                Ok(RustType::Function | RustType::WeakRef | RustType::Value)
+            )
         });
         function
             && match callee {
@@ -339,6 +342,14 @@ impl<'a> Validator<'a, '_> {
             });
         if names_type && call.arguments.len() > 1 {
             let construct = Unsupported::new("creating a class with `type`", false);
+            self.unsupported(call.range(), &construct);
+        }
+        if let Some(ty) = call.func.inferred_type(self.model)
+            && let Some((class, true)) = self.classes.exact(self.model, ty, self.class)
+            && self.classes.is_metaclass(class)
+        {
+            let construct =
+                Unsupported::new("creating a class dynamically by calling a metaclass", false);
             self.unsupported(call.range(), &construct);
         }
     }

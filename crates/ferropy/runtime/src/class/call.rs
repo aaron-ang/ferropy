@@ -5,7 +5,7 @@ use std::array;
 
 use crate::{
     Class, Complex64, Encoding, Errors, Exception, ExceptionKind, PyBytes, PyDict, PyFrozenSet,
-    PyInt, PyList, PyNumber, PySet, PyTuple, Result, Source, Truth, TryTruth, Value,
+    PyInt, PyList, PyNumber, PySet, PyTuple, Result, Source, Truth, TryTruth, Value, WeakRef,
     arguments::{Arguments, Kind, Parameter},
     function::{self, Passed},
     identity, lazy, object, parse, raise,
@@ -42,6 +42,45 @@ impl Class {
     /// Raises what [`Class::call`] raises.
     pub fn call_unpacked(self, arguments: Arguments) -> Result<Value> {
         arguments.passed(|passed| self.create(passed))
+    }
+
+    /// Call `type.__call__` on the class with positional arguments, bypassing
+    /// a metaclass's `__call__`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Class::call`] raises.
+    pub fn call_type(self, arguments: &mut [Value]) -> Result<Value> {
+        self.create_plain(arguments.into())
+    }
+
+    /// Call `type.__call__` on the class with positional and named keyword
+    /// arguments, bypassing a metaclass's `__call__`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Class::call`] raises.
+    pub fn call_type_named(self, arguments: &mut [Value], names: &[&str]) -> Result<Value> {
+        self.create_plain(Passed::new(arguments, names))
+    }
+
+    /// Call `type.__call__` on the class with merged starred and `**`
+    /// arguments, bypassing a metaclass's `__call__`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Class::call`] raises.
+    pub fn call_type_unpacked(self, arguments: Arguments) -> Result<Value> {
+        arguments.passed(|passed| self.create_plain(passed))
+    }
+
+    fn create_plain(self, arguments: Passed<'_>) -> Result<Value> {
+        if let Self::Program(class) = self
+            && let Some(construct) = class.type_construct
+        {
+            return construct(arguments);
+        }
+        self.create(arguments)
     }
 
     pub(crate) fn create(self, arguments: Passed<'_>) -> Result<Value> {
@@ -130,6 +169,7 @@ impl Class {
             Self::Set => PySet::from_source(source(optional(arguments)?)?)?.into(),
             Self::FrozenSet => PyFrozenSet::from_source(source(optional(arguments)?)?)?.into(),
             Self::Dict => dict(arguments)?.into(),
+            Self::WeakRef => weakref(arguments)?.into(),
             Self::Program(class) => {
                 if let Some(construct) = class.construct {
                     return construct(arguments);
@@ -157,6 +197,18 @@ fn bind<const N: usize>(
 
 fn source(value: Option<Value>) -> Result<Source> {
     value.map_or_else(|| Ok(PyTuple::new(Vec::new()).into()), Source::from_value)
+}
+
+fn weakref(arguments: Passed<'_>) -> Result<WeakRef> {
+    let parameters = [
+        Parameter::new("object", OPTIONAL, true),
+        Parameter::new("callback", OPTIONAL, false),
+    ];
+    let mut bound =
+        function::collect("ref", arguments)?.bind("ref", &parameters, &[false, false], 0)?;
+    let object = bound.take(0).expect("required argument");
+    let callback = bound.take(1);
+    WeakRef::new(object, callback)
 }
 
 fn index(value: &Value) -> Result<PyInt> {

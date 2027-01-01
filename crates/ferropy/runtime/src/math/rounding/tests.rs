@@ -12,6 +12,7 @@ static FLOORED: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 // A class whose `__floor__` gives a fixed value, and which has no `__trunc__`.

@@ -16,7 +16,7 @@ use super::projection::Consumption;
 use super::{Emitter, Mismatch, Unsupported, expr::Typed, imports};
 use crate::analysis::{
     aliases::InferredType,
-    classes::{Lookup, Role},
+    classes::{Base, Lookup, Role},
     dunder::Dunder,
 };
 use crate::rust_type::{Receivers, RustType};
@@ -271,12 +271,19 @@ impl Emitter<'_, '_> {
             .first()
             .zip(class.arguments.as_deref())
             .expect("the class has a parent");
+        let keywords: Vec<_> = arguments
+            .keywords
+            .iter()
+            .filter(|kw| kw.arg.as_deref() != Some("metaclass"))
+            .cloned()
+            .collect();
         let call = ExprCall {
             node_index: AtomicNodeIndex::NONE,
             range_start: class.name.start(),
             func: Box::new(parent.clone()),
             arguments: Arguments {
                 args: [].into(),
+                keywords: keywords.into(),
                 ..arguments.clone()
             },
         };
@@ -284,5 +291,136 @@ impl Emitter<'_, '_> {
         let (code, _): Typed = self.invoke_on(&call, sig, &label, &Receiver::Statement(body))?;
         self.push(code);
         Ok(())
+    }
+
+    // Run `Meta.__new__` and `Meta.__init__` after the body of `class` finishes.
+    pub(super) fn metaclass_hooks(
+        &mut self,
+        class: &StmtClassDef,
+        index: usize,
+        bound: &[Bound],
+    ) -> Result<()> {
+        let Some(meta) = self.classes.metaclass(index) else {
+            return Ok(());
+        };
+        let new_hook = match self.classes.lookup(meta, Dunder::New.into()) {
+            Lookup::Function { owner, role, .. } => Some((owner, role)),
+            _ => None,
+        };
+        let init_hook = match self.classes.lookup(meta, Dunder::Init.into()) {
+            Lookup::Function { owner, role, .. } => Some((owner, role)),
+            _ => None,
+        };
+        if new_hook.is_none() && init_hook.is_none() {
+            return Ok(());
+        }
+        let at = class.name.start();
+        let cls_name = class.name.as_str();
+        let module_name = self.program.modules[self.module].name.as_str();
+        let mut base_items = Vec::new();
+        for base in &self.classes.entries[index].bases {
+            match base {
+                Base::Class(b) => {
+                    let cls = program_class(*b);
+                    base_items.push(quote!(rt::Value::Class(#cls)));
+                }
+                Base::Exception(name) => {
+                    let kind = quote::format_ident!("{name}");
+                    base_items.push(quote!(rt::Value::Class(
+                        rt::Class::Program(rt::ExceptionKind::#kind.class())
+                    )));
+                }
+                _ => {}
+            }
+        }
+        let mut ns_inserts = Vec::new();
+        ns_inserts.push(quote! {
+            namespace.set(
+                rt::Value::Str("__module__".to_owned()),
+                rt::Value::Str(#module_name.to_owned()),
+            )?;
+        });
+        ns_inserts.push(quote! {
+            namespace.set(
+                rt::Value::Str("__qualname__".to_owned()),
+                rt::Value::Str(#cls_name.to_owned()),
+            )?;
+        });
+        for Bound { key, ty, .. } in bound {
+            let (value, storage) = self.read_class_value(index, key, *ty, Consumption::Typed)?;
+            let boxed = super::expr::boxed((value, storage));
+            ns_inserts.push(quote! {
+                namespace.set(rt::Value::Str(#key.to_owned()), #boxed)?;
+            });
+        }
+        let extra_kw: Vec<(String, Typed)> = class
+            .keywords()
+            .iter()
+            .filter(|kw| kw.arg.as_deref().is_some_and(|name| name != "metaclass"))
+            .map(|kw| {
+                let name = kw.arg.as_ref().expect("named keyword").to_string();
+                let val = self.expr(&kw.value)?;
+                Ok((name, val))
+            })
+            .collect::<Result<_>>()?;
+
+        self.push(quote! {
+            let _meta_name = #cls_name.to_owned();
+            let _meta_bases = rt::PyTuple::new(vec![#(#base_items),*]);
+            let namespace = rt::PyDict::new();
+            #(#ns_inserts)*
+        });
+        let cls_val = program_class(index);
+        let meta_val = program_class(meta);
+        if let Some((owner, role)) = new_hook
+            && let Some(sig) = self.method_signature(owner, meta, Dunder::New.into(), role)
+        {
+            let call =
+                self.emit_metaclass_hook_call(sig, (meta_val, RustType::Class), &extra_kw, at)?;
+            self.push(quote! {
+                #cls_val.creating_class(|| { #call; Ok(()) })?;
+            });
+        }
+        if let Some((owner, role)) = init_hook
+            && let Some(sig) = self.method_signature(owner, meta, Dunder::Init.into(), role)
+        {
+            let call =
+                self.emit_metaclass_hook_call(sig, (cls_val, RustType::Class), &extra_kw, at)?;
+            self.push(quote!(#call;));
+        }
+        Ok(())
+    }
+
+    fn emit_metaclass_hook_call(
+        &mut self,
+        sig: super::Signature,
+        first: Typed,
+        extra_kw: &[(String, Typed)],
+        at: ruff_text_size::TextSize,
+    ) -> Result<TokenStream> {
+        let positional = [
+            first,
+            (quote!(_meta_name.clone()), RustType::String),
+            (quote!(_meta_bases.clone()), RustType::Tuple),
+            (quote!(namespace.clone()), RustType::Dict),
+        ];
+        let mut arguments = vec![None; sig.params.len()];
+        for (i, value) in positional.into_iter().enumerate() {
+            if i < arguments.len() {
+                arguments[i] = Some((at, value));
+            }
+        }
+        for (kw_name, kw_val) in extra_kw {
+            if let Some(pos) = sig
+                .names
+                .iter()
+                .position(|n| n.as_ref().is_some_and(|(name, _)| name == kw_name))
+            {
+                arguments[pos] = Some((at, kw_val.clone()));
+            }
+        }
+        let reachable = vec![true; arguments.len()];
+        let (code, _) = self.call_copy(sig, arguments, &reachable, &[])?;
+        Ok(code)
     }
 }

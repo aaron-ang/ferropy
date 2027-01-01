@@ -675,7 +675,6 @@ fn statement_reports_cover_their_headers() {
     insta::assert_snapshot!(errors, @"
     input.py:1:8: error[unsupported-syntax] importing `functools` from outside the source root is not supported yet
     input.py:4:2: error[unsupported-syntax] a function the program does not define as a value is not supported yet
-    input.py:9:9: error[unsupported-syntax] metaclass is not supported yet
     ");
 }
 

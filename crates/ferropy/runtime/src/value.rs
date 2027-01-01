@@ -6,7 +6,7 @@ use crate::object::{class_of, no_index, no_item, no_length, object_items, search
 use crate::{
     AnyObject, AsyncGenerator, Class, Complex64, Coroutine, Exception, Function, Generator, Handle,
     Iterable, PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python,
-    Result, Truth, asyncio::Future, compare, error, format, hash, raise, repr, strings,
+    Result, Truth, WeakRef, asyncio::Future, compare, error, format, hash, raise, repr, strings,
 };
 
 /// A Python value whose kind is checked when it leaves a container.
@@ -51,6 +51,8 @@ pub enum Value {
     Future(Future),
     /// A generator or a built-in iterator that the program holds.
     Generator(Generator),
+    /// A weak reference (`weakref.ref`).
+    WeakRef(WeakRef),
 }
 
 macro_rules! conversion {
@@ -75,6 +77,7 @@ conversion!(Class, Class);
 conversion!(Coroutine, Coroutine);
 conversion!(AsyncGenerator, AsyncGenerator);
 conversion!(Future, Future);
+conversion!(WeakRef, WeakRef);
 
 // A function that calls a class is that class, and one that calls an object
 // is that object.
@@ -152,6 +155,7 @@ impl Value {
             Self::AsyncGenerator(_) => "async_generator",
             Self::Future(future) => future.class_of().name(),
             Self::Generator(generator) => generator.class().name(),
+            Self::WeakRef(_) => "ReferenceType",
         }
     }
 
@@ -179,6 +183,7 @@ impl Value {
             Self::AsyncGenerator(_) => Class::AsyncGenerator,
             Self::Future(future) => future.class_of(),
             Self::Generator(generator) => generator.class(),
+            Self::WeakRef(_) => Class::WeakRef,
         }
     }
 
@@ -208,7 +213,8 @@ impl Value {
             | Self::Coroutine(_)
             | Self::Generator(_)
             | Self::AsyncGenerator(_)
-            | Self::Future(_) => None,
+            | Self::Future(_)
+            | Self::WeakRef(_) => None,
         }
     }
 
@@ -237,7 +243,8 @@ impl Value {
             | Self::Coroutine(_)
             | Self::Generator(_)
             | Self::AsyncGenerator(_)
-            | Self::Future(_)) => Err(other.mismatch("a number")),
+            | Self::Future(_)
+            | Self::WeakRef(_)) => Err(other.mismatch("a number")),
         }
     }
 
@@ -394,6 +401,13 @@ impl Value {
         "future",
         Future
     );
+    unbox!(
+        /// Unbox a weak reference.
+        weakref,
+        WeakRef,
+        "weakref",
+        WeakRef
+    );
     /// Unbox an iterator. An object becomes the iterator that calls its
     /// `__next__`.
     ///
@@ -417,6 +431,7 @@ impl Value {
         match self {
             Self::Function(function) => Ok(function),
             Self::Class(class) => Ok(class.into()),
+            Self::WeakRef(weak) => Ok(weak.as_function()),
             Self::Object(object) => match object.callable() {
                 Some(function) => Ok(function),
                 None => Err(Self::Object(object).mismatch("a function")),
@@ -429,7 +444,7 @@ impl Value {
     #[must_use]
     pub fn callable(&self) -> bool {
         match self {
-            Self::Function(_) | Self::Class(_) => true,
+            Self::Function(_) | Self::Class(_) | Self::WeakRef(_) => true,
             Self::Object(object) => object.callable().is_some(),
             _ => false,
         }
@@ -518,6 +533,7 @@ impl Value {
             (Self::AsyncGenerator(a), Self::AsyncGenerator(b)) => a == b,
             (Self::Future(a), Self::Future(b)) => a == b,
             (Self::Generator(a), Self::Generator(b)) => a == b,
+            (Self::WeakRef(a), Self::WeakRef(b)) => a.ptr_eq(b),
             _ => false,
         }
     }
@@ -873,7 +889,8 @@ impl Value {
             | Self::Coroutine(_)
             | Self::Generator(_)
             | Self::AsyncGenerator(_)
-            | Self::Future(_) => {
+            | Self::Future(_)
+            | Self::WeakRef(_) => {
                 format::object(self.type_name(), spec)?;
                 self.to_str()
             }

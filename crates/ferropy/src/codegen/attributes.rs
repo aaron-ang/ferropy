@@ -269,6 +269,44 @@ impl Emitter<'_, '_> {
             (Lookup::Property { owner }, _) => {
                 return self.reflect_property(node, access, (concrete, object), owner, name);
             }
+            (Lookup::Descriptor(_), Access::Has) => {
+                let RustType::Object(class) = self.program.classes.exact(concrete) else {
+                    unreachable!("a class has objects");
+                };
+                let (read, _) = self.read_member(
+                    node,
+                    (object, class),
+                    name,
+                    RustType::Value,
+                    Consumption::Tagged,
+                )?;
+                quote! {
+                    match (|| -> rt::Result<()> { let _ = #read; Ok(()) })() {
+                        Ok(()) => true,
+                        Err(raised) if raised.is(rt::ExceptionKind::AttributeError) => false,
+                        Err(raised) => return Err(raised),
+                    }
+                }
+            }
+            (Lookup::Descriptor(desc), Access::Set) => {
+                if !desc.is_data() && !self.classes.has_slot(concrete, name) {
+                    missing
+                } else {
+                    let (code, _) = self.write_descriptor(
+                        node,
+                        object,
+                        concrete,
+                        name,
+                        desc,
+                        (quote!(value), RustType::Value),
+                    )?;
+                    code
+                }
+            }
+            (Lookup::Descriptor(desc), Access::Delete) => {
+                let (code, _) = self.delete_descriptor(node, object, concrete, name, desc)?;
+                code
+            }
             (Lookup::Instance, Access::Has) => {
                 let field = self.access_field(concrete, name)?.0;
                 quote!(#object.#field.is_set())

@@ -54,6 +54,7 @@ pub mod sys;
 mod truth;
 mod tuple;
 mod value;
+mod weakref;
 
 pub use bytes::{Encoding, Errors, PyBytes};
 pub use cell::Cell;
@@ -81,6 +82,7 @@ pub use slice::Slice;
 pub use truth::{Truth, TryTruth};
 pub use tuple::{PyTuple, TupleIter};
 pub use value::Value;
+pub use weakref::{WeakRef, WeakRefs};
 
 /// The global allocator that generated programs install. Benchmarks favored
 /// mimalloc for small allocations.

@@ -213,6 +213,13 @@ static MODULES: &[(&str, &[(&str, Item)])] = &[
         ],
     ),
     (
+        "weakref",
+        &[
+            ("ref", constant(RustType::Class, "Class::WeakRef")),
+            ("ReferenceType", constant(RustType::Class, "Class::WeakRef")),
+        ],
+    ),
+    (
         "math",
         &[
             ("e", constant(RustType::F64, "math::E")),

@@ -10,12 +10,18 @@ mod classes {
         bases: &[],
         construct: None,
         members: None,
+        ..rt::Description::PLAIN
     };
     /// `__main__.Base`
     #[derive(Default)]
-    pub(crate) struct C0 {}
+    pub(crate) struct C0 {
+        weakrefs: rt::WeakRefs,
+    }
     impl rt::Instance for C0 {
         const CLASS: &'static rt::Description = &D0;
+        fn weakrefs(&self) -> Option<&rt::WeakRefs> {
+            Some(&self.weakrefs)
+        }
     }
     pub(crate) static D1: rt::Description = rt::Description {
         name: "Two",
@@ -23,12 +29,18 @@ mod classes {
         bases: &[],
         construct: None,
         members: None,
+        ..rt::Description::PLAIN
     };
     /// `__main__.Two`
     #[derive(Default)]
-    pub(crate) struct C1 {}
+    pub(crate) struct C1 {
+        weakrefs: rt::WeakRefs,
+    }
     impl rt::Instance for C1 {
         const CLASS: &'static rt::Description = &D1;
+        fn weakrefs(&self) -> Option<&rt::WeakRefs> {
+            Some(&self.weakrefs)
+        }
     }
 }
 fn f1(v0: &rt::Object<crate::classes::C0>, v1: PyInt) -> rt::Result<PyInt> {

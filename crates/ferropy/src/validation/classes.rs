@@ -127,16 +127,35 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
-    // The `__init_subclass__` that the class inherits takes the keyword arguments.
+    // The `__init_subclass__` that the class inherits (or its metaclass's
+    // `__new__`/`__init__`) takes the keyword arguments.
     fn check_keywords(&mut self, index: usize, class: &'a StmtClassDef) {
         let hook = self
             .classes
             .lookup_after(index, index, Dunder::InitSubclass.into());
+        let meta_takes_kw = self.classes.metaclass(index).is_some_and(|meta| {
+            self.classes.defined(meta, Dunder::New).is_some()
+                || self.classes.defined(meta, Dunder::Init).is_some()
+        });
         for keyword in class.keywords() {
             let construct = match keyword.arg.as_deref() {
                 None => "unpacking keyword arguments in a class statement",
-                Some("metaclass") => "metaclass",
-                Some(_) if !matches!(hook, Lookup::Function { .. }) => {
+                Some("metaclass") => {
+                    if analysis::builtin(self.model, &keyword.value, "type") {
+                        continue;
+                    }
+                    let valid_meta =
+                        keyword.value.inferred_type(self.model).is_some_and(|ty| {
+                            self.classes.exact(self.model, ty, None).is_some_and(
+                                |(meta, on_class)| on_class && self.classes.is_metaclass(meta),
+                            )
+                        });
+                    if valid_meta {
+                        continue;
+                    }
+                    "metaclass other than `type` or a class that inherits from `type`"
+                }
+                Some(_) if !matches!(hook, Lookup::Function { .. }) && !meta_takes_kw => {
                     "keyword argument of a class without an `__init_subclass__` to take it"
                 }
                 Some(_) => {
@@ -145,6 +164,12 @@ impl<'a, 'db> Validator<'a, 'db> {
                 }
             };
             self.unsupported(keyword.range(), &Unsupported::new(construct, true));
+        }
+        if self.classes.metaclass_conflict(index) {
+            self.unsupported(
+                class.name.range(),
+                &Unsupported::new("metaclass conflict between bases", false),
+            );
         }
     }
 
@@ -181,6 +206,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     }
                 }
                 Base::External(_) if analysis::builtin(self.model, expr, "object") => continue,
+                Base::External(_) if analysis::builtin(self.model, expr, "type") => continue,
                 Base::External(_) => "base class from outside the program",
                 Base::Unknown => "base class that ty cannot determine",
             };
@@ -1043,10 +1069,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             };
             match member.kind {
                 MemberKind::Function(def, role) => {
-                    if special && member.dunder.is_none() {
+                    let allowed_role = role == expected
+                        || member.dunder == Some(Dunder::New) && role == Role::Static;
+                    if special && member.dunder.is_none()
+                        || member.dunder == Some(Dunder::New) && !self.classes.is_metaclass(index)
+                    {
                         let construct = format!("method `{}`", member.name);
                         self.unsupported(member.range, &Unsupported::new(construct, true));
-                    } else if special && role != expected {
+                    } else if special && !allowed_role {
                         let construct = format!("decorator on `{}`", member.name);
                         self.unsupported(member.range, &Unsupported::new(construct, false));
                     } else if def.is_async
@@ -1351,6 +1381,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.visit_expr(&attr.value);
             return true;
         }
+        if attr.attr.as_str() == "__callback__"
+            && attr.ctx.is_load()
+            && !called
+            && matches!(self.rust_type(ty), Ok(RustType::WeakRef))
+        {
+            self.visit_expr(&attr.value);
+            return true;
+        }
         let found = self.classes.of_type(self.model, ty, self.class);
         if found.is_empty() {
             let held = matches!(self.rust_type(ty), Ok(RustType::Class))
@@ -1523,10 +1561,15 @@ impl<'a, 'db> Validator<'a, 'db> {
         })
     }
 
-    // Report whether `attr` reads a method that a decorator returned.
+    // Report whether `attr` reads a method that a decorator returned or that
+    // the program replaces at runtime.
     pub(super) fn reads_decorated(&self, attr: &ExprAttribute) -> bool {
-        let decorated = Role::Decorated;
-        matches!(self.found(attr), Some(Lookup::Function { role, .. }) if role == decorated)
+        let name = self.classes.mangled(self.class, &attr.attr);
+        matches!(
+            self.found(attr),
+            Some(Lookup::Function { owner, role, .. })
+                if self.classes.is_dynamic_method(owner, role, &name)
+        )
     }
 
     // What an attribute of an object or a class of the program finds.
@@ -1698,6 +1741,19 @@ impl<'a, 'db> Validator<'a, 'db> {
             (Lookup::Function { .. }, ExprContext::Load) => {
                 (format!("method `{name}` as a value"), true)
             }
+            (
+                Lookup::Function {
+                    owner,
+                    role: role @ (Role::Method | Role::Decorated),
+                    ..
+                },
+                ExprContext::Store,
+            ) if on_class && self.can_replace_method(attr, class, *owner, *role, name) => {
+                return None;
+            }
+            (Lookup::Function { .. }, ExprContext::Del) if on_class => {
+                (format!("deleting the method `{name}`"), true)
+            }
             (Lookup::Function { .. }, _) => (format!("replacing the method `{name}`"), true),
             // `object` defines these.
             (Lookup::Instance, _) if base => return None,
@@ -1705,6 +1761,14 @@ impl<'a, 'db> Validator<'a, 'db> {
             (Lookup::Exception(_) | Lookup::Other, _) => (format!("attribute `{name}`"), false),
             (Lookup::Property { .. }, _) if on_class => {
                 (format!("property `{name}` as a value"), true)
+            }
+            (Lookup::Descriptor(desc), ctx) => {
+                return self.descriptor_attribute_error(class, name, *desc, on_class, ctx);
+            }
+            (Lookup::Instance, ExprContext::Load)
+                if on_class && self.allows_metaclass_attribute(class, name, called) =>
+            {
+                return None;
             }
             (Lookup::Instance, _) if on_class => (
                 format!("attribute `{name}` of a class whose body does not assign it"),
@@ -1735,6 +1799,61 @@ impl<'a, 'db> Validator<'a, 'db> {
             _ => return None,
         };
         Some(Unsupported::new(construct, planned))
+    }
+
+    fn descriptor_attribute_error(
+        &self,
+        class: usize,
+        name: &str,
+        desc: analysis::classes::Descriptor,
+        on_class: bool,
+        ctx: ExprContext,
+    ) -> Option<Unsupported> {
+        if on_class && matches!(ctx, ExprContext::Store | ExprContext::Del) {
+            return Some(Unsupported::new(
+                format!("replacing or deleting descriptor `{name}` on a class"),
+                true,
+            ));
+        }
+        if !on_class
+            && ctx == ExprContext::Store
+            && !desc.is_data()
+            && !self.classes.has_slot(class, name)
+        {
+            return Some(Unsupported::new(
+                format!("assigning attribute `{name}`, which `__slots__` leaves out"),
+                false,
+            ));
+        }
+        None
+    }
+
+    fn can_replace_method(
+        &self,
+        attr: &ExprAttribute,
+        class: usize,
+        owner: usize,
+        role: Role,
+        name: &str,
+    ) -> bool {
+        owner == class
+            && !matches!(
+                attr.value.inferred_type(self.model),
+                Some(Type::SubclassOf(_))
+            )
+            && self.reads_method(owner, role, name)
+    }
+
+    fn allows_metaclass_attribute(&self, class: usize, name: &str, called: bool) -> bool {
+        let Some((_, meta_lookup)) = self.classes.lookup_metaclass(class, name) else {
+            return false;
+        };
+        match meta_lookup {
+            Lookup::Function { .. } if called => true,
+            Lookup::Function { owner, role, .. } => self.reads_method(owner, role, name),
+            Lookup::Value { .. } | Lookup::Descriptor(_) => true,
+            _ => false,
+        }
     }
 
     // Report whether code can read the method of `owner` that `attr` names as a
@@ -1823,6 +1942,8 @@ impl Validator<'_, '_> {
         let default = dunder == Some(Dunder::Init) || dunder.is_some_and(Dunder::converts_to_text);
         // `object` defines this one too.
         let ends = dunder == Some(Dunder::InitSubclass);
+        let meta_type_hook = self.classes.is_metaclass(class)
+            && matches!(dunder, Some(Dunder::New | Dunder::Init | Dunder::Call));
         if let Lookup::Exception(_) = found {
             let known = called && (!on_class && default || ends);
             return (!known).then(|| builtin_attribute(&name));
@@ -1857,7 +1978,7 @@ impl Validator<'_, '_> {
                 None
             }
             Lookup::Function { .. } => unsupported(format!("method `{name}` as a value"), true),
-            Lookup::Instance if called && (!on_class && default || ends) => None,
+            Lookup::Instance if called && (!on_class && default || ends || meta_type_hook) => None,
             _ if called => unsupported(format!("calling the value of attribute `{name}`"), true),
             Lookup::Property { .. } if on_class => {
                 unsupported(format!("property `{name}` as a value"), true)
@@ -1865,7 +1986,7 @@ impl Validator<'_, '_> {
             Lookup::Value { .. } if !on_class && self.binds_function(class, &name) => {
                 unsupported(bound_function(&name), true)
             }
-            Lookup::Value { .. } | Lookup::Property { .. } => None,
+            Lookup::Value { .. } | Lookup::Property { .. } | Lookup::Descriptor(_) => None,
             Lookup::Instance => unsupported(
                 format!("reading `{name}`, which no base class body binds, through `super()`"),
                 false,

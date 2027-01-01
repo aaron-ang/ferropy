@@ -71,6 +71,8 @@ pub enum RustType {
     AsyncGenerator,
     /// A future or a task of `asyncio`.
     Future,
+    /// A weak reference (`weakref.ref`).
+    WeakRef,
     /// An iterable that a parameter receives. Each pass over a container
     /// restarts it, while passes over a generator share its items.
     Iterable,
@@ -98,6 +100,8 @@ pub struct Class {
     pub extended: bool,
     /// Whether the class inherits from a built-in exception.
     pub exception: bool,
+    /// Whether the class inherits from `type` (is a metaclass).
+    pub metaclass: bool,
 }
 
 impl Class {
@@ -191,6 +195,8 @@ pub(crate) struct Declared {
     pub(crate) bases: Vec<usize>,
     /// Whether it inherits from a built-in exception.
     pub(crate) exception: bool,
+    /// Whether it inherits from `type` (is a metaclass).
+    pub(crate) metaclass: bool,
 }
 
 /// The program's classes.
@@ -224,6 +230,7 @@ impl ClassTable {
                     bases: bases.clone(),
                     extended,
                     exception: class.exception,
+                    metaclass: class.metaclass,
                 },
             );
             open[index] = Some(whole);
@@ -236,6 +243,7 @@ impl ClassTable {
                     bases,
                     extended: false,
                     exception: class.exception,
+                    metaclass: class.metaclass,
                 };
                 exact[index] = Some(intern(&CLASSES, own));
             }
@@ -464,7 +472,8 @@ impl RustType {
             | RustType::Coroutine
             | RustType::Generator
             | RustType::AsyncGenerator
-            | RustType::Future => true,
+            | RustType::Future
+            | RustType::WeakRef => true,
             RustType::Optional(inner) => inner.is_object_or_none(),
             _ => false,
         }
@@ -520,6 +529,7 @@ impl RustType {
             RustType::Coroutine => &RustType::Coroutine,
             RustType::AsyncGenerator => &RustType::AsyncGenerator,
             RustType::Future => &RustType::Future,
+            RustType::WeakRef => &RustType::WeakRef,
             RustType::Generator => &RustType::Generator,
             // These already hold `None`.
             RustType::None | RustType::Optional(_) | RustType::Value => return self,
@@ -613,6 +623,7 @@ impl fmt::Display for RustType {
             RustType::Coroutine => f.write_str("Coroutine"),
             RustType::AsyncGenerator => f.write_str("AsyncGenerator"),
             RustType::Future => f.write_str("Future"),
+            RustType::WeakRef => f.write_str("WeakRef"),
             RustType::Iterable => f.write_str("Iterable"),
             RustType::Object(class) => f.write_str(&class.name),
             RustType::Exception => f.write_str("Exception"),
@@ -650,6 +661,7 @@ impl ToTokens for RustType {
             RustType::Coroutine => quote!(rt::Coroutine),
             RustType::AsyncGenerator => quote!(rt::AsyncGenerator),
             RustType::Future => quote!(rt::asyncio::Future),
+            RustType::WeakRef => quote!(rt::WeakRef),
             RustType::Iterable => quote!(rt::Iterable),
             RustType::Object(class) => {
                 let extended = class.extended;
@@ -729,7 +741,8 @@ pub(crate) fn holds_only_objects<'db>(
                 | RustType::Coroutine
                 | RustType::Generator
                 | RustType::AsyncGenerator
-                | RustType::Future)
+                | RustType::Future
+                | RustType::WeakRef)
         )
     })
 }
@@ -818,6 +831,9 @@ pub fn to_rust_type<'db>(
     if let Some(awaitable) = awaitable(db, environment, ty) {
         return Ok(awaitable);
     }
+    if weakref(db, environment, ty) {
+        return Ok(RustType::WeakRef);
+    }
     if let Some((iterable, _)) = async_iterable(db, environment, ty) {
         return Ok(iterable);
     }
@@ -825,6 +841,38 @@ pub fn to_rust_type<'db>(
         return Ok(RustType::Iterable);
     }
 
+    if let Some(known) = known_rust_type(db, environment, ty)? {
+        return Ok(known);
+    }
+
+    // Any value, which a test can narrow only by what it is not.
+    if anything(db, environment, ty) {
+        return Ok(RustType::Value);
+    }
+
+    if is_type_variable(db, ty) {
+        let instance = |known_class: KnownClass| known_class.to_instance(db, environment);
+        let bounded = |classes: &[KnownClass]| {
+            let classes = classes.iter().map(|&class| instance(class));
+            let bound = UnionType::from_elements(db, environment, classes);
+            ty.is_assignable_to(db, environment, bound)
+        };
+        let numbers = [KnownClass::Int, KnownClass::Float, KnownClass::Complex];
+        return Ok(if bounded(&numbers) {
+            RustType::Number
+        } else {
+            RustType::Value
+        });
+    }
+
+    Err(not_mapped())
+}
+
+fn known_rust_type<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> Result<Option<RustType>, UnsupportedType> {
     let instance = |known_class: KnownClass| known_class.to_instance(db, environment);
     // A type variable bounded by `Any` is assignable to every type.
     if is_type_variable(db, ty)
@@ -854,30 +902,10 @@ pub fn to_rust_type<'db>(
     ];
     for (target, rust_type) in targets {
         if ty.is_assignable_to(db, environment, target) {
-            return Ok(rust_type);
+            return Ok(Some(rust_type));
         }
     }
-
-    // Any value, which a test can narrow only by what it is not.
-    if anything(db, environment, ty) {
-        return Ok(RustType::Value);
-    }
-
-    if is_type_variable(db, ty) {
-        let bounded = |classes: &[KnownClass]| {
-            let classes = classes.iter().map(|&class| instance(class));
-            let bound = UnionType::from_elements(db, environment, classes);
-            ty.is_assignable_to(db, environment, bound)
-        };
-        let numbers = [KnownClass::Int, KnownClass::Float, KnownClass::Complex];
-        return Ok(if bounded(&numbers) {
-            RustType::Number
-        } else {
-            RustType::Value
-        });
-    }
-
-    Err(not_mapped())
+    Ok(None)
 }
 
 /// The representation of a value whose type is a coroutine, a future or an
@@ -898,6 +926,30 @@ pub(crate) fn awaitable<'db>(
     } else {
         None
     }
+}
+
+/// Report whether `ty` is an instance of `weakref.ReferenceType` (`weakref.ref`).
+pub(crate) fn weakref<'db>(
+    db: &'db dyn Db,
+    environment: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+) -> bool {
+    let Some(ty) = included(db, ty) else {
+        return false;
+    };
+    if !matches!(aliases::expand(db, ty), Type::NominalInstance(_)) {
+        return false;
+    }
+    builtin_class(
+        db,
+        environment,
+        ty,
+        &[
+            ("ReferenceType", "_weakref"),
+            ("ReferenceType", "weakref"),
+            ("ref", "weakref"),
+        ],
+    )
 }
 
 /// The class of `asyncio` that `ty` is an instance of: `Future` or `Task`.
@@ -1066,7 +1118,12 @@ pub(crate) fn is_class<'db>(
     }
     match ty {
         Type::ClassLiteral(_) | Type::GenericAlias(_) | Type::SubclassOf(_) => {}
-        _ => return ty == KnownClass::Type.to_instance(db, environment),
+        _ => {
+            return ty == KnownClass::Type.to_instance(db, environment)
+                || classes
+                    .instance(db, environment, ty)
+                    .is_some_and(|class| class.metaclass);
+        }
     }
     classes.defined(db, environment, ty).is_some()
         || (classes.enclosing.is_some() && self_class(db, environment, ty))
@@ -1122,6 +1179,9 @@ const BUILTIN_CLASSES: &[(&str, &str)] = &[
     ("object", "builtins"),
     ("type", "builtins"),
     ("NoneType", "types"),
+    ("ReferenceType", "_weakref"),
+    ("ReferenceType", "weakref"),
+    ("ref", "weakref"),
 ];
 
 // Report whether `ty` is a class that the typeshed module `module` defines under
@@ -1427,7 +1487,8 @@ fn hashed<'db>(
                 | RustType::Coroutine
                 | RustType::Generator
                 | RustType::AsyncGenerator
-                | RustType::Future)
+                | RustType::Future
+                | RustType::WeakRef)
         )
     {
         return Some(Vec::new());

@@ -50,6 +50,7 @@ macro_rules! kinds {
                             bases: &[$(ExceptionKind::$base.class()),*],
                             construct: None,
                             members: None,
+                            ..Description::PLAIN
                         };
                         &CLASS
                     })+

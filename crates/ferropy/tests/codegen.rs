@@ -46,6 +46,8 @@ mod dataclasses;
 mod decorators;
 #[path = "codegen/deletion.rs"]
 mod deletion;
+#[path = "codegen/descriptors.rs"]
+mod descriptors;
 #[path = "codegen/differential.rs"]
 mod differential;
 #[path = "codegen/enums.rs"]
@@ -78,6 +80,10 @@ mod library;
 mod matching;
 #[path = "codegen/math.rs"]
 mod math;
+#[path = "codegen/metaclasses.rs"]
+mod metaclasses;
+#[path = "codegen/method_replacement.rs"]
+mod method_replacement;
 #[path = "codegen/method_values.rs"]
 mod method_values;
 #[path = "codegen/modules.rs"]
@@ -117,3 +123,5 @@ mod strings;
 mod support;
 #[path = "codegen/unpacking_calls.rs"]
 mod unpacking_calls;
+#[path = "codegen/weakref.rs"]
+mod weakref;

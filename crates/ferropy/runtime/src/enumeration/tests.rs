@@ -11,6 +11,7 @@ static COLOR: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 #[derive(Default)]

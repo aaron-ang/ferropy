@@ -199,7 +199,7 @@ impl<'a> Validator<'a, '_> {
             ParameterKind::Plain
         };
         self.signature(def, implicit.map(|param| param.parameter.name.range()));
-        if role != Role::Static {
+        if role != Role::Static || def.name.as_str() == "__new__" {
             let mut supers = classes::Supers::new(self.model);
             supers.visit_body(&def.body);
             // `super()` looks a name up from the parameter's current value.

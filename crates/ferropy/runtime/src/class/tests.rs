@@ -10,6 +10,7 @@ static A: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 // Same name as `A`, but a different class.
@@ -19,6 +20,7 @@ static B: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 static SUB: Description = Description {
@@ -27,6 +29,7 @@ static SUB: Description = Description {
     bases: &[&A],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 static POINT: Description = Description {
@@ -35,6 +38,7 @@ static POINT: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 #[derive(Default)]
@@ -512,4 +516,35 @@ fn a_held_exception_class_rejects_keywords() {
         call(ExceptionKind::ValueError),
         raise!(TypeError, "ValueError() got an unexpected keyword argument")
     );
+}
+
+#[test]
+fn metaclass_class_of_is_subclass_and_creating_stack() {
+    static META: Description = Description {
+        name: "Meta",
+        module: "__main__",
+        bases: &[],
+        is_metaclass: true,
+        ..Description::PLAIN
+    };
+    static WITH_META: Description = Description {
+        name: "WithMeta",
+        module: "__main__",
+        bases: &[],
+        metaclass: Some(&META),
+        ..Description::PLAIN
+    };
+    let meta = Class::Program(&META);
+    let cls = Class::Program(&WITH_META);
+
+    assert_eq!(cls.class_of(), meta);
+    assert_eq!(meta.class_of(), Class::Type);
+    assert!(meta.is_subclass(&[Class::Type]));
+    assert!(Value::Class(cls).is_instance(&[meta]));
+    assert!(Value::Class(cls).is_instance(&[Class::Type]));
+
+    assert!(Class::creating().is_err());
+    let created = cls.creating_class(Class::creating).unwrap();
+    assert_eq!(created, cls);
+    assert!(Class::creating().is_err());
 }

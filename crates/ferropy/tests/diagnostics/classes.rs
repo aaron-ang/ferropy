@@ -92,8 +92,6 @@ fn class_statements() {
     "});
     insta::assert_snapshot!(errors, @"
     input.py:9:13: error[unsupported-syntax] base class from outside the program is not supported yet
-    input.py:13:12: error[unsupported-syntax] base class from outside the program is not supported yet
-    input.py:17:16: error[unsupported-syntax] metaclass is not supported yet
     input.py:21:7: error[unsupported-syntax] `TypeVarTuple` type parameter is not supported
     input.py:29:1: error[unsupported-syntax] class decorator is not supported yet
     input.py:36:11: error[unsupported-syntax] class defined in a block is not supported yet
@@ -2178,5 +2176,113 @@ fn union_protocols_stay_rejected_where_a_member_lacks_them() {
     insta::assert_snapshot!(errors, @"
     input.py:20:17: error[unsupported-syntax] iterating over an object is not supported
     input.py:25:12: error[unsupported-syntax] slicing an object is not supported
+    ");
+}
+
+#[test]
+fn descriptor_mutations_on_classes_are_rejected() {
+    let errors = report(indoc! {"
+        class Desc:
+            def __get__(self, instance: object | None, owner: type) -> int:
+                return 1
+
+
+        class Box:
+            x = Desc()
+
+
+        Box.x = Desc()
+        del Box.x
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:10:1: error[unsupported-syntax] replacing or deleting descriptor `x` on a class is not supported yet
+    input.py:11:5: error[unsupported-syntax] replacing or deleting descriptor `x` on a class is not supported yet
+    ");
+}
+
+#[test]
+fn unsupported_method_replacements_are_rejected() {
+    let errors = report(indoc! {"
+        class Base:
+            def m(self, x: int) -> int:
+                return x
+
+            @staticmethod
+            def s(x: int) -> int:
+                return x
+
+
+        class Sub(Base):
+            pass
+
+
+        def wrong(self: Base, x: str) -> str:
+            return x
+
+
+        def ok(self: Base, x: int) -> int:
+            return x + 1
+
+
+        def static_fn(x: int) -> int:
+            return x + 1
+
+
+        Base.m = wrong
+        del Base.m
+        Sub.m = ok
+        Base.s = static_fn
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:26:1: error[invalid-assignment] Object of type `def wrong(self: Base, x: str) -> str` is not assignable to attribute `m` of type `(self, x: int) -> int`
+    input.py:27:5: error[unsupported-syntax] deleting the method `m` is not supported yet
+    input.py:28:1: error[unsupported-syntax] replacing the method `m` is not supported yet
+    input.py:29:1: error[invalid-assignment] Object of type `def static_fn(x: int) -> int` is not assignable to attribute `s` of type `def s(x: int) -> int`
+    input.py:29:1: error[unsupported-syntax] replacing the method `s` is not supported yet
+    ");
+}
+
+#[test]
+fn unsupported_metaclass_constructs_are_rejected() {
+    let errors = report(indoc! {r#"
+        class MetaA(type):
+            @classmethod
+            def __prepare__(cls, name: str, bases: tuple[type, ...]) -> dict[str, object]:
+                return {}
+
+
+        class MetaB(type):
+            pass
+
+
+        class A(metaclass=MetaA):
+            pass
+
+
+        class B(metaclass=MetaB):
+            pass
+
+
+        class Conflict(A, B):
+            pass
+
+
+        class NotAMeta:
+            pass
+
+
+        class Bad(metaclass=NotAMeta):
+            pass
+
+
+        dyn = MetaB("Dyn", (), {})
+    "#});
+    insta::assert_snapshot!(errors, @"
+    input.py:3:9: error[unsupported-syntax] method `__prepare__` is not supported yet
+    input.py:3:9: error[incompatible-method-override] Invalid override of method `__prepare__`: Definition is incompatible with `type.__prepare__`
+    input.py:19:1: error[conflicting-metaclass] The metaclass of a derived class (`Conflict`) must be a subclass of the metaclasses of all its bases, but `MetaA` (metaclass of base class `A`) and `MetaB` (metaclass of base class `B`) have no subclass relationship
+    input.py:19:7: error[unsupported-syntax] metaclass conflict between bases is not supported
+    input.py:27:11: error[unsupported-syntax] metaclass other than `type` or a class that inherits from `type` is not supported yet
+    input.py:31:7: error[unsupported-syntax] creating a class dynamically by calling a metaclass is not supported
     ");
 }

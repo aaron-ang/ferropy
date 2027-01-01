@@ -46,6 +46,7 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
         (Value::AsyncGenerator(x), Value::AsyncGenerator(y)) => x == y,
         (Value::Future(x), Value::Future(y)) => x == y,
         (Value::Generator(x), Value::Generator(y)) => x == y,
+        (Value::WeakRef(x), Value::WeakRef(y)) => x.ptr_eq(y),
         _ => false,
     }
 }
@@ -67,12 +68,15 @@ pub(crate) fn same_receiver(a: &Value, b: &Value) -> bool {
 /// Report whether an `__eq__` can decide if two values are equal.
 pub(crate) fn custom(a: &Value, b: &Value) -> bool {
     let compares = |value: &Value| matches!(value, Value::Object(object) if object.compares());
-    compares(a) || compares(b)
+    compares(a) || compares(b) || matches!((a, b), (Value::WeakRef(_), Value::WeakRef(_)))
 }
 
 // Compare with the `__eq__` of the operands, where the right one goes first if
 // its class inherits from that of the left one.
 fn call(a: &Value, b: &Value) -> Result<bool> {
+    if let (Value::WeakRef(x), Value::WeakRef(y)) = (a, b) {
+        return x.equals(y);
+    }
     call_with(a, b, AnyObject::equals, same)
 }
 
