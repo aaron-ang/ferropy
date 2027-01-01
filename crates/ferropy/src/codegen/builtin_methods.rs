@@ -9,13 +9,14 @@ use quote::{format_ident, quote};
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::state::Kind;
-use super::{Emitter, Unsupported, bytes, projection::Consumption, sets, strings, unpacking};
-use crate::hir::ops::HirPythonVersion;
-use crate::hir::span::Spanned;
-use crate::{
-    hir::resolve::builtin_methods::{ParameterKind, Taken},
-    rust_type::RustType,
+use super::{Emitter, Unsupported, projection::Consumption, sets, unpacking};
+use crate::hir::{
+    builtins,
+    ops::HirPythonVersion,
+    resolve::builtin_methods::{ParameterKind, Taken},
+    span::Spanned,
 };
+use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
     /// Call the method `name` of `receiver`, whose Python type is `python`,
@@ -34,10 +35,10 @@ impl Emitter<'_, '_> {
             .into_iter()
             .map(|arg| Operand::Value(arg, at))
             .collect();
-        if bytes::method(receiver.1, name) {
+        if builtins::bytes_method(receiver.1, name) {
             return self.bytes_method_of(node, receiver, python, name, args, Vec::new());
         }
-        if strings::method(receiver.1, name) {
+        if builtins::str_method(receiver.1, name) {
             return self.str_method_of(node, receiver, python, name, args, Vec::new());
         }
         if receiver.1.is_set() {
@@ -93,7 +94,7 @@ impl Emitter<'_, '_> {
                 ),
             )
         };
-        if sets::variadic(self.operand_type(receiver_operand)?, name) {
+        if builtins::set_variadic(self.operand_type(receiver_operand)?, name) {
             let (setup, receiver) = self.held_receiver(node, receiver_operand)?;
             let object = &receiver.0;
             let object = quote!(Value::from(#object.clone()));

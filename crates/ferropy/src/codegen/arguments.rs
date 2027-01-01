@@ -6,7 +6,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{Emitter, operands::Operand, sequence::Sequence};
-use crate::hir::resolve::builtins;
+use crate::hir::builtins;
 use crate::hir::span::Offset;
 use crate::rust_type::RustType;
 

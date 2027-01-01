@@ -9,7 +9,7 @@ use super::Validator;
 use super::function_values::simple_parameters;
 use crate::{
     analysis::{self, aliases::InferredType, classes::specializes, dynamic, exceptions, narrowing},
-    hir::resolve::builtins,
+    hir::{builtins, resolve::builtins as resolve_builtins},
     library::{self, Operation},
     program::FunctionRead,
     rust_type::RustType,
@@ -137,9 +137,9 @@ impl<'a> Validator<'a, '_> {
                     self.holders.insert(attr.value.range());
                 }
                 if !qualifier
-                    && !builtins::bytes_class_method(self.model, callee)
-                    && !builtins::str_class_method(self.model, callee)
-                    && !builtins::dict_class_method(self.model, callee)
+                    && !resolve_builtins::bytes_class_method(self.model, callee)
+                    && !resolve_builtins::str_class_method(self.model, callee)
+                    && !resolve_builtins::dict_class_method(self.model, callee)
                 {
                     self.visit_expr(&attr.value);
                 }

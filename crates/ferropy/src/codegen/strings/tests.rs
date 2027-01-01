@@ -1,4 +1,4 @@
-use super::METHODS;
+use crate::hir::builtins::STR_METHODS as METHODS;
 
 #[test]
 fn every_method_has_exhaustive_cases() {

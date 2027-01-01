@@ -7,15 +7,9 @@ use quote::{format_ident, quote};
 use super::arguments::{Arguments, KeywordArg};
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, operands::Operand};
-use crate::hir::resolve::builtins;
+use crate::hir::builtins;
 use crate::hir::span::Spanned;
 use crate::rust_type::RustType;
-
-/// Report whether [`Emitter::bytes_method_of`] emits method `name` of a value
-/// of type `receiver`.
-pub(super) fn method(receiver: RustType, name: &str) -> bool {
-    receiver == RustType::Bytes || (receiver, name) == (RustType::String, "encode")
-}
 
 impl Emitter<'_, '_> {
     // Emit `bytes.fromhex` or `bytes.maketrans`.

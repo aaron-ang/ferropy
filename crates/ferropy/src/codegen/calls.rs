@@ -10,17 +10,20 @@ use super::operands::{self, Operand};
 use super::operators;
 use super::sequence::Sequence;
 use super::{
-    Emitter, Signature, Unsupported, bytes, imports, iterables, projection::Consumption,
-    scope::Access, strings, unpacking,
+    Emitter, Signature, Unsupported, imports, iterables, projection::Consumption, scope::Access,
+    unpacking,
 };
 use crate::analysis::operators as analysis_operators;
 use crate::hir::dunder::Dunder;
-use crate::hir::resolve::{Binding, exceptions as resolve_exceptions};
+use crate::hir::resolve::{
+    Binding, builtins as resolve_builtins, exceptions as resolve_exceptions,
+};
 use crate::hir::span::Spanned;
 use crate::hir::{
+    builtins,
     nodes::{AttrNode, CallNode, ExprNode, NameNode},
     ops::HirOperator,
-    resolve::{builtins, types as resolve_types},
+    resolve::types as resolve_types,
 };
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
@@ -141,7 +144,7 @@ impl Emitter<'_, '_> {
             let called = specialized(called, self.result_type(inferred))?;
             return Ok(imports::guarded(guard, called));
         }
-        if builtins::dict_class_method(&self.model, call.func().as_ast()) {
+        if resolve_builtins::dict_class_method(&self.model, call.func().as_ast()) {
             self.check_no_keywords(call)?;
             let args = operands::call_positional_args(call);
             return self.dict_from_keys(&call, &args);
@@ -156,21 +159,21 @@ impl Emitter<'_, '_> {
                 &kw,
             );
         }
-        if builtins::bytes_class_method(&self.model, call.func().as_ast()) {
+        if resolve_builtins::bytes_class_method(&self.model, call.func().as_ast()) {
             let args = operands::call_positional_args(call);
             return self.bytes_class_method(&attr, attr.attr(), &args);
         }
-        if builtins::str_class_method(&self.model, call.func().as_ast()) {
+        if resolve_builtins::str_class_method(&self.model, call.func().as_ast()) {
             self.check_no_keywords(call)?;
             let args = operands::call_positional_args(call);
             return self.str_maketrans(&call, &args);
         }
-        if bytes::method(self.ty(&receiver)?, attr.attr()) {
+        if builtins::bytes_method(self.ty(&receiver)?, attr.attr()) {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             return self.bytes_method(&attr, &Operand::from_node(receiver), attr.attr(), pos, kw);
         }
-        if strings::method(self.ty(&receiver)?, attr.attr()) {
+        if builtins::str_method(self.ty(&receiver)?, attr.attr()) {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             return self.str_method(
