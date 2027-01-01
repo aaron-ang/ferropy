@@ -36,6 +36,12 @@ have extension modules. Requirements of an extra stay out unless another of
 these packages asks for the extra. The build warns of a requirement that is
 not installed.
 
+The binary also has the metadata of the program's own project, such as its
+version and entry points, which `importlib.metadata` reads. It comes from the
+installed distribution that `project.name` in the nearest `pyproject.toml`
+names. The build warns if the environment has none, so install the project
+there first, for example with `uv sync` or `pip install --editable .`.
+
 [How a fallback build differs from CPython](differences.md) lists the
 packages and modules a build rejects or leaves out, and how to bundle modules
 that only `importlib` names.

@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use pep508_rs::PackageName;
 use ruff_db::{
     files::{self, File},
     system::{SystemPath, SystemPathBuf},
@@ -30,7 +31,7 @@ use super::{EMBEDDED, Installed, StandardLibrary, Target, archived, disk, resolv
 use crate::analysis::dead::Dead;
 use crate::diagnostics::{self, Report};
 use crate::program::{self, Load};
-use crate::python_version::Environment;
+use crate::python_version::{self, Environment};
 use crate::syntax;
 
 /// Find the installed modules that the program in the directory `root`,
@@ -148,12 +149,18 @@ pub(crate) fn installed(
     // standard library, but no import is known to run there.
     let standard_library = search.standard_library.clone();
     search.environment(environment.as_ref(), python);
-    let mut files = search.bundled(&sites, program[0].0.model.file())?;
+    let mut files = search.bundled(
+        &sites,
+        program[0].0.model.file(),
+        python_version::project_name(entry)?.as_ref(),
+    )?;
     // The program's own modules and the standard library win over installed
     // files of the same top-level name, so extension modules load without
     // those.
     files.retain(|name, _| {
-        name.starts_with("ferropy-licenses/")
+        let directory = name.split('/').next().unwrap_or_default();
+        directory == "ferropy-licenses"
+            || directory.ends_with(".dist-info")
             || name != "__main__.py" && (search.local.contains(name) || outside(top(name)))
     });
     search.check(&files)?;
@@ -280,13 +287,15 @@ impl Search<'_> {
     }
 
     // The files of the distributions that hold the reached modules, and of
-    // those that their compiled code may import.
+    // those that their compiled code may import, and the metadata of the
+    // program's own `project`, whose modules the program's directory has.
     fn bundled(
         &mut self,
         sites: &[SystemPathBuf],
         entry: File,
+        project: Option<&PackageName>,
     ) -> Result<BTreeMap<String, PathBuf>> {
-        if self.reached.is_empty() {
+        if self.reached.is_empty() && project.is_none() {
             return Ok(BTreeMap::new());
         }
         let roots = sites
@@ -295,7 +304,19 @@ impl Search<'_> {
             .collect::<Vec<_>>();
         let index = Index::read(&roots)?;
         self.native(&index, entry)?;
-        self.files(&index)
+        let mut files = self.files(&index)?;
+        if let Some(project) = project {
+            if let Some(number) = index.find(project) {
+                let metadata = index.metadata(number)?;
+                files.extend(metadata.into_iter().map(|(path, name)| (name, path)));
+            } else {
+                self.warnings.push(format!(
+                    "the program's project `{project}` is not installed, so the binary lacks the \
+                     metadata that `importlib.metadata` reads"
+                ));
+            }
+        }
+        Ok(files)
     }
 
     pub(super) fn reach(

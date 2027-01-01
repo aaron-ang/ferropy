@@ -125,6 +125,14 @@ impl Index {
             .collect())
     }
 
+    /// The files of distribution `number` that describe it, by archive name.
+    pub(super) fn metadata(&self, number: usize) -> Result<Vec<(PathBuf, String)>> {
+        let mut files = self.files(number)?;
+        let info = Path::new(&self.distributions[number].info);
+        files.retain(|(_, name)| Path::new(name).starts_with(info));
+        Ok(files)
+    }
+
     /// The files of distribution `number` that the interpreter can use, by
     /// archive name, with copies of its license files under
     /// `ferropy-licenses/<project>/`. Bytecode stays out, as the interpreter

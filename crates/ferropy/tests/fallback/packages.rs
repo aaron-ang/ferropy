@@ -11,7 +11,8 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 use crate::support::{self, per_release};
 
 use super::common::{
-    assert_same, build, native, other_release, rejected, run, suffix, try_build, unpacked, venv,
+    assert_same, build, native, other_release, rejected, run, suffix, try_build, try_build_with,
+    unpacked, venv,
 };
 
 per_release!(free_threaded:
@@ -26,6 +27,7 @@ per_release!(free_threaded:
 );
 
 per_release!(default:
+    bundles_the_metadata_of_its_own_project,
     rejects_packages_left_out,
     builds_past_doctest_imports_left_out,
     rejects_modules_without_source,
@@ -128,6 +130,71 @@ fn builds_past_doctest_imports_left_out(python: &str) {
         print(untyped(1))
     "#};
     build(&dir, [("app.py", program)], python);
+}
+
+// A program reads the metadata of its own project, which an editable install
+// puts in the environment without its modules, and the build warns while the
+// project is not installed. Older wheels keep the dot of the name, whose first
+// part may be a module of the program.
+fn bundles_the_metadata_of_its_own_project(python: &str) {
+    let dir = support::test_dir();
+    let site = venv(&dir, python);
+    fs::write(
+        dir.join("pyproject.toml"),
+        "[project]\nname = \"My.Tool\"\n",
+    )
+    .unwrap();
+    let program: &[(&str, &str)] = &[
+        (
+            "src/tool.py",
+            indoc! {r#"
+            import importlib.metadata
+
+            def untyped(x):
+                return x
+
+            import my
+            [plugin] = importlib.metadata.entry_points(group="tool.plugins")
+            print(untyped(importlib.metadata.version("my-tool")), plugin.name)
+        "#},
+        ),
+        ("src/my.py", ""),
+    ];
+    let build = || try_build_with(&dir, program, python, &["--backend", "source"], &[]).unwrap();
+    let missing = "warning: the program's project `my-tool` is not installed, so the binary \
+                   lacks the metadata that `importlib.metadata` reads\n";
+    let (_, warning) = build();
+    assert!(warning.replace("\r\n", "\n").contains(missing), "{warning}");
+
+    let info = site.join("my.tool-1.5.dist-info");
+    fs::create_dir(&info).unwrap();
+    for (name, text) in [
+        (
+            "METADATA",
+            "Metadata-Version: 2.1\nName: My.Tool\nVersion: 1.5\n",
+        ),
+        ("entry_points.txt", "[tool.plugins]\nfirst = tool:untyped\n"),
+        (
+            "RECORD",
+            "my_tool.pth,,\nmy.tool-1.5.dist-info/METADATA,,\n\
+             my.tool-1.5.dist-info/entry_points.txt,,\nmy.tool-1.5.dist-info/RECORD,,\n",
+        ),
+    ] {
+        fs::write(info.join(name), text).unwrap();
+    }
+    fs::write(site.join("my_tool.pth"), "").unwrap();
+    // Some system packages leave out `RECORD`.
+    for recorded in [true, false] {
+        if !recorded {
+            fs::remove_file(info.join("RECORD")).unwrap();
+        }
+        let (binary, warning) = build();
+        assert!(!warning.contains("is not installed"), "{warning}");
+        assert_eq!(
+            support::stdout(&mut native(&binary)).trim_end(),
+            "1.5 first"
+        );
+    }
 }
 
 // A program runs the installed distributions it imports, and only those, as
