@@ -8,17 +8,16 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use syn::Index;
-use ty_python_semantic::types::KnownClass;
 
 use super::class_values::program_class;
 use super::invocation::Receiver;
 use super::projection::Consumption;
 use super::{Emitter, Mismatch, Unsupported, expr::Typed, imports};
 use crate::analysis::{
-    aliases::InferredType,
     classes::{Base, Lookup, Role},
     dunder::Dunder,
 };
+use crate::hir::resolve::classes as resolve_classes;
 use crate::rust_type::{Receivers, RustType};
 
 // A value that the body of a class statement binds.
@@ -101,27 +100,7 @@ impl Emitter<'_, '_> {
     // `definer` declares takes the class at `owner` and a name. ty does not check
     // the call.
     fn accepts_name(&self, definer: usize, def: &StmtFunctionDef, owner: usize) -> bool {
-        let entry = |class: usize| {
-            let entry = &self.classes.entries[class];
-            (&self.program.modules[entry.module].model, entry.statement)
-        };
-        let (model, _) = entry(definer);
-        let (db, environment) = (model.db(), model.program_environment());
-        let (module, statement) = entry(owner);
-        let given = [
-            statement.inferred_type(module),
-            Some(KnownClass::Str.to_instance(db, &environment)),
-        ];
-        let parameters = def
-            .parameters
-            .posonlyargs
-            .iter()
-            .chain(&def.parameters.args);
-        parameters.skip(1).zip(given).all(|(parameter, given)| {
-            given
-                .zip(parameter.inferred_type(model))
-                .is_some_and(|(given, taken)| given.is_assignable_to(db, &environment, taken))
-        })
+        resolve_classes::accepts_name(&self.resolve(), definer, def, owner)
     }
 
     // Call `__set_name__` on the object that `named` holds, for the attribute

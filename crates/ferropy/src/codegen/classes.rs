@@ -15,17 +15,15 @@ mod calls;
 mod definition;
 mod descriptors;
 mod hooks;
-pub(super) mod shared;
 mod structs;
 
 use std::rc::Rc;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprName};
 use ruff_text_size::{Ranged, TextSize};
-use ty_python_semantic::types::Type;
 
 pub(super) use structs::define;
 
@@ -40,10 +38,11 @@ use super::{
 };
 use crate::{
     analysis::{
-        aliases::{self, InferredType},
+        aliases::InferredType,
         classes::{Lookup, Role, Scope},
         ownership::Operations,
     },
+    hir::resolve::classes as resolve_classes,
     rust_type::{self, Class, Receivers, RustType, Union},
 };
 
@@ -112,18 +111,7 @@ impl Emitter<'_, '_> {
     // The class of the program that `expr` is an instance of, or that it
     // names when the flag is set.
     pub(super) fn class_of(&self, expr: &Expr) -> Result<Option<(usize, bool)>> {
-        let ty = expr
-            .inferred_type(&self.model)
-            .ok_or_else(|| anyhow!("{}: missing type", self.location(expr.start())))?;
-        // A value of a union with `Self` has the class that `rust_type` gives it,
-        // also in a copy of the method for a subclass, which other members of
-        // the union may not inherit from.
-        let ty = aliases::expand(self.model.db(), ty);
-        let enclosing = match ty {
-            Type::Union(_) => self.defining.or(self.class),
-            _ => self.class,
-        };
-        Ok(self.classes.exact(&self.model, ty, enclosing))
+        resolve_classes::class_of(&self.resolve(), expr)
     }
 
     // Report whether `name` stands in the class that it names.
@@ -167,7 +155,7 @@ impl Emitter<'_, '_> {
                 guard => guard,
             });
         }
-        if matches!(expr.inferred_type(&self.model), Some(Type::SubclassOf(_))) {
+        if resolve_classes::is_subclass_of(&self.resolve(), expr) {
             return Ok(ClassGuard::Declared(None));
         }
         let Some((class, true)) = self.class_of(expr)? else {

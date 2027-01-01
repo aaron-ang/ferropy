@@ -1,28 +1,12 @@
-use ruff_python_ast::{Expr, Operator, StmtFunctionDef};
+use ruff_python_ast::{Expr, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_python_semantic::SemanticModel;
-use ty_python_semantic::types::{SpecialFormType, Type as InferredKind};
 
-use crate::analysis::aliases::InferredType;
 use crate::codegen::defaults::takes_given;
 use crate::diagnostics::Report;
+use crate::hir::resolve::c_abi;
+pub(super) use crate::hir::resolve::c_abi::{AbiType as Type, Scalar};
 use crate::program::Program;
-use crate::{analysis, exports, syntax};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Scalar {
-    Float,
-    Bool,
-    Int,
-    Str,
-}
-
-/// A builtin annotation, or one of them with `None`.
-#[derive(Clone, Copy)]
-pub(super) struct Type {
-    pub(super) scalar: Scalar,
-    pub(super) optional: bool,
-}
+use crate::{exports, syntax};
 
 pub(super) struct Function<'a> {
     pub(super) definition: &'a StmtFunctionDef,
@@ -75,7 +59,7 @@ pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Functi
             );
         }
         let mut scalar = |annotation: &Expr| {
-            let result = ty(&module.model, annotation);
+            let result = c_abi::annotation_type(&module.model, annotation);
             if result.is_none() {
                 reject(
                     report,
@@ -131,71 +115,6 @@ pub(super) fn check<'a>(program: &'a Program, report: &mut Report) -> Vec<Functi
         }
     }
     functions
-}
-
-fn ty(model: &SemanticModel, annotation: &Expr) -> Option<Type> {
-    if let Some(scalar) = scalar(model, annotation) {
-        return Some(Type {
-            scalar,
-            optional: false,
-        });
-    }
-    let scalar = scalar(model, optional_member(model, annotation)?)?;
-    Some(Type {
-        scalar,
-        optional: true,
-    })
-}
-
-fn scalar(model: &SemanticModel, annotation: &Expr) -> Option<Scalar> {
-    if analysis::builtin(model, annotation, "float") {
-        Some(Scalar::Float)
-    } else if analysis::builtin(model, annotation, "bool") {
-        Some(Scalar::Bool)
-    } else if analysis::builtin(model, annotation, "int") {
-        Some(Scalar::Int)
-    } else if analysis::builtin(model, annotation, "str") {
-        Some(Scalar::Str)
-    } else {
-        None
-    }
-}
-
-/// The member `X` of `X | None`, `None | X`, `Optional[X]` or `Union[X, None]`.
-/// ty resolves the `typing` names, so aliases and
-/// quoted annotations have no member here.
-fn optional_member<'a>(model: &SemanticModel, annotation: &'a Expr) -> Option<&'a Expr> {
-    match annotation {
-        Expr::BinOp(binary) if binary.op == Operator::BitOr => {
-            with_none(&binary.left, &binary.right)
-        }
-        Expr::Subscript(subscript) => match special_form(model, &subscript.value)? {
-            SpecialFormType::Optional => Some(&subscript.slice),
-            SpecialFormType::Union => match subscript.slice.as_ref() {
-                Expr::Tuple(tuple) => match tuple.elts.as_slice() {
-                    [left, right] => with_none(left, right),
-                    _ => None,
-                },
-                _ => None,
-            },
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn with_none<'a>(left: &'a Expr, right: &'a Expr) -> Option<&'a Expr> {
-    match (left, right) {
-        (member, Expr::NoneLiteral(_)) | (Expr::NoneLiteral(_), member) => Some(member),
-        _ => None,
-    }
-}
-
-fn special_form(model: &SemanticModel, expr: &Expr) -> Option<SpecialFormType> {
-    match InferredType::inferred_type(expr, model)? {
-        InferredKind::SpecialForm(form) => Some(form),
-        _ => None,
-    }
 }
 
 fn portable_name(name: &str) -> bool {

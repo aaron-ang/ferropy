@@ -11,7 +11,6 @@ use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, ExprLambda, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
-use ty_python_semantic::types::Type;
 
 use super::expr::{self, Typed};
 use super::functions::{self, boundary};
@@ -19,7 +18,8 @@ use super::operands::Operand;
 use super::state::{Capture, Fallback, Kind};
 use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
-use crate::analysis::{self, aliases::InferredType, closure, decorators};
+use crate::analysis::{self, closure, decorators};
+use crate::hir::resolve::types as resolve_types;
 use crate::program::FunctionRead;
 use crate::rust_type::{Class, Receivers, RustType};
 
@@ -145,22 +145,25 @@ impl Emitter<'_, '_> {
     // Make the function that `expr` names, or that a lambda defines, a value,
     // or return `None` for any other expression.
     pub(super) fn function_value(&mut self, expr: &Expr) -> Result<Option<Typed>> {
-        let name = match expr {
+        let is_function_literal = match expr {
             Expr::Lambda(lambda) => return self.stored_lambda(lambda).map(Some),
-            Expr::Name(_) | Expr::Attribute(_) => expr.inferred_type(&self.model),
+            Expr::Name(_) | Expr::Attribute(_) => {
+                resolve_types::is_function_literal(&self.resolve(), expr)
+            }
             _ => return Ok(None),
         };
         if let Some(attr) = self.builtin_method_read(expr) {
             return self.stored_builtin_method(attr).map(Some);
         }
         if self.builtin_function(expr) {
-            return match name {
+            return if is_function_literal {
                 // `class_reference` reads a built-in class.
-                Some(Type::FunctionLiteral(_)) => self.stored_builtin(expr).map(Some),
-                _ => Ok(None),
+                self.stored_builtin(expr).map(Some)
+            } else {
+                Ok(None)
             };
         }
-        if !matches!(name, Some(Type::FunctionLiteral(_))) || !self.direct(expr)? {
+        if !is_function_literal || !self.direct(expr)? {
             return Ok(None);
         }
         let found = match expr {
