@@ -155,7 +155,6 @@ pub(crate) trait InferredType {
 }
 
 impl<T: HasType> InferredType for T {
-    #[expect(clippy::disallowed_methods, reason = "this expands the alias")]
     fn inferred_type<'db>(&self, model: &Model<'db>) -> Option<Type<'db>> {
         HasType::inferred_type(self, &model.0)
             .map(|ty| dynamic::proven(model, expand(model.db(), ty)))
@@ -164,13 +163,11 @@ impl<T: HasType> InferredType for T {
 
 /// Return the type ty infers for `expr` without expanding type aliases or
 /// dynamic proofs, for dumps that show aliases by name.
-#[expect(clippy::disallowed_methods, reason = "the dump shows an alias by name")]
 pub(crate) fn unexpanded<'db>(model: &Model<'db>, expr: &Expr) -> Option<Type<'db>> {
     HasType::inferred_type(expr, &model.0)
 }
 
 /// The `type` statement, or call of `TypeAliasType`, whose alias `expr` names.
-#[expect(clippy::disallowed_methods, reason = "this looks for the alias itself")]
 pub(crate) fn named<'db>(model: &Model<'db>, expr: &Expr) -> Option<Definition<'db>> {
     let alias = match HasType::inferred_type(expr, &model.0)? {
         Type::TypeAlias(alias) => Type::KnownInstance(KnownInstanceType::TypeAliasType(alias)),
