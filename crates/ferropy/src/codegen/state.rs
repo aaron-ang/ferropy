@@ -7,16 +7,15 @@ use std::{
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{ExprRef, Identifier, PythonVersion, StmtFunctionDef};
+use ruff_python_ast::{ExprRef, Identifier, PythonVersion};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::comprehensions::Frame;
 use super::expr::{Admitted, Typed};
 use super::loops::Exits;
 use super::scope::Local;
-use super::{Crate, Unsupported, classes, finals, functions};
+use super::{Crate, Unsupported, finals, functions};
 use crate::analysis::{
-    self,
     aliases::InferredType,
     classes::{Classes, Role},
     dunder::Dunder,
@@ -185,17 +184,6 @@ pub(super) struct Awaiting {
     pub(super) in_place: bool,
 }
 
-impl Coroutine {
-    // The coroutine of `def`, which is declared under `key`.
-    pub(super) fn of(def: &StmtFunctionDef, key: &str) -> Option<Self> {
-        // A call of one that yields makes no coroutine.
-        (def.is_async && !analysis::yields(def)).then(|| Self {
-            name: classes::original(key).to_owned(),
-            resists_exit: analysis::resists_exit(def),
-        })
-    }
-}
-
 impl Signature {
     // How a call passes the parameter at `index`, or `None` for a capture.
     pub(super) fn kind(&self, index: usize) -> Option<Kind> {
@@ -211,17 +199,7 @@ impl Signature {
     }
 }
 
-// How a call can pass a parameter.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    PositionalOnly,
-    Positional,
-    KeywordOnly,
-    // `*args`, which holds the other positional arguments.
-    Variadic,
-    // `**kwargs`, which holds the other keyword arguments.
-    Keywords,
-}
+pub(super) use crate::hir::decl::HirParameterKind as Kind;
 
 // A value that a nested function reads from a function around it.
 #[derive(Clone, PartialEq, Eq)]

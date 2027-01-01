@@ -30,6 +30,9 @@ use crate::rust_type::{self, RustType, UnsupportedType};
 /// Opaque semantic model handle passed through `codegen/` without importing `ty_*`.
 pub(crate) type Model<'db> = SemanticModel<'db>;
 
+/// Opaque Python module name handle passed through `codegen` without importing `ty_*`.
+pub(crate) type ModuleName = ty_module_resolver::ModuleName;
+
 /// Construct an owned semantic model for `module` in `program`.
 pub(crate) fn module_model<'db>(program: &Program<'db>, module: usize) -> Model<'db> {
     let model = &program.modules[module].model;

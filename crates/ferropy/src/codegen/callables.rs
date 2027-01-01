@@ -16,7 +16,7 @@ use super::state::Kind;
 use super::unpacking::unpacks;
 use super::{Emitter, Mismatch, Signature, Unsupported};
 use crate::analysis;
-use crate::hir::resolve::builtins;
+use crate::hir::{decl, resolve::builtins};
 use crate::rust_type::{Callable, RustType};
 
 // What a function value returns for its arguments.
@@ -34,20 +34,7 @@ impl Emitter<'_, '_> {
     // borrows the function it receives, unless the annotation leaves out its
     // parameters.
     pub(super) fn annotation(&self, annotation: &Expr) -> Result<RustType> {
-        let Some(callable) = analysis::callable_annotation(&self.model, annotation) else {
-            return self.ty(annotation);
-        };
-        let Some(params) = callable.params else {
-            return Ok(RustType::Function);
-        };
-        // A function can receive and return any value its annotations
-        // admit, such as a `bool` for `int`, and keeps its kind.
-        let params = params
-            .iter()
-            .map(|param| self.ty(param).map(boundary))
-            .collect::<Result<Vec<_>>>()?;
-        let returns = boundary(self.ty(callable.returns)?);
-        Ok(RustType::Callable(Callable::intern(params, returns)))
+        decl::annotation_type(&self.resolve(), annotation)
     }
 
     // Read a parameter that borrows a function. One that a generator or a

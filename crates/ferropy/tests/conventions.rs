@@ -141,12 +141,12 @@ fn unit_tests_live_beside_their_module() {
 
 #[test]
 fn codegen_does_not_import_ty() {
-    let codegen = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/codegen");
-    let mut paths = Vec::new();
-    collect(&codegen, &mut paths);
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut paths = vec![src.join("codegen.rs")];
+    collect(&src.join("codegen"), &mut paths);
     let mut found = Vec::new();
     for path in &paths {
-        let relative = path.strip_prefix(&codegen).unwrap();
+        let relative = path.strip_prefix(&src).unwrap();
         let source = fs::read_to_string(path).unwrap();
         for (number, line) in source.lines().enumerate() {
             let trimmed = line.trim();
@@ -160,17 +160,13 @@ fn codegen_does_not_import_ty() {
                 .iter()
                 .any(|crate_name| trimmed.contains(crate_name))
             {
-                found.push(format!(
-                    "codegen/{}:{}: {trimmed}",
-                    relative.display(),
-                    number + 1
-                ));
+                found.push(format!("{}:{}: {trimmed}", relative.display(), number + 1));
             }
         }
     }
     assert!(
         found.is_empty(),
-        "isolate ty_* semantic queries in `hir::resolve` instead of importing them in `codegen/`:\n{}",
+        "isolate ty_* semantic queries in `hir::resolve` instead of importing them in `codegen`:\n{}",
         found.join("\n")
     );
 }

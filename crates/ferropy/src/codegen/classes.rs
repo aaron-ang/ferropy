@@ -46,6 +46,8 @@ use crate::{
     rust_type::{self, Class, Receivers, RustType, Union},
 };
 
+pub(super) use crate::hir::decl::method_key;
+
 // The method that a call of an object runs.
 pub(super) const CALL: &str = "__call__";
 
@@ -58,16 +60,6 @@ pub(super) fn path(class: usize) -> TokenStream {
 pub(super) fn description(class: usize) -> TokenStream {
     let id = format_ident!("D{class}");
     quote!(crate::classes::#id)
-}
-
-// The key of a function in the body of the class `class`, whose signature
-// the class's module holds. Each accessor of a property has its own.
-pub(super) fn method_key(class: &str, name: &str, role: Role) -> String {
-    match role {
-        Role::Setter => format!("{class}.{name}.setter"),
-        Role::Deleter => format!("{class}.{name}.deleter"),
-        _ => format!("{class}.{name}"),
-    }
 }
 
 // The key of the copy of a method that objects of the class `concrete` run,

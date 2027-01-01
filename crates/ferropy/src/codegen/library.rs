@@ -6,21 +6,15 @@
 //! only way in, which leaves one place to check arguments once Python code
 //! can call in.
 
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
+use std::collections::{HashMap, HashSet};
 
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use ruff_db::source;
-use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
-use ruff_python_trivia::textwrap;
-use ruff_text_size::{Ranged, TextRange};
 
 use super::{Signature, functions};
 use crate::db::TranspilerDb;
-use crate::exports;
+use crate::hir::decl::{HirExport, HirProgram};
 use crate::program::Program;
 use crate::rust_type::RustType;
 
@@ -31,22 +25,28 @@ mod docs;
 pub(super) fn root(
     program: &Program,
     db: &TranspilerDb,
+    hir: &HirProgram,
     signatures: &HashMap<String, Signature>,
 ) -> TokenStream {
     let module = &program.modules[0];
     let source = source::source_text(db, module.model.file());
     let mut wrappers = TokenStream::new();
-    for def in exports::functions(program) {
-        let name = def.name.as_str();
+    for export in &hir.exports {
+        let name = export.name.as_str();
         let (Some(signature), Some(id)) = (signatures.get(name), rust_name(name)) else {
             continue;
         };
-        wrappers.extend(wrapper(def, &id, signature, &source.as_str()[header(def)]));
+        wrappers.extend(wrapper(
+            export,
+            &id,
+            signature,
+            &source.as_str()[export.header_range.clone()],
+        ));
     }
     let doc = format!(
         " Run the module's code, as `import {}` does the first time. Each \
          function runs it first if it has not run.",
-        module.name
+        hir.modules[0].name
     );
     quote! {
         pub use ferropy_runtime as rt;
@@ -62,19 +62,13 @@ pub(super) fn root(
     }
 }
 
-fn header(def: &StmtFunctionDef) -> Range<usize> {
-    let end = def
-        .returns
-        .as_deref()
-        .map_or(def.parameters.end(), Ranged::end);
-    TextRange::new(def.start(), end).to_std_range()
-}
-
-fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &str) -> TokenStream {
+fn wrapper(export: &HirExport, id: &Ident, signature: &Signature, header: &str) -> TokenStream {
     let header = header.split_whitespace().collect::<Vec<_>>().join(" ");
     let doc = format!(" `{header}`");
     let mut taken = HashSet::new();
-    let params: Vec<Ident> = functions::parameters(def)
+    let params: Vec<Ident> = export
+        .params
+        .iter()
         .map(|param| parameter(param.name.as_str(), &mut taken))
         .collect();
     let wide = signature
@@ -91,7 +85,7 @@ fn wrapper(def: &StmtFunctionDef, id: &Ident, signature: &Signature, header: &st
         .zip(&wide)
         .filter(|(_, ty)| **ty == RustType::String)
         .map(|(param, _)| quote!(let #param = #param.into();));
-    let documentation = docs::python_blocks(&documentation(def));
+    let documentation = docs::python_blocks(&export.doc);
     let documentation = (!documentation.is_empty()).then(|| {
         let lines = documentation.lines().map(|line| format!(" {line}"));
         quote!(#[doc = ""] #(#[doc = #lines])*)
@@ -220,21 +214,5 @@ pub(super) fn qualified(ty: &RustType) -> TokenStream {
         RustType::WeakRef => quote!(rt::WeakRef),
         RustType::Iterable => quote!(rt::Iterable),
         other => quote!(rt::#other),
-    }
-}
-
-pub(super) fn documentation(def: &StmtFunctionDef) -> String {
-    match def.body.first() {
-        Some(Stmt::Expr(stmt)) => match stmt.value.as_ref() {
-            Expr::StringLiteral(string) => {
-                let text = string.value.to_str();
-                let (summary, body) = text.split_once('\n').unwrap_or((text, ""));
-                format!("{}\n{}", summary.trim(), textwrap::dedent(body))
-                    .trim()
-                    .to_owned()
-            }
-            _ => String::new(),
-        },
-        _ => String::new(),
     }
 }

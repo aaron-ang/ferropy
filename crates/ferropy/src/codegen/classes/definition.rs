@@ -25,6 +25,7 @@ use crate::{
         projection::Consumption,
         stored,
     },
+    hir::decl::HirFunction,
     rust_type::RustType,
     syntax,
 };
@@ -344,9 +345,10 @@ impl Emitter<'_, '_> {
     pub(in crate::codegen) fn inherited(
         &mut self,
         owner: usize,
-        def: &StmtFunctionDef,
+        hir_fn: &HirFunction,
         key: &str,
     ) -> Result<TokenStream> {
+        let def = hir_fn.def;
         let mut items = TokenStream::new();
         for concrete in self.program.classes.family(owner).collect::<Vec<_>>() {
             let key = copy_key(key.to_owned(), owner, concrete);
@@ -355,7 +357,7 @@ impl Emitter<'_, '_> {
                 continue;
             }
             let copy = self.in_class(owner, concrete, |scope| {
-                module::emit_functions(scope, def, &key, &HashMap::new())
+                module::emit_functions(scope, hir_fn, &key, &HashMap::new())
             });
             match copy {
                 Ok(copy) => items.extend(copy),
@@ -382,29 +384,5 @@ impl Emitter<'_, '_> {
             }
         }
         Ok(items)
-    }
-
-    // The functions to declare and emit for the class that `class` defines,
-    // each with its key.
-    pub(in crate::codegen) fn methods<'c>(
-        &self,
-        index: usize,
-        class: &'c StmtClassDef,
-    ) -> Vec<(&'c StmtFunctionDef, String, Role)> {
-        class
-            .body
-            .iter()
-            .filter(|stmt| !analysis::unreachable(&self.model, stmt.range()))
-            .filter_map(Stmt::as_function_def_stmt)
-            .filter(|def| !decorators::overload(&self.model, def))
-            .map(|def| {
-                let (name, role) = self.classes.role_of(index, def);
-                (
-                    def,
-                    method_key(&self.classes.entries[index].key, &name, role),
-                    role,
-                )
-            })
-            .collect()
     }
 }
