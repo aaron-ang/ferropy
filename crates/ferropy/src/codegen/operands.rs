@@ -4,11 +4,12 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::Expr;
+use ruff_python_ast::{Expr, Keyword};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
+use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
-use super::{Emitter, Unsupported};
+use super::{Emitter, Unsupported, sequence::Sequence};
 use crate::{analysis::dunder::Dunder, rust_type::RustType};
 
 /// An argument of a builtin function or method.
@@ -37,6 +38,29 @@ impl Operand<'_> {
             Operand::Value(_, at) => TextRange::empty(*at),
         }
     }
+
+    pub(super) fn is_none_literal(&self) -> bool {
+        matches!(self, Operand::Expr(Expr::NoneLiteral(_)))
+    }
+
+    pub(super) fn is_name(&self) -> bool {
+        matches!(self, Operand::Expr(Expr::Name(_)))
+    }
+
+    pub(super) fn is_attribute(&self) -> bool {
+        matches!(self, Operand::Expr(expr) if expr.is_attribute_expr())
+    }
+}
+
+pub(super) fn keyword_args(keywords: &[Keyword]) -> Vec<KeywordArg<'_>> {
+    keywords
+        .iter()
+        .map(|keyword| KeywordArg {
+            name: keyword.arg.as_deref(),
+            start: keyword.start(),
+            value: Operand::Expr(&keyword.value),
+        })
+        .collect()
 }
 
 impl Emitter<'_, '_> {
@@ -177,5 +201,35 @@ impl Emitter<'_, '_> {
             }
             Operand::Value(value, at) => self.source_of(value.clone(), TextRange::empty(*at), None),
         }
+    }
+
+    pub(super) fn stored_operand(&self, operand: &Operand) -> Option<(TokenStream, RustType)> {
+        let Operand::Expr(Expr::Name(name)) = operand else {
+            return None;
+        };
+        self.stored(name)
+    }
+
+    pub(super) fn observed_operand(&mut self, operand: &Operand) -> Result<Typed> {
+        match operand {
+            Operand::Expr(expr) if expr.is_attribute_expr() => self.observed(expr),
+            _ => self.borrowed_operand(operand),
+        }
+    }
+
+    pub(super) fn hold_non_literal_operand(
+        &mut self,
+        setup: &mut Sequence,
+        name: &str,
+        operand: &mut Operand<'_>,
+    ) -> Result<()> {
+        if let Operand::Expr(expr) = *operand
+            && !expr.is_literal_expr()
+        {
+            let (code, ty) = self.expr(expr)?;
+            let held = setup.bind(name, code);
+            *operand = Operand::Held((held, ty), expr);
+        }
+        Ok(())
     }
 }

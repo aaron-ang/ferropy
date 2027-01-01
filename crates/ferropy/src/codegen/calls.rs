@@ -3,9 +3,7 @@ use std::iter;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprName, Operator, StmtClassDef, StmtFunctionDef,
-};
+use ruff_python_ast::{Expr, ExprAttribute, ExprCall, ExprName, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::Ranged;
 
 use super::attributes;
@@ -18,7 +16,7 @@ use super::{
     scope::Access, strings,
 };
 use crate::analysis::{self, dunder::Dunder, exceptions, operators as analysis_operators};
-use crate::hir::resolve::builtins;
+use crate::hir::{ops::HirOperator, resolve::builtins};
 use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
@@ -624,7 +622,13 @@ impl Emitter<'_, '_> {
     // Emit `pow(...)` with keyword arguments `base`, `exp`, `mod`.
     fn pow_keyword_call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
         let args = call.arguments.args.iter().map(Operand::Expr).collect();
-        let bound = self.arguments(None, "pow", args, &call.arguments.keywords, None)?;
+        let bound = self.arguments(
+            None,
+            "pow",
+            args,
+            super::operands::keyword_args(&call.arguments.keywords),
+            None,
+        )?;
         let (Some(base), Some(exp)) = (bound.get(0), bound.get(1)) else {
             bail!("{}: invalid pow call", self.location(call.start()));
         };
@@ -653,7 +657,7 @@ impl Emitter<'_, '_> {
                 let right = self.pow_operand(exp, right);
                 let operation = operators::Operation {
                     range: node.range(),
-                    kind: analysis_operators::Operation::Binary(Operator::Pow),
+                    kind: analysis_operators::Operation::Binary(HirOperator::Pow),
                 };
                 return self.operate(operation, left, right, inferred);
             }
@@ -719,7 +723,13 @@ impl Emitter<'_, '_> {
     // Emit `round(...)` with keyword arguments `number`, `ndigits`.
     fn round_keyword_call(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
         let args = call.arguments.args.iter().map(Operand::Expr).collect();
-        let bound = self.arguments(None, "round", args, &call.arguments.keywords, None)?;
+        let bound = self.arguments(
+            None,
+            "round",
+            args,
+            super::operands::keyword_args(&call.arguments.keywords),
+            None,
+        )?;
         let Some(number) = bound.get(0) else {
             bail!("{}: invalid round call", self.location(call.start()));
         };

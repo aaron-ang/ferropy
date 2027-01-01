@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use la_arena::Arena;
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_python_ast::{BoolOp, CmpOp, Expr, ExprAttribute, ExprBoolOp, Number, UnaryOp};
+use ruff_python_ast::{Expr, ExprAttribute, ExprBoolOp, Number};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::sequence::Sequence;
@@ -14,6 +14,7 @@ use crate::analysis::{self, ownership::Operations};
 use crate::hir::{
     body::{ExprId, HirBody},
     expr::{self as hir_expr, HirExpr, HirExprNode},
+    ops::{HirBoolOp, HirCmpOp, HirUnaryOp},
     resolve::{
         builtins,
         types::{self as resolve_types, AdmittedClass},
@@ -437,10 +438,10 @@ fn widest<'t>(
 
 // Report whether the emitter translates an equality or ordering comparison
 // between operands of these types. Unions only test equality.
-pub(super) fn supports_comparison(op: CmpOp, left: RustType, right: RustType) -> bool {
+pub(super) fn supports_comparison(op: HirCmpOp, left: RustType, right: RustType) -> bool {
     let union = |ty| matches!(ty, RustType::Optional(_)) || ty.is_tagged();
     let numeric = left.is_numeric() && right.is_numeric();
-    if matches!(op, CmpOp::Eq | CmpOp::NotEq) {
+    if matches!(op, HirCmpOp::Eq | HirCmpOp::NotEq) {
         return union(left) || union(right) || left == right || numeric;
     }
     let ordered = !matches!(
@@ -491,14 +492,14 @@ pub(super) fn float(n: f64) -> TokenStream {
     }
 }
 
-pub(super) fn comparator(op: CmpOp) -> TokenStream {
+pub(super) fn comparator(op: HirCmpOp) -> TokenStream {
     match op {
-        CmpOp::Eq => quote!(==),
-        CmpOp::NotEq => quote!(!=),
-        CmpOp::Lt => quote!(<),
-        CmpOp::LtE => quote!(<=),
-        CmpOp::Gt => quote!(>),
-        CmpOp::GtE => quote!(>=),
+        HirCmpOp::Eq => quote!(==),
+        HirCmpOp::NotEq => quote!(!=),
+        HirCmpOp::Lt => quote!(<),
+        HirCmpOp::LtE => quote!(<=),
+        HirCmpOp::Gt => quote!(>),
+        HirCmpOp::GtE => quote!(>=),
         _ => unreachable!("only equality and ordering map to Rust operators"),
     }
 }
@@ -558,7 +559,7 @@ impl Emitter<'_, '_> {
             return self.boolean(expr, boolean, BooleanContext::Condition);
         }
         if let Expr::UnaryOp(unary) = expr
-            && unary.op == UnaryOp::Not
+            && HirUnaryOp::from(unary.op) == HirUnaryOp::Not
         {
             let test = self.truth(&unary.operand)?;
             return Ok(quote!((!#test)));
@@ -580,7 +581,7 @@ impl Emitter<'_, '_> {
             return Ok(mismatch());
         }
         match expr {
-            Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
+            Expr::UnaryOp(unary) if HirUnaryOp::from(unary.op) == HirUnaryOp::Not => {
                 let test = self.value_truth(&unary.operand)?;
                 Ok(quote!((!#test)))
             }
@@ -595,7 +596,7 @@ impl Emitter<'_, '_> {
     // the operands to the type of the result.
     fn repeated_truth(&mut self, expr: &Expr, boolean: &ExprBoolOp) -> Result<TokenStream> {
         let before = self.bound.clone();
-        let or = boolean.op == BoolOp::Or;
+        let or = HirBoolOp::from(boolean.op) == HirBoolOp::Or;
         let mut operands = Vec::new();
         for (index, value) in boolean.values.iter().enumerate() {
             let reached = self.bound.clone();
@@ -646,10 +647,6 @@ impl Emitter<'_, '_> {
         } else {
             Ok(boxed(self.observed(expr)?))
         }
-    }
-
-    pub(super) fn numeric(&mut self, expr: &Expr) -> Result<TokenStream> {
-        self.expected(expr, RustType::Number)
     }
 
     // Formatting and string helpers borrow their inputs, so local names can
@@ -726,7 +723,51 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn ty_in(&self, ctx: ExprContext, id: ExprId) -> Result<RustType> {
+        if let Some(ty) = ctx.node(id).ty {
+            return Ok(ty);
+        }
         self.ty(ctx.ast(id))
+    }
+
+    pub(super) fn numeric_in(&mut self, ctx: ExprContext, id: ExprId) -> Result<TokenStream> {
+        self.expected_in(ctx, id, RustType::Number)
+    }
+
+    pub(super) fn expected_in(
+        &mut self,
+        ctx: ExprContext,
+        id: ExprId,
+        target: RustType,
+    ) -> Result<TokenStream> {
+        match self.operand_in(ctx, id, target)? {
+            Some(value) => self.converted(value, target, ctx.range(id).start()),
+            None => Ok(mismatch()),
+        }
+    }
+
+    // Report whether `id` is a class or a scalar, or a display of those.
+    pub(super) fn holds_no_object_in(&self, ctx: ExprContext, id: ExprId) -> bool {
+        if let ExprContext::Body(_) = ctx {
+            match &ctx.node(id).kind {
+                HirExpr::Tuple { elts, .. }
+                | HirExpr::List { elts, .. }
+                | HirExpr::Set { elts, .. } => {
+                    return elts.iter().all(|&item| self.holds_no_object_in(ctx, item));
+                }
+                _ => return scalar_holds_no_object(&self.ty_in(ctx, id)),
+            }
+        }
+        self.holds_no_object_ast(ctx.ast(id))
+    }
+
+    fn holds_no_object_ast(&self, expr: &Expr) -> bool {
+        let items = match expr {
+            Expr::Tuple(tuple) => &tuple.elts,
+            Expr::List(list) => &list.elts,
+            Expr::Set(set) => &set.elts,
+            _ => return scalar_holds_no_object(&self.ty(expr)),
+        };
+        items.iter().all(|item| self.holds_no_object_ast(item))
     }
 
     pub(super) fn observed(&mut self, expr: &Expr) -> Result<Typed> {
@@ -787,7 +828,10 @@ impl Emitter<'_, '_> {
         ctx: ExprContext,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let inferred = self.ty(node.ast)?;
+        let inferred = match node.ty {
+            Some(ty) => ty,
+            None => self.ty(node.ast)?,
+        };
         let code = match &node.kind {
             HirExpr::Number(n) => return Ok(literal(&n.value)),
             HirExpr::Bool(value) => quote!(#value),
@@ -822,11 +866,13 @@ impl Emitter<'_, '_> {
             HirExpr::Name(name) => return self.read(name, true),
             HirExpr::Call { raw, .. } => return self.call(raw, inferred, consumption),
             HirExpr::Await { raw, .. } => return self.awaited(raw, inferred, consumption),
-            HirExpr::Attribute { raw, .. } => return self.attribute(raw, inferred, consumption),
+            HirExpr::Attribute { value, attr, raw } => {
+                return self.attribute(ctx, *value, attr, raw, inferred, consumption);
+            }
             HirExpr::Named { raw, .. } => return self.named(raw),
             HirExpr::Subscript { raw, .. } => return self.item(raw, inferred, consumption),
             HirExpr::UnaryOp {
-                op: UnaryOp::Not,
+                op: HirUnaryOp::Not,
                 operand,
                 ..
             } => {
@@ -936,7 +982,7 @@ impl Emitter<'_, '_> {
     // whose truth decides the result, or the last.
     fn chosen(&mut self, expr: &Expr, boolean: &ExprBoolOp, inferred: RustType) -> Result<Typed> {
         let before = self.bound.clone();
-        let or = boolean.op == BoolOp::Or;
+        let or = HirBoolOp::from(boolean.op) == HirBoolOp::Or;
         let mut operands = Vec::new();
         for (index, value) in boolean.values.iter().enumerate() {
             let reached = self.bound.clone();
@@ -1010,9 +1056,9 @@ impl Emitter<'_, '_> {
         boolean: &ExprBoolOp,
         context: BooleanContext,
     ) -> Result<TokenStream> {
-        let join = match boolean.op {
-            BoolOp::And => quote!(&&),
-            BoolOp::Or => quote!(||),
+        let join = match HirBoolOp::from(boolean.op) {
+            HirBoolOp::And => quote!(&&),
+            HirBoolOp::Or => quote!(||),
         };
         let before = self.bound.clone();
         let mut tests = Vec::new();
@@ -1022,7 +1068,11 @@ impl Emitter<'_, '_> {
                 BooleanContext::Condition => self.truth(value)?,
                 BooleanContext::Value => self.expected(value, Bool)?,
             };
-            self.bind_named(&reached, value, Some(boolean.op == BoolOp::And));
+            self.bind_named(
+                &reached,
+                value,
+                Some(HirBoolOp::from(boolean.op) == HirBoolOp::And),
+            );
             tests.push(if index == 0 {
                 test
             } else {
@@ -1037,7 +1087,7 @@ impl Emitter<'_, '_> {
         &mut self,
         ctx: ExprContext,
         expr: &Expr,
-        op: UnaryOp,
+        op: HirUnaryOp,
         operand: ExprId,
         inferred: RustType,
     ) -> Result<Typed> {
@@ -1053,27 +1103,27 @@ impl Emitter<'_, '_> {
         }
         let operand_ast = ctx.ast(operand);
         Ok(match (op, ty) {
-            (UnaryOp::UAdd, RustType::Int | F64 | Complex) => (value, ty),
-            (UnaryOp::USub, RustType::Int) => (quote!((-#value)), ty),
+            (HirUnaryOp::UAdd, RustType::Int | F64 | Complex) => (value, ty),
+            (HirUnaryOp::USub, RustType::Int) => (quote!((-#value)), ty),
             // A negated literal is never NaN, so it needs no identity.
-            (UnaryOp::USub, F64 | Complex) if matches!(operand_ast, Expr::NumberLiteral(_)) => {
+            (HirUnaryOp::USub, F64 | Complex) if matches!(operand_ast, Expr::NumberLiteral(_)) => {
                 (quote!((-#value)), ty)
             }
-            (UnaryOp::USub, F64 | Complex) => (fresh(&quote!(-#value)), ty),
-            (UnaryOp::UAdd | UnaryOp::USub, Bool | RustType::Number) => {
+            (HirUnaryOp::USub, F64 | Complex) => (fresh(&quote!(-#value)), ty),
+            (HirUnaryOp::UAdd | HirUnaryOp::USub, Bool | RustType::Number) => {
                 let number = number((value, ty));
-                let code = if op == UnaryOp::UAdd {
+                let code = if op == HirUnaryOp::UAdd {
                     quote!(#number.positive())
                 } else {
                     quote!(#number.negative())
                 };
                 (code, RustType::Number)
             }
-            (UnaryOp::Invert, RustType::Int | RustType::Number) => {
+            (HirUnaryOp::Invert, RustType::Int | RustType::Number) => {
                 let value = convert((value, ty), RustType::Int).expect("a count converts to int");
                 (quote!((!#value)), RustType::Int)
             }
-            (UnaryOp::Invert, _) => {
+            (HirUnaryOp::Invert, _) => {
                 return Err(Unsupported::operation(
                     expr,
                     format!("`~` on `{}`", self.python_type(operand_ast)),
@@ -1085,6 +1135,9 @@ impl Emitter<'_, '_> {
 
     fn attribute(
         &mut self,
+        ctx: ExprContext,
+        value: ExprId,
+        name: &str,
         attr: &ExprAttribute,
         inferred: RustType,
         consumption: Consumption,
@@ -1094,60 +1147,76 @@ impl Emitter<'_, '_> {
         {
             return Ok(value);
         }
-        if attr.attr.as_str() == "__name__" && self.ty(attr.value.as_ref())? == RustType::Class {
-            self.only_inspects([attr.value.as_ref()]);
-            let class = self.expected(&attr.value, RustType::Class)?;
+        let value_ast = ctx.ast(value);
+        if name == "__name__" && self.ty_in(ctx, value)? == RustType::Class {
+            self.only_inspects([value_ast]);
+            let class = self.expected_in(ctx, value, RustType::Class)?;
             return Ok((quote!(#class.name().to_owned()), RustType::String));
         }
-        if attr.attr.as_str() == "__callback__"
-            && self.ty(attr.value.as_ref())? == RustType::WeakRef
-        {
-            self.only_inspects([attr.value.as_ref()]);
-            let (weak, _) = self.borrowed(&attr.value)?;
+        if name == "__callback__" && self.ty_in(ctx, value)? == RustType::WeakRef {
+            self.only_inspects([value_ast]);
+            let (weak, _) = self.borrowed_in(ctx, value)?;
             return self.widened(
                 (quote!(#weak.callback()), RustType::Function.optional()),
                 inferred,
                 attr.start(),
             );
         }
-        if let Some(module) = self.program.module_of(self.module, &attr.value) {
-            let guard = self.guard_module(&attr.value)?;
-            let name = attr.attr.as_str();
+        if let Some(module) = self.program.module_of(self.module, value_ast) {
+            let guard = self.guard_module(value_ast)?;
             let read = self.read_global(module, name, inferred, Access::Attribute)?;
             return Ok(imports::guarded(guard, read));
         }
         if let Some(library::Item::Constant { ty, path, call }) =
-            library::module_of(&self.model, &attr.value)
-                .and_then(|module| library::item(&module, &attr.attr))
+            library::module_of(&self.model, value_ast)
+                .and_then(|module| library::item(&module, name))
         {
-            let guard = self.guard_module(&attr.value)?;
+            let guard = self.guard_module(value_ast)?;
             return Ok(imports::guarded(guard, stdlib::constant(*ty, path, *call)));
         }
         if let Some(read) = self.member(attr, inferred, consumption)? {
             return self.widened(read, inferred, attr.start());
         }
-        if matches!(attr.attr.as_str(), "start" | "stop" | "step") {
-            match self.ty(attr.value.as_ref())? {
+        if matches!(name, "start" | "stop" | "step") {
+            match self.ty_in(ctx, value)? {
                 RustType::Slice => {
-                    let (value, _) = self.borrowed(&attr.value)?;
-                    let part = format_ident!("{}", attr.attr.as_str());
+                    let (value, _) = self.borrowed_in(ctx, value)?;
+                    let part = format_ident!("{name}");
                     return unbox(quote!(#value.#part()), inferred);
                 }
                 RustType::Range => {
-                    let (value, _) = self.borrowed(&attr.value)?;
-                    let field = format_ident!("{}", attr.attr.as_str());
+                    let (value, _) = self.borrowed_in(ctx, value)?;
+                    let field = format_ident!("{name}");
                     return Ok((quote!(#value.#field()), RustType::Int));
                 }
                 _ => {}
             }
         }
-        if !matches!(attr.attr.as_str(), "real" | "imag") {
+        if !matches!(name, "real" | "imag") {
             bail!("{}: unsupported expression", self.location(attr.start()));
         }
-        let value = self.numeric(&attr.value)?;
-        let part = format_ident!("{}", attr.attr.as_str());
+        let value = self.numeric_in(ctx, value)?;
+        let part = format_ident!("{name}");
         Ok((quote!(#value.#part()), RustType::Number))
     }
+}
+
+fn scalar_holds_no_object(ty: &Result<RustType>) -> bool {
+    matches!(
+        ty,
+        Ok(RustType::Class
+            | RustType::Coroutine
+            | RustType::AsyncGenerator
+            | RustType::Future
+            | RustType::None
+            | Bool
+            | RustType::Int
+            | F64
+            | Complex
+            | RustType::String
+            | RustType::Bytes
+            | RustType::Range)
+    )
 }
 
 // Mark a native float or complex result as a new object, as `CPython`

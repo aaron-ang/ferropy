@@ -4,12 +4,18 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::Keyword;
-use ruff_text_size::Ranged;
+use ruff_text_size::TextSize;
 
 use super::{Emitter, operands::Operand, sequence::Sequence};
 use crate::hir::resolve::builtins;
 use crate::rust_type::RustType;
+
+/// A lowered keyword argument passed to a builtin function or method.
+pub(super) struct KeywordArg<'e> {
+    pub(super) name: Option<&'e str>,
+    pub(super) start: TextSize,
+    pub(super) value: Operand<'e>,
+}
 
 // Whether the parameter at `index` of that call takes an integer, which an
 // object gives through `__index__`.
@@ -70,19 +76,17 @@ impl Emitter<'_, '_> {
         ty: Option<RustType>,
         method: &str,
         args: Vec<Operand<'e>>,
-        keywords: &'e [Keyword],
+        keywords: Vec<KeywordArg<'e>>,
         receiver: Option<&mut TokenStream>,
     ) -> Result<Arguments<'e>> {
         let names = builtins::method_parameters(ty, method).unwrap_or_default();
         let mut given = args.into_iter().enumerate().collect::<Vec<_>>();
         for keyword in keywords {
-            let index = names
-                .iter()
-                .position(|&name| keyword.arg.as_deref() == Some(name));
+            let index = names.iter().position(|&name| keyword.name == Some(name));
             let Some(index) = index else {
-                bail!("{}: keyword argument", self.location(keyword.start()));
+                bail!("{}: keyword argument", self.location(keyword.start));
             };
-            given.push((index, Operand::Expr(&keyword.value)));
+            given.push((index, keyword.value));
         }
         let mut setup = Sequence::default();
         let mut objects = Vec::new();
@@ -104,13 +108,7 @@ impl Emitter<'_, '_> {
             }
             for (index, operand) in &mut given {
                 // An encoding must stay a literal.
-                if let Operand::Expr(expr) = *operand
-                    && !expr.is_literal_expr()
-                {
-                    let (code, ty) = self.expr(expr)?;
-                    let held = setup.bind(&format!("argument{index}"), code);
-                    *operand = Operand::Held((held, ty), expr);
-                }
+                self.hold_non_literal_operand(&mut setup, &format!("argument{index}"), operand)?;
             }
         }
         let count = given.iter().map(|&(index, _)| index + 1).max();
