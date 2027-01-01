@@ -5,7 +5,8 @@ use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprSlice, ExprSubscript, Keyword, StmtFunctionDef,
+    Expr, ExprAttribute, ExprCall, ExprRef, ExprSlice, ExprSubscript, Keyword, Stmt,
+    StmtFunctionDef,
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
@@ -152,6 +153,40 @@ impl Ranged for Operand<'_> {
 pub(super) struct CallSite<'e>(pub(super) &'e ExprCall);
 
 impl Ranged for CallSite<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+/// An opaque subscript-site handle passed through emitters that do not import `ruff_python_ast`.
+#[derive(Clone, Copy)]
+pub(super) struct SubscriptSite<'e>(pub(super) &'e ExprSubscript);
+
+impl<'e> SubscriptSite<'e> {
+    pub(super) fn target(self) -> Operand<'e> {
+        Operand::Expr(&self.0.value)
+    }
+
+    pub(super) fn slice(self) -> Operand<'e> {
+        Operand::Expr(&self.0.slice)
+    }
+
+    pub(super) fn slice_bounds(self) -> Option<[Option<Operand<'e>>; 3]> {
+        self.0.slice.as_slice_expr().map(slice_bounds)
+    }
+}
+
+impl Ranged for SubscriptSite<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+/// An opaque statement-site handle passed through emitters that do not import `ruff_python_ast`.
+#[derive(Clone, Copy)]
+pub(super) struct StmtSite<'e>(pub(super) &'e Stmt);
+
+impl Ranged for StmtSite<'_> {
     fn range(&self) -> TextRange {
         self.0.range()
     }
@@ -986,6 +1021,84 @@ impl<'db> Emitter<'_, 'db> {
             bail!("{}: expected call", self.location(operand.start()));
         };
         self.emit_call(call, ty, consumption)
+    }
+
+    pub(super) fn python_type<'e>(&self, expr: impl Into<ExprRef<'e>>) -> String {
+        self.resolve().python_type(expr)
+    }
+
+    pub(super) fn dataclass_container_operand(&self, operand: &Operand) -> Option<&'static str> {
+        let Operand::Expr(expr) = operand else {
+            return None;
+        };
+        analysis::dataclasses::container(&self.model, expr)
+    }
+
+    pub(super) fn check_item_site(&self, sub: SubscriptSite<'_>) -> Result<()> {
+        self.check_item(sub.0)
+    }
+
+    pub(super) fn union_item_type_site(
+        &self,
+        sub: SubscriptSite<'_>,
+        consumption: Consumption,
+        inferred: RustType,
+    ) -> Result<RustType> {
+        self.union_item_type(&sub.0.value, Some((sub.0, consumption)), inferred)
+    }
+
+    pub(super) fn mutable_item_type_site(
+        &self,
+        sub: SubscriptSite<'_>,
+        container: RustType,
+    ) -> Result<RustType> {
+        self.mutable_item_type(&sub.0.value, container)
+    }
+
+    pub(super) fn truth_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
+        let Operand::Expr(expr) = operand else {
+            bail!(
+                "{}: expected condition expression",
+                self.location(operand.start())
+            );
+        };
+        self.truth(expr)
+    }
+
+    pub(super) fn probe_bindings_operand(&self, operand: &Operand) -> Vec<(String, RustType)> {
+        let Operand::Expr(expr) = operand else {
+            return Vec::new();
+        };
+        crate::hir::resolve::recovery::probe_bindings(&self.resolve(), expr)
+    }
+
+    pub(super) fn has_partial_types_site(&self, stmt: StmtSite<'_>) -> bool {
+        crate::hir::resolve::recovery::has_partial_types(
+            &self.resolve(),
+            &self.shared.gated,
+            &self.shared.undeclared,
+            stmt.0,
+        )
+    }
+
+    pub(super) fn probe_candidates_site<'e>(
+        &self,
+        stmt: StmtSite<'e>,
+    ) -> Vec<(Operand<'e>, bool, Vec<String>)> {
+        crate::hir::resolve::recovery::probe_candidates(
+            &self.resolve(),
+            &self.shared.gated[self.module],
+            stmt.0,
+        )
+        .into_iter()
+        .map(|candidate| {
+            (
+                Operand::Expr(candidate.expr),
+                candidate.condition,
+                candidate.poisoned,
+            )
+        })
+        .collect()
     }
 
     pub(super) fn coroutine_method_target<'e>(

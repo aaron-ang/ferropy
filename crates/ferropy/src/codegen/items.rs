@@ -7,18 +7,19 @@ use std::slice;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprSubscript, StmtAugAssign};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{
     Emitter, Unsupported,
     expr::{self, Typed},
     functions,
+    operands::{Operand, SubscriptSite},
     projection::Consumption,
     sequence::Sequence,
 };
 use crate::{
     analysis::{dunder::Dunder, ownership::Operations},
+    hir::ops::HirOperator,
     rust_type::{Receivers, RustType},
 };
 
@@ -49,14 +50,11 @@ impl Emitter<'_, '_> {
     // Read `container[key]`.
     pub(super) fn item(
         &mut self,
-        sub: &ExprSubscript,
+        sub: SubscriptSite<'_>,
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        if let Some(member) = self.member_by_name(
-            &super::operands::Operand::Expr(&sub.value),
-            &super::operands::Operand::Expr(&sub.slice),
-        )? {
+        if let Some(member) = self.member_by_name(&sub.target(), &sub.slice())? {
             return Ok(member);
         }
         let place = self.place(sub)?;
@@ -65,8 +63,8 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `container[key] = value`. Python evaluates the value first.
-    pub(super) fn assign_item(&mut self, sub: &ExprSubscript, value: &Expr) -> Result<()> {
-        let (value, ty) = self.expr(value)?;
+    pub(super) fn assign_item(&mut self, sub: SubscriptSite<'_>, value: &Operand) -> Result<()> {
+        let (value, ty) = self.value_operand(value)?;
         let mut sequence = Sequence::default();
         let value = if self.holds_target(sub)? {
             (sequence.bind("value", value), ty)
@@ -82,7 +80,7 @@ impl Emitter<'_, '_> {
     }
 
     // Store a value that ran before the statement at `container[key]`.
-    pub(super) fn set_item(&mut self, sub: &ExprSubscript, (value, ty): Typed) -> Result<()> {
+    pub(super) fn set_item(&mut self, sub: SubscriptSite<'_>, (value, ty): Typed) -> Result<()> {
         let place = self.place(sub)?;
         let mut sequence = Sequence::default();
         // The names of an object and its key can hide the value's.
@@ -97,7 +95,7 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `del container[key]`.
-    pub(super) fn delete_item(&mut self, sub: &ExprSubscript) -> Result<()> {
+    pub(super) fn delete_item(&mut self, sub: SubscriptSite<'_>) -> Result<()> {
         let place = self.place(sub)?;
         let (container, (key, _)) = (&place.container, &place.key);
         let update = match place.kind {
@@ -132,24 +130,21 @@ impl Emitter<'_, '_> {
     // exception leaves the item unchanged.
     pub(super) fn augment_item(
         &mut self,
-        assign: &StmtAugAssign,
-        sub: &ExprSubscript,
+        op: HirOperator,
+        target: &Operand,
+        right: &Operand,
+        sub: SubscriptSite<'_>,
     ) -> Result<()> {
         let (mut place, write) = self.updated_place(sub)?;
         let inferred = match place.kind {
             Kind::Slice(_) => RustType::List,
-            _ => self.ty(assign.target.as_ref())?,
+            _ => self.operand_type(target)?,
         };
         let mut left = self.get(sub, &place, inferred, Consumption::Typed)?;
         if matches!(place.kind, Kind::Slice(_)) {
             left.0 = Operations::allocate(left.0);
         }
-        let mut value = self.augmented(
-            assign.op.into(),
-            &super::operands::Operand::Expr(&assign.target),
-            &super::operands::Operand::Expr(&assign.value),
-            left,
-        )?;
+        let mut value = self.augmented(op, target, right, left)?;
         if !matches!(place.kind, Kind::Object(_) | Kind::Tagged(_)) {
             value = (expr::boxed(value), RustType::Value);
         }
@@ -162,36 +157,39 @@ impl Emitter<'_, '_> {
 
     // The class of the object that `sub` indexes, or `None` when the container
     // is not an object.
-    fn item_class(&self, sub: &ExprSubscript) -> Option<Receivers> {
-        self.ty(sub.value.as_ref()).ok()?.receivers()
+    fn item_class(&self, sub: SubscriptSite<'_>) -> Option<Receivers> {
+        self.operand_type(&sub.target()).ok()?.receivers()
     }
 
     // Report whether variables hold the container and the key of `sub`, because
     // the container can be an object or the key can be either an index or a slice.
-    fn holds_target(&self, sub: &ExprSubscript) -> Result<bool> {
-        let ty = self.ty(sub.value.as_ref())?;
+    fn holds_target(&self, sub: SubscriptSite<'_>) -> Result<bool> {
+        let target = sub.target();
+        let slice = sub.slice();
+        let ty = self.operand_type(&target)?;
         Ok(ty == RustType::Value
             || ty.receivers().is_some()
             || (matches!(
                 ty,
                 RustType::String | RustType::Bytes | RustType::List | RustType::Tuple
-            ) && !sub.slice.is_slice_expr()
-                && self.ty(sub.slice.as_ref())? == RustType::Value))
+            ) && sub.slice_bounds().is_none()
+                && self.operand_type(&slice)? == RustType::Value))
     }
 
     // Evaluate the container, then the key, as Python does.
-    fn place(&mut self, sub: &ExprSubscript) -> Result<Place> {
+    fn place(&mut self, sub: SubscriptSite<'_>) -> Result<Place> {
         if self.holds_target(sub)? {
             return self.held_place(sub);
         }
-        let (container, ty) = self.borrowed(&sub.value)?;
+        let target = sub.target();
+        let slice = sub.slice();
+        let (container, ty) = self.borrowed_operand(&target)?;
         let mut sequence = Sequence::default();
         let mut container = container;
         let (kind, key) = if ty == RustType::Dict {
-            (Kind::Builtin(ty), self.boxed(&sub.slice)?)
-        } else if let Some(slice) = sub.slice.as_slice_expr() {
+            (Kind::Builtin(ty), self.boxed_operand(&slice)?)
+        } else if let Some(bounds) = sub.slice_bounds() {
             if ty == RustType::Range {
-                let bounds = super::operands::slice_bounds(slice);
                 let (operands, values) = self.integer_operands(&bounds, true, &[2, 0, 1])?;
                 if !operands.is_empty() {
                     container = sequence.bind("target", quote!(&#container));
@@ -199,15 +197,14 @@ impl Emitter<'_, '_> {
                 }
                 (Kind::Slice(ty), quote!((#(#values),*)))
             } else {
-                let bounds = super::operands::slice_bounds(slice);
                 (Kind::Slice(ty), self.slice(&bounds)?)
             }
         } else if matches!(
             ty,
             RustType::String | RustType::Bytes | RustType::List | RustType::Tuple | RustType::Range
-        ) && self.ty(sub.slice.as_ref())? == RustType::Slice
+        ) && self.operand_type(&slice)? == RustType::Slice
         {
-            let (slice, _) = self.borrowed(&sub.slice)?;
+            let (slice, _) = self.borrowed_operand(&slice)?;
             let key = if ty == RustType::Range {
                 quote!(#slice.int_bounds()?)
             } else {
@@ -220,7 +217,7 @@ impl Emitter<'_, '_> {
                 | RustType::Bytes
                 | RustType::List
                 | RustType::Tuple
-                | RustType::Range => self.index(&super::operands::Operand::Expr(&sub.slice))?,
+                | RustType::Range => self.index(&slice)?,
                 _ => bail!(
                     "{}: unsupported subscript of {}",
                     self.location(sub.start()),
@@ -237,16 +234,18 @@ impl Emitter<'_, '_> {
         })
     }
 
-    fn held_place(&mut self, sub: &ExprSubscript) -> Result<Place> {
+    fn held_place(&mut self, sub: SubscriptSite<'_>) -> Result<Place> {
         let mut sequence = Sequence::default();
+        let target = sub.target();
+        let slice = sub.slice();
         let (container, kind) = if self.item_class(sub).is_some() {
-            let (container, receivers) = self.object_receivers(&sub.value)?;
+            let (container, receivers) = self.object_receivers_operand(&target)?;
             (quote!(#container.clone()), Kind::Object(receivers))
         } else {
-            let objects = self.member_objects_operand(&super::operands::Operand::Expr(&sub.value));
-            (self.boxed(&sub.value)?, Kind::Tagged(objects))
+            let objects = self.member_objects_operand(&target);
+            (self.boxed_operand(&target)?, Kind::Tagged(objects))
         };
-        let (key, ty) = self.expr(&sub.slice)?;
+        let (key, ty) = self.value_operand(&slice)?;
         let container = sequence.bind("target", container);
         let key = (sequence.bind("key", key), ty);
         Ok(Place {
@@ -259,27 +258,28 @@ impl Emitter<'_, '_> {
 
     // Evaluate a container and a key that the code reads, then writes. Returns
     // the place with the key to read, and the key to write.
-    fn updated_place(&mut self, sub: &ExprSubscript) -> Result<(Place, Typed)> {
+    fn updated_place(&mut self, sub: SubscriptSite<'_>) -> Result<(Place, Typed)> {
         if self.holds_target(sub)? {
             let mut place = self.held_place(sub)?;
             let (key, ty) = place.key.clone();
             place.key = (quote!(#key.clone()), ty);
             return Ok((place, (key, ty)));
         }
+        let target = sub.target();
+        let slice = sub.slice();
         let mut sequence = Sequence::default();
-        let (container, ty) = self.expr(&sub.value)?;
+        let (container, ty) = self.value_operand(&target)?;
         let container = sequence.bind("target", container);
         let (kind, read, write) = if ty == RustType::Dict {
-            let key = self.boxed(&sub.slice)?;
+            let key = self.boxed_operand(&slice)?;
             let key = sequence.bind("key", key);
             (Kind::Builtin(ty), quote!(#key.clone()), key)
-        } else if let Expr::Slice(slice) = sub.slice.as_ref() {
+        } else if let Some(bounds) = sub.slice_bounds() {
             self.check_slice_target(sub, ty, "assigning to")?;
-            let bounds = super::operands::slice_bounds(slice);
             let slice = self.augmented_slice(&mut sequence, &bounds)?;
             (Kind::Slice(ty), slice.clone(), slice)
-        } else if ty == RustType::List && self.ty(sub.slice.as_ref())? == RustType::Slice {
-            let (slice, _) = self.expr(&sub.slice)?;
+        } else if ty == RustType::List && self.operand_type(&slice)? == RustType::Slice {
+            let (slice, _) = self.value_operand(&slice)?;
             let slice = sequence.bind("slice", slice);
             (
                 Kind::Slice(ty),
@@ -288,7 +288,7 @@ impl Emitter<'_, '_> {
             )
         } else {
             let (read, write) = match ty {
-                RustType::List => self.updated_index(&mut sequence, &sub.slice)?,
+                RustType::List => self.updated_index(&mut sequence, &slice)?,
                 _ => bail!(
                     "{}: item assignment needs a list or dict",
                     self.location(sub.start())
@@ -310,14 +310,14 @@ impl Emitter<'_, '_> {
     fn updated_index(
         &mut self,
         sequence: &mut Sequence,
-        index: &Expr,
+        index: &Operand,
     ) -> Result<(TokenStream, TokenStream)> {
-        if !self.converts_index(self.ty(index)?) {
-            let key = self.expected(index, RustType::Int)?;
+        if !self.converts_index(self.operand_type(index)?) {
+            let key = self.expected_operand(index, RustType::Int)?;
             let key = sequence.bind("key", key);
             return Ok((quote!(&#key), quote!(&#key)));
         }
-        let (key, ty) = self.expr(index)?;
+        let (key, ty) = self.value_operand(index)?;
         let key = (sequence.bind("key", key), ty);
         let read = self.object_index(index.range(), key.clone())?;
         let write = self.object_index(index.range(), key)?;
@@ -327,32 +327,30 @@ impl Emitter<'_, '_> {
     // Read the item at `place` as a value of type `inferred`.
     fn get(
         &mut self,
-        sub: &ExprSubscript,
+        sub: SubscriptSite<'_>,
         place: &Place,
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
         if matches!(consumption, Consumption::Typed) && !matches!(place.kind, Kind::Slice(_)) {
-            self.check_item(sub)?;
+            self.check_item_site(sub)?;
         }
         let (container, (key, _)) = (&place.container, &place.key);
         match place.kind {
             Kind::Object(receivers) => {
-                let available =
-                    self.union_item_type(&sub.value, Some((sub, consumption)), inferred)?;
-                let ty = consumption.held(sub, inferred, available)?;
+                let available = self.union_item_type_site(sub, consumption, inferred)?;
+                let ty = consumption.held(&sub, inferred, available)?;
                 self.object_get(sub.range(), receivers, &place.key, ty)
             }
             Kind::Tagged(objects) => {
                 let key = expr::boxed(place.key.clone());
                 let code = quote!(#container.item(#key)?);
-                let available =
-                    self.union_item_type(&sub.value, Some((sub, consumption)), inferred)?;
-                let (code, ty) = consumption.project(sub, code, inferred, available)?;
+                let available = self.union_item_type_site(sub, consumption, inferred)?;
+                let (code, ty) = consumption.project(&sub, code, inferred, available)?;
                 let Some(objects) = objects else {
                     return Ok((code, ty));
                 };
-                let held = consumption.held(sub, inferred, available)?;
+                let held = consumption.held(&sub, inferred, available)?;
                 let item = self.object_get(sub.range(), objects, &place.key, held)?;
                 let item = self.converted(item, ty, sub.start())?;
                 Ok((by_kind(container, &item, &code), ty))
@@ -383,15 +381,15 @@ impl Emitter<'_, '_> {
                 Ok((quote!(#container.get(#key)?), RustType::Int))
             }
             Kind::Builtin(ty @ (RustType::List | RustType::Dict)) => {
-                let available = self.mutable_item_type(&sub.value, ty)?;
-                consumption.project(sub, quote!(#container.get(#key)?), inferred, available)
+                let available = self.mutable_item_type_site(sub, ty)?;
+                consumption.project(&sub, quote!(#container.get(#key)?), inferred, available)
             }
             Kind::Builtin(_) => expr::unbox(quote!(#container.get(#key)?), inferred),
         }
     }
 
     // The statement that stores `value` at `place`.
-    fn set(&mut self, sub: &ExprSubscript, place: &Place, value: Typed) -> Result<TokenStream> {
+    fn set(&mut self, sub: SubscriptSite<'_>, place: &Place, value: Typed) -> Result<TokenStream> {
         let (container, (key, _)) = (&place.container, &place.key);
         Ok(match place.kind {
             Kind::Object(receivers) => self.object_set(sub, receivers, &place.key, value)?,
@@ -424,13 +422,16 @@ impl Emitter<'_, '_> {
     }
 
     // ty accepts slice keys for a dict, which only lists support here.
-    fn check_slice_target(&self, sub: &ExprSubscript, ty: RustType, action: &str) -> Result<()> {
+    fn check_slice_target(&self, sub: SubscriptSite<'_>, ty: RustType, action: &str) -> Result<()> {
         if ty == RustType::List {
             return Ok(());
         }
+        let python = self
+            .operand_python_type(&sub.target())
+            .unwrap_or_else(|| "unknown".to_owned());
         Err(Unsupported::operation(
-            sub,
-            format!("{action} a slice of `{}`", self.python_type(&sub.value)),
+            &sub,
+            format!("{action} a slice of `{python}`"),
         ))
     }
 
@@ -473,7 +474,7 @@ impl Emitter<'_, '_> {
 
     fn object_set(
         &mut self,
-        sub: &ExprSubscript,
+        sub: SubscriptSite<'_>,
         receivers: Receivers,
         key: &Typed,
         value: Typed,
@@ -489,7 +490,7 @@ impl Emitter<'_, '_> {
 
     fn object_delete(
         &mut self,
-        sub: &ExprSubscript,
+        sub: SubscriptSite<'_>,
         receivers: Receivers,
         key: &Typed,
     ) -> Result<TokenStream> {

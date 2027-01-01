@@ -41,7 +41,12 @@ impl Emitter<'_, '_> {
         // A variable made of `cls` can still hold the class.
         let parsed = &self.program.modules[self.module].parsed;
         if let Some((parameter, class)) = self.class_parameter.as_ref().zip(self.class)
-            && analysis::can_read_parameter(&self.model, parsed, name, parameter)
+            && analysis::can_read_parameter(
+                &self.model,
+                parsed,
+                name,
+                &ruff_python_ast::Identifier::new(parameter.name.clone(), parameter.range),
+            )
         {
             self.call_later([class], name);
         }

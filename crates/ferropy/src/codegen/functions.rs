@@ -55,8 +55,12 @@ impl Emitter<'_, '_> {
                     continue;
                 }
                 Implicit::Class if index == 0 => {
-                    self.class_parameter = Some(param.name().clone());
-                    self.bound.insert(param.name().to_string());
+                    let param_name = param.name();
+                    self.class_parameter = Some(super::state::ClassParameter {
+                        name: param_name.as_str().to_owned(),
+                        range: param_name.range(),
+                    });
+                    self.bound.insert(param_name.to_string());
                     continue;
                 }
                 _ => {}
@@ -211,8 +215,12 @@ impl Emitter<'_, '_> {
         let def = hir_fn.def;
         self.class_parameter = match (self.implicit_parameter(def), def.parameters.iter().next()) {
             (Implicit::Class, Some(param)) => {
-                self.bound.insert(param.name().to_string());
-                Some(param.name().clone())
+                let param_name = param.name();
+                self.bound.insert(param_name.to_string());
+                Some(super::state::ClassParameter {
+                    name: param_name.as_str().to_owned(),
+                    range: param_name.range(),
+                })
             }
             _ => None,
         };

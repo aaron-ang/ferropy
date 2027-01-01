@@ -70,7 +70,10 @@ impl Emitter<'_, '_> {
                 // rejection must not hide an internal error in a proven unit.
                 match error.downcast::<Unsupported>() {
                     Ok(rejection) if !gated => self.rejected.push(rejection),
-                    Err(error) if !self.shared.rejected() || !self.partial_unit(stmt) => {
+                    Err(error)
+                        if !self.shared.rejected()
+                            || !self.partial_unit(super::operands::StmtSite(stmt)) =>
+                    {
                         return Err(error);
                     }
                     Err(_) if !gated => self.silenced.push(node.range),
@@ -79,7 +82,7 @@ impl Emitter<'_, '_> {
                 (self.loop_depth, self.bound, self.poisoned) = (loop_depth, bound, poisoned);
             }
         }
-        self.independent_rejections(stmt);
+        self.independent_rejections(super::operands::StmtSite(stmt));
         // A def's defaults assign no names, and its body binds its own. A
         // rejected nested def or class leaves its name without storage.
         match &node.kind {
@@ -432,7 +435,12 @@ impl Emitter<'_, '_> {
                 )?;
                 self.assign(name, value, ty)
             }
-            HirExpr::Subscript { raw: sub, .. } => self.augment_item(assign, sub),
+            HirExpr::Subscript { raw: sub, .. } => self.augment_item(
+                assign.op.into(),
+                &super::operands::Operand::Expr(&assign.target),
+                &super::operands::Operand::Expr(&assign.value),
+                super::operands::SubscriptSite(sub),
+            ),
             HirExpr::Attribute { raw: attr, .. } => self.augment_attribute(assign, attr),
             _ => bail!(
                 "{}: unsupported assignment target",
@@ -553,7 +561,10 @@ impl Emitter<'_, '_> {
                 let (value, ty) = self.expr(&assign.value)?;
                 self.assign(name, value, ty)?;
             }
-            Expr::Subscript(sub) => self.assign_item(sub, &assign.value)?,
+            Expr::Subscript(sub) => self.assign_item(
+                super::operands::SubscriptSite(sub),
+                &super::operands::Operand::Expr(&assign.value),
+            )?,
             Expr::Attribute(attr) => self.assign_attribute(attr, &assign.value)?,
             Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
                 self.unpack_assignment(elts, &assign.value)?;
@@ -804,7 +815,7 @@ impl Emitter<'_, '_> {
                     self.delete(element)?;
                 }
             }
-            Expr::Subscript(sub) => self.delete_item(sub)?,
+            Expr::Subscript(sub) => self.delete_item(super::operands::SubscriptSite(sub))?,
             Expr::Attribute(attr) => self.delete_attribute(attr)?,
             _ => bail!(
                 "{}: unsupported deletion target",
@@ -833,7 +844,7 @@ impl Emitter<'_, '_> {
                     Source::Typed(ty) => ty,
                     Source::Boxed => RustType::Value,
                 };
-                self.set_item(sub, (value, ty))
+                self.set_item(super::operands::SubscriptSite(sub), (value, ty))
             }
             Expr::Attribute(attr) => self.set_attribute(attr, value, source),
             _ => bail!(

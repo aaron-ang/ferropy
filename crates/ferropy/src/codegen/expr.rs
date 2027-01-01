@@ -872,7 +872,9 @@ impl Emitter<'_, '_> {
                 return self.attribute(ctx, *value, attr, raw, inferred, consumption);
             }
             HirExpr::Named { raw, .. } => return self.named(raw),
-            HirExpr::Subscript { raw, .. } => return self.item(raw, inferred, consumption),
+            HirExpr::Subscript { raw, .. } => {
+                return self.item(super::operands::SubscriptSite(raw), inferred, consumption);
+            }
             HirExpr::UnaryOp {
                 op: HirUnaryOp::Not,
                 operand,

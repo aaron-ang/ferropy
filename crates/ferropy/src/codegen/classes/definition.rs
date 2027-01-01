@@ -137,7 +137,10 @@ impl Emitter<'_, '_> {
         if self.member_statement(class, assign_target)? {
             return Ok(None);
         }
-        let field = self.field_statement(class, stmt)?;
+        let ann_assign_target = stmt
+            .as_ann_assign_stmt()
+            .map(|assign| assign.target.range());
+        let field = self.field_statement(class, ann_assign_target)?;
         if matches!(field, Some(Given::Other)) {
             return Ok(None);
         }
@@ -162,12 +165,12 @@ impl Emitter<'_, '_> {
                     .map(|()| None);
             }
             Stmt::Assign(assign) if let [target] = assign.targets.as_slice() => {
-                (target, assign.value.as_ref())
+                (target, Operand::Expr(assign.value.as_ref()))
             }
             Stmt::AnnAssign(assign) => match &assign.value {
                 Some(value) => match field {
                     Some(Given::Value(value)) => (assign.target.as_ref(), value),
-                    _ => (assign.target.as_ref(), value.as_ref()),
+                    _ => (assign.target.as_ref(), Operand::Expr(value.as_ref())),
                 },
                 None => return Ok(None),
             },
@@ -187,9 +190,9 @@ impl Emitter<'_, '_> {
         }
         let value = match stmt {
             Stmt::AnnAssign(assign) => {
-                self.annotated(&Operand::Expr(value), &Operand::Expr(&assign.annotation))?
+                self.annotated(&value, &Operand::Expr(&assign.annotation))?
             }
-            _ => self.expr(value)?,
+            _ => self.value_operand(&value)?,
         };
         let ty = value.1;
         self.write_class(name, class, &key, value)?;
