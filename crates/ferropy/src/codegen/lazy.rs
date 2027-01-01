@@ -7,14 +7,13 @@ use std::slice;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, Keyword};
 use ruff_text_size::Ranged;
 
+use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, enums, iteration};
 use crate::analysis::{dunder::Dunder, iterables::Form};
-use crate::hir::resolve::ordering::OrderItems;
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -22,17 +21,21 @@ impl Emitter<'_, '_> {
     // then the keywords, and then each builtin calls `iter` on its iterables
     // in order. `enumerate` converts its start before the `iter` call, since an
     // `__index__` can run code.
-    pub(super) fn lazy_builtin(&mut self, call: &ExprCall, name: &str) -> Result<Typed> {
-        let args = call.arguments.args.as_ref();
-        let keywords = call.arguments.keywords.as_ref();
+    pub(super) fn lazy_builtin(
+        &mut self,
+        node: &impl Ranged,
+        args: &[Operand],
+        keywords: &[KeywordArg<'_>],
+        name: &str,
+    ) -> Result<Typed> {
         let unsupported =
-            || Unsupported::operation(&call.range(), format!("`{name}` with these arguments"));
+            || Unsupported::operation(&node.range(), format!("`{name}` with these arguments"));
         match name {
             "enumerate" => {
                 let positional = ["iterable", "start"].into_iter().zip(args);
                 let named = keywords.iter().filter_map(|keyword| {
-                    let name = keyword.arg.as_ref()?;
-                    Some((name.as_str(), &keyword.value))
+                    let name = keyword.name?;
+                    Some((name, &keyword.value))
                 });
                 self.enumerate(positional.chain(named))
             }
@@ -65,13 +68,13 @@ impl Emitter<'_, '_> {
 
     // The value of `strict`, the only keyword that `zip` and `map` take.
     fn strict_keyword<'k>(
-        keywords: &'k [Keyword],
+        keywords: &'k [KeywordArg<'k>],
         unsupported: &impl Fn() -> anyhow::Error,
-    ) -> Result<Option<&'k Expr>> {
+    ) -> Result<Option<&'k Operand<'k>>> {
         let mut strict = None;
         for keyword in keywords {
-            match &keyword.arg {
-                Some(arg) if arg.as_str() == "strict" && strict.is_none() => {
+            match keyword.name {
+                Some("strict") if strict.is_none() => {
                     strict = Some(&keyword.value);
                 }
                 _ => return Err(unsupported()),
@@ -82,18 +85,21 @@ impl Emitter<'_, '_> {
 
     // Emit `enumerate(iterable, start)` from its arguments in the order in
     // which the call names them.
-    fn enumerate<'e>(&mut self, args: impl Iterator<Item = (&'e str, &'e Expr)>) -> Result<Typed> {
+    fn enumerate<'e>(
+        &mut self,
+        args: impl Iterator<Item = (&'e str, &'e Operand<'e>)>,
+    ) -> Result<Typed> {
         let name = format_ident!("part0");
         let mut binds = TokenStream::new();
         let mut source = TokenStream::new();
         let mut start = quote!(PyInt::from(0));
         for (parameter, arg) in args {
             if parameter == "iterable" {
-                let (value, found) = self.iterable_source(arg, &name, true)?;
+                let (value, found) = self.iterable_source_operand(arg, &name, true)?;
                 binds.extend(quote!(let #name = #value;));
                 source = found;
             } else {
-                let (code, ty) = self.expr(arg)?;
+                let (code, ty) = self.value_operand(arg)?;
                 binds.extend(quote!(let start_value = #code;));
                 let operand = Operand::Value((quote!(start_value), ty), arg.start());
                 start = self.integer_operand(&operand)?;
@@ -110,7 +116,7 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `zip(iterables..., strict=strict)`.
-    fn zip(&mut self, args: &[Expr], strict: Option<&Expr>) -> Result<Typed> {
+    fn zip(&mut self, args: &[Operand], strict: Option<&Operand>) -> Result<Typed> {
         let (binds, passes) = self.passes(args)?;
         let (strict_bind, strict_read) = self.strict_read(strict)?;
         Ok((
@@ -127,10 +133,15 @@ impl Emitter<'_, '_> {
 
     // Emit `map(function, *iterables, strict=strict)`, which evaluates the
     // function before the iterables.
-    fn map(&mut self, function: &Expr, iterables: &[Expr], strict: Option<&Expr>) -> Result<Typed> {
-        if iterables.is_empty() && self.builtin_function(function) {
+    fn map(
+        &mut self,
+        function: &Operand,
+        iterables: &[Operand],
+        strict: Option<&Operand>,
+    ) -> Result<Typed> {
+        if iterables.is_empty() && self.builtin_function_operand(function) {
             return Err(Unsupported::operation(
-                function,
+                &function.range(),
                 "a builtin function that takes no iterable",
             ));
         }
@@ -152,9 +163,9 @@ impl Emitter<'_, '_> {
 
     // Emit `iter(function, sentinel)`, which calls the function without
     // arguments for each item.
-    fn calling(&mut self, function: &Expr, sentinel: &Expr) -> Result<Typed> {
+    fn calling(&mut self, function: &Operand, sentinel: &Operand) -> Result<Typed> {
         let function = self.callable(function, &[])?;
-        let sentinel = expr::boxed(self.expr(sentinel)?);
+        let sentinel = self.boxed_operand(sentinel)?;
         Ok((
             quote!({
                 let function: rt::lazy::Callable = #function;
@@ -165,15 +176,15 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `filter(function, iterable)`, where `None` keeps the true items.
-    fn filter(&mut self, function: &Expr, iterable: &Expr) -> Result<Typed> {
-        let function = if matches!(function, Expr::NoneLiteral(_)) {
+    fn filter(&mut self, function: &Operand, iterable: &Operand) -> Result<Typed> {
+        let function = if function.is_none_literal() {
             quote!(None)
         } else {
             let callable = self.callable(function, slice::from_ref(iterable))?;
             quote!(Some(#callable))
         };
         let name = format_ident!("part0");
-        let (value, source) = self.iterable_source(iterable, &name, true)?;
+        let (value, source) = self.iterable_source_operand(iterable, &name, true)?;
         Ok((
             quote!({
                 let function: Option<rt::lazy::Callable> = #function;
@@ -187,8 +198,8 @@ impl Emitter<'_, '_> {
 
     // Emit `reversed(iterable)`. A range and a dict view keep their operands,
     // and the runtime reads any other value by its type.
-    fn reversed(&mut self, iterable: &Expr) -> Result<Typed> {
-        match self.form(iterable) {
+    fn reversed(&mut self, iterable: &Operand) -> Result<Typed> {
+        match self.operand_form(iterable) {
             Form::Range(call) => {
                 let (sequence, start, end, step) = self.range_parts(call)?;
                 let code = sequence.block(quote!(rt::lazy::reversed_range(#start, #end, #step)));
@@ -202,9 +213,9 @@ impl Emitter<'_, '_> {
             }
             Form::Members(_) | Form::Generator(_) | Form::Value => {}
         }
-        let (code, ty) = match self.form(iterable) {
+        let (code, ty) = match self.operand_form(iterable) {
             Form::Members(class) => (self.enum_members(class)?, RustType::Tuple),
-            _ => self.expr(iterable)?,
+            _ => self.value_operand(iterable)?,
         };
         // `reversed` returns what the object's `__reversed__` returns, so an
         // object whose class has one keeps that type.
@@ -256,17 +267,17 @@ impl Emitter<'_, '_> {
     // Emit the binds of the iterables that a call passes and the expression
     // that makes their passes, which `iter` starts in order. A starred
     // argument spreads into the items that it gives.
-    fn passes(&mut self, args: &[Expr]) -> Result<(TokenStream, TokenStream)> {
+    fn passes(&mut self, args: &[Operand]) -> Result<(TokenStream, TokenStream)> {
         let mut binds = Vec::new();
         let mut sources = Vec::new();
         for (index, arg) in args.iter().enumerate() {
             let name = format_ident!("part{index}");
-            if let Expr::Starred(starred) = arg {
-                let items = self.starred(&Operand::Expr(&starred.value))?;
+            if let Some(inner) = arg.starred_inner() {
+                let items = self.starred(&inner)?;
                 binds.push(quote!(let #name = #items.starred()?;));
                 sources.push(value_passes(&name));
             } else {
-                let (value, source) = self.iterable_source(arg, &name, true)?;
+                let (value, source) = self.iterable_source_operand(arg, &name, true)?;
                 binds.push(quote!(let #name = #value;));
                 sources.push(quote!(passes.push(#source.pass()?);));
             }
@@ -283,10 +294,10 @@ impl Emitter<'_, '_> {
 
     // Emit the bind and the read of the `strict` keyword's truth, which
     // `zip` and `map` read before they call `iter`.
-    fn strict_read(&mut self, strict: Option<&Expr>) -> Result<(TokenStream, TokenStream)> {
+    fn strict_read(&mut self, strict: Option<&Operand>) -> Result<(TokenStream, TokenStream)> {
         Ok(match strict {
             Some(strict) => {
-                let (code, ty) = self.expr(strict)?;
+                let (code, ty) = self.value_operand(strict)?;
                 let truth = self.truth_of(strict.range(), &quote!(strict_value), ty)?;
                 (quote!(let strict_value = #code;), truth)
             }
@@ -297,38 +308,47 @@ impl Emitter<'_, '_> {
     // Emit the function that a `map` or `filter` call applies to items, as a
     // boxed `Callable` over an item of each of `iterables`. A builtin function
     // receives an item in the representation of its type, as in a call.
-    fn callable(&mut self, function: &Expr, iterables: &[Expr]) -> Result<TokenStream> {
+    fn callable(&mut self, function: &Operand, iterables: &[Operand]) -> Result<TokenStream> {
         // A starred argument can give several iterables.
-        let single = matches!(iterables, [iterable] if !iterable.is_starred_expr());
-        if !single && self.may_hold_enum(function) {
-            return Err(Unsupported::planned(function, enums::HELD_CALL));
+        let single = matches!(iterables, [iterable] if !iterable.is_starred());
+        if !single && self.may_hold_enum_operand(function) {
+            return Err(Unsupported::planned(&function.range(), enums::HELD_CALL));
         }
-        let method = self.builtin_method_read(function);
-        if method.is_some() || self.builtin_function(function) && !self.calls_as_class(function) {
-            let guard = self.library_guard(function)?;
+        let method = self.builtin_method_target(function);
+        if method.is_some()
+            || self.builtin_function_operand(function) && !self.calls_as_class_operand(function)
+        {
+            let guard = self.library_guard_operand(function)?;
             let items = (0..iterables.len()).map(|index| quote!(args[#index].clone()));
-            let value = if let Some(name) = self.ordering_function(function) {
-                let types = OrderItems::from_iterables(&self.resolve(), iterables);
-                self.ordering_value(function, name, &items.collect::<Vec<_>>(), &types)?
+            let value = if let Some(name) = self.ordering_function_operand(function) {
+                let types = self.order_items_from_operands(iterables);
+                self.ordering_value_operand(function, name, &items.collect::<Vec<_>>(), &types)?
             } else {
                 let args = items
                     .zip(iterables)
-                    .map(|(item, iterable)| expr::unbox(item, self.item_type(iterable)))
+                    .map(|(item, iterable)| expr::unbox(item, self.item_type_operand(iterable)))
                     .collect::<Result<_>>()?;
-                if let Some(attr) = method {
-                    let (setup, receiver) = self.held_receiver(attr)?;
-                    let python = self.python_type(&attr.value);
-                    let name = &attr.attr;
+                if let Some((attr_range, receiver_operand, name)) = method {
+                    let (setup, receiver) = self.held_receiver(&attr_range, &receiver_operand)?;
+                    let python = self
+                        .operand_python_type(&receiver_operand)
+                        .unwrap_or_else(|| "object".to_owned());
                     let returns = RustType::Value;
-                    let value =
-                        self.builtin_method(attr, receiver, &python, name, args, returns)?;
+                    let value = self.builtin_method(
+                        &attr_range,
+                        receiver,
+                        &python,
+                        name,
+                        args,
+                        returns,
+                    )?;
                     let value = expr::boxed(value);
                     return Ok(quote!({
                         #setup
                         Box::new(move |args: &mut [Value]| -> rt::Result<Value> { Ok(#value) })
                     }));
                 }
-                self.builtin_value(function, args, RustType::Value)?
+                self.builtin_value_operand(function, args, RustType::Value)?
             };
             let value = expr::boxed(value);
             return Ok(quote!({
@@ -336,11 +356,11 @@ impl Emitter<'_, '_> {
                 Box::new(|args: &mut [Value]| -> rt::Result<Value> { Ok(#value) })
             }));
         }
-        let value = match self.function_value(function)? {
+        let value = match self.function_value_operand(function)? {
             Some(value) => Some(value),
             // A class from outside the program has no representation.
-            None if self.ty(function).is_err() => None,
-            None => Some(self.expr(function)?),
+            None if self.operand_type(function).is_err() => None,
+            None => Some(self.value_operand(function)?),
         };
         let value = match value {
             Some((code, ty)) if ty == RustType::Value || ty.receivers().is_some() => {
@@ -351,7 +371,7 @@ impl Emitter<'_, '_> {
         };
         let Some((code, RustType::Function | RustType::Class)) = value else {
             return Err(Unsupported::operation(
-                function,
+                &function.range(),
                 "a function that is not a value the emitter can call",
             ));
         };

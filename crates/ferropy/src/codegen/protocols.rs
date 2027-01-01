@@ -10,8 +10,7 @@ use std::mem;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::Expr;
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::TextRange;
 
 use super::operands::Operand;
 use super::sequence::Sequence;
@@ -28,7 +27,6 @@ use crate::{
         dunder::Dunder,
         iterables::Form,
     },
-    hir::resolve::types as resolve_types,
     rust_type::{Receivers, RustType},
 };
 
@@ -147,8 +145,8 @@ impl Emitter<'_, '_> {
 
     // Emit the truth of a `range` or a dict view, which has no representation of
     // its own, or return `None` for any other expression.
-    pub(super) fn iterable_truth(&mut self, expr: &Expr) -> Result<Option<TokenStream>> {
-        Ok(match self.form(expr) {
+    pub(super) fn iterable_truth(&mut self, operand: &Operand) -> Result<Option<TokenStream>> {
+        Ok(match self.operand_form(operand) {
             Form::Range(call) => {
                 let (operands, start, end, step) = self.range_parts(call)?;
                 let test = quote!(rt::range_truth(&#start, &#end, #step));
@@ -169,23 +167,21 @@ impl Emitter<'_, '_> {
 
     // Emit `len(arg)`.
     pub(super) fn length(&mut self, range: TextRange, arg: &Operand) -> Result<TokenStream> {
-        if let Operand::Expr(expr) = arg {
-            match self.form(expr) {
-                Form::Range(call) => {
-                    let (operands, start, end, step) = self.range_parts(call)?;
-                    let length = quote!(rt::range_length(#start, #end, #step)?);
-                    return Ok(operands.value(length));
-                }
-                Form::View(dict, _) => {
-                    let (dict, _) = self.borrowed(dict)?;
-                    return Ok(quote!(#dict.length()));
-                }
-                Form::Members(class) => {
-                    let members = self.enum_members(class)?;
-                    return Ok(quote!(#members.length()));
-                }
-                Form::Generator(_) | Form::Value => {}
+        match self.operand_form(arg) {
+            Form::Range(call) => {
+                let (operands, start, end, step) = self.range_parts(call)?;
+                let length = quote!(rt::range_length(#start, #end, #step)?);
+                return Ok(operands.value(length));
             }
+            Form::View(dict, _) => {
+                let (dict, _) = self.borrowed(dict)?;
+                return Ok(quote!(#dict.length()));
+            }
+            Form::Members(class) => {
+                let members = self.enum_members(class)?;
+                return Ok(quote!(#members.length()));
+            }
+            Form::Generator(_) | Form::Value => {}
         }
         let declared = self.operand_type(arg)?;
         if declared.receivers().is_some() {
@@ -277,11 +273,11 @@ impl Emitter<'_, '_> {
         needle: &Operand,
         haystack: &Operand,
     ) -> Result<TokenStream> {
-        if let Operand::Expr(expr) = haystack
-            && (!matches!(self.form(expr), Form::Value)
-                || self.ty(*expr).is_ok_and(|ty| ty == RustType::Generator))
+        if !matches!(self.operand_form(haystack), Form::Value)
+            || (matches!(haystack, Operand::Expr(_))
+                && self.operand_type(haystack).is_ok_and(|ty| ty == RustType::Generator))
         {
-            return self.iterated_membership(range, needle, expr);
+            return self.iterated_membership(range, needle, haystack);
         }
         let ty = self.operand_type(haystack)?;
         if let Some(searched) = self.searched_objects(haystack, ty) {
@@ -318,14 +314,8 @@ impl Emitter<'_, '_> {
         if let Operand::Held((haystack, _), _) = haystack {
             return Ok(quote!(#haystack.contains(&#needle)?));
         }
-        if let Operand::Expr(Expr::Name(name)) = haystack {
-            let (haystack, _) = self.read(name, false)?;
-            if self
-                .stored(name)
-                .is_some_and(|(place, _)| self.ownership.same_place(&place, &haystack))
-            {
-                return Ok(quote!(#haystack.contains(&#needle)?));
-            }
+        if let Some(haystack) = self.read_stored_name_operand(haystack)? {
+            return Ok(quote!(#haystack.contains(&#needle)?));
         }
         let (haystack, _) = self.value_operand(haystack)?;
         let mut sequence = Sequence::default();
@@ -339,9 +329,9 @@ impl Emitter<'_, '_> {
         &mut self,
         range: TextRange,
         needle: &Operand,
-        haystack: &Expr,
+        haystack: &Operand,
     ) -> Result<TokenStream> {
-        let form = self.form(haystack);
+        let form = self.operand_form(haystack);
         if let Form::Members(class) = form
             && Some(self.operand_type(needle)?) != self.member_type(class)
         {
@@ -361,7 +351,7 @@ impl Emitter<'_, '_> {
             let members = self.enum_members(class)?;
             return Ok(sequence.value(quote!({ let _ = (&#needle, #members); true })));
         }
-        let iterated = self.iterated(haystack)?;
+        let iterated = self.iterated_operand(haystack)?;
         let place = sequence.bind("haystack", iterated.held());
         let test = match iterated.kind {
             iteration::Kind::View("keys") => quote!(#place.contains(&#needle)?),
@@ -467,16 +457,7 @@ impl Emitter<'_, '_> {
         if ty != RustType::Value {
             return ty.receivers();
         }
-        let (Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr)) = haystack
-        else {
-            return None;
-        };
-        self.member_objects(expr)
-    }
-
-    // The classes of the objects among the members of the union type of `expr`.
-    pub(super) fn member_objects(&self, expr: &Expr) -> Option<Receivers> {
-        resolve_types::member_objects(&self.resolve(), expr)
+        self.member_objects_operand(haystack)
     }
 
     // Call the method `dunder` of an object of the class `concrete` and convert

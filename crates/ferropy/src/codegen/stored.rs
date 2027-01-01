@@ -19,7 +19,7 @@ use super::state::{Capture, Fallback, Kind};
 use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
 use crate::analysis::{self, closure, decorators};
-use crate::hir::resolve::types as resolve_types;
+use crate::hir::resolve::{builtin_methods as resolve_methods, types as resolve_types};
 use crate::program::FunctionRead;
 use crate::rust_type::{Class, Receivers, RustType};
 
@@ -153,7 +153,10 @@ impl Emitter<'_, '_> {
             _ => return Ok(None),
         };
         if let Some(attr) = self.builtin_method_read(expr) {
-            return self.stored_builtin_method(attr).map(Some);
+            let taken = resolve_methods::argument_types(&self.resolve(), attr);
+            return self
+                .stored_builtin_method(attr, &Operand::Expr(&attr.value), &attr.attr, taken)
+                .map(Some);
         }
         if self.builtin_function(expr) {
             return if is_function_literal {

@@ -198,10 +198,14 @@ impl Emitter<'_, '_> {
             name.id.as_str(),
             "enumerate" | "zip" | "map" | "filter" | "reversed"
         ) {
-            return self.lazy_builtin(call, name.id.as_str());
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.lazy_builtin(call, &pos, &kw, name.id.as_str());
         }
         if name.id.as_str() == "iter" && args.len() == 2 {
-            return self.lazy_builtin(call, "iter");
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.lazy_builtin(call, &pos, &kw, "iter");
         }
         self.check_no_keywords(call)?;
         let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();

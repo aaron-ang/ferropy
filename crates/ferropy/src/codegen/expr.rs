@@ -564,7 +564,7 @@ impl Emitter<'_, '_> {
             let test = self.truth(&unary.operand)?;
             return Ok(quote!((!#test)));
         }
-        if let Some(test) = self.iterable_truth(expr)? {
+        if let Some(test) = self.iterable_truth(&Operand::Expr(expr))? {
             return Ok(test);
         }
         let (code, ty) = self.borrowed(expr)?;

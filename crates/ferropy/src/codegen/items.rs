@@ -240,7 +240,7 @@ impl Emitter<'_, '_> {
             let (container, receivers) = self.object_receivers(&sub.value)?;
             (quote!(#container.clone()), Kind::Object(receivers))
         } else {
-            let objects = self.member_objects(&sub.value);
+            let objects = self.member_objects_operand(&super::operands::Operand::Expr(&sub.value));
             (self.boxed(&sub.value)?, Kind::Tagged(objects))
         };
         let (key, ty) = self.expr(&sub.slice)?;

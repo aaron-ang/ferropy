@@ -320,7 +320,7 @@ impl Emitter<'_, '_> {
             });
         }
         if let Some(attr) = self.builtin_method_read(function) {
-            let (setup, receiver) = self.held_receiver(attr)?;
+            let (setup, receiver) = self.held_receiver(attr, &Operand::Expr(&attr.value))?;
             let python = self.python_type(&attr.value);
             let value =
                 self.builtin_method(function, receiver, &python, &attr.attr, args, returns)?;

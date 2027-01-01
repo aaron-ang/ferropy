@@ -5,7 +5,6 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute};
 use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
@@ -14,19 +13,11 @@ use super::state::Kind;
 use super::{Emitter, Unsupported, bytes, projection::Consumption, sets, strings, unpacking};
 use crate::hir::ops::HirPythonVersion;
 use crate::{
-    hir::resolve::builtin_methods::{self as resolve_methods, ParameterKind, Taken},
-    rust_type::{self, RustType},
+    hir::resolve::builtin_methods::{ParameterKind, Taken},
+    rust_type::RustType,
 };
 
 impl Emitter<'_, '_> {
-    /// Return the attribute that `function` is if it reads a method of a value
-    /// of a built-in type.
-    pub(super) fn builtin_method_read<'e>(&self, function: &'e Expr) -> Option<&'e ExprAttribute> {
-        let attr = function.as_attribute_expr()?;
-        let receiver = self.ty(attr.value.as_ref()).ok()?;
-        rust_type::builtin_method(&self.model, receiver, attr).then_some(attr)
-    }
-
     /// Call the method `name` of `receiver`, whose Python type is `python`,
     /// with arguments that are already evaluated, as a call of it does.
     pub(super) fn builtin_method(
@@ -64,12 +55,15 @@ impl Emitter<'_, '_> {
         )
     }
 
-    /// Bind the receiver of the method that `attr` reads to a name of its own,
-    /// so that calls use the object that the read found: the statement and the
-    /// receiver.
-    pub(super) fn held_receiver(&mut self, attr: &ExprAttribute) -> Result<(TokenStream, Typed)> {
-        let (value, ty) = self.expr(&attr.value)?;
-        let id = format_ident!("h{}", attr.start().to_u32());
+    /// Bind the receiver of the method to a name of its own, so that calls use
+    /// the object that the read found: the statement and the receiver.
+    pub(super) fn held_receiver(
+        &mut self,
+        node: &impl Ranged,
+        receiver: &Operand,
+    ) -> Result<(TokenStream, Typed)> {
+        let (value, ty) = self.value_operand(receiver)?;
+        let id = format_ident!("h{}", node.start().to_u32());
         // A method of a number takes its receiver by value.
         let receiver = if ty.is_numeric() {
             quote!(#id.clone())
@@ -79,21 +73,28 @@ impl Emitter<'_, '_> {
         Ok((quote!(let #id = #value;), (receiver, ty)))
     }
 
-    /// Make the method of a built-in type that `attr` reads a value, which
-    /// holds its receiver and takes tagged arguments.
-    pub(super) fn stored_builtin_method(&mut self, attr: &ExprAttribute) -> Result<Typed> {
-        let name = attr.attr.as_str();
-        let python = self.python_type(&attr.value);
+    /// Make a method of a built-in type a value, which holds its receiver and
+    /// takes tagged arguments.
+    pub(super) fn stored_builtin_method(
+        &mut self,
+        node: &impl Ranged,
+        receiver_operand: &Operand,
+        name: &str,
+        taken: Option<Taken>,
+    ) -> Result<Typed> {
+        let python = self
+            .operand_python_type(receiver_operand)
+            .unwrap_or_else(|| "object".to_owned());
         let unsupported = || {
             Unsupported::operation(
-                attr,
+                node,
                 format!(
                     "method `{name}` of `{python}` as a value that a variable or a container holds"
                 ),
             )
         };
-        if sets::variadic(self.ty(attr.value.as_ref())?, name) {
-            let (setup, receiver) = self.held_receiver(attr)?;
+        if sets::variadic(self.operand_type(receiver_operand)?, name) {
+            let (setup, receiver) = self.held_receiver(node, receiver_operand)?;
             let object = &receiver.0;
             let object = quote!(Value::from(#object.clone()));
             let result = expr::boxed(sets::from_sources(receiver, name, &quote!(&mut sources)));
@@ -109,9 +110,8 @@ impl Emitter<'_, '_> {
             });
             return Ok((code, RustType::Function));
         }
-        let Taken { types, parameters } =
-            resolve_methods::argument_types(&self.resolve(), attr).ok_or_else(unsupported)?;
-        let (setup, (receiver, ty)) = self.held_receiver(attr)?;
+        let Taken { types, parameters } = taken.ok_or_else(unsupported)?;
+        let (setup, (receiver, ty)) = self.held_receiver(node, receiver_operand)?;
         let mut arms = Vec::new();
         for types in types.values() {
             let ids: Vec<_> = (0..types.len())
@@ -130,7 +130,7 @@ impl Emitter<'_, '_> {
                 })
                 .collect::<Result<_>>()?;
             let called = self.builtin_method(
-                attr,
+                node,
                 (receiver.clone(), ty),
                 &python,
                 name,
