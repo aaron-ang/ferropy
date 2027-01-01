@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use ty_module_resolver::ModuleName;
+use walkdir::WalkDir;
 
 pub(super) fn is_dir(path: &Path) -> Result<bool> {
     let metadata = absent(fs::metadata(path), path)?;
@@ -34,6 +35,21 @@ pub(super) fn names(path: &Path) -> Result<Vec<String>> {
     }
     names.sort();
     Ok(names)
+}
+
+/// The files in the directory `name` of `root` and those below it, by their
+/// paths from `root` with `/` between the parts.
+pub(super) fn files(root: &Path, name: &str) -> Result<Vec<String>> {
+    let mut files = Vec::new();
+    for entry in WalkDir::new(root.join(name)).sort_by_file_name() {
+        let entry = entry.with_context(|| format!("cannot read {}", root.join(name).display()))?;
+        if entry.file_type().is_file()
+            && let Some(path) = entry.path().strip_prefix(root)?.to_str()
+        {
+            files.push(path.replace('\\', "/"));
+        }
+    }
+    Ok(files)
 }
 
 /// The names of the modules below the directory `path` of the package

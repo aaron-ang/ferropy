@@ -154,6 +154,20 @@ fn leaves_out_what_names_the_source_of_an_editable_install() {
     );
 }
 
+#[test]
+fn finds_nested_metadata_without_a_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let licenses = dir.path().join("pkg-1.0.dist-info/licenses");
+    fs::create_dir_all(&licenses).unwrap();
+    fs::write(licenses.join("LICENSE"), "").unwrap();
+    let index = Index::read(&[dir.path().to_path_buf()]).unwrap();
+    let path = licenses.join("LICENSE");
+    assert_eq!(
+        index.metadata(0).unwrap(),
+        [(path, "pkg-1.0.dist-info/licenses/LICENSE".to_owned())]
+    );
+}
+
 // The `.pth` file of a wheel may import a module that the program uses too.
 #[test]
 fn keeps_modules_that_the_pth_file_of_a_local_wheel_imports() {

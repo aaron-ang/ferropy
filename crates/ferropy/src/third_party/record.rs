@@ -58,10 +58,7 @@ impl Index {
                     Some(record) => entries(&record).with_context(|| {
                         format!("cannot read {}", info.join("RECORD").display())
                     })?,
-                    None => disk::names(&info)?
-                        .iter()
-                        .map(|file| format!("{name}/{file}"))
-                        .collect(),
+                    None => disk::files(root, &name)?,
                 };
                 let number = index.distributions.len();
                 for entry in &entries {
