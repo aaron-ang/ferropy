@@ -14,12 +14,12 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::SemanticModel;
 
 use super::numbers::{self, Pending};
 use super::sites::{Check, Site};
 use super::values::{self, Item, Repr, Shape, Value};
 use super::{Blocked, ident, order};
+use crate::analysis::Model;
 use crate::analysis::dunder::Dunder;
 use crate::analysis::{self, aliases::InferredType};
 use crate::program::Program;
@@ -179,11 +179,7 @@ fn reach_init(def: &StmtFunctionDef, class: Option<&StmtClassDef>) -> Option<Tok
 // so whatever calls it reaches the native body. Returns whether the
 // function's first parameter takes an implicit argument: a method's instance
 // or class, unless it is static.
-fn signature(
-    model: &SemanticModel,
-    def: &StmtFunctionDef,
-    class: Option<&StmtClassDef>,
-) -> Result<bool> {
+fn signature(model: &Model, def: &StmtFunctionDef, class: Option<&StmtClassDef>) -> Result<bool> {
     let parameters = &def.parameters;
     let construct = if def.is_async {
         Some("an `async` function")
@@ -466,7 +462,7 @@ pub(super) fn local_ident(name: &str) -> Ident {
 
 /// The state of emitting one function's body.
 pub(super) struct Emitter<'a, 'db> {
-    pub(super) model: &'a SemanticModel<'db>,
+    pub(super) model: &'a Model<'db>,
     /// Each local's holding in this pass.
     pub(super) storage: BTreeMap<String, Repr>,
     /// The join of the holdings stored in each local, over every pass.
@@ -528,7 +524,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
     // module where `super(...).attr` compiles to `LOAD_SUPER_ATTR` if
     // `super_attr`.
     fn new(
-        model: &'a SemanticModel<'db>,
+        model: &'a Model<'db>,
         def: &StmtFunctionDef,
         class: Option<&StmtClassDef>,
         super_attr: bool,

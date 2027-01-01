@@ -13,7 +13,6 @@ use ruff_python_ast::{
 };
 use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::SemanticModel;
 
 pub(super) use exceptions::{builtin_attribute, unread_value};
 
@@ -21,7 +20,7 @@ use super::{Validator, imports::imported};
 use crate::{
     analysis::{
         self,
-        aliases::{self, InferredType},
+        aliases::{self, InferredType, Model},
         classes::{Base, Classes, Lookup, MemberKind, Role, Scope, generic_base, origin},
         decorators,
         dunder::Dunder,
@@ -355,14 +354,14 @@ impl Kind {
 // the method's first parameter. A comprehension has a scope of its own on
 // some releases.
 pub(super) struct Supers<'m, 'db> {
-    model: &'m SemanticModel<'db>,
+    model: &'m Model<'db>,
     pub(super) found: Vec<TextRange>,
     // The names that the statements delete.
     pub(super) deleted: HashSet<String>,
 }
 
 impl<'m, 'db> Supers<'m, 'db> {
-    pub(super) fn new(model: &'m SemanticModel<'db>) -> Self {
+    pub(super) fn new(model: &'m Model<'db>) -> Self {
         Self {
             model,
             found: Vec::new(),
@@ -437,7 +436,7 @@ impl<'a> Visitor<'a> for PrivateNames<'_, 'a, '_> {
 
 // Report whether every argument of `Generic[...]` is a `TypeVar` or a
 // `ParamSpec`.
-fn declares_variables(model: &SemanticModel, base: &Expr) -> bool {
+fn declares_variables(model: &Model, base: &Expr) -> bool {
     let Expr::Subscript(subscript) = base else {
         return false;
     };

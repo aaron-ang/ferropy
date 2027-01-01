@@ -9,7 +9,7 @@ use ruff_python_ast::{
     StmtFunctionDef,
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{HasDefinition, ResolvedDefinition, types::Type};
+use ty_python_semantic::{ResolvedDefinition, types::Type};
 
 use super::{Validator, classes::unread_value, items::Access};
 use crate::{
@@ -715,14 +715,16 @@ impl<'a, 'db> Validator<'a, 'db> {
         let db = self.model.db();
         let mut attempts = operation.attempts(self.program, self.classes, left, right);
         if let Some(binary) = binary {
-            let chosen = ty_python_semantic::definitions_for_bin_op(self.model, binary)
+            let chosen = self
+                .model
+                .definitions_for_bin_op(binary)
                 .map_or_else(Vec::new, |(definitions, _)| definitions);
             attempts.retain(|attempt| {
                 let module = self.classes.entries[attempt.owner].module;
                 let Some(def) = attempt.def else {
                     return false;
                 };
-                let method = def.definition(&self.program.modules[module].model);
+                let method = self.program.modules[module].model.definition_of(def);
                 // ty gives the overload that it chose, not the implementation.
                 chosen.iter().any(|chosen| {
                     matches!(chosen, ResolvedDefinition::Definition(chosen)

@@ -2,7 +2,6 @@
 //!
 //! Covers module structure, top-level/nested functions, class declarations and
 //! methods, module-level globals/constants, and library / C ABI exports.
-//! Function and statement bodies remain AST references until Phase 4 (Body HIR).
 
 use std::{ops::Range, ptr, slice, str::FromStr};
 
@@ -156,7 +155,7 @@ pub(crate) enum HirClassRole {
 
 /// A lowered class field declaration (dataclass field or annotated class attribute).
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // Retained as typed declaration metadata for Phase 4 (Body HIR).
+#[allow(dead_code)] // Typed declaration metadata for lowered classes.
 pub(crate) struct HirField<'a> {
     pub(crate) name: String,
     pub(crate) ty: Option<RustType>,
@@ -183,7 +182,7 @@ pub(crate) struct HirClass<'a> {
     pub(crate) fields: Vec<HirField<'a>>,
     /// Methods declared in the class body, in source order (excluding `@overload` stubs).
     pub(crate) methods: Vec<HirFunction<'a>>,
-    /// Original AST node, retained until Phase 4 (Body HIR) lowers statements.
+    /// Original AST node for the class declaration.
     #[allow(dead_code)]
     pub(crate) statement: &'a StmtClassDef,
 }

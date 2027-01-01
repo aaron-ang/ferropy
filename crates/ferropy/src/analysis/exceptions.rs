@@ -14,11 +14,9 @@ use ruff_python_ast::{
 use ruff_python_stdlib::builtins;
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::{
-    SemanticModel,
-    types::{KnownClass, Type, UnionType},
-};
+use ty_python_semantic::types::{KnownClass, Type, UnionType};
 
+use crate::analysis::Model;
 use crate::{
     analysis::{self, aliases::InferredType, classes, dunder::Dunder},
     library,
@@ -82,7 +80,7 @@ fn texts(class: &str) -> &'static [Dunder] {
 /// The name of the built-in exception class, or the one of `asyncio`, that `ty`
 /// is or is an instance of. Add it and the classes it derives from to `known`.
 pub(crate) fn hierarchy<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     ty: Type<'db>,
     known: &mut HashMap<&'static str, Builtin>,
 ) -> Option<&'static str> {
@@ -114,7 +112,7 @@ pub(crate) fn hierarchy<'db>(
             .find(named)?
     };
     if !known.contains_key(name) {
-        let source = SemanticModel::new(db, definition.program_file(db));
+        let source = Model::new(db, definition.program_file(db));
         let base = class.bases().first().map(|base| match base {
             Expr::Subscript(subscript) => subscript.value.as_ref(),
             _ => base,
@@ -137,7 +135,7 @@ pub(crate) fn hierarchy<'db>(
 
 /// Report whether every value of `ty` is an instance of the built-in
 /// exception `class`.
-pub(crate) fn instance_of(model: &SemanticModel, ty: Type, class: &str) -> bool {
+pub(crate) fn instance_of(model: &Model, ty: Type, class: &str) -> bool {
     if let Type::Union(union) = ty {
         let mut parts = union.elements(model.db()).iter();
         return parts.all(|&part| instance_of(model, part, class));
@@ -152,7 +150,7 @@ pub(crate) fn instance_of(model: &SemanticModel, ty: Type, class: &str) -> bool 
 }
 
 /// The nearest built-in exception class of the instances of `ty`.
-pub(crate) fn nearest(model: &SemanticModel, ty: Type) -> Option<&'static str> {
+pub(crate) fn nearest(model: &Model, ty: Type) -> Option<&'static str> {
     hierarchy(model, ty, &mut HashMap::new())
 }
 
@@ -199,7 +197,7 @@ pub(crate) fn is_group(class: &str) -> bool {
 /// proves otherwise only when it is an instance of a built-in exception class
 /// other than `BaseException`, `Exception` and the group classes, since those
 /// can hold a group.
-pub(crate) fn may_be_group(model: &SemanticModel, ty: Type) -> bool {
+pub(crate) fn may_be_group(model: &Model, ty: Type) -> bool {
     if let Type::Union(union) = ty {
         let mut parts = union.elements(model.db()).iter();
         return parts.any(|&part| may_be_group(model, part));
@@ -216,7 +214,7 @@ pub(crate) fn may_be_group(model: &SemanticModel, ty: Type) -> bool {
 /// the arguments of one. `line` is the built-in classes that `name` is or
 /// derives from.
 pub(crate) fn untranslated(
-    model: &SemanticModel,
+    model: &Model,
     name: &str,
     line: &[&str],
     args: &[Expr],
@@ -256,7 +254,7 @@ pub(crate) fn untranslated(
 
 /// The built-in exception class that `expr` names, followed by those it
 /// derives from. ty rejects the names that the checked release lacks.
-pub(crate) fn builtin_line(model: &SemanticModel, expr: &Expr) -> Option<Vec<&'static str>> {
+pub(crate) fn builtin_line(model: &Model, expr: &Expr) -> Option<Vec<&'static str>> {
     let Expr::Name(name) = expr else {
         return None;
     };
@@ -271,7 +269,7 @@ pub(crate) fn builtin_line(model: &SemanticModel, expr: &Expr) -> Option<Vec<&'s
 
 /// The built-in exception class that `ty` is or is an instance of, followed by
 /// those it derives from.
-pub(crate) fn line(model: &SemanticModel, ty: Type) -> Option<Vec<&'static str>> {
+pub(crate) fn line(model: &Model, ty: Type) -> Option<Vec<&'static str>> {
     let mut known = HashMap::new();
     let found = hierarchy(model, ty, &mut known)?;
     Some(iter::successors(Some(found), |name| known[name].base).collect())
@@ -279,7 +277,7 @@ pub(crate) fn line(model: &SemanticModel, ty: Type) -> Option<Vec<&'static str>>
 
 /// Report whether the built-in exception class called `name` is or derives from
 /// the one called `base`. A group class counts as an `Exception`.
-pub(crate) fn derives(model: &SemanticModel, name: &str, base: &str) -> bool {
+pub(crate) fn derives(model: &Model, name: &str, base: &str) -> bool {
     struct Find<'n, 's>(&'n str, Option<&'s StmtClassDef>);
     impl<'s> Visitor<'s> for Find<'_, 's> {
         fn visit_stmt(&mut self, stmt: &'s Stmt) {
@@ -302,7 +300,7 @@ pub(crate) fn derives(model: &SemanticModel, name: &str, base: &str) -> bool {
     let module = parsed::parsed_module(db, root.python_file(db)).load(db);
     let mut find = Find(name, None);
     find.visit_body(module.suite());
-    let source = SemanticModel::new(db, root.program_file(db));
+    let source = Model::new(db, root.program_file(db));
     find.1
         .and_then(|class| class.inferred_type(&source))
         .and_then(|ty| line(&source, ty))
@@ -313,9 +311,9 @@ pub(crate) fn derives(model: &SemanticModel, name: &str, base: &str) -> bool {
 /// or `throw`, which raise it at the end of a generator. Only then can
 /// a program raise it, so the emitter keeps the generators that it can
 /// interrupt apart from the loops that it cannot.
-pub(crate) fn names_stop_iteration(model: &SemanticModel, suite: &[Stmt]) -> bool {
+pub(crate) fn names_stop_iteration(model: &Model, suite: &[Stmt]) -> bool {
     struct Names<'m, 'db> {
-        model: &'m SemanticModel<'db>,
+        model: &'m Model<'db>,
         found: bool,
     }
     impl<'a> Visitor<'a> for Names<'_, '_> {

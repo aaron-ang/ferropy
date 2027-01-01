@@ -6,11 +6,9 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{
-    SemanticModel,
-    types::{KnownClass, Type, UnionType, list_members},
-};
+use ty_python_semantic::types::{KnownClass, Type, UnionType, list_members};
 
+use crate::analysis::Model;
 use crate::{
     analysis::{
         self,
@@ -160,7 +158,7 @@ pub(crate) fn attribute_type<'db>(
 pub(crate) fn unproven(
     program: &Program,
     classes: &Classes,
-    model: &SemanticModel,
+    model: &Model,
     enclosing: Option<usize>,
     pattern: &Pattern,
 ) -> Vec<(TextRange, String)> {
@@ -177,7 +175,7 @@ pub(crate) fn unproven(
 // Finds the attributes for `unproven`.
 struct Finder<'f, 'a, 'db> {
     objects: Objects<'f, 'a, 'db>,
-    model: &'f SemanticModel<'db>,
+    model: &'f Model<'db>,
     enclosing: Option<usize>,
     found: Vec<(TextRange, String)>,
 }
@@ -494,7 +492,7 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
         !getter.raises
     }
 
-    fn model(self, class: usize) -> &'a SemanticModel<'db>
+    fn model(self, class: usize) -> &'a Model<'db>
     where
         Self: 'a,
     {

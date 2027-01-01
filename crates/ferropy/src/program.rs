@@ -17,7 +17,7 @@ use ruff_db::{
 };
 use ruff_python_ast::Stmt;
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{Db as _, SemanticModel};
+use ty_python_semantic::Db as _;
 
 pub(crate) use bindings::{Binding, FunctionRead};
 pub(crate) use dynamic::{Load, loads};
@@ -27,6 +27,7 @@ pub(crate) use imports::{
 };
 pub(crate) use resolution::{Source, stub, stubbed, submodule};
 
+use crate::analysis::Model;
 use crate::{
     analysis::{self, classes::Classes, dead::Dead},
     db::TranspilerDb,
@@ -36,7 +37,7 @@ use crate::{
 };
 
 pub(crate) struct Module<'db> {
-    pub(crate) model: SemanticModel<'db>,
+    pub(crate) model: Model<'db>,
     pub(crate) parsed: ParsedModuleRef,
     pub(crate) dead: Dead,
     /// The dotted module name, as `__name__` and error messages spell it.
@@ -142,7 +143,7 @@ impl<'db> Program<'db> {
         runtime_root: Option<&SystemPath>,
         graph: &mut cycles::Graph,
     ) {
-        let model = SemanticModel::new(db, db.program_file(file));
+        let model = Model::new(db, db.program_file(file));
         let parsed = parsed::parsed_module(db, model.python_file()).load(db);
         let dead = Dead::in_module(&model, parsed.suite());
         let (lazy_names, lazy_submodules) = lazy_bindings(&model, parsed.suite());
@@ -254,7 +255,7 @@ impl<'db> Program<'db> {
     }
 }
 
-fn lazy_bindings(model: &SemanticModel, suite: &[Stmt]) -> (HashSet<String>, HashSet<String>) {
+fn lazy_bindings(model: &Model, suite: &[Stmt]) -> (HashSet<String>, HashSet<String>) {
     let mut names = HashSet::new();
     let mut submodules = HashSet::new();
     for stmt in import_statements(suite, Reach::Namespace) {

@@ -10,8 +10,8 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
-use ty_python_semantic::SemanticModel;
 
+use crate::analysis::Model;
 use crate::{
     analysis::{
         self, Annotations,
@@ -47,7 +47,7 @@ pub(super) fn check(program: &Program, module: usize, suite: &[Stmt], report: &m
 struct Reads<'a, 'db> {
     program: &'a Program<'db>,
     module: usize,
-    model: &'a SemanticModel<'db>,
+    model: &'a Model<'db>,
     // When Python evaluates the annotations of the code being visited.
     annotations: Annotations,
     // Whether the code being visited is the body of a function.
@@ -204,7 +204,7 @@ impl Reads<'_, '_> {
 
 // Report whether evaluating `value` only reads names, attributes and literals
 // and combines them into types.
-fn names_types(model: &SemanticModel, value: &Expr) -> bool {
+fn names_types(model: &Model, value: &Expr) -> bool {
     let names = |value: &Expr| names_types(model, value);
     match value {
         Expr::Name(_) => true,

@@ -9,14 +9,14 @@ use ruff_python_ast::{
 };
 use ruff_text_size::Ranged;
 use ty_python_semantic::{
-    Db, SemanticModel,
+    Db,
     types::{Type, TypeVarKind},
 };
 
 use crate::{
     analysis::{
         self,
-        aliases::{self, InferredType},
+        aliases::{self, InferredType, Model},
         classes::{Classes, Lookup, Role, generic_base},
         decorators,
     },
@@ -70,7 +70,7 @@ pub(crate) fn collect(program: &Program, classes: &Classes) -> HashSet<(usize, S
 fn eligible(
     program: &Program,
     classes: &Classes,
-    model: &SemanticModel,
+    model: &Model,
     owner: usize,
     def: &StmtFunctionDef,
     name: &str,
@@ -142,7 +142,7 @@ fn eligible(
 // non-variadic parameters and the return type) or references `Self` / `TypeVar`.
 fn signature_uses_typevar(
     program: &Program,
-    model: &SemanticModel,
+    model: &Model,
     owner: usize,
     def: &StmtFunctionDef,
 ) -> bool {
@@ -181,7 +181,7 @@ fn signature_uses_typevar(
 
 fn depends_on_subclass<'db>(
     program: &Program<'db>,
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     owner: usize,
     ty: Type<'db>,
 ) -> bool {
@@ -219,7 +219,7 @@ fn contains_typevar<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
 struct BodyCheck<'a, 'db> {
     program: &'a Program<'db>,
     classes: &'a Classes<'a, 'db>,
-    model: &'a SemanticModel<'db>,
+    model: &'a Model<'db>,
     owner: usize,
     self_name: &'a str,
     ok: bool,

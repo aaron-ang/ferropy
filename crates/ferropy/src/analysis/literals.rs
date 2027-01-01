@@ -7,30 +7,28 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{
-    SemanticModel,
-    types::{Type, ide_support, ide_support::UnreachableKind},
-};
+use ty_python_semantic::types::{Type, ide_support, ide_support::UnreachableKind};
 
+use crate::analysis::Model;
 use crate::analysis::aliases::InferredType;
 
 /// The expressions whose literal value ty may use: indices, exponents and
 /// tests.
 pub(crate) struct Uses<'m, 'db> {
-    model: &'m SemanticModel<'db>,
+    model: &'m Model<'db>,
     ranges: Vec<TextRange>,
     // Whether one of them takes its value from a variable or a call.
     inferred: bool,
 }
 
 impl<'m, 'db> Uses<'m, 'db> {
-    pub(crate) fn in_body(model: &'m SemanticModel<'db>, body: &[Stmt]) -> Self {
+    pub(crate) fn in_body(model: &'m Model<'db>, body: &[Stmt]) -> Self {
         let mut uses = Self::new(model);
         uses.visit_body(body);
         uses
     }
 
-    pub(crate) fn in_generator(model: &'m SemanticModel<'db>, generator: &ExprGenerator) -> Self {
+    pub(crate) fn in_generator(model: &'m Model<'db>, generator: &ExprGenerator) -> Self {
         let mut uses = Self::new(model);
         uses.visit_expr(&generator.elt);
         for clause in &generator.generators {
@@ -39,7 +37,7 @@ impl<'m, 'db> Uses<'m, 'db> {
         uses
     }
 
-    fn new(model: &'m SemanticModel<'db>) -> Self {
+    fn new(model: &'m Model<'db>) -> Self {
         Self {
             model,
             ranges: Vec::new(),
@@ -118,7 +116,7 @@ impl<'a> Visitor<'a> for Uses<'_, '_> {
 
 // Whether a variable or a call within an expression has a literal value.
 struct Values<'m, 'db> {
-    model: &'m SemanticModel<'db>,
+    model: &'m Model<'db>,
     literal: bool,
 }
 
@@ -132,7 +130,7 @@ impl<'a> Visitor<'a> for Values<'_, '_> {
     }
 }
 
-fn is_literal(model: &SemanticModel, expr: &Expr) -> bool {
+fn is_literal(model: &Model, expr: &Expr) -> bool {
     expr.inferred_type(model).is_some_and(|ty| match ty {
         Type::LiteralValue(_) => true,
         Type::Union(union) => union

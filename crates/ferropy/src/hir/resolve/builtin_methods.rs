@@ -6,11 +6,10 @@ use ruff_db::parsed;
 use ruff_python_ast::{Expr, ExprAttribute, ParameterWithDefault, StmtFunctionDef};
 use ruff_text_size::Ranged;
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::{SemanticModel, types::ide_support};
 
 use super::Context;
 use crate::{
-    analysis::{self, aliases::InferredType},
+    analysis::{self, Model, aliases::InferredType},
     rust_type::{self, RustType},
 };
 
@@ -42,13 +41,13 @@ pub(crate) fn argument_types(ctx: &Context<'_, '_>, attr: &ExprAttribute) -> Opt
     let mut declared = Vec::new();
     let mut types: BTreeMap<usize, Vec<RustType>> = BTreeMap::new();
     // Each overload is a definition of its own.
-    for definition in ide_support::definitions_for_attribute(ctx.model, attr) {
+    for definition in ctx.model.definitions_for_attribute(attr) {
         let definition = definition.definition()?;
         let DefinitionKind::Function(def) = definition.kind(db) else {
             return None;
         };
         let parsed = parsed::parsed_module(db, definition.python_file(db)).load(db);
-        let model = SemanticModel::new(db, definition.program_file(db));
+        let model = Model::new(db, definition.program_file(db));
         let def = def.node(&parsed);
         // A declaration for other releases.
         if analysis::unreachable(&model, def.range()) {
@@ -95,7 +94,7 @@ pub(crate) fn argument_types(ctx: &Context<'_, '_>, attr: &ExprAttribute) -> Opt
 // type that has no representation, such as an iterable.
 fn argument_type(
     ctx: &Context<'_, '_>,
-    model: &SemanticModel,
+    model: &Model,
     parameter: &ParameterWithDefault,
 ) -> RustType {
     let annotation = parameter.parameter.annotation.as_deref();

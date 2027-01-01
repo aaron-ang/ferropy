@@ -1,8 +1,9 @@
 //! The decorators of a `def` that run when the `def` runs.
 
 use ruff_python_ast::{Decorator, Expr, Stmt, StmtClassDef, StmtFunctionDef};
-use ty_python_semantic::{SemanticModel, types::Type};
+use ty_python_semantic::types::Type;
 
+use crate::analysis::Model;
 use crate::analysis::{self, aliases::InferredType};
 use crate::marker;
 use crate::program::Program;
@@ -29,7 +30,7 @@ pub(crate) fn running<'a>(
 /// The decorators of `def` other than the `typing` markers, in source order.
 /// Unlike `running`, this keeps the native marker, which a model alone
 /// cannot recognize.
-pub(crate) fn applied<'a>(model: &SemanticModel, def: &'a StmtFunctionDef) -> Vec<&'a Decorator> {
+pub(crate) fn applied<'a>(model: &Model, def: &'a StmtFunctionDef) -> Vec<&'a Decorator> {
     def.decorator_list
         .iter()
         .filter(|decorator| !analysis::typing_function(model, &decorator.expression, MARKERS))
@@ -44,10 +45,7 @@ pub(crate) fn decorated(program: &Program, module: usize, def: &StmtFunctionDef)
 
 /// The first decorator of a method that makes it a static or class method or an
 /// accessor of a property.
-pub(crate) fn descriptor<'a>(
-    model: &SemanticModel,
-    def: &'a StmtFunctionDef,
-) -> Option<&'a Decorator> {
+pub(crate) fn descriptor<'a>(model: &Model, def: &'a StmtFunctionDef) -> Option<&'a Decorator> {
     applied(model, def).into_iter().find(|decorator| {
         ["staticmethod", "classmethod", "property"]
             .iter()
@@ -61,27 +59,27 @@ pub(crate) fn descriptor<'a>(
 
 /// Report whether `def` is an `@overload` signature. The implementation that
 /// follows it replaces it, and its body never runs.
-pub(crate) fn overload(model: &SemanticModel, def: &StmtFunctionDef) -> bool {
+pub(crate) fn overload(model: &Model, def: &StmtFunctionDef) -> bool {
     def.decorator_list
         .iter()
         .any(|decorator| is_overload(model, decorator))
 }
 
 /// Report whether the body of `class` defines an overload of the method `name`.
-pub(crate) fn overloaded_method(model: &SemanticModel, class: &StmtClassDef, name: &str) -> bool {
+pub(crate) fn overloaded_method(model: &Model, class: &StmtClassDef, name: &str) -> bool {
     class.body.iter().any(|stmt| {
         matches!(stmt, Stmt::FunctionDef(def) if def.name.as_str() == name && overload(model, def))
     })
 }
 
 /// Report whether `decorator` is `typing.overload`.
-pub(crate) fn is_overload(model: &SemanticModel, decorator: &Decorator) -> bool {
+pub(crate) fn is_overload(model: &Model, decorator: &Decorator) -> bool {
     analysis::typing_function(model, &decorator.expression, &["overload"])
 }
 
 /// Report whether `decorator` is one of the `typing` functions that Ferropy
 /// does not call.
-pub(crate) fn marks(model: &SemanticModel, decorator: &Decorator) -> bool {
+pub(crate) fn marks(model: &Model, decorator: &Decorator) -> bool {
     is_overload(model, decorator)
         || analysis::typing_function(model, &decorator.expression, MARKERS)
 }

@@ -15,8 +15,8 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::SemanticModel;
 
+use crate::analysis::Model;
 use crate::{
     analysis,
     db::TranspilerDb,
@@ -109,7 +109,7 @@ impl Raising {
 }
 
 struct Finder<'m, 'db> {
-    model: &'m SemanticModel<'db>,
+    model: &'m Model<'db>,
     found: Raising,
 }
 

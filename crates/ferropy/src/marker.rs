@@ -11,9 +11,10 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{SemanticModel, types::Type};
+use ty_python_semantic::types::Type;
 
 use self::runtime::Binding;
+use crate::analysis::Model;
 use crate::analysis::aliases::InferredType;
 use crate::db::TranspilerDb;
 use crate::diagnostics::Report;
@@ -41,7 +42,7 @@ pub(crate) fn embedded(db: &TranspilerDb, programs: &[Program]) -> Embedded {
 }
 
 /// Report whether `expr` is the marker.
-pub(crate) fn marker(program: &Program, model: &SemanticModel, expr: &Expr) -> bool {
+pub(crate) fn marker(program: &Program, model: &Model, expr: &Expr) -> bool {
     let db = model.db();
     expr.inferred_type(model)
         .and_then(|ty| ty.definition(db, &model.program_environment()))
@@ -53,7 +54,7 @@ pub(crate) fn marker(program: &Program, model: &SemanticModel, expr: &Expr) -> b
 }
 
 /// Report whether `expr` is the `ferropy` module.
-pub(crate) fn module(program: &Program, model: &SemanticModel, expr: &Expr) -> bool {
+pub(crate) fn module(program: &Program, model: &Model, expr: &Expr) -> bool {
     matches!(
         expr.inferred_type(model),
         Some(Type::ModuleLiteral(literal))

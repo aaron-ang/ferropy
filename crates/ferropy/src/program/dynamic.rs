@@ -8,8 +8,9 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 use ty_module_resolver::{ImportingFile, ModuleName, ResolverEnvironment, ResolverFile};
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::{SemanticModel, types::Type};
+use ty_python_semantic::types::Type;
 
+use crate::analysis::Model;
 use crate::analysis::{self, aliases::InferredType, dead::Dead};
 
 /// What a call loads.
@@ -31,7 +32,7 @@ pub(crate) enum Load {
 /// with the range of its call. `resolver` finds the modules that relative
 /// imports name.
 pub(crate) fn loads<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     resolver: ResolverEnvironment<'db>,
     dead: &Dead,
 ) -> Vec<(TextRange, Load)> {
@@ -56,7 +57,7 @@ pub(crate) fn loads<'db>(
 }
 
 struct Loads<'m, 'db> {
-    model: &'m SemanticModel<'db>,
+    model: &'m Model<'db>,
     resolver: ResolverEnvironment<'db>,
     dead: &'m Dead,
     found: Vec<(TextRange, Load)>,
@@ -75,7 +76,7 @@ impl<'a> Visitor<'a> for Loads<'_, '_> {
 }
 
 fn load<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     resolver: ResolverEnvironment<'db>,
     call: &ExprCall,
 ) -> Option<Load> {
@@ -123,7 +124,7 @@ fn imported(name: &str, fromlist: Option<&Expr>) -> Option<Load> {
 
 // What a call to a function of `pkgutil` that lists modules finds.
 fn search<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     resolver: ResolverEnvironment<'db>,
     call: &ExprCall,
 ) -> Option<Load> {
@@ -141,7 +142,7 @@ fn search<'db>(
 // starts with the package's name or comes from a loop over a search with such
 // a prefix.
 fn package<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     resolver: ResolverEnvironment<'db>,
     expr: &Expr,
 ) -> Option<ModuleName> {
@@ -214,7 +215,7 @@ fn split<'a>(expr: &'a Expr, parts: &mut Vec<Part<'a>>) {
 }
 
 // The name of `model`'s own module.
-fn own<'db>(model: &SemanticModel<'db>, resolver: ResolverEnvironment<'db>) -> Option<ModuleName> {
+fn own<'db>(model: &Model<'db>, resolver: ResolverEnvironment<'db>) -> Option<ModuleName> {
     let db = model.db();
     let file = ResolverFile::new(db, model.file(), resolver);
     Some(
@@ -226,7 +227,7 @@ fn own<'db>(model: &SemanticModel<'db>, resolver: ResolverEnvironment<'db>) -> O
 
 // The call that a loop over its result, itself or through one variable, takes
 // `name` from.
-fn iterated(model: &SemanticModel, name: &ExprName) -> Option<ExprCall> {
+fn iterated(model: &Model, name: &ExprName) -> Option<ExprCall> {
     let db = model.db();
     let parsed = parsed::parsed_module(db, model.python_file()).load(db);
     let mut iterable = match definition(model, name)? {
@@ -245,7 +246,7 @@ fn iterated(model: &SemanticModel, name: &ExprName) -> Option<ExprCall> {
 
 // The package whose `__path__` is `path`, itself or through one variable.
 fn searched<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     resolver: ResolverEnvironment<'db>,
     path: &Expr,
 ) -> Option<ModuleName> {
@@ -276,7 +277,7 @@ fn searched<'db>(
 // The module that `expr` is. ty does not find installed modules, which the
 // import that binds them names.
 fn module<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     resolver: ResolverEnvironment<'db>,
     expr: &Expr,
 ) -> Option<ModuleName> {
@@ -315,10 +316,7 @@ fn module<'db>(
 }
 
 // What binds `name` where it is read, if only one statement of the file can.
-fn definition<'db>(
-    model: &SemanticModel<'db>,
-    name: &ExprName,
-) -> Option<&'db DefinitionKind<'db>> {
+fn definition<'db>(model: &Model<'db>, name: &ExprName) -> Option<&'db DefinitionKind<'db>> {
     let db = model.db();
     let reaching = model.reaching_definitions(name)?;
     let &[definition] = reaching.definitions() else {

@@ -23,11 +23,12 @@ use ty_module_resolver::{
     FallibleStrategy, ImportingFile, ModuleName, ResolverEnvironment, SearchPath,
     SearchPathSettings,
 };
-use ty_python_semantic::{Db, SemanticModel};
+use ty_python_semantic::Db;
 
 use self::locate::{Found, Place};
 use super::record::Index;
 use super::{EMBEDDED, Installed, StandardLibrary, Target, archived, disk, resolve, source, top};
+use crate::analysis::Model;
 use crate::analysis::dead::Dead;
 use crate::diagnostics::{self, Report};
 use crate::program::{self, Load};
@@ -456,7 +457,7 @@ impl Search<'_> {
             // while an import of the same file fails the build.
             if let Some(local) = local
                 && let Some(path) = local.path(self.db).as_system_path()
-                && let model = SemanticModel::new(self.db, self.db.program_file(local))
+                && let model = Model::new(self.db, self.db.program_file(local))
                 && Report::invalid_syntax(&model).is_some()
                 && let Ok(archived) = archive_name(path, self.root)
             {
@@ -508,7 +509,7 @@ impl Search<'_> {
     fn report(&mut self, report: &mut Report) -> bool {
         let mut invalid = false;
         for &file in &self.syntax {
-            let model = SemanticModel::new(self.db, self.db.program_file(file));
+            let model = Model::new(self.db, self.db.program_file(file));
             if let Some(syntax) = Report::invalid_syntax(&model) {
                 report.extend(syntax);
                 invalid = true;
@@ -719,7 +720,7 @@ impl Search<'_> {
             }
         };
         let body = parsed.as_ref().map_or(&[][..], |parsed| parsed.suite());
-        let model = SemanticModel::new(self.db, self.db.program_file(source));
+        let model = Model::new(self.db, self.db.program_file(source));
         let dead = Dead::in_installed(&model, body);
         for (range, load) in program::loads(&model, self.resolver, &dead) {
             self.load(source, range, &load, origin)?;

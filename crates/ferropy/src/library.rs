@@ -8,8 +8,9 @@
 
 use ruff_python_ast::{Expr, PythonVersion, StmtImportFrom};
 use ty_module_resolver::{Db, Module, ResolverFile, SearchPath};
-use ty_python_semantic::{SemanticModel, types::Type};
+use ty_python_semantic::types::Type;
 
+use crate::analysis::Model;
 use crate::{analysis::aliases::InferredType, rust_type::RustType};
 
 /// How the emitter converts an argument of a function.
@@ -947,7 +948,7 @@ pub(crate) fn function(module: &str, name: &str) -> Option<&'static Function> {
 /// Return the function that `import` takes as `name` from a module of the
 /// standard library.
 pub(crate) fn imported(
-    model: &SemanticModel,
+    model: &Model,
     import: &StmtImportFrom,
     name: &str,
 ) -> Option<&'static Function> {
@@ -957,7 +958,7 @@ pub(crate) fn imported(
 
 /// Return the name of the listed module of the standard library that `expr`
 /// evaluates to.
-pub(crate) fn module_of(model: &SemanticModel, expr: &Expr) -> Option<String> {
+pub(crate) fn module_of(model: &Model, expr: &Expr) -> Option<String> {
     let Some(Type::ModuleLiteral(literal)) = expr.inferred_type(model) else {
         return None;
     };
@@ -973,7 +974,7 @@ pub(crate) fn standard_module(db: &dyn Db, module: Module) -> Option<String> {
 
 /// Return the name of `module` if it is a listed module of the standard
 /// library, and not one of the program that shares the name.
-pub(crate) fn standard(model: &SemanticModel, module: Module) -> Option<String> {
+pub(crate) fn standard(model: &Model, module: Module) -> Option<String> {
     standard_module(model.db(), module)
         .filter(|name| MODULES.iter().any(|(listed, _)| listed == name))
 }
@@ -1003,7 +1004,7 @@ impl Function {
 /// library other than `builtins` defines, by its type. The function may be one
 /// that the runtime does not provide, so the caller decides what the call can
 /// run.
-pub(crate) fn standard_callee(model: &SemanticModel, callee: &Expr) -> bool {
+pub(crate) fn standard_callee(model: &Model, callee: &Expr) -> bool {
     let Some(ty @ Type::FunctionLiteral(_)) = callee.inferred_type(model) else {
         return false;
     };

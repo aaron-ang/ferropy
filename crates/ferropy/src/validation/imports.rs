@@ -8,9 +8,10 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 
-use ty_python_semantic::{SemanticModel, types::Type};
+use ty_python_semantic::types::Type;
 
 use super::Validator;
+use crate::analysis::Model;
 use crate::{
     analysis::{self, aliases::InferredType},
     library, marker,
@@ -278,7 +279,7 @@ fn unparsable(name: &str) -> Unsupported {
 
 // The names that the imports in `body` bind in its scope, including those in
 // blocks but not in functions.
-pub(super) fn imported<'a>(model: &SemanticModel, body: &'a [Stmt]) -> HashSet<&'a str> {
+pub(super) fn imported<'a>(model: &Model, body: &'a [Stmt]) -> HashSet<&'a str> {
     let mut names = HashSet::new();
     for stmt in program::import_statements(body, program::Reach::Namespace) {
         if analysis::unreachable(model, stmt.range()) {

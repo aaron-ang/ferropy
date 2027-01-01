@@ -7,15 +7,12 @@ use ruff_db::parsed;
 use ruff_python_ast::{Expr, ExprAttribute, ParameterWithDefault, PythonVersion, StmtFunctionDef};
 use ruff_text_size::Ranged as _;
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::{
-    SemanticModel,
-    types::{Type, ide_support},
-};
+use ty_python_semantic::types::Type;
 
 use super::{Function, Item, Kind, MODULES};
 use crate::{
     PYTHON_RELEASES,
-    analysis::{self, aliases::InferredType},
+    analysis::{self, Model, aliases::InferredType},
     rust_type::{self, ClassTable, RustType},
     testing,
 };
@@ -164,7 +161,7 @@ fn merge(mut overloads: Vec<Vec<Shape>>) -> Vec<Shape> {
 }
 
 // The representation of a value that typeshed gives the type `ty`.
-fn representation<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> RustType {
+fn representation<'db>(model: &Model<'db>, ty: Type<'db>) -> RustType {
     let classes = ClassTable::new(&[]);
     let environment = model.program_environment();
     match rust_type::to_rust_type(model.db(), &environment, classes.scope(None), ty) {
@@ -180,17 +177,17 @@ fn representation<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> RustType {
 
 // What typeshed declares for the name that `attr` reads, on the release of
 // `model`.
-fn declared(model: &SemanticModel, attr: &ExprAttribute) -> Declared {
+fn declared(model: &Model, attr: &ExprAttribute) -> Declared {
     let db = model.db();
     let mut exists = false;
     let mut overloads = Vec::new();
     let mut returns = Vec::new();
-    for definition in ide_support::definitions_for_attribute(model, attr) {
+    for definition in model.definitions_for_attribute(attr) {
         let Some(definition) = definition.definition() else {
             continue;
         };
         let parsed = parsed::parsed_module(db, definition.python_file(db)).load(db);
-        let stub = SemanticModel::new(db, definition.program_file(db));
+        let stub = Model::new(db, definition.program_file(db));
         // Skip a declaration for other releases.
         if analysis::unreachable(&stub, definition.full_range(db, &parsed).range()) {
             continue;
@@ -304,7 +301,7 @@ fn compare(
 }
 
 // How typeshed's type `ty` of a constant or a class differs from `item`.
-fn misrepresented(model: &SemanticModel, item: &Item, ty: Type) -> Option<String> {
+fn misrepresented(model: &Model, item: &Item, ty: Type) -> Option<String> {
     match item {
         Item::Constant { ty: listed, .. } => {
             let declared = representation(model, ty);

@@ -3,12 +3,12 @@
 
 use ruff_db::parsed::ParsedModuleRef;
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::SemanticModel;
 
+use crate::analysis::Model;
 use crate::{analysis, diagnostics::Report, syntax::Unsupported};
 
 /// Report each statement that binds `__getattr__` in the module.
-pub(super) fn check(model: &SemanticModel, parsed: &ParsedModuleRef, report: &mut Report) {
+pub(super) fn check(model: &Model, parsed: &ParsedModuleRef, report: &mut Report) {
     let db = model.db();
     for definition in analysis::global_definitions(model, "__getattr__") {
         let kind = definition.kind(db);

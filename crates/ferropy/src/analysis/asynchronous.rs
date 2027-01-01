@@ -1,9 +1,10 @@
 //! Find the calls that an `await` takes the result of at once.
 
 use ruff_python_ast::{Expr, ExprCall};
-use ty_python_semantic::{ProgramEnvironment, SemanticModel};
+use ty_python_semantic::ProgramEnvironment;
 
 use super::aliases::InferredType;
+use crate::analysis::Model;
 use crate::rust_type::{self, RustType};
 
 /// What a call does to an asynchronous iterator.
@@ -26,7 +27,7 @@ pub(crate) struct Operation<'e> {
 /// Find the operation that `call` starts, if it is one. A call of a method of
 /// an object of the program is an ordinary call.
 pub(crate) fn operation<'e, 'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     environment: &ProgramEnvironment<'db>,
     call: &'e ExprCall,
 ) -> Option<Operation<'e>> {

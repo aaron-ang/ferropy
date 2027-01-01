@@ -98,7 +98,7 @@ impl<'a> HirBody<'a> {
         &self.unwind
     }
 
-    #[allow(dead_code)] // Consumed by unit tests and future HIR passes.
+    #[allow(dead_code)] // Consumed by unit tests and HIR passes.
     pub(crate) fn has_try(&self) -> bool {
         self.has_try
     }
@@ -123,9 +123,9 @@ pub(crate) struct HirElifElse<'a> {
 /// An `except` or `except*` handler of a [`HirStmt::Try`].
 #[derive(Clone)]
 pub(crate) struct HirExceptHandler<'a> {
-    #[allow(dead_code)] // Retained for Phase 5 / handler lowering.
+    #[allow(dead_code)] // Lowered handler metadata for HIR passes.
     pub(crate) type_: Option<ExprId<'a>>,
-    #[allow(dead_code)] // Retained for Phase 5 / handler lowering.
+    #[allow(dead_code)] // Lowered handler metadata for HIR passes.
     pub(crate) name: Option<String>,
     pub(crate) body: BlockId<'a>,
     pub(crate) raw: &'a ExceptHandlerExceptHandler,
@@ -133,7 +133,7 @@ pub(crate) struct HirExceptHandler<'a> {
 
 /// One context-manager item in a [`HirStmt::With`].
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // Retained for Phase 5 / with-item lowering.
+#[allow(dead_code)] // Lowered context-manager metadata for HIR passes.
 pub(crate) struct HirWithItem<'a> {
     pub(crate) context_expr: ExprId<'a>,
     pub(crate) optional_vars: Option<ExprId<'a>>,
@@ -169,7 +169,7 @@ pub(crate) enum HirExprStmtKind<'a> {
 
 /// Explicit control-flow and statement kinds in [`HirBody`].
 #[derive(Clone)]
-#[allow(dead_code)] // Some fields are lowered for Phase 5 (unwind / ownership CFG).
+#[allow(dead_code)] // Some fields are consumed only by HIR analysis passes.
 pub(crate) enum HirStmt<'a> {
     Assign {
         targets: Vec<ExprId<'a>>,
@@ -271,7 +271,7 @@ pub(crate) enum HirStmt<'a> {
 
 /// Lowered statement-level expression node in [`HirBody`].
 #[derive(Clone)]
-#[allow(dead_code)] // `range`, `ty`, and `kind` support both codegen and Phase 5 CFG passes.
+#[allow(dead_code)] // `range`, `ty`, and `kind` support both codegen and HIR analysis passes.
 pub(crate) struct HirExprNode<'a> {
     pub(crate) range: TextRange,
     pub(crate) ty: Option<RustType>,
@@ -281,7 +281,7 @@ pub(crate) struct HirExprNode<'a> {
 
 /// High-level classification of a lowered statement-level expression.
 #[derive(Clone)]
-#[allow(dead_code)] // Prepared for codegen dispatch and Phase 5 CFG/ownership analysis.
+#[allow(dead_code)] // Used by codegen dispatch and HIR analysis passes.
 pub(crate) enum HirExprKind<'a> {
     Name(&'a ExprName),
     Attribute(&'a ExprAttribute),

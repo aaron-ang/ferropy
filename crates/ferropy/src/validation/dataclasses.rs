@@ -7,12 +7,10 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::{
-    SemanticModel,
-    types::{KnownClass, Type},
-};
+use ty_python_semantic::types::{KnownClass, Type};
 
 use super::Validator;
+use crate::analysis::Model;
 use crate::{
     analysis::{
         self,
@@ -376,7 +374,7 @@ impl<'a, 'db> Validator<'a, 'db> {
 // Finds the first place in the body of a class where a method reads the class
 // that the body makes, rather than the one that its name holds.
 pub(super) struct ClassCells<'m, 'db> {
-    pub(super) model: &'m SemanticModel<'db>,
+    pub(super) model: &'m Model<'db>,
     pub(super) found: Option<TextRange>,
 }
 

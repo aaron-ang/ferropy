@@ -12,9 +12,9 @@ use ty_python_core::{
     FileScopeId, SemanticIndex, definition::DefinitionKind, place::ScopedPlaceId, scope::ScopeKind,
     semantic_index,
 };
-use ty_python_semantic::SemanticModel;
 
 use super::unreachable;
+use crate::analysis::Model;
 
 /// A variable: the scope that holds it and its name.
 pub(crate) type Variable = (FileScopeId, String);
@@ -28,7 +28,7 @@ pub(crate) struct Rebound {
 }
 
 impl Rebound {
-    pub(crate) fn new(model: &SemanticModel, parsed: &ParsedModuleRef) -> Self {
+    pub(crate) fn new(model: &Model, parsed: &ParsedModuleRef) -> Self {
         let db: &dyn ty_python_core::Db = model.db();
         let index = semantic_index(db, model.program_file());
         let scopes = || index.scope_ids().map(|scope| scope.file_scope_id(db));
@@ -109,11 +109,7 @@ impl Rebound {
 
     /// The variable that `name` reads or binds, if a function rebinds it,
     /// with its bindings.
-    pub(crate) fn find(
-        &self,
-        model: &SemanticModel,
-        name: &ExprName,
-    ) -> Option<(Variable, &[TextRange])> {
+    pub(crate) fn find(&self, model: &Model, name: &ExprName) -> Option<(Variable, &[TextRange])> {
         if self.bindings.is_empty() {
             return None;
         }
@@ -124,7 +120,7 @@ impl Rebound {
 
     /// Report whether a function from inside the scope of the variable that
     /// `name` reads or deletes can delete it.
-    pub(crate) fn can_be_deleted(&self, model: &SemanticModel, name: &ExprName) -> bool {
+    pub(crate) fn can_be_deleted(&self, model: &Model, name: &ExprName) -> bool {
         !self.deleted.is_empty()
             && variable_scope(model, name)
                 .is_some_and(|scope| self.deleted.contains(&(scope, name.id.to_string())))
@@ -133,15 +129,15 @@ impl Rebound {
 
 /// Report whether `name` is a variable of a function around the one that uses
 /// it.
-pub(crate) fn is_nonlocal(model: &SemanticModel, name: &ExprName) -> bool {
+pub(crate) fn is_nonlocal(model: &Model, name: &ExprName) -> bool {
     variable_scope(model, name)
         .is_some_and(|holder| !holder.is_global() && Some(holder) != model.scope(name.into()))
 }
 
 // The variables that a `del` outside their scope deletes.
-fn deleted(model: &SemanticModel, suite: &[Stmt]) -> HashSet<Variable> {
+fn deleted(model: &Model, suite: &[Stmt]) -> HashSet<Variable> {
     struct Deletions<'m, 'db> {
-        model: &'m SemanticModel<'db>,
+        model: &'m Model<'db>,
         found: HashSet<Variable>,
     }
     impl<'a> Visitor<'a> for Deletions<'_, '_> {
@@ -166,7 +162,7 @@ fn deleted(model: &SemanticModel, suite: &[Stmt]) -> HashSet<Variable> {
 
 // The scope that holds the variable `name` reads or binds, or `None` for a
 // builtin.
-fn variable_scope(model: &SemanticModel, name: &ExprName) -> Option<FileScopeId> {
+fn variable_scope(model: &Model, name: &ExprName) -> Option<FileScopeId> {
     let index = semantic_index(model.db(), model.program_file());
     holder(index, model.scope(name.into())?, &name.id)
 }
@@ -226,13 +222,9 @@ pub(crate) fn declarations(suite: &[Stmt], name: &str) -> Vec<TextRange> {
 }
 
 /// The reads in `suite` of variables that a function rebinds.
-pub(crate) fn reads<'a>(
-    model: &SemanticModel,
-    suite: &'a [Stmt],
-    rebound: &Rebound,
-) -> Vec<&'a ExprName> {
+pub(crate) fn reads<'a>(model: &Model, suite: &'a [Stmt], rebound: &Rebound) -> Vec<&'a ExprName> {
     struct Reads<'m, 'db, 'a> {
-        model: &'m SemanticModel<'db>,
+        model: &'m Model<'db>,
         names: Vec<&'a ExprName>,
     }
     impl<'a> Visitor<'a> for Reads<'_, '_, 'a> {

@@ -16,8 +16,9 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::{SemanticModel, types::Type};
+use ty_python_semantic::types::Type;
 
+use crate::analysis::Model;
 use crate::{
     analysis::{self, aliases::InferredType},
     program, third_party,
@@ -33,7 +34,7 @@ impl Dead {
     /// constant tests are literals, `TYPE_CHECKING` where it can only be
     /// false, and checks of the release and platform that `body` leaves
     /// unchanged.
-    pub(crate) fn in_module(model: &SemanticModel, body: &[Stmt]) -> Self {
+    pub(crate) fn in_module(model: &Model, body: &[Stmt]) -> Self {
         let changed = LazyCell::new(|| changed(model, body));
         Self::find(body, &|test| {
             if type_checking(model, test) {
@@ -46,7 +47,7 @@ impl Dead {
 
     /// Find the dead code in an installed module, whose `body` ty need not
     /// have parsed.
-    pub(crate) fn in_installed(model: &SemanticModel, body: &[Stmt]) -> Self {
+    pub(crate) fn in_installed(model: &Model, body: &[Stmt]) -> Self {
         Self::find(body, &|test| type_checking(model, test).then_some(false))
     }
 
@@ -152,7 +153,7 @@ fn literal(expr: &Expr) -> Option<bool> {
 // Whether `test` reads `TYPE_CHECKING` or `<module>.TYPE_CHECKING` and can
 // only be false. The documentation promises that typing's constant is false
 // at runtime, so writes to it through the module do not count.
-fn type_checking(model: &SemanticModel, test: &Expr) -> bool {
+fn type_checking(model: &Model, test: &Expr) -> bool {
     if !program::is_type_checking(test) {
         return false;
     }
@@ -179,7 +180,7 @@ fn type_checking(model: &SemanticModel, test: &Expr) -> bool {
 
 // Whether importing `module` runs typing's own code, not a file of the
 // program with its name.
-fn typing(model: &SemanticModel, module: &str) -> bool {
+fn typing(model: &Model, module: &str) -> bool {
     matches!(module, "typing" | "typing_extensions") && !third_party::shadowed(model, module)
 }
 
@@ -187,9 +188,9 @@ fn typing(model: &SemanticModel, module: &str) -> bool {
 const ENVIRONMENT: [&str; 2] = ["version_info", "platform"];
 
 // The attributes in `ENVIRONMENT` that the module may assign.
-fn changed(model: &SemanticModel, body: &[Stmt]) -> Vec<&'static str> {
+fn changed(model: &Model, body: &[Stmt]) -> Vec<&'static str> {
     struct Writes<'m, 'db> {
-        model: &'m SemanticModel<'db>,
+        model: &'m Model<'db>,
         found: Vec<&'static str>,
     }
     impl Writes<'_, '_> {
@@ -231,7 +232,7 @@ fn changed(model: &SemanticModel, body: &[Stmt]) -> Vec<&'static str> {
 
 // Whether `expr` may be the module `sys`. ty has no type for an expression it
 // proves unreachable, so an import of `sys` under the same name counts too.
-fn names_sys(model: &SemanticModel, expr: &Expr) -> bool {
+fn names_sys(model: &Model, expr: &Expr) -> bool {
     let db = model.db();
     if let Some(Type::ModuleLiteral(module)) = expr.inferred_type(model) {
         return module.module(db).name(db).as_str() == "sys";
@@ -250,7 +251,7 @@ fn names_sys(model: &SemanticModel, expr: &Expr) -> bool {
 // The value of a test that depends on nothing but the release and platform
 // the program is built for, as ty infers it. The module may assign the
 // attributes in `changed`.
-fn environment(model: &SemanticModel, test: &Expr, changed: &[&str]) -> Option<bool> {
+fn environment(model: &Model, test: &Expr, changed: &[&str]) -> Option<bool> {
     let constant = |name: &str| ENVIRONMENT.contains(&name) && !changed.contains(&name);
     let varies = helpers::any_over_expr(test, |expr| match expr {
         Expr::Name(name) => !bound_only(model, &name.id, |binding| match binding {
@@ -288,7 +289,7 @@ enum Bound<'a> {
 
 // Whether the module binds `name`, and every binding of it, in any scope and
 // whether or not ty can reach it, satisfies `expected`.
-fn bound_only(model: &SemanticModel, name: &str, expected: impl Fn(Bound) -> bool) -> bool {
+fn bound_only(model: &Model, name: &str, expected: impl Fn(Bound) -> bool) -> bool {
     let db = model.db();
     let parsed = parsed::parsed_module(db, model.python_file()).load(db);
     let mut bound = false;

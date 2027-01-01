@@ -9,10 +9,9 @@ use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{Expr, PythonVersion, Stmt};
 use ruff_text_size::Ranged;
 use ty_python_semantic::types::ProgramEnvironment;
-use ty_python_semantic::{HasType, SemanticModel};
 
 use crate::{
-    analysis,
+    analysis::{self, Model, aliases},
     program::Program,
     rust_type::{self, ClassTable},
 };
@@ -58,7 +57,7 @@ pub fn dump_types(path: &SystemPath, python: Option<PythonVersion>) -> Result<Ve
 }
 
 struct ExpressionCollector<'a, 'db> {
-    model: &'a SemanticModel<'db>,
+    model: &'a Model<'db>,
     environment: &'a ProgramEnvironment<'db>,
     source: &'a str,
     classes: &'a ClassTable,
@@ -82,8 +81,7 @@ impl<'ast> Visitor<'ast> for ExpressionCollector<'_, '_> {
     fn visit_expr(&mut self, expr: &'ast Expr) {
         let db = self.model.db();
         let classes = self.classes.scope(self.class);
-        #[expect(clippy::disallowed_methods, reason = "the dump shows an alias by name")]
-        let inferred = expr.inferred_type(self.model);
+        let inferred = aliases::unexpanded(self.model, expr);
         let (inferred_type, rust_type) = match inferred {
             Some(ty) => (
                 ty.display(db, self.environment).to_string(),

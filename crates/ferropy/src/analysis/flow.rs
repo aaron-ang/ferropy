@@ -8,44 +8,37 @@ use ruff_python_ast::{
     helpers::Truthiness,
 };
 use ruff_text_size::Ranged;
-use ty_python_semantic::SemanticModel;
 
+use crate::analysis::Model;
 use crate::analysis::{self, managers};
 
 /// Report whether every path through `body` returns from the function, raises
 /// an exception or calls a function that never returns.
-pub(crate) fn always_returns(model: &SemanticModel, body: &[Stmt]) -> bool {
+pub(crate) fn always_returns(model: &Model, body: &[Stmt]) -> bool {
     terminates(model, body, false)
 }
 
 /// Report whether no path through `body` reaches the next statement.
-pub(crate) fn diverges<'s>(
-    model: &SemanticModel,
-    body: impl IntoIterator<Item = &'s Stmt>,
-) -> bool {
+pub(crate) fn diverges<'s>(model: &Model, body: impl IntoIterator<Item = &'s Stmt>) -> bool {
     terminates(model, body, true)
 }
 
 /// Report whether no path through `items`, the last ones of `statement`, and its
 /// body reaches the end of the body.
-pub(crate) fn diverges_within(
-    model: &SemanticModel,
-    statement: &StmtWith,
-    items: &[WithItem],
-) -> bool {
+pub(crate) fn diverges_within(model: &Model, statement: &StmtWith, items: &[WithItem]) -> bool {
     diverges(model, &statement.body) && !suppresses(model, statement, items)
 }
 
 // Report whether a manager of `items`, which are in `statement`, can suppress an
 // exception.
-fn suppresses(model: &SemanticModel, statement: &StmtWith, items: &[WithItem]) -> bool {
+fn suppresses(model: &Model, statement: &StmtWith, items: &[WithItem]) -> bool {
     items
         .iter()
         .any(|item| managers::suppresses(model, &item.context_expr, statement.is_async))
 }
 
 fn terminates<'s>(
-    model: &SemanticModel,
+    model: &Model,
     body: impl IntoIterator<Item = &'s Stmt>,
     loop_exits: bool,
 ) -> bool {
@@ -93,11 +86,11 @@ fn terminates<'s>(
 
 /// Report whether no path through the clauses of a `try` statement reaches
 /// the end of its last clause before `finally`.
-pub(crate) fn clauses_diverge(model: &SemanticModel, clauses: &StmtTry) -> bool {
+pub(crate) fn clauses_diverge(model: &Model, clauses: &StmtTry) -> bool {
     leaves(model, clauses, true)
 }
 
-fn leaves(model: &SemanticModel, clauses: &StmtTry, loop_exits: bool) -> bool {
+fn leaves(model: &Model, clauses: &StmtTry, loop_exits: bool) -> bool {
     (terminates(model, &clauses.body, loop_exits) || terminates(model, &clauses.orelse, loop_exits))
         && clauses.handlers.iter().all(|handler| {
             let ExceptHandler::ExceptHandler(handler) = handler;
@@ -106,7 +99,7 @@ fn leaves(model: &SemanticModel, clauses: &StmtTry, loop_exits: bool) -> bool {
 }
 
 /// Report whether a clause can run, unless ty proves that nothing reaches it.
-pub(crate) fn runs(model: &SemanticModel, clause: &[Stmt]) -> bool {
+pub(crate) fn runs(model: &Model, clause: &[Stmt]) -> bool {
     clause
         .first()
         .is_some_and(|stmt| !analysis::unreachable(model, stmt.range()))

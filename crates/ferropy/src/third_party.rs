@@ -39,8 +39,8 @@ use ruff_db::{
 use ty_module_resolver::{
     Db, ImportingFile, Module, ModuleName, ModuleResolveMode, ResolverEnvironment, SearchPath,
 };
-use ty_python_semantic::SemanticModel;
 
+use crate::analysis::Model;
 use crate::program;
 
 pub(crate) use self::{native::Target, record::without_local_paths, search::installed};
@@ -124,7 +124,7 @@ pub(crate) fn local_loads(
 
 /// Report whether a file of the program shadows the module `name` that an
 /// import in `model`'s file names, which ty reserves for its own stub.
-pub(crate) fn shadowed(model: &SemanticModel, name: &str) -> bool {
+pub(crate) fn shadowed(model: &Model, name: &str) -> bool {
     let (db, file) = (model.db(), model.file());
     ModuleName::new(name)
         .is_some_and(|name| local(db, db.project_root(file), file, &name).is_some())

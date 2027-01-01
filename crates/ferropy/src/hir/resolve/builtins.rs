@@ -2,13 +2,12 @@
 //! validation and codegen.
 
 use ruff_python_ast::{Expr, Int, Number, UnaryOp};
-use ty_python_semantic::SemanticModel;
 
-use crate::analysis;
+use crate::analysis::{self, Model};
 use crate::rust_type::RustType;
 
 /// Report whether `callee` is a method that `bytes` itself provides.
-pub(crate) fn bytes_class_method(model: &SemanticModel, callee: &Expr) -> bool {
+pub(crate) fn bytes_class_method(model: &Model, callee: &Expr) -> bool {
     callee.as_attribute_expr().is_some_and(|attr| {
         matches!(attr.attr.as_str(), "fromhex" | "maketrans")
             && analysis::builtin(model, &attr.value, "bytes")
@@ -16,7 +15,7 @@ pub(crate) fn bytes_class_method(model: &SemanticModel, callee: &Expr) -> bool {
 }
 
 /// Report whether `callee` is `str.maketrans`, which `str` itself provides.
-pub(crate) fn str_class_method(model: &SemanticModel, callee: &Expr) -> bool {
+pub(crate) fn str_class_method(model: &Model, callee: &Expr) -> bool {
     callee.as_attribute_expr().is_some_and(|attr| {
         attr.attr.as_str() == "maketrans"
             && analysis::builtin_class(model, &attr.value) == Some("Str")
@@ -25,7 +24,7 @@ pub(crate) fn str_class_method(model: &SemanticModel, callee: &Expr) -> bool {
 
 /// Report whether `callee` is `dict.fromkeys`, which the emitter calls on the
 /// builtin class.
-pub(crate) fn dict_class_method(model: &SemanticModel, callee: &Expr) -> bool {
+pub(crate) fn dict_class_method(model: &Model, callee: &Expr) -> bool {
     callee.as_attribute_expr().is_some_and(|attr| {
         attr.attr.as_str() == "fromkeys"
             && analysis::builtin_class(model, &attr.value) == Some("Dict")

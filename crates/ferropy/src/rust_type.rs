@@ -9,11 +9,12 @@ use quote::{ToTokens, format_ident, quote};
 use ruff_db::files::File;
 use ruff_python_ast::ExprAttribute;
 use ruff_text_size::{Ranged, TextSize};
+use ty_python_semantic::Db;
 use ty_python_semantic::types::{
     KnownClass, ProgramEnvironment, Specialization, Type, TypeVarKind, UnionType,
 };
-use ty_python_semantic::{Db, SemanticModel};
 
+use crate::analysis::Model;
 use crate::analysis::{
     aliases::{self, InferredType},
     dynamic,
@@ -1259,11 +1260,7 @@ fn builtin_class<'db>(
 
 /// Report whether `attr` reads a method of its value, which has the built-in
 /// type `receiver`.
-pub(crate) fn builtin_method(
-    model: &SemanticModel,
-    receiver: RustType,
-    attr: &ExprAttribute,
-) -> bool {
+pub(crate) fn builtin_method(model: &Model, receiver: RustType, attr: &ExprAttribute) -> bool {
     let builtin = receiver.is_numeric()
         || receiver.is_set()
         || matches!(

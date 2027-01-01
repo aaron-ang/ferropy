@@ -22,7 +22,9 @@ use ruff_db::{
 };
 use ruff_notebook::NotebookIndex;
 use ruff_text_size::{TextRange, TextSize};
-use ty_python_semantic::{Db, SemanticModel};
+use ty_python_semantic::Db;
+
+use crate::analysis::Model;
 
 /// How a rejected program's diagnostics are printed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -56,7 +58,7 @@ pub(crate) fn position(db: &dyn SourceDb, file: File, offset: TextSize) -> Strin
 }
 
 impl Report {
-    pub(crate) fn from_ty(model: &SemanticModel) -> Self {
+    pub(crate) fn from_ty(model: &Model) -> Self {
         Self::from_check(model.db(), model.file())
     }
 
@@ -64,14 +66,14 @@ impl Report {
         Self(db.check_file(file))
     }
 
-    pub(crate) fn invalid_syntax(model: &SemanticModel) -> Option<Self> {
+    pub(crate) fn invalid_syntax(model: &Model) -> Option<Self> {
         let db = model.db();
         let parsed = parsed::parsed_module(db, model.python_file()).load(db);
         (!parsed.has_valid_syntax()).then(|| Self::from_ty(model))
     }
 
     pub(crate) fn from_ty_all<'m, 'db: 'm>(
-        models: impl IntoIterator<Item = &'m SemanticModel<'db>>,
+        models: impl IntoIterator<Item = &'m Model<'db>>,
     ) -> Self {
         let mut report = Self(Vec::new());
         for model in models {

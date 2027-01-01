@@ -2,7 +2,8 @@
 //! decides how they iterate.
 
 use ruff_python_ast::{Expr, ExprCall, ExprGenerator};
-use ty_python_semantic::SemanticModel;
+
+use crate::analysis::Model;
 
 /// How an expression gives an iterable.
 #[derive(Clone, Copy)]
@@ -22,7 +23,7 @@ pub(crate) enum Form<'e> {
 /// The form of `expr`, where `is_dict` reports whether an expression is a dict, and
 /// `is_enum` whether one is the class of an enumeration.
 pub(crate) fn form<'e>(
-    model: &SemanticModel,
+    model: &Model,
     expr: &'e Expr,
     is_dict: impl FnOnce(&Expr) -> bool,
     is_enum: impl FnOnce(&Expr) -> bool,

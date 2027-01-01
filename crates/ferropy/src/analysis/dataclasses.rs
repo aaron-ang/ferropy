@@ -8,10 +8,11 @@ use ruff_python_ast::{
 use ruff_python_stdlib::keyword;
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::{
-    SemanticModel, TypeQualifiers,
+    TypeQualifiers,
     types::{SpecialFormType, Type},
 };
 
+use crate::analysis::Model;
 use crate::{
     analysis::{
         self,
@@ -92,7 +93,7 @@ impl<'a> Dataclass<'a> {
     /// correct the members that `field()` calls give a value. `None` when
     /// nothing decorates the class with it.
     pub(super) fn read(
-        model: &SemanticModel,
+        model: &Model,
         class: &'a StmtClassDef,
         members: &mut [Member<'a>],
     ) -> Option<Self> {
@@ -232,7 +233,7 @@ impl<'a> Dataclass<'a> {
     }
 
     // Collect the fields that the body of `class` annotates.
-    fn collect(&mut self, model: &SemanticModel, class: &'a StmtClassDef, mut keyword_only: bool) {
+    fn collect(&mut self, model: &Model, class: &'a StmtClassDef, mut keyword_only: bool) {
         for stmt in &class.body {
             let Stmt::AnnAssign(assign) = stmt else {
                 continue;
@@ -379,7 +380,7 @@ fn reserved(name: &str) -> bool {
 }
 
 /// Report whether `decorator` is `dataclass` or a call of it with options.
-pub(crate) fn is_dataclass(model: &SemanticModel, decorator: &Decorator) -> bool {
+pub(crate) fn is_dataclass(model: &Model, decorator: &Decorator) -> bool {
     let function = dataclass_function(decorator);
     analysis::standard_function(model, function, MODULE, &["dataclass"])
 }
@@ -392,13 +393,13 @@ fn dataclass_function(decorator: &Decorator) -> &Expr {
 }
 
 /// Report whether `expr` names the function `dataclasses.field`.
-pub(crate) fn is_field(model: &SemanticModel, expr: &Expr) -> bool {
+pub(crate) fn is_field(model: &Model, expr: &Expr) -> bool {
     analysis::standard_function(model, expr, MODULE, &["field"])
 }
 
 /// The name of the built-in container class that `factory` names, whose call
 /// without arguments makes an empty one.
-pub(crate) fn container(model: &SemanticModel, factory: &Expr) -> Option<&'static str> {
+pub(crate) fn container(model: &Model, factory: &Expr) -> Option<&'static str> {
     let class = match factory {
         Expr::Subscript(subscript) => &subscript.value,
         factory => factory,
@@ -414,7 +415,7 @@ fn literal(value: &Expr) -> Option<bool> {
 
 // Report whether the decorator finds `ClassVar` in `annotation`, which ty says
 // declares a class variable. It looks at the outermost name only.
-fn names_class_var(model: &SemanticModel, annotation: &Expr) -> bool {
+fn names_class_var(model: &Model, annotation: &Expr) -> bool {
     let name = match annotation {
         Expr::Subscript(subscript) => &subscript.value,
         annotation => annotation,
@@ -422,11 +423,11 @@ fn names_class_var(model: &SemanticModel, annotation: &Expr) -> bool {
     qualifier(model, name, "typing.ClassVar") && names_from(model, name, "typing")
 }
 
-fn unsubscripted_final(model: &SemanticModel, annotation: &Expr) -> bool {
+fn unsubscripted_final(model: &Model, annotation: &Expr) -> bool {
     qualifier(model, annotation, "typing.Final")
 }
 
-fn qualifier(model: &SemanticModel, expr: &Expr, name: &str) -> bool {
+fn qualifier(model: &Model, expr: &Expr, name: &str) -> bool {
     matches!(
         expr.inferred_type(model),
         Some(Type::SpecialForm(form @ SpecialFormType::TypeQualifier(_))) if form.to_string() == name
@@ -435,7 +436,7 @@ fn qualifier(model: &SemanticModel, expr: &Expr, name: &str) -> bool {
 
 // Report whether `annotation` is a name, or an attribute of `module`. The
 // decorator looks for no other form when it reads the annotation as a string.
-fn names_from(model: &SemanticModel, annotation: &Expr, module: &str) -> bool {
+fn names_from(model: &Model, annotation: &Expr, module: &str) -> bool {
     match annotation {
         Expr::Name(_) => true,
         Expr::Attribute(attr) => {
