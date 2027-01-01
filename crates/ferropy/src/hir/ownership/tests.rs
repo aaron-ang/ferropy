@@ -1,15 +1,19 @@
 use indoc::indoc;
 use ruff_db::system::SystemPath;
 use ruff_python_ast::Expr;
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::Ranged;
 
 use super::*;
 use crate::analysis::{self, Purpose, classes::Classes, ownership};
-use crate::hir::{body::HirStmt, decl::HirProgram};
+use crate::hir::{
+    body::HirStmt,
+    decl::HirProgram,
+    span::{Span, SpanExt},
+};
 use crate::program::Program;
 use crate::testing;
 
-fn analyze_first_function(source: &str, params: &[&str]) -> (Vec<TextRange>, Vec<bool>) {
+fn analyze_first_function(source: &str, params: &[&str]) -> (Vec<Span>, Vec<bool>) {
     let dir = tempfile::tempdir().unwrap();
     testing::write(dir.path(), &[("sample.py", source)]);
     let path = dir.path().join("sample.py");
@@ -101,12 +105,12 @@ fn verifies_hir_try_except_finally_liveness_with_polonius() {
     let Expr::Name(xs_read) = hir.expr(*value).ast else {
         panic!("expected name");
     };
-    assert!(!result.can_move(xs_read.range()));
+    assert!(!result.can_move(Span::from_text_range(xs_read.range())));
 
     // The final `return xs` IS a last use.
     let return_stmt = hir.block(hir.entry()).stmts[1];
     let HirStmt::Return { value: Some(ret) } = &hir.stmt(return_stmt).kind else {
         panic!("expected return");
     };
-    assert!(result.can_move(hir.expr(*ret).ast.range()));
+    assert!(result.can_move(Span::from_text_range(hir.expr(*ret).ast.range())));
 }

@@ -1,11 +1,11 @@
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_text_size::TextSize;
 
 use super::*;
+use crate::span::{Offset, Span};
 
-fn range(index: u32) -> TextRange {
-    TextRange::new(TextSize::new(index), TextSize::new(index + 1))
+fn range(index: u32) -> Span {
+    Span::new(Offset::new(index), Offset::new(index + 1))
 }
 
 fn parameter() -> proc_macro2::Ident {

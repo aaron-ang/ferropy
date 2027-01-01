@@ -1,25 +1,28 @@
 mod lower;
 mod operations;
-#[cfg(test)]
+#[cfg(any(test, feature = "verify-liveness"))]
 mod solve;
 
 use std::collections::{HashMap, HashSet};
 
-use ruff_text_size::TextRange;
+use crate::span::Span;
 
-pub(crate) use operations::Operations;
+pub use operations::Operations;
 
-pub(crate) const UNKNOWN_OBJECT: usize = 0;
+pub const UNKNOWN_OBJECT: usize = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Access {
+pub enum Access {
     Shared,
-    #[cfg_attr(not(test), expect(dead_code, reason = "only loan checks use it"))]
+    #[cfg_attr(
+        not(any(test, feature = "verify-liveness")),
+        expect(dead_code, reason = "only loan checks use it")
+    )]
     Exclusive,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Action {
+pub enum Action {
     Nop,
     Effect,
     Define {
@@ -27,29 +30,32 @@ pub(crate) enum Action {
     },
     Use {
         binding: usize,
-        #[cfg_attr(not(test), expect(dead_code, reason = "only loan checks use it"))]
+        #[cfg_attr(
+            not(any(test, feature = "verify-liveness")),
+            expect(dead_code, reason = "only loan checks use it")
+        )]
         access: Option<Access>,
         movable: bool,
     },
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Event {
-    pub(crate) range: TextRange,
-    pub(crate) action: Action,
+pub struct Event {
+    pub range: Span,
+    pub action: Action,
 }
 
 #[derive(Default)]
-pub(crate) struct Body {
-    pub(crate) events: Vec<Event>,
-    pub(crate) bindings: usize,
-    pub(crate) objects: Vec<(usize, usize)>,
-    pub(crate) aliases: Vec<(usize, usize)>,
-    pub(crate) parameters: Vec<usize>,
-    pub(crate) edges: Vec<(usize, usize)>,
+pub struct Body {
+    pub events: Vec<Event>,
+    pub bindings: usize,
+    pub objects: Vec<(usize, usize)>,
+    pub aliases: Vec<(usize, usize)>,
+    pub parameters: Vec<usize>,
+    pub edges: Vec<(usize, usize)>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "verify-liveness"))]
 #[derive(Clone, Copy, Debug)]
 struct Loan {
     binding: usize,
@@ -58,7 +64,7 @@ struct Loan {
     end: usize,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "verify-liveness"))]
 #[derive(Debug, PartialEq, Eq)]
 enum Violation {
     InvalidLoan { loan: usize },
@@ -69,7 +75,7 @@ enum Violation {
 
 #[derive(Default)]
 struct Analysis {
-    moves: HashSet<TextRange>,
+    moves: HashSet<Span>,
 }
 
 impl Analysis {
@@ -91,7 +97,7 @@ impl Analysis {
         }
     }
 
-    fn can_move(&self, range: TextRange) -> bool {
+    fn can_move(&self, range: Span) -> bool {
         self.moves.contains(&range)
     }
 }
@@ -102,7 +108,8 @@ impl Body {
     ///
     /// Each binding is followed backwards from its uses, so the cost is the
     /// total length of the live ranges.
-    pub(crate) fn read_later(&self) -> Option<Vec<bool>> {
+    #[must_use]
+    pub fn read_later(&self) -> Option<Vec<bool>> {
         let mut predecessors = vec![Vec::new(); self.events.len()];
         for &(from, to) in &self.edges {
             predecessors[to].push(from);
@@ -166,8 +173,13 @@ impl Body {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn verify_liveness(body: &Body) {
+/// Cross-check [`Body::read_later`] against Polonius liveness.
+///
+/// # Panics
+///
+/// Panics if liveness disagrees with Polonius.
+#[cfg(any(test, feature = "verify-liveness"))]
+pub fn verify_liveness(body: &Body) {
     let expected = solve::verify(body, &[], &[], true);
     let read_later = body.read_later();
     assert_eq!(read_later.is_some(), expected.violations.is_empty());

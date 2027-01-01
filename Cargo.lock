@@ -987,7 +987,6 @@ dependencies = [
  "clap",
  "csv",
  "ctrlc",
- "datafrog",
  "dunce",
  "etcetera",
  "ferropy-hir",
@@ -1003,7 +1002,6 @@ dependencies = [
  "pep440_rs",
  "pep508_rs",
  "petgraph",
- "polonius-engine",
  "prettyplease",
  "proc-macro2",
  "pulldown-cmark",
@@ -1075,9 +1073,13 @@ dependencies = [
 name = "ferropy-hir"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "datafrog",
+ "polonius-engine",
  "proc-macro2",
  "quote",
  "strum",
+ "syn 3.0.10",
 ]
 
 [[package]]

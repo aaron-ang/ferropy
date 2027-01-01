@@ -22,7 +22,7 @@ use crate::hir::nodes::{CallNode, ExprNode, FunctionDefNode, LambdaNode, NameNod
 use crate::hir::resolve::{
     FunctionRead, builtin_methods as resolve_methods, types as resolve_types,
 };
-use crate::hir::span::{Offset, SpanExt, Spanned};
+use crate::hir::span::{Offset, Spanned};
 use crate::rust_type::{Class, Receivers, RustType};
 
 // The builtin functions that take one argument of any type and can be stored.
@@ -786,9 +786,7 @@ impl Emitter<'_, '_> {
             if local.ty == RustType::Iterable {
                 return Err(unstorable(&lambda));
             }
-            let value = self
-                .ownership
-                .read(id.clone(), lambda.range().into_text_range());
+            let value = self.ownership.read(id.clone(), lambda.range());
             holds.extend(quote!(let #id = #value;));
         }
         Ok(holds)

@@ -74,14 +74,13 @@ cargo_toml.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+ferropy-hir = { workspace = true, features = ["verify-liveness"] }
 fs-mistrust = { workspace = true }
 cargo_toml.workspace = true
 cc = "1"
-datafrog = "2"
 indoc = { workspace = true }
 insta = { version = "1.49.0", default-features = false }
 object = { workspace = true, default-features = false, features = ["read_core", "elf", "macho", "pe", "coff", "std", "write"] }
-polonius-engine = "0.13"
 syn = { workspace = true, default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
 
 [target.'cfg(windows)'.dev-dependencies]

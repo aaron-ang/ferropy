@@ -1,10 +1,10 @@
 use anyhow::{Context, Result};
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 use quote::quote;
-use ruff_text_size::TextRange;
 use syn::{Block, ExprMacro};
 
 use super::{Analysis, lower};
+use crate::span::Span as HirSpan;
 
 const READ: &str = "__ferropy_read";
 pub(super) const FORMAT: &str = "__ferropy_format";
@@ -14,30 +14,40 @@ pub(super) const ITERATOR: &str = "__ferropy_iterator";
 
 struct Read {
     place: Ident,
-    range: TextRange,
+    range: HirSpan,
     owned: bool,
 }
 
 #[derive(Default)]
-pub(crate) struct Operations(Vec<Read>);
+pub struct Operations(Vec<Read>);
 
 impl Operations {
-    pub(crate) fn formatted(value: TokenStream) -> TokenStream {
+    #[must_use]
+    pub fn formatted(value: TokenStream) -> TokenStream {
         Self::wrap(FORMAT, value)
     }
 
-    pub(crate) fn render(tokens: TokenStream) -> Result<TokenStream> {
+    /// Render internal ownership macros into final Rust tokens.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `tokens` holds a malformed operation.
+    pub fn render(tokens: TokenStream) -> Result<TokenStream> {
         Self::default().expand(tokens, &Analysis::default(), &[])
     }
-    pub(crate) fn allocate(value: TokenStream) -> TokenStream {
+
+    #[must_use]
+    pub fn allocate(value: TokenStream) -> TokenStream {
         Self::wrap(ALLOCATE, value)
     }
 
-    pub(crate) fn owned(value: TokenStream) -> TokenStream {
+    #[must_use]
+    pub fn owned(value: TokenStream) -> TokenStream {
         Self::wrap(OWNED, value)
     }
 
-    pub(crate) fn iterator(value: TokenStream) -> TokenStream {
+    #[must_use]
+    pub fn iterator(value: TokenStream) -> TokenStream {
         Self::wrap(ITERATOR, value)
     }
 
@@ -47,7 +57,8 @@ impl Operations {
         quote!(#name!#value)
     }
 
-    pub(crate) fn ungroup(value: TokenStream) -> TokenStream {
+    #[must_use]
+    pub fn ungroup(value: TokenStream) -> TokenStream {
         let mut tokens = value.clone().into_iter();
         if let (Some(TokenTree::Group(group)), None) = (tokens.next(), tokens.next())
             && group.delimiter() == Delimiter::Parenthesis
@@ -68,23 +79,24 @@ impl Operations {
     /// # Errors
     ///
     /// Fails if `tokens` holds a malformed operation.
-    pub(crate) fn places(&self, tokens: TokenStream) -> Result<TokenStream> {
+    pub fn places(&self, tokens: TokenStream) -> Result<TokenStream> {
         self.expand(tokens, &Analysis::default(), &[])
     }
 
-    pub(crate) fn consumes(&self, place: &Ident) -> bool {
+    #[must_use]
+    pub fn consumes(&self, place: &Ident) -> bool {
         self.0.iter().any(|read| read.owned && &read.place == place)
     }
 
-    pub(crate) fn read(&mut self, place: Ident, range: TextRange) -> TokenStream {
+    pub fn read(&mut self, place: Ident, range: HirSpan) -> TokenStream {
         self.record(place, range, true)
     }
 
-    pub(crate) fn borrow(&mut self, place: Ident, range: TextRange) -> TokenStream {
+    pub fn borrow(&mut self, place: Ident, range: HirSpan) -> TokenStream {
         self.record(place, range, false)
     }
 
-    fn record(&mut self, place: Ident, range: TextRange, owned: bool) -> TokenStream {
+    fn record(&mut self, place: Ident, range: HirSpan, owned: bool) -> TokenStream {
         let index = self.0.len();
         self.0.push(Read {
             place,
@@ -94,7 +106,8 @@ impl Operations {
         Self::wrap(READ, quote!(#index))
     }
 
-    pub(crate) fn same_place(&self, left: &TokenStream, right: &TokenStream) -> bool {
+    #[must_use]
+    pub fn same_place(&self, left: &TokenStream, right: &TokenStream) -> bool {
         let place = |tokens: &TokenStream| {
             let mut iter = tokens.clone().into_iter();
             match (iter.next(), iter.next(), iter.next(), iter.next()) {
@@ -118,7 +131,13 @@ impl Operations {
         self.0[index].owned
     }
 
-    pub(crate) fn finish(
+    /// Analyze ownership for `body` and rewrite read/borrow markers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `body` fails to parse as a Rust block or contains
+    /// an invalid ownership marker.
+    pub fn finish(
         self,
         parameters: &[Ident],
         borrowed: &[Ident],
@@ -136,14 +155,14 @@ impl Operations {
         self.expand(body, &analysis, borrowed)
     }
 
-    pub(super) fn operation(&self, expr: &ExprMacro) -> Option<(usize, TextRange)> {
+    pub(super) fn operation(&self, expr: &ExprMacro) -> Option<(usize, HirSpan)> {
         if !expr.mac.path.is_ident(READ) {
             return None;
         }
         self.read_index(expr.mac.tokens.clone())
     }
 
-    fn read_index(&self, tokens: TokenStream) -> Option<(usize, TextRange)> {
+    fn read_index(&self, tokens: TokenStream) -> Option<(usize, HirSpan)> {
         let mut iter = tokens.into_iter();
         let (Some(TokenTree::Literal(literal)), None) = (iter.next(), iter.next()) else {
             return None;
