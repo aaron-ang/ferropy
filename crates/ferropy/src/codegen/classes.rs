@@ -154,19 +154,7 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
         let module = &program.modules[class.module].name;
         let doc = format!(" `{module}.{name}`");
         let description_item = description_item(program, classes, shared, index);
-        let state = raises.then(|| {
-            let group = grouped.then(|| {
-                quote!(
-                    fn group(&self) -> Option<&rt::GroupState> {
-                        Some(&self.group)
-                    }
-                )
-            });
-            quote! {
-                fn raisable(&self) -> Option<&rt::Raisable> { Some(&self.raisable) }
-                #group
-            }
-        });
+        let state = raisable_state(raises, grouped);
         items.extend(quote! {
             #description_item
             #[doc = #doc]
@@ -197,6 +185,22 @@ pub(super) fn define(program: &Program, classes: &Classes, shared: &Shared) -> R
     }
     let imports = runtime_imports(&identifiers(&items));
     Ok(quote!(mod classes { #imports #items }))
+}
+
+fn raisable_state(raises: bool, grouped: bool) -> Option<TokenStream> {
+    raises.then(|| {
+        let group = grouped.then(|| {
+            quote!(
+                fn group(&self) -> Option<&rt::GroupState> {
+                    Some(&self.group)
+                }
+            )
+        });
+        quote! {
+            fn raisable(&self) -> Option<&rt::Raisable> { Some(&self.raisable) }
+            #group
+        }
+    })
 }
 
 // The hook that moves the values of an object's attributes elsewhere before
@@ -1324,19 +1328,7 @@ impl Emitter<'_, '_> {
             return self.undeclared_class(call, inferred).map(Some);
         };
         if self.classes.is_metaclass(class) {
-            let (value, _) = self.borrowed(&attr.value)?;
-            let Lookup::Function { owner, role, .. } = self.classes.lookup(class, &name) else {
-                return self.undeclared_class(call, inferred).map(Some);
-            };
-            let Some(sig) = self.method_signature(owner, class, &name, role) else {
-                return self.undeclared_class(call, inferred).map(Some);
-            };
-            let label = original(&sig.name).to_owned();
-            if role == Role::Method {
-                let receiver = Receiver::This((value, RustType::Class));
-                return self.invoke_on(call, sig, &label, &receiver).map(Some);
-            }
-            return self.invoke(call, sig, &label).map(Some);
+            return self.called_metaclass_method(call, attr, class, &name, inferred);
         }
         let (value, class) = self.object(&attr.value)?;
         if self.decorated(class, &name) {
@@ -1363,6 +1355,29 @@ impl Emitter<'_, '_> {
         let effects = (!self.stable(&attr.value)).then(|| quote!(#value;));
         let called = self.invoke(call, sig, &label)?;
         Ok(Some(imports::guarded(effects, called)))
+    }
+
+    fn called_metaclass_method(
+        &mut self,
+        call: &ExprCall,
+        attr: &ExprAttribute,
+        class: usize,
+        name: &str,
+        inferred: RustType,
+    ) -> Result<Option<Typed>> {
+        let (value, _) = self.borrowed(&attr.value)?;
+        let Lookup::Function { owner, role, .. } = self.classes.lookup(class, name) else {
+            return self.undeclared_class(call, inferred).map(Some);
+        };
+        let Some(sig) = self.method_signature(owner, class, name, role) else {
+            return self.undeclared_class(call, inferred).map(Some);
+        };
+        let label = original(&sig.name).to_owned();
+        if role == Role::Method {
+            let receiver = Receiver::This((value, RustType::Class));
+            return self.invoke_on(call, sig, &label, &receiver).map(Some);
+        }
+        self.invoke(call, sig, &label).map(Some)
     }
 
     // Call the method `attr` of an object of one of a union's classes. Return
