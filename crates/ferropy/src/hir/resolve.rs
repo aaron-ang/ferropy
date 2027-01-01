@@ -1,7 +1,9 @@
 //! Semantic queries isolated from `codegen/`, returning plain data and plan
 //! types so emitters do not depend directly on `ty_*` internals.
 
+pub(crate) mod builtin_methods;
 pub(crate) mod builtins;
+pub(crate) mod c_abi;
 pub(crate) mod exceptions;
 pub(crate) mod imports;
 pub(crate) mod iteration;

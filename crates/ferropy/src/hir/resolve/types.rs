@@ -136,6 +136,14 @@ pub(crate) fn member_objects(ctx: &Context<'_, '_>, expr: &Expr) -> Option<Recei
     })
 }
 
+/// Report whether `expr`'s inferred type is a `FunctionLiteral`.
+pub(crate) fn is_function_literal(ctx: &Context<'_, '_>, expr: &Expr) -> bool {
+    matches!(
+        expr.inferred_type(ctx.model),
+        Some(Type::FunctionLiteral(_))
+    )
+}
+
 fn admitted_type<'db>(ctx: &Context<'_, 'db>, ty: Type<'db>) -> Option<Admitted> {
     let parts = rust_type::elements(ctx.model.db(), ty);
     let mut kinds = HashSet::new();
