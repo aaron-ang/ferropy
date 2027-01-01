@@ -178,49 +178,19 @@ may use `codesign`.
 
 [`proofs.rs`](crates/ferropy-runtime/proofs.rs) checks small integer operations
 against Python's documented rules with the [Kani](https://model-checking.github.io/kani/)
-model checker, which covers every input instead of samples. Install the version
-of `kani-verifier` that [`kani.yml`](.github/workflows/kani.yml) pins with
-`cargo install --locked kani-verifier@<version>`, then run:
+model checker (see its module doc comment for exact proof bounds and stubs).
+Install the version of `kani-verifier` pinned in [`kani.yml`](.github/workflows/kani.yml)
+with `cargo install --locked kani-verifier@<version>`, then run:
 
 ```bash
 cargo kani setup
 cargo kani -p ferropy-runtime --no-default-features -Z stubbing
 ```
 
-The proofs hold for these inputs:
-
-- Every `i64` operand of `+`, `-`, `*`, `~` and negation, every `i64` shifted
-  left by 0 to 63, and 2 and -2 to the power 0 to 63: the result is right, and
-  the operation switches to big integers exactly when it must.
-- Every pair of `i64` operands of `&`, `|`, `^`, `==` and the order comparisons,
-  and every `i64` shifted right by any `i64` that is not negative: the result.
-- Every `i64` compared with every big integer that fits in 64 bits and a sign.
-- Every pair of `i64` operands of `%` and `divmod`: the remainder's sign and
-  size. The whole rule, with the quotient, is proved for 8-bit operands.
-- Every pair of `i64` operands of `/`: the native division takes them only if
-  `f64` holds both exactly. The quotient is proved for 8-bit operands.
-- Every `i64`: its conversion to `float`, an index and a C `int`, its hash, and
-  the repeat count that it gives.
-- Every `i64` index and every sequence length: the position it selects.
-- Every `i64` or omitted bound of a search, such as `find` or `index`, and every
-  length: the positions searched.
-- Every `i64` or omitted slice bound and step, and every length: the first
-  position, and whether the slice is empty. The number of positions and the
-  first two are proved for lengths up to 255 and steps that fit in `i8`.
-- Every `i64` bound and step of `range`: its truth and the first three integers.
-  For the integers, the step `i64::MIN`, and a negative step with the stop
-  `i64::MAX`, are left out.
-
-Except in the comparison with big integers, the proofs replace the big integer
-code with stubs. They show neither that the right big integer operation runs nor
-what it returns, which includes other left shifts and powers and the errors for
-a negative count or a zero divisor. Kani runs out of time on the full remainder
-rule for 16-bit operands and on the length of a `range`, and out of memory on
-the addition of two `BigInt` values. It crashes on `in` for a `range`.
-The proofs therefore add to the comparisons with CPython and never replace them.
-
-When you add a proof, state the rule from the Python documentation instead of
-copying the implementation, and break the function once to see the proof fail.
+Kani proofs supplement differential tests against CPython and do not replace
+them. When adding a proof, state the rule from the Python documentation rather
+than copying the implementation, and break the function once to verify the proof
+fails.
 
 ### Snapshots
 
@@ -248,7 +218,7 @@ When a change alters a snapshot on purpose, read it and accept it with
 Before you write code, read the design principles and Rust conventions in
 [`AGENTS.md`](AGENTS.md). They apply to every contributor.
 
-The [mutable-value ownership contract](docs/ownership.md) governs container
+The [mutable-value ownership contract](docs/internals/ownership.md) governs container
 storage, aliasing, lifetime and borrow optimizations in generated Rust.
 
 When you send a pull request:

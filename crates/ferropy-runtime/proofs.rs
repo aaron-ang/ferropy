@@ -1,8 +1,40 @@
 //! Kani proofs that small integer operations follow Python's documented rules.
-//! `CONTRIBUTING.md` says how to run them and what they leave out.
+//! See `CONTRIBUTING.md` for how to install and run `cargo kani`.
 //!
 //! They are a module of the runtime, to reach its private functions, but live
 //! outside its sources, which the compiler embeds.
+//!
+//! ## Proof coverage
+//!
+//! - Every `i64` operand of `+`, `-`, `*`, `~` and negation, every `i64`
+//!   shifted left by 0 to 63, and 2 and -2 to the power 0 to 63: the result is
+//!   right, and the operation switches to big integers exactly when it must.
+//! - Every pair of `i64` operands of `&`, `|`, `^`, `==` and the order
+//!   comparisons, and every `i64` shifted right by any non-negative `i64`.
+//! - Every `i64` compared with every big integer that fits in 64 bits and a
+//!   sign.
+//! - Every pair of `i64` operands of `%` and `divmod`: remainder sign and
+//!   size (full quotient + remainder proved for 8-bit operands).
+//! - Every pair of `i64` operands of `/`: native division runs only if `f64`
+//!   holds both exactly (quotient proved for 8-bit operands).
+//! - Every `i64`: conversion to `float`, an index and a C `int`, hash, and
+//!   repeat count.
+//! - Every `i64` index and every sequence length: selected position.
+//! - Every `i64` or omitted search bound (`find`, `index`) and every length:
+//!   searched positions.
+//! - Every `i64` or omitted slice bound and step, and every length: first
+//!   position and emptiness (length and first two positions proved for lengths
+//!   up to 255 and `i8` steps).
+//! - Every `i64` bound and step of `range`: truth and first three integers
+//!   (excluding step `i64::MIN` and negative step with stop `i64::MAX`).
+//!
+//! ## Known stubbing and solver limits
+//!
+//! Except in big-integer comparisons, big-integer paths are stubbed out, so
+//! proofs do not verify big-integer dispatch or results (including other left
+//! shifts/powers and negative-count or zero-divisor errors). Kani times out on
+//! full 16-bit remainder rules and `range` length, OOMs on `BigInt + BigInt`,
+//! and crashes on `in` for `range`.
 
 #![expect(dead_code, reason = "only the `stub` attributes name the stubs")]
 

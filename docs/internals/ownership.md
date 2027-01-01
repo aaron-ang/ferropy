@@ -39,9 +39,9 @@ and mutation methods acquire their borrow after their arguments are evaluated.
 
 Iteration must preserve a live container's behavior when the body mutates it.
 A Rust reference to an element cannot outlive an operation that may resize or
-replace its storage. Dict and set iterators must also raise the mutation
-errors that [Known differences](differences.md) describes. Borrowing for an
-entire loop or function call needs separate proof.
+replace its storage. Dict and set iterators must also raise `RuntimeError` on the next step after a
+key or element is added or removed (even if the container size is unchanged).
+Borrowing for an entire loop or function call needs separate proof.
 
 ## Conditions for ownership changes
 

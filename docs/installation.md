@@ -6,13 +6,8 @@ Ferropy currently installs from source.
 
 Install a stable Rust toolchain with [rustup](https://rustup.rs). Its version
 must meet `rust-version` in [Cargo.toml](../Cargo.toml). Building Ferropy and
-native programs also needs platform C build tools and a linker. On Windows,
-use the MSVC toolchain and Visual Studio's C++ build tools; on macOS, install
-the Xcode Command Line Tools.
-
-Installing a prebuilt compiler in a future release will avoid compiling
-Ferropy itself. Compiling Python into native Rust code will still require
-its build tools.
+native programs also needs platform C build tools and a linker. On Windows, use the MSVC toolchain and Visual Studio's C++ build tools; on
+macOS, install the Xcode Command Line Tools.
 
 The first program build may download Rust dependencies and, when fallback is
 needed, CPython. An offline first build is not currently guaranteed.

@@ -8,7 +8,8 @@ Compile typed Python into native executables and libraries.
 
 Ferropy translates supported Python to Rust and builds it with Cargo. By
 default, code that cannot compile natively runs in an embedded CPython, so
-executables can run without a separate Python installation.
+executables can run without a separate Python installation. Supports Python
+3.11–3.15 on Linux, macOS, and Windows.
 
 > [!IMPORTANT]
 > Ferropy is experimental. Compare its output with CPython on your own
@@ -42,8 +43,9 @@ This prints `144`. Use `ferropy build square.py` to keep the executable, or
 
 ## Documentation
 
-- [Runnable example workflows](examples/README.md)
+- [Installation](docs/installation.md)
 - [Commands, Python targets and caches](docs/usage.md)
+- [Runnable example workflows](examples/README.md)
 - [Rust, Python and C/C++ libraries](docs/exports.md)
 - [Distributing and signing programs](docs/distribution.md)
 - [How the compiler works](docs/architecture.md)
