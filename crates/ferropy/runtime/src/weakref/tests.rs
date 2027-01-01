@@ -13,9 +13,10 @@ impl Instance for Node {
             name: "Node",
             module: "__main__",
             bases: &[],
-            construct: None,
-            members: None,
-        };
+    construct: None,
+    members: None,
+    ..Description::PLAIN
+};
         &CLASS
     };
 
@@ -32,9 +33,10 @@ impl Instance for Slotted {
             name: "Slotted",
             module: "__main__",
             bases: &[],
-            construct: None,
-            members: None,
-        };
+    construct: None,
+    members: None,
+    ..Description::PLAIN
+};
         &CLASS
     };
 }

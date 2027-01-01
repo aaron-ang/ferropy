@@ -44,12 +44,31 @@ pub struct Description {
     pub construct: Option<Construct>,
     /// Read the members, if the class inherits from `enum.Enum`.
     pub members: Option<fn() -> PyTuple>,
+    /// The class's metaclass, if it is a program metaclass other than `type`.
+    pub metaclass: Option<&'static Description>,
+    /// Whether this class itself inherits from `type` (is a metaclass).
+    pub is_metaclass: bool,
+    /// Make an instance bypassing a metaclass's `__call__`, as `type.__call__`
+    /// does from `super().__call__` inside a metaclass.
+    pub type_construct: Option<Construct>,
 }
 
 /// A function that makes an instance of a class of the program.
 pub type Construct = fn(Passed<'_>) -> Result<Value>;
 
 impl Description {
+    /// Empty defaults for optional fields in static [`Description`] literals.
+    pub const PLAIN: Self = Self {
+        name: "",
+        module: "",
+        bases: &[],
+        construct: None,
+        members: None,
+        metaclass: None,
+        is_metaclass: false,
+        type_construct: None,
+    };
+
     /// Report whether instances of the class are instances of `other`.
     #[must_use]
     pub fn inherits(&'static self, other: &'static Self) -> bool {
@@ -399,6 +418,7 @@ impl Instance for Plain {
             bases: &[],
             construct: None,
             members: None,
+            ..Description::PLAIN
         };
         &CLASS
     };

@@ -12,6 +12,7 @@ static NODE: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 #[derive(Default)]
@@ -35,6 +36,7 @@ static LOUD: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 thread_local! {
@@ -239,6 +241,7 @@ static LEAF: Description = Description {
     bases: &[&NODE],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 #[derive(Default)]
@@ -266,6 +269,7 @@ static WORD: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 struct Word {
@@ -298,6 +302,7 @@ static TAG: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 // Equals the integer it holds, raises for 0 and hashes like 1. Comparing it
@@ -369,6 +374,7 @@ static CALLER: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 // A class whose `__call__` returns its object and its argument.

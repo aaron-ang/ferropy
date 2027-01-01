@@ -44,6 +44,45 @@ impl Class {
         arguments.passed(|passed| self.create(passed))
     }
 
+    /// Call `type.__call__` on the class with positional arguments, bypassing
+    /// a metaclass's `__call__`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Class::call`] raises.
+    pub fn call_type(self, arguments: &mut [Value]) -> Result<Value> {
+        self.create_plain(arguments.into())
+    }
+
+    /// Call `type.__call__` on the class with positional and named keyword
+    /// arguments, bypassing a metaclass's `__call__`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Class::call`] raises.
+    pub fn call_type_named(self, arguments: &mut [Value], names: &[&str]) -> Result<Value> {
+        self.create_plain(Passed::new(arguments, names))
+    }
+
+    /// Call `type.__call__` on the class with merged starred and `**`
+    /// arguments, bypassing a metaclass's `__call__`.
+    ///
+    /// # Errors
+    ///
+    /// Raises what [`Class::call`] raises.
+    pub fn call_type_unpacked(self, arguments: Arguments) -> Result<Value> {
+        arguments.passed(|passed| self.create_plain(passed))
+    }
+
+    fn create_plain(self, arguments: Passed<'_>) -> Result<Value> {
+        if let Self::Program(class) = self
+            && let Some(construct) = class.type_construct
+        {
+            return construct(arguments);
+        }
+        self.create(arguments)
+    }
+
     pub(crate) fn create(self, arguments: Passed<'_>) -> Result<Value> {
         let name = self.name();
         // A class whose only parameter is positional and has a default.

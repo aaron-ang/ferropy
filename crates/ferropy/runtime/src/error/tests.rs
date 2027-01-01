@@ -19,6 +19,7 @@ static CONFIG_ERROR: Description = Description {
     ],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 #[derive(Default)]

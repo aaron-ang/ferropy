@@ -11,6 +11,7 @@ static NUMERIC: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 // A class whose hooks give what a test sets, or raise when `fails` is set.

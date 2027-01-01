@@ -2,6 +2,7 @@
 //! `is` take.
 
 use std::{
+    cell::RefCell,
     hash::{Hash, Hasher},
     mem, ptr,
 };
@@ -9,6 +10,20 @@ use std::{
 use crate::{Description, ExceptionKind, PyTuple, Result, Value, raise};
 
 mod call;
+
+thread_local! {
+    static CREATING: RefCell<Vec<Class>> = const { RefCell::new(Vec::new()) };
+}
+
+struct CreatingGuard;
+
+impl Drop for CreatingGuard {
+    fn drop(&mut self) {
+        CREATING.with(|stack| {
+            stack.borrow_mut().pop();
+        });
+    }
+}
 
 /// A Python class that a value can hold. Two classes are equal only if they
 /// are the same class: two program classes with the same name are different.
@@ -97,6 +112,33 @@ impl Class {
         call().map_err(|error| raise!(RuntimeError, "{message}").caused_by(Some(error)))
     }
 
+    /// Run `body` while `self` is the class being constructed by a metaclass's
+    /// `__new__`, so `type.__new__` (`super().__new__`) returns `self`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any exception raised by `body`.
+    pub fn creating_class<T>(self, body: impl FnOnce() -> Result<T>) -> Result<T> {
+        CREATING.with(|stack| stack.borrow_mut().push(self));
+        let _guard = CreatingGuard;
+        body()
+    }
+
+    /// Return the class currently being created by a metaclass `__new__`, as
+    /// `type.__new__` (`super().__new__`) returns it.
+    ///
+    /// # Errors
+    ///
+    /// Raises `TypeError` if called outside metaclass class creation.
+    pub fn creating() -> Result<Self> {
+        CREATING.with(|stack| stack.borrow().last().copied()).ok_or_else(|| {
+            raise!(
+                TypeError,
+                "dynamic class creation with `type.__new__` is not supported"
+            )
+        })
+    }
+
     /// The class's name, as its `__name__` gives it.
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -144,6 +186,7 @@ impl Class {
     #[must_use]
     pub(crate) fn class_of(self) -> Self {
         match self {
+            Self::Program(class) if let Some(meta) = class.metaclass => Self::Program(meta),
             Self::Program(class) if class.members.is_some() => Self::EnumType,
             _ => Self::Type,
         }
@@ -178,11 +221,13 @@ impl Class {
 
     /// Report whether the class is a subclass of any of `classes`, as
     /// `issubclass` does. Every class is a subclass of `object`, `bool` is one
-    /// of `int`, and `EnumType` is one of `type`.
+    /// of `int`, `EnumType` is one of `type`, and program metaclasses subclass
+    /// `type`.
     #[must_use]
     pub fn is_subclass(self, classes: &[Self]) -> bool {
         classes.iter().any(|&class| match (self, class) {
             (Self::Program(a), Self::Program(b)) => a.inherits(b),
+            (Self::Program(a), Self::Type) if a.is_metaclass => true,
             (_, Self::Object) | (Self::Bool, Self::Int) | (Self::EnumType, Self::Type) => true,
             _ => self == class,
         })

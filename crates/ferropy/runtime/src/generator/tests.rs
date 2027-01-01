@@ -226,6 +226,7 @@ static FEED: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 // An iterator that gives `left` items, and raises ValueError once when `fail`
@@ -284,6 +285,7 @@ static RESTARTS: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 // An iterator whose `__iter__` counts the passes that start over it. Each pass
@@ -345,6 +347,7 @@ static REENTRY: Description = Description {
     bases: &[],
     construct: None,
     members: None,
+    ..Description::PLAIN
 };
 
 impl Instance for Reentry {
