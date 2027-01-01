@@ -77,13 +77,13 @@ use ruff_db::{
 use ruff_python_ast::{PythonVersion, Stmt};
 use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange};
-use ty_module_resolver::ModuleName;
 
 use self::module::{declare_globals, emit_module, identifiers, reads_functions, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
 use crate::analysis::{classes::Classes, dunder::Dunder, ownership::Operations};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
+use crate::hir::resolve::ModuleName;
 use crate::program::{self, Module, Program, Root};
 use crate::python_version::Environment;
 use crate::{Release, analysis, cpython, marker, syntax, third_party, units, validation};
