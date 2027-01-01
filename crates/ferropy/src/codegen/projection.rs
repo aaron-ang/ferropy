@@ -143,9 +143,17 @@ impl Emitter<'_, '_> {
         origins(expr).into_iter().try_for_each(|place| match place {
             Expr::Attribute(attr) => self.check_attribute(attr),
             // A slice gives a new container.
-            Expr::Subscript(item) if !item.slice.is_slice_expr() => self.check_item(item),
+            Expr::Subscript(item) if !self.is_builtin_slice(item) => self.check_item(item),
             _ => Ok(()),
         })
+    }
+
+    fn is_builtin_slice(&self, item: &ExprSubscript) -> bool {
+        item.slice.is_slice_expr()
+            || (matches!(
+                self.ty(item.value.as_ref()),
+                Ok(RustType::String | RustType::Bytes | RustType::List | RustType::Tuple)
+            ) && self.ty(item.slice.as_ref()).ok() == Some(RustType::Slice))
     }
 
     // Report whether a read of `place` as the type that ty gives it takes every

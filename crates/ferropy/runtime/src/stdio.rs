@@ -24,7 +24,7 @@ use std::{
 };
 
 use self::buffer::Buffer;
-use crate::{Exception, ExceptionKind, Python, Result};
+use crate::{Exception, ExceptionKind, Python, Result, python};
 
 struct Output {
     unbuffered: bool,
@@ -41,6 +41,7 @@ thread_local! {
 /// A failed finalization flush changes the exit status to 120. Libraries leave
 /// stream ownership and process shutdown to their callers.
 pub fn run(python: Python, program: impl FnOnce() -> Result<()>) -> ExitCode {
+    python::set(python);
     let unbuffered = env::var_os("PYTHONUNBUFFERED").is_some_and(|value| unbuffered(&value));
     let buffered = if unbuffered || io::stdout().is_terminal() {
         Ok(None)

@@ -900,6 +900,7 @@ fn py_slice_attributes_indices_repr_and_comparisons() {
     assert!(s1.compare(&s3, Order::Lt).unwrap());
     let a = Value::Slice(s1);
     let b = Value::Slice(s2);
+    PyList::new(vec![a.clone(), b.clone()]).sort(false).unwrap();
     let c = Value::Slice(s3);
     assert!(a.equals(&b).unwrap());
     assert!(!a.equals(&c).unwrap());

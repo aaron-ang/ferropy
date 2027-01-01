@@ -531,7 +531,7 @@ fn getitem_iterator_handles_errors_exhaustion_and_reentrancy() {
                     assert it is not None
                     inner = next(it)
                     return inner + 100
-                if index >= 1:
+                if index >= 3:
                     raise IndexError
                 return index + 1
 

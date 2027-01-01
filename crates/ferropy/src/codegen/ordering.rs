@@ -62,11 +62,15 @@ impl<'db> Emitter<'_, 'db> {
         enclosing.pop();
     }
 
-    // The element types of a list or tuple, or of each one in a union of them.
+    // The element types of a list, tuple or slice, or of each one in a union of them.
     fn sequence_items(&self, ty: Type<'db>) -> Option<Vec<Type<'db>>> {
+        let db = self.model.db();
         let environment = self.model.program_environment();
-        let classes = [KnownClass::List, KnownClass::Tuple, KnownClass::Slice];
-        arguments(self.model.db(), &environment, ty, &classes, 0)
+        if let Some(slice) = rust_type::specialization(db, &environment, ty, KnownClass::Slice) {
+            return Some(slice.types(db).to_vec());
+        }
+        let classes = [KnownClass::List, KnownClass::Tuple];
+        arguments(db, &environment, ty, &classes, 0)
     }
 
     // Report a comparison of two lists or tuples that hold objects whose

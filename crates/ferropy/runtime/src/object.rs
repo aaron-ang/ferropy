@@ -23,8 +23,8 @@ use num_traits::Zero;
 
 use crate::{
     Class, Exception, ExceptionKind, Function, Generator, Global, GroupState, Order, PyDict, PyInt,
-    PyNumber, PyTuple, Raisable, Result, Value, WeakRefs, compare, deferred, eprintln, error,
-    function::Passed, hash, key::Refusal, raise, repr, value,
+    PyNumber, PyTuple, Python, Raisable, Result, Value, WeakRefs, compare, deferred, eprintln,
+    error, function::Passed, hash, key::Refusal, python, raise, repr, value,
 };
 
 mod extra;
@@ -1248,7 +1248,11 @@ fn sequence_items(object: AnyObject) -> Generator {
             }
             Ok(Some(value)) => {
                 if let Some((_, current)) = state.borrow_mut().as_mut() {
-                    *current = index + 1;
+                    if python::current() >= Python::V3_15 {
+                        *current = index + 1;
+                    } else {
+                        *current += 1;
+                    }
                 }
                 Some(Ok(value))
             }

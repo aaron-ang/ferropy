@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 /// The `CPython` release whose numeric semantics a generated program follows.
 ///
 /// Variants are ordered by release, so `python >= Python::V3_14` selects
@@ -14,4 +16,16 @@ pub enum Python {
     V3_14,
     /// Python 3.15.
     V3_15,
+}
+
+thread_local! {
+    static CURRENT: Cell<Python> = const { Cell::new(Python::V3_14) };
+}
+
+pub(crate) fn current() -> Python {
+    CURRENT.with(Cell::get)
+}
+
+pub(crate) fn set(python: Python) {
+    CURRENT.with(|current| current.set(python));
 }

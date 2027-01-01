@@ -254,6 +254,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             KnownClass::List,
             KnownClass::Dict,
             KnownClass::Set,
+            KnownClass::Slice,
         ];
         rust_type::every(rust_type::elements(db, ty), |ty| {
             let items = containers
@@ -288,7 +289,6 @@ impl<'a, 'db> Validator<'a, 'db> {
                             | RustType::Bool
                             | RustType::String
                             | RustType::Bytes
-                            | RustType::Slice
                             | RustType::Class
                             | RustType::Function
                             | RustType::Callable(_)

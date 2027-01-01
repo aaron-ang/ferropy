@@ -333,11 +333,24 @@ fn slice_objects_work_as_first_class_values() {
 
         cls = slice
         print(repr(cls(2)), repr(cls(1, 4, 2)))
+        gen_target = [10, 20, 30, 40]
+        gen_target[slice(1, 3)] = (i for i in [99])
+        print(gen_target, type(gen_target[s2]).__name__)
+
+
+        class Plain:
+            pass
+
+
+        print(len(dict.fromkeys(['a'], Plain())))
     "});
 }
 
 #[test]
 fn slice_errors_match_cpython() {
+    differential::compare_error(indoc! {"
+        print(type(hash(slice(1))).__name__)
+    "});
     differential::compare_error(indoc! {"
         print(slice(1, 5, 0).indices(10))
     "});

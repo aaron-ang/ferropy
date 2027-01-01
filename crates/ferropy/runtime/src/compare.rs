@@ -32,6 +32,7 @@ pub(crate) const RECURSION: Exception = Exception::new(
 /// observe identity. Equal scalars of other kinds compare equal anyway.
 pub(crate) fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
+        (Value::None, Value::None) => true,
         (Value::Float(x), Value::Float(y)) => identity::same(*x, *y),
         (Value::Complex(x), Value::Complex(y)) => {
             identity::same(x.re, y.re) && identity::same(x.im, y.im)

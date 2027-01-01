@@ -11,7 +11,7 @@ use foldhash::fast::{FoldHasher, RandomState};
 use num_bigint::Sign;
 use num_traits::ToPrimitive;
 
-use crate::{Complex64, PyInt, Value, key::Refusal};
+use crate::{Complex64, PyInt, Python, Value, key::Refusal, python};
 
 // The `sys.hash_info` values of 64-bit builds: `width` less 3 bits, `inf`
 // and `imag`.
@@ -31,6 +31,7 @@ const NONE: i64 = 0xfca8_6420;
 pub(crate) fn hash(value: &Value) -> Result<i64, Refusal> {
     match value {
         Value::Tuple(tuple) => sequence(tuple.values(), 0),
+        Value::Slice(_) if python::current() < Python::V3_12 => Err(Refusal::Unhashable("slice")),
         Value::Slice(slice) => sequence(slice.values(), 1),
         _ => single(value),
     }
@@ -79,6 +80,9 @@ fn single(value: &Value) -> Result<i64, Refusal> {
         }
         Value::WeakRef(weak) => weak.hash()?,
         Value::Tuple(tuple) => sequence(tuple.values(), 0)?,
+        Value::Slice(_) if python::current() < Python::V3_12 => {
+            return Err(Refusal::Unhashable("slice"));
+        }
         Value::Slice(slice) => sequence(slice.values(), 1)?,
         Value::List(_) | Value::Dict(_) | Value::Set(_) => {
             return Err(Refusal::Unhashable(value.type_name()));
@@ -126,6 +130,9 @@ fn sequence(values: &[Value], tag: u8) -> Result<i64, Refusal> {
             Some(Value::Tuple(inner)) => {
                 outer.push((items, combined));
                 (items, combined) = (inner.values().iter(), enter(inner.values(), 0));
+            }
+            Some(Value::Slice(_)) if python::current() < Python::V3_12 => {
+                return Err(Refusal::Unhashable("slice"));
             }
             Some(Value::Slice(inner)) => {
                 outer.push((items, combined));

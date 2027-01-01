@@ -248,7 +248,9 @@ impl<'a> Validator<'a, '_> {
     // it is written. `sum` iterates its first argument only, because its start
     // is not an iterable.
     pub(super) fn consumes_argument(&self, call: &ExprCall, index: usize) -> bool {
-        if analysis::builtin(self.model, &call.func, "sum") {
+        if analysis::builtin(self.model, &call.func, "sum")
+            || containers::dict_class_method(self.model, &call.func)
+        {
             return index == 0;
         }
         if let Some(function) = self.program.library_function(self.module, &call.func) {
