@@ -691,7 +691,7 @@ fn programs<'db>(
     }
     let mut programs = vec![Program::load_roots(db, &roots, HashSet::new(), Some(root))];
     let outright = programs[0].modules.len();
-    let doctests = runs_doctests(&programs);
+    let mut doctests = runs_doctests(&programs);
     let version = db.program().python_version(db);
     let resolver = db.program().resolver_environment(db);
     // The program's own modules that only doctest examples or calls load,
@@ -737,6 +737,12 @@ fn programs<'db>(
             programs.push(program);
         }
         next += 1;
+        // A module that only a call loads may be the first to import `doctest`,
+        // which runs the examples of those before it too.
+        if !doctests && runs_doctests(&programs[next..]) {
+            doctests = true;
+            next = 0;
+        }
     }
     if programs.len() == 1 {
         return Ok((programs, outright));

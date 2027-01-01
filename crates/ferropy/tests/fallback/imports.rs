@@ -344,7 +344,7 @@ fn bundles_doctest_imports(python: &str) {
         (
             "examples.py",
             indoc! {r#"
-                import doctest
+                doctest = __import__('runner').doctest
 
 
                 def untyped(x):
@@ -374,6 +374,7 @@ fn bundles_doctest_imports(python: &str) {
                 print('plugins')
             "#},
         ),
+        ("runner.py", "import doctest\n"),
         ("plugins/first.py", "import helper\n"),
         ("plugins/second.py", "print('second')\nNAME = 1\n"),
         ("helper.py", "print('helper')\n"),
