@@ -6,7 +6,8 @@
 
 use std::{
     cell::{Cell, RefCell},
-    mem::ManuallyDrop,
+    fmt::{self, Debug, Formatter},
+    mem::{self, ManuallyDrop},
     sync::OnceLock,
     thread::{self, LocalKey, ThreadId},
 };
@@ -66,6 +67,13 @@ impl Module {
         key.with(|module| module.0.get() == State::Running)
     }
 
+    /// Whether the module's initializer has started or finished, as a module
+    /// present in `sys.modules`.
+    #[must_use]
+    pub fn loaded(key: &'static LocalKey<Self>) -> bool {
+        key.with(|module| module.0.get() != State::New)
+    }
+
     /// Check that import machinery has attached a submodule to its package.
     ///
     /// # Errors
@@ -115,13 +123,29 @@ impl Owner {
     }
 }
 
+enum Slot<T> {
+    Unbound,
+    Bound(ManuallyDrop<T>),
+    Lazy(fn() -> Result<T>),
+}
+
+impl<T: Debug> Debug for Slot<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unbound => f.write_str("Unbound"),
+            Self::Bound(value) => f.debug_tuple("Bound").field(value).finish(),
+            Self::Lazy(_) => f.write_str("Lazy(..)"),
+        }
+    }
+}
+
 /// A module-level name, unbound until the module's code assigns it.
 ///
 /// The value a name holds when its thread ends is never dropped, since code
 /// that this runs could read names that are already gone. Python does not
 /// promise to call `__del__` at exit either.
 #[derive(Debug)]
-pub struct Global<T>(RefCell<Option<ManuallyDrop<T>>>);
+pub struct Global<T>(RefCell<Slot<T>>);
 
 impl<T> Default for Global<T> {
     fn default() -> Self {
@@ -133,7 +157,7 @@ impl<T> Global<T> {
     /// An unbound name.
     #[must_use]
     pub const fn new() -> Self {
-        Self(RefCell::new(None))
+        Self(RefCell::new(Slot::Unbound))
     }
 
     /// Unbind the name, as a module whose code runs again starts with an
@@ -141,8 +165,36 @@ impl<T> Global<T> {
     pub fn clear(key: &'static LocalKey<Self>) {
         // The old value drops outside the access, since dropping it can run
         // code that reads the name again.
-        let old = key.with(|global| global.0.take());
-        drop(old.map(ManuallyDrop::into_inner));
+        let old = key.with(|global| mem::replace(&mut *global.0.borrow_mut(), Slot::Unbound));
+        if let Slot::Bound(value) = old {
+            drop(ManuallyDrop::into_inner(value));
+        }
+    }
+
+    /// Delete the name, raising `NameError` if it is unbound, without running
+    /// a pending lazy import.
+    ///
+    /// # Errors
+    ///
+    /// Raises `NameError` if the name is currently unbound.
+    pub fn delete(key: &'static LocalKey<Self>, name: &str) -> Result<()> {
+        let old = key.with(|global| mem::replace(&mut *global.0.borrow_mut(), Slot::Unbound));
+        match old {
+            Slot::Unbound => Err(raise!(NameError, "name '{name}' is not defined")),
+            Slot::Bound(value) => {
+                drop(ManuallyDrop::into_inner(value));
+                Ok(())
+            }
+            Slot::Lazy(_) => Ok(()),
+        }
+    }
+
+    /// Bind the name to a lazy import resolver that runs on first read.
+    pub fn store_lazy(key: &'static LocalKey<Self>, resolve: fn() -> Result<T>) {
+        let old = key.with(|global| mem::replace(&mut *global.0.borrow_mut(), Slot::Lazy(resolve)));
+        if let Slot::Bound(value) = old {
+            drop(ManuallyDrop::into_inner(value));
+        }
     }
 }
 
@@ -162,12 +214,56 @@ impl<T: Clone + 'static> Global<T> {
     /// reading the name while computing it is allowed.
     pub fn store(key: &'static LocalKey<Self>, value: T) {
         // As in `clear`, the old value drops outside the access.
-        let old = key.with(|global| global.0.replace(Some(ManuallyDrop::new(value))));
-        drop(old.map(ManuallyDrop::into_inner));
+        let old = key.with(|global| {
+            mem::replace(
+                &mut *global.0.borrow_mut(),
+                Slot::Bound(ManuallyDrop::new(value)),
+            )
+        });
+        if let Slot::Bound(value) = old {
+            drop(ManuallyDrop::into_inner(value));
+        }
     }
 
-    fn load(key: &'static LocalKey<Self>) -> Option<T> {
-        key.with(|global| global.0.borrow().as_deref().cloned())
+    /// Read an already-bound value without running a pending lazy import.
+    #[must_use]
+    pub fn try_bound(key: &'static LocalKey<Self>) -> Option<T> {
+        key.with(|global| match &*global.0.borrow() {
+            Slot::Bound(value) => Some((**value).clone()),
+            Slot::Unbound | Slot::Lazy(_) => None,
+        })
+    }
+
+    fn load(key: &'static LocalKey<Self>) -> Result<Option<T>> {
+        let state = key.with(|global| match &*global.0.borrow() {
+            Slot::Bound(value) => Ok(Some((**value).clone())),
+            Slot::Unbound => Ok(None),
+            Slot::Lazy(resolve) => Err(*resolve),
+        });
+        match state {
+            Ok(value) => Ok(value),
+            Err(resolve) => {
+                // Run the resolver outside any borrow of `Global`.
+                let value = resolve()?;
+                // Replace the slot only if it is still lazy, preserving any
+                // rebind or delete that happened while the resolver ran.
+                let old = key.with(|global| {
+                    let mut slot = global.0.borrow_mut();
+                    if matches!(*slot, Slot::Lazy(_)) {
+                        Some(mem::replace(
+                            &mut *slot,
+                            Slot::Bound(ManuallyDrop::new(value.clone())),
+                        ))
+                    } else {
+                        None
+                    }
+                });
+                if let Some(Slot::Bound(old)) = old {
+                    drop(ManuallyDrop::into_inner(old));
+                }
+                Ok(Some(value))
+            }
+        }
     }
 
     /// Read a value that the module's code always stores before any code
@@ -179,12 +275,12 @@ impl<T: Clone + 'static> Global<T> {
     /// rules out.
     #[must_use]
     pub fn get(key: &'static LocalKey<Self>) -> T {
-        Self::load(key).expect("the module stores the value before any code reads it")
+        Self::try_bound(key).expect("the module stores the value before any code reads it")
     }
 
     /// Read the value, which the first read makes with `make`.
     pub fn cached(key: &'static LocalKey<Self>, make: impl FnOnce() -> T) -> T {
-        Self::load(key).unwrap_or_else(|| {
+        Self::try_bound(key).unwrap_or_else(|| {
             let value = make();
             Self::store(key, value.clone());
             value
@@ -195,18 +291,20 @@ impl<T: Clone + 'static> Global<T> {
     ///
     /// # Errors
     ///
-    /// Raises `NameError` if the module has not assigned the name yet.
+    /// Raises `NameError` if the module has not assigned the name yet, or any
+    /// exception raised by a lazy import resolver.
     pub fn name(key: &'static LocalKey<Self>, name: &str) -> Result<T> {
-        Self::load(key).ok_or_else(|| raise!(NameError, "name '{name}' is not defined"))
+        Self::load(key)?.ok_or_else(|| raise!(NameError, "name '{name}' is not defined"))
     }
 
     /// Read the name as an attribute of its module, as `module.name` does.
     ///
     /// # Errors
     ///
-    /// Raises `AttributeError` if the module has not assigned the name.
+    /// Raises `AttributeError` if the module has not assigned the name, or any
+    /// exception raised by a lazy import resolver.
     pub fn attribute(key: &'static LocalKey<Self>, module: &str, name: &str) -> Result<T> {
-        Self::load(key).ok_or_else(|| {
+        Self::load(key)?.ok_or_else(|| {
             raise!(
                 AttributeError,
                 "module '{module}' has no attribute '{name}'"
@@ -218,9 +316,10 @@ impl<T: Clone + 'static> Global<T> {
     ///
     /// # Errors
     ///
-    /// Raises `ImportError` if the module has not assigned the name.
+    /// Raises `ImportError` if the module has not assigned the name, or any
+    /// exception raised by a lazy import resolver.
     pub fn import(key: &'static LocalKey<Self>, module: &str, name: &str) -> Result<T> {
-        Self::load(key)
+        Self::load(key)?
             .ok_or_else(|| raise!(ImportError, "cannot import name '{name}' from '{module}'"))
     }
 }
