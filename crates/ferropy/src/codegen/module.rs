@@ -246,6 +246,7 @@ pub(super) fn runtime_imports(used: &HashSet<String>) -> TokenStream {
         "PyList",
         "PyNumber",
         "PySet",
+        "PySlice",
         "PyTuple",
         "Source",
         "Truth",

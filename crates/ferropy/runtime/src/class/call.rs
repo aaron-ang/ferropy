@@ -5,7 +5,8 @@ use std::array;
 
 use crate::{
     Class, Complex64, Encoding, Errors, Exception, ExceptionKind, PyBytes, PyDict, PyFrozenSet,
-    PyInt, PyList, PyNumber, PySet, PyTuple, Result, Source, Truth, TryTruth, Value, WeakRef,
+    PyInt, PyList, PyNumber, PySet, PySlice, PyTuple, Result, Source, Truth, TryTruth, Value,
+    WeakRef,
     arguments::{Arguments, Kind, Parameter},
     function::{self, Passed},
     identity, lazy, object, parse, raise,
@@ -170,6 +171,7 @@ impl Class {
             Self::FrozenSet => PyFrozenSet::from_source(source(optional(arguments)?)?)?.into(),
             Self::Dict => dict(arguments)?.into(),
             Self::WeakRef => weakref(arguments)?.into(),
+            Self::Slice => slice(arguments)?.into(),
             Self::Program(class) => {
                 if let Some(construct) = class.construct {
                     return construct(arguments);
@@ -180,6 +182,28 @@ impl Class {
                 Exception::called(kind, name, &arguments)?.into()
             }
         })
+    }
+}
+
+// Take the arguments of a class whose `parameters` all have defaults.
+fn slice(arguments: Passed<'_>) -> Result<PySlice> {
+    let arguments = function::unnamed("slice", arguments)?;
+    let mut positional = arguments.positional().into_iter();
+    let count = positional.len();
+    match (positional.next(), positional.next(), positional.next()) {
+        (Some(upper), None, None) => Ok(PySlice::new(Value::None, upper, Value::None)),
+        (Some(lower), Some(upper), None) => Ok(PySlice::new(lower, upper, Value::None)),
+        (Some(lower), Some(upper), Some(step)) if count == 3 => {
+            Ok(PySlice::new(lower, upper, step))
+        }
+        _ if count == 0 => Err(raise!(
+            TypeError,
+            "slice expected at least 1 argument, got 0"
+        )),
+        _ => Err(raise!(
+            TypeError,
+            "slice expected at most 3 arguments, got {count}"
+        )),
     }
 }
 

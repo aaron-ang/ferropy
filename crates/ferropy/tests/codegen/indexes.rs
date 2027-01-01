@@ -44,8 +44,8 @@ fn rejects_items_that_a_union_does_not_support() {
             return x[0] if isinstance(x[0], str) else ''
 
 
-        def sliced(x: str | list[int], y: list[int] | Bag) -> None:
-            print(x[0:1], y[0:1])  # type: ignore
+        def sliced(y: list[int] | Bag) -> None:
+            print(y[0:1])  # type: ignore
 
 
         def mistyped(x: list[int] | Bag, key: int) -> None:
@@ -56,12 +56,11 @@ fn rejects_items_that_a_union_does_not_support() {
             x[0] = 1  # type: ignore
 
 
-        print(narrowed([1]), sliced('', [1]), mistyped([1], 0), optional([1]))
+        print(narrowed([1]), sliced([1]), mistyped([1], 0), optional([1]))
     "}), @"
     input.py:7:12: error[unsupported-operation] narrowing a mutable container item without proving its current kind is not supported
-    input.py:11:11: error[unsupported-union] `x` has union type str | list[int] where it needs one type
-    input.py:11:19: error[unsupported-syntax] suppressing the type error `invalid-argument-type` is not supported
-    input.py:11:19: error[unsupported-syntax] slicing an object is not supported
+    input.py:11:11: error[unsupported-syntax] suppressing the type error `invalid-argument-type` is not supported
+    input.py:11:11: error[unsupported-syntax] `[]` that can call `Bag.__getitem__` with a type that it does not accept is not supported
     input.py:15:11: error[unsupported-syntax] suppressing the type error `invalid-argument-type` is not supported
     input.py:15:11: error[unsupported-syntax] `[]` that can call `Bag.__getitem__` with a type that it does not accept is not supported
     input.py:19:5: error[unsupported-union] `x` has union type list[int] | None where it needs one type
@@ -285,5 +284,141 @@ fn an_inherited_index_method_needs_no_direct_use() {
 
         items: list[Base] = [Base(), Child()]
         print(bytes(items))
+    "});
+}
+
+#[test]
+fn slice_objects_work_as_first_class_values() {
+    differential::compare(indoc! {"
+        from __future__ import annotations
+
+        def describe(s: slice[int | None, int | None, int | None]) -> None:
+            print(repr(s), s.start, s.stop, s.step, bool(s), isinstance(s, slice), type(s).__name__)
+            print(s.indices(10), s.indices(0))
+
+
+        s1 = slice(5)
+        s2 = slice(1, 5)
+        s3 = slice(1, 8, 2)
+        s4 = slice(None, None, -1)
+        describe(s1)
+        describe(s2)
+        describe(s3)
+        describe(s4)
+
+        print(slice(1, 2) == slice(1, 2, None), slice(1, 2) != slice(1, 3))
+        print(slice(None, None, -1).indices(10**30))
+
+        xs = [10, 20, 30, 40, 50]
+        print(xs[s2], xs[s3], xs[s4])
+        print((1, 2, 3, 4, 5)[s2], 'abcdef'[s3], b'abcdef'[s4])
+        xs[s2] = [99, 88]
+        print(xs)
+        del xs[slice(0, 1)]
+        print(xs)
+        xs[slice(0, 1)] += [77]
+        print(xs)
+
+        def pick(seq: list[int], key: int | slice[int | None, int | None, int | None]) -> int | list[int]:
+            return seq[key]
+
+
+        print(pick([1, 2, 3, 4], 1), pick([1, 2, 3, 4], slice(1, 3)))
+
+        def cut_union(x: str | list[str]) -> str | list[str]:
+            return x[0:2]
+
+
+        print(cut_union('abcd'), cut_union(['a', 'b', 'c']))
+
+        cls = slice
+        print(repr(cls(2)), repr(cls(1, 4, 2)))
+        gen_target = [10, 20, 30, 40]
+        gen_target[slice(1, 3)] = (i for i in [99])
+        print(gen_target, type(gen_target[s2]).__name__)
+
+
+        class Plain:
+            pass
+
+
+        print(len(dict.fromkeys(['a'], Plain())))
+    "});
+}
+
+#[test]
+fn slice_errors_match_cpython() {
+    differential::compare_error(indoc! {"
+        print(type(hash(slice(1))).__name__)
+    "});
+    differential::compare_error(indoc! {"
+        print(slice(1, 5, 0).indices(10))
+    "});
+    differential::compare_error(indoc! {"
+        print(slice(1, 5, 1).indices(-1))
+    "});
+    differential::compare_error(indoc! {"
+        def zero_step(step: int) -> list[int]:
+            xs = [1, 2, 3]
+            return xs[slice(1, 2, step)]
+
+        print(zero_step(0))
+    "});
+    differential::compare_error(indoc! {"
+        s = slice('a', 2, 1)
+        print(s.indices(3))
+    "});
+}
+
+#[test]
+fn user_classes_support_slice_getitem_setitem_and_delitem() {
+    differential::compare(indoc! {"
+        from __future__ import annotations
+
+        class Buffer:
+            def __init__(self, data: list[int]) -> None:
+                self.data = data
+                self.log: list[str] = []
+
+            def __getitem__(self, key: int | slice[int | None, int | None, int | None]) -> int | list[int]:
+                self.log.append(f'get:{key!r}')
+                return self.data[key]
+
+            def __setitem__(
+                self,
+                key: int | slice[int | None, int | None, int | None],
+                value: int | list[int],
+            ) -> None:
+                self.log.append(f'set:{key!r}={value!r}')
+                if isinstance(key, slice) and isinstance(value, list):
+                    self.data[key] = value
+                elif isinstance(key, int) and isinstance(value, int):
+                    self.data[key] = value
+
+            def __delitem__(self, key: int | slice[int | None, int | None, int | None]) -> None:
+                self.log.append(f'del:{key!r}')
+                del self.data[key]
+
+
+        buf = Buffer([10, 20, 30, 40, 50])
+        print(buf[1:4])
+        print(buf[::2])
+        print(buf[slice(1, 3)])
+        buf[1:3] = [99]
+        print(buf.data)
+        del buf[0:1]
+        print(buf.data)
+        a, *buf[1:2] = [1, 2, 3]
+        print(a, buf.data)
+        print(buf.log)
+
+
+        class Raw:
+            def __getitem__(self, key: slice[object, object, object]) -> str:
+                return f'{key.start}:{key.stop}:{key.step}'
+
+
+        raw = Raw()
+        print(raw['a':'z':0])
     "});
 }

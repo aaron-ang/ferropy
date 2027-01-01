@@ -764,7 +764,11 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
         {
             return;
         }
-        if self.generator(expr) || self.module_attribute(expr) || self.own_attribute(expr) {
+        if self.generator(expr)
+            || self.module_attribute(expr)
+            || self.own_attribute(expr)
+            || self.slice_attribute(expr)
+        {
             return;
         }
         if self.named_function(expr) || self.builtin_method(expr) {
@@ -791,7 +795,8 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
                 }
                 self.visit_expr(base);
             }
-            // A slice object has no Rust type. Only its bounds are values.
+            // Only the bounds of a slice expression need value checks; the slice
+            // itself is a `slice` object.
             Expr::Subscript(sub) if let Expr::Slice(slice) = sub.slice.as_ref() => {
                 self.visit_expr(&sub.value);
                 let bounds = [&slice.lower, &slice.upper, &slice.step];
@@ -836,5 +841,22 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Expr::Await(awaited) => self.visit_awaited(expr, awaited),
             _ => visitor::walk_expr(self, expr),
         }
+    }
+}
+
+impl<'a> Validator<'a, '_> {
+    fn slice_attribute(&mut self, expr: &'a Expr) -> bool {
+        let Expr::Attribute(attr) = expr else {
+            return false;
+        };
+        if !attr.ctx.is_load()
+            || !matches!(attr.attr.as_str(), "start" | "stop" | "step")
+            || self.operand_type(&attr.value) != Some(RustType::Slice)
+        {
+            return false;
+        }
+        self.check_type(expr);
+        self.visit_expr(&attr.value);
+        true
     }
 }

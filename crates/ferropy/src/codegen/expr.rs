@@ -61,7 +61,7 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
             let value = stmt::ungroup(value);
             quote!(PyNumber::from(#value))
         }
-        RustType::Int | RustType::Number => quote!(#value.to_str()?),
+        RustType::Int | RustType::Number | RustType::Slice => quote!(#value.to_str()?),
         List
         | Dict
         | Tuple
@@ -119,6 +119,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             Tuple => ("tuple", ty),
             RustType::Set => ("set", ty),
             RustType::FrozenSet => ("frozenset", ty),
+            RustType::Slice => ("slice", ty),
             RustType::Function => ("function", ty),
             RustType::Class => ("class", ty),
             RustType::None => ("unit", ty),
@@ -239,6 +240,7 @@ impl Emitter<'_, '_> {
                 Tuple => quote!(rt::Class::Tuple),
                 RustType::Set => quote!(rt::Class::Set),
                 RustType::FrozenSet => quote!(rt::Class::FrozenSet),
+                RustType::Slice => quote!(rt::Class::Slice),
                 RustType::None => quote!(rt::Class::NoneType),
                 RustType::Function | RustType::Callable(_) => {
                     // A class, and an object of a class with `__call__`, are callable too.
@@ -755,6 +757,16 @@ impl Emitter<'_, '_> {
                 let elements = self.elements(&tuple.elts)?;
                 quote!(PyTuple::new(#elements))
             }
+            Expr::Slice(slice) => {
+                let mut bound = |expr: &Option<Box<Expr>>| -> Result<TokenStream> {
+                    expr.as_deref()
+                        .map_or_else(|| Ok(quote!(Value::None)), |expr| self.boxed(expr))
+                };
+                let lower = bound(&slice.lower)?;
+                let upper = bound(&slice.upper)?;
+                let step = bound(&slice.step)?;
+                return Ok((quote!(PySlice::new(#lower, #upper, #step)), RustType::Slice));
+            }
             Expr::Dict(dict) => self.dict(dict)?,
             Expr::ListComp(comprehension) => self.list_comprehension(comprehension)?,
             Expr::DictComp(comprehension) => self.dict_comprehension(comprehension)?,
@@ -1011,6 +1023,13 @@ impl Emitter<'_, '_> {
         }
         if let Some(read) = self.member(attr, inferred, consumption)? {
             return self.widened(read, inferred, attr.start());
+        }
+        if matches!(attr.attr.as_str(), "start" | "stop" | "step")
+            && self.ty(attr.value.as_ref())? == RustType::Slice
+        {
+            let (value, _) = self.borrowed(&attr.value)?;
+            let part = format_ident!("{}", attr.attr.as_str());
+            return unbox(quote!(#value.#part()), inferred);
         }
         if !matches!(attr.attr.as_str(), "real" | "imag") {
             bail!("{}: unsupported expression", self.location(attr.start()));

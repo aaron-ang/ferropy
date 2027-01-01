@@ -101,15 +101,17 @@ fn slice_errors() {
 }
 
 #[test]
-fn rejects_slice_assignment_to_dicts() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        d: dict[slice, list[int]] = {}
-        d[1:2] = [3]
-        d[1:2] += [3]
-    "}), @"
-    input.py:2:1: error[unsupported-operation] assigning to a slice of `dict[slice[Any, Any, Any], list[int]]` is not supported
-    input.py:3:1: error[unsupported-operation] assigning to a slice of `dict[slice[Any, Any, Any], list[int]]` is not supported
-    ");
+fn slice_assignment_to_dicts() {
+    // Slices became hashable in Python 3.12.
+    differential::compare_since(
+        "3.12",
+        indoc! {"
+            d: dict[slice, list[int]] = {}
+            d[1:2] = [3]
+            d[1:2] += [4]
+            print(d[1:2])
+        "},
+    );
 }
 
 #[test]

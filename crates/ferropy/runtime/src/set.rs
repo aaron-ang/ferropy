@@ -13,8 +13,8 @@ use hashbrown::HashTable;
 use num_bigint::BigInt;
 
 use crate::{
-    Exception, ExceptionKind, Generator, Iterable, PyDict, PyInt, PyList, PyTuple, Result, Value,
-    View,
+    Exception, ExceptionKind, Generator, Iterable, PyDict, PyInt, PyList, PySlice, PyTuple, Result,
+    Value, View,
     compare::{self, Order},
     hash,
     key::{self, Candidates, Key, Undecided},
@@ -1197,6 +1197,7 @@ impl Drop for PyFrozenSet {
 enum Comparison {
     // Items from the index on.
     Tuple(PyTuple, PyTuple, usize),
+    Slice(PySlice, PySlice, usize),
     // Each element of `left` looked up in the set `right`, through the
     // buckets in `candidates` whose hash matches the current element.
     Subset {
@@ -1244,6 +1245,9 @@ fn start(a: &Value, b: &Value) -> Option<Start> {
         (Value::Tuple(x), Value::Tuple(y)) => {
             Start::Nested(Comparison::Tuple(x.clone(), y.clone(), 0))
         }
+        (Value::Slice(x), Value::Slice(y)) => {
+            Start::Nested(Comparison::Slice(x.clone(), y.clone(), 0))
+        }
         (Value::Set(_) | Value::FrozenSet(_), Value::Set(_) | Value::FrozenSet(_)) => {
             if let (Some(x), Some(y)) = (cached(a), cached(b))
                 && x != y
@@ -1270,6 +1274,17 @@ impl Comparison {
     fn resume(&mut self, equal: Option<bool>) -> Resume {
         match self {
             Self::Tuple(left, right, index) => {
+                if equal == Some(false) {
+                    return Resume::Equal(false);
+                }
+                let i = *index;
+                *index += 1;
+                match (left.values().get(i), right.values().get(i)) {
+                    (Some(a), Some(b)) => Resume::Compare(a.clone(), b.clone()),
+                    _ => Resume::Equal(true),
+                }
+            }
+            Self::Slice(left, right, index) => {
                 if equal == Some(false) {
                     return Resume::Equal(false);
                 }

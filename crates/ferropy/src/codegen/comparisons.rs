@@ -178,11 +178,14 @@ impl Emitter<'_, '_> {
         }
         let (a, l) = self.borrowed_operand(left)?;
         let (b, r) = self.borrowed_operand(right)?;
-        if l == r && !ordering && matches!(l, List | Dict | Tuple | RustType::WeakRef) {
+        if l == r
+            && !ordering
+            && matches!(l, List | Dict | Tuple | RustType::WeakRef | RustType::Slice)
+        {
             let test = quote!(#a.equals(&#b)?);
             return Ok(negate_if(*op != CmpOp::Eq, test));
         }
-        if l == r && ordering && matches!(l, List | Tuple) {
+        if l == r && ordering && matches!(l, List | Tuple | RustType::Slice) {
             self.check_ordered_pair(*op, &cmp.operands[index], &cmp.operands[index + 1])?;
             let order = order(*op);
             return Ok(quote!(#a.compare(&#b, #order)?));

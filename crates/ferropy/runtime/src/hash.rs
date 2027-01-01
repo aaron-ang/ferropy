@@ -11,7 +11,7 @@ use foldhash::fast::{FoldHasher, RandomState};
 use num_bigint::Sign;
 use num_traits::ToPrimitive;
 
-use crate::{Complex64, PyInt, PyTuple, Value, key::Refusal};
+use crate::{Complex64, PyInt, Python, Value, key::Refusal, python};
 
 // The `sys.hash_info` values of 64-bit builds: `width` less 3 bits, `inf`
 // and `imag`.
@@ -27,10 +27,12 @@ const NONE: i64 = 0xfca8_6420;
 ///
 /// # Errors
 /// Returns the type of the first unhashable object found, which is possibly
-/// inside a tuple, or what a `__hash__` raised.
+/// inside a tuple or slice, or what a `__hash__` raised.
 pub(crate) fn hash(value: &Value) -> Result<i64, Refusal> {
     match value {
-        Value::Tuple(tuple) => sequence(tuple),
+        Value::Tuple(tuple) => sequence(tuple.values(), 0),
+        Value::Slice(_) if python::current() < Python::V3_12 => Err(Refusal::Unhashable("slice")),
+        Value::Slice(slice) => sequence(slice.values(), 1),
         _ => single(value),
     }
 }
@@ -77,7 +79,11 @@ fn single(value: &Value) -> Result<i64, Refusal> {
             signed(state.finish().cast_signed())
         }
         Value::WeakRef(weak) => weak.hash()?,
-        Value::Tuple(tuple) => sequence(tuple)?,
+        Value::Tuple(tuple) => sequence(tuple.values(), 0)?,
+        Value::Slice(_) if python::current() < Python::V3_12 => {
+            return Err(Refusal::Unhashable("slice"));
+        }
+        Value::Slice(slice) => sequence(slice.values(), 1)?,
         Value::List(_) | Value::Dict(_) | Value::Set(_) => {
             return Err(Refusal::Unhashable(value.type_name()));
         }
@@ -108,21 +114,29 @@ pub(crate) fn combine(len: usize, sum: u64) -> i64 {
     signed(state.finish().cast_signed())
 }
 
-// Combine the hashes of a tuple's elements. A heap stack of the tuples around
-// the current one keeps deep keys from overflowing.
-fn sequence(tuple: &PyTuple) -> Result<i64, Refusal> {
-    let enter = |tuple: &'_ PyTuple| {
+// Combine the hashes of a tuple's or slice's elements. A heap stack of the
+// surrounding sequences keeps deep keys from overflowing.
+fn sequence(values: &[Value], tag: u8) -> Result<i64, Refusal> {
+    let enter = |values: &[Value], tag: u8| {
         let mut state = state();
-        state.write_usize(tuple.values().len());
+        state.write_u8(tag);
+        state.write_usize(values.len());
         state
     };
     let mut outer: Vec<(slice::Iter<Value>, FoldHasher)> = Vec::new();
-    let (mut items, mut combined) = (tuple.values().iter(), enter(tuple));
+    let (mut items, mut combined) = (values.iter(), enter(values, tag));
     loop {
         match items.next() {
             Some(Value::Tuple(inner)) => {
                 outer.push((items, combined));
-                (items, combined) = (inner.values().iter(), enter(inner));
+                (items, combined) = (inner.values().iter(), enter(inner.values(), 0));
+            }
+            Some(Value::Slice(_)) if python::current() < Python::V3_12 => {
+                return Err(Refusal::Unhashable("slice"));
+            }
+            Some(Value::Slice(inner)) => {
+                outer.push((items, combined));
+                (items, combined) = (inner.values().iter(), enter(inner.values(), 1));
             }
             Some(item) => combined.write_i64(single(item)?),
             None => {

@@ -194,7 +194,8 @@ impl<'a, 'db> Validator<'a, 'db> {
                     | RustType::Dict
                     | RustType::Tuple
                     | RustType::Set
-                    | RustType::FrozenSet,
+                    | RustType::FrozenSet
+                    | RustType::Slice,
                 ) => Some(None),
                 Ok(RustType::Object(class)) => Some(Some(class.index)),
                 _ => None,
@@ -805,8 +806,11 @@ impl<'a, 'db> Validator<'a, 'db> {
         for concrete in self.program.classes.family(class) {
             let name = self.classes.entries[concrete].statement.name.as_str();
             let Some(method) = self.special_method(concrete, Dunder::Contains) else {
-                // Without `__contains__`, `in` searches the items of `__iter__`.
-                if self.classes.defined(concrete, Dunder::Iter).is_some() {
+                // Without `__contains__`, `in` searches the items of `__iter__`
+                // or `__getitem__`.
+                if self.classes.defined(concrete, Dunder::Iter).is_some()
+                    || self.iterates_by_index(concrete)
+                {
                     continue;
                 }
                 return Some(format!(

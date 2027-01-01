@@ -1,8 +1,8 @@
 //! Check the items of an object: `[]` calls the class's `__getitem__`, `[]=`
-//! its `__setitem__`, and `del` its `__delitem__`. A slice of an object is
-//! rejected, and so is a key or value that a method does not accept, or a
-//! result that the expression does not have. A class without the method
-//! raises `TypeError` at run time, so it is not rejected here.
+//! its `__setitem__`, and `del` its `__delitem__`. A key or value that a method
+//! does not accept, or a result that the expression does not have, is rejected.
+//! A class without the method raises `TypeError` at run time, so it is not
+//! rejected here.
 
 use ruff_python_ast::{Expr, ExprSubscript};
 use ruff_text_size::Ranged;
@@ -31,14 +31,6 @@ impl Access {
         }
     }
 
-    fn slice(self) -> &'static str {
-        match self {
-            Self::Get => "slicing an object",
-            Self::Set => "assigning to a slice of an object",
-            Self::Delete => "deleting a slice of an object",
-        }
-    }
-
     fn syntax(self) -> &'static str {
         match self {
             Self::Get => "`[]`",
@@ -58,12 +50,10 @@ impl Validator<'_, '_> {
         }
     }
 
-    // Reject the union types whose items the emitter cannot tell apart: a slice
-    // of one, and one with members that ty does not list.
+    // Reject union types whose items the emitter cannot tell apart: one with
+    // members that ty does not list.
     pub(super) fn check_container(&mut self, sub: &ExprSubscript) {
-        let classes = self.searched_classes(&sub.value);
-        // `check_item` reports the slice of an object.
-        if classes.is_none_or(|classes| sub.slice.is_slice_expr() && classes.is_empty()) {
+        if self.searched_classes(&sub.value).is_none() {
             self.check_union(&sub.value);
         }
     }
@@ -81,11 +71,11 @@ impl Validator<'_, '_> {
         if classes.is_empty() {
             return false;
         }
-        if sub.slice.is_slice_expr() {
-            self.unsupported(sub.range(), &Unsupported::new(access.slice(), false));
-            return true;
-        }
-        let key = self.operand_type(&sub.slice);
+        let key = if sub.slice.is_slice_expr() {
+            Some(RustType::Slice)
+        } else {
+            self.operand_type(&sub.slice)
+        };
         let result = self.operand_type(expr);
         let error = classes
             .into_iter()

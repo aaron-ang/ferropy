@@ -207,7 +207,7 @@ pub(crate) fn implicit(model: &SemanticModel, name: &ExprName) -> bool {
     helpers::is_dunder(&name.id) && unbound(model, name)
 }
 
-const CLASSES: [(&str, &str); 11] = [
+const CLASSES: [(&str, &str); 12] = [
     ("bool", "Bool"),
     ("int", "Int"),
     ("float", "Float"),
@@ -219,6 +219,7 @@ const CLASSES: [(&str, &str); 11] = [
     ("tuple", "Tuple"),
     ("set", "Set"),
     ("frozenset", "FrozenSet"),
+    ("slice", "Slice"),
 ];
 
 pub(crate) fn builtin_class(model: &SemanticModel, expr: &Expr) -> Option<&'static str> {

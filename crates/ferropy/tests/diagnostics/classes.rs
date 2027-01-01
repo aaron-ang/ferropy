@@ -1774,17 +1774,16 @@ fn item_methods() {
     insta::assert_snapshot!(errors, @r#"
     input.py:17:9: error[unsupported-syntax] `__delitem__` with parameters other than the 2 that Python passes by position is not supported
     input.py:27:11: error[invalid-argument-type] Method `__getitem__` of type `bound method Plain.__getitem__(key: int) -> int` cannot be called with key of type `slice[Literal[1], Literal[2], None]` on object of type `Plain`
-    input.py:27:11: error[unsupported-syntax] slicing an object is not supported
+    input.py:27:11: error[unsupported-syntax] `[]` that can call `Plain.__getitem__` with a type that it does not accept is not supported
     input.py:27:23: error[invalid-argument-type] Method `__getitem__` of type `bound method Narrow.__getitem__(key: str) -> int` cannot be called with key of type `Literal[1]` on object of type `Narrow`
     input.py:27:23: error[unsupported-syntax] `[]` that can call `Narrow.__getitem__` with a type that it does not accept is not supported
     input.py:27:34: error[unsupported-syntax] attribute `__getitem__` is not supported yet
     input.py:28:5: error[unsupported-syntax] `[]=` that can call `Store.__setitem__` with a type that it does not accept is not supported
     input.py:28:5: error[invalid-assignment] Invalid subscript assignment with key of type `Literal[1]` and value of type `Literal["text"]` on object of type `Store`
-    input.py:29:5: error[unsupported-syntax] assigning to a slice of an object is not supported
+    input.py:29:5: error[unsupported-syntax] `[]=` that can call `Store.__setitem__` with a type that it does not accept is not supported
     input.py:29:5: error[invalid-assignment] Invalid subscript assignment with key of type `slice[Literal[1], Literal[2], None]` and value of type `list[int]` on object of type `Store`
     input.py:30:9: error[invalid-argument-type] Method `__delitem__` of type `bound method Remove.__delitem__(key: int, extra: int) -> None` cannot be called with key of type `Literal[1]` on object of type `Remove`
     input.py:31:9: error[not-subscriptable] Cannot delete subscript on object of type `Plain` with no `__delitem__` method
-    input.py:31:9: error[unsupported-syntax] deleting a slice of an object is not supported
     "#);
 }
 
@@ -1795,8 +1794,8 @@ fn item_iteration_and_unpacking() {
 
 
         class Box:
-            def __getitem__(self, key: int) -> int:
-                return key
+            def __getitem__(self, key: str) -> int:
+                return 0
 
 
         def walk(box: Box) -> Iterator[int]:
@@ -1825,15 +1824,26 @@ fn item_iteration_and_unpacking() {
         either([1])
     "});
     insta::assert_snapshot!(errors, @r#"
+    input.py:10:16: error[not-iterable] Object of type `Box` is not iterable
     input.py:10:16: error[unsupported-syntax] iterating over an object is not supported
+    input.py:14:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:14:17: error[unsupported-syntax] iterating over an object is not supported
+    input.py:16:21: error[not-iterable] Object of type `Box` is not iterable
+    input.py:16:21: error[unsupported-syntax] iterating over an object is not supported
     input.py:16:21: error[unsupported-syntax] unpacking an object is not supported
+    input.py:17:23: error[not-iterable] Object of type `Box` is not iterable
     input.py:17:23: error[unsupported-syntax] iterating over an object is not supported
+    input.py:17:29: error[unsupported-operator] Operator `in` is not supported between objects of type `Literal[1]` and `Box`
     input.py:17:29: error[unsupported-syntax] `in` on an object of `Box`, which has no `__contains__` or `__iter__` is not supported
+    input.py:18:19: error[not-iterable] Object of type `Box` is not iterable
     input.py:18:20: error[unsupported-syntax] unpacking an object is not supported
+    input.py:20:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:20:17: error[unsupported-syntax] unpacking an object is not supported
+    input.py:21:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:21:26: error[unsupported-syntax] unpacking an object is not supported
+    input.py:26:17: error[not-iterable] Object of type `Box | list[int]` may not be iterable
     input.py:26:17: error[unsupported-syntax] iterating over an object is not supported
+    input.py:28:13: error[not-iterable] Object of type `Box | list[int]` may not be iterable
     input.py:28:13: error[unsupported-syntax] iterating over an object is not supported
     "#);
 }
@@ -1848,8 +1858,8 @@ fn unpacking_items_of_an_object_reports_objects() {
 
 
         class Box:
-            def __getitem__(self, key: int) -> int:
-                return key
+            def __getitem__(self, key: str) -> int:
+                return 0
 
 
         class Boxes:
@@ -1897,12 +1907,16 @@ fn unpacking_items_of_an_object_reports_objects() {
             for a, b in more:
                 print(a, b)
             (box,) = boxes
-            print(box[0])
+            print(box['a'])
     "});
     insta::assert_snapshot!(errors, @"
     input.py:43:6: error[unsupported-syntax] unpacking an object is not supported
+    input.py:43:17: error[not-iterable] Object of type `Box` is not iterable
+    input.py:44:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:44:17: error[unsupported-syntax] unpacking an object is not supported
+    input.py:46:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:46:17: error[unsupported-syntax] unpacking an object is not supported
+    input.py:48:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:48:17: error[unsupported-syntax] unpacking an iterable whose elements ty does not give is not supported
     ");
 }
@@ -1911,8 +1925,8 @@ fn unpacking_items_of_an_object_reports_objects() {
 fn unpacking_elements_of_an_iterable_reports_objects() {
     let errors = report(indoc! {"
         class Box:
-            def __getitem__(self, key: int) -> int:
-                return key
+            def __getitem__(self, key: str) -> int:
+                return 0
 
 
         def loop(boxes: list[Box]) -> None:
@@ -1997,24 +2011,31 @@ fn unpacking_elements_of_an_iterable_reports_objects() {
                 print(a, b)
     "});
     insta::assert_snapshot!(errors, @"
+    input.py:7:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:7:17: error[unsupported-syntax] unpacking an object is not supported
     input.py:12:5: error[unsupported-syntax] unpacking an object is not supported
+    input.py:12:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:17:12: error[unsupported-syntax] unpacking an object is not supported
+    input.py:17:22: error[not-iterable] Object of type `Box` is not iterable
+    input.py:24:27: error[not-iterable] Object of type `Box` is not iterable
     input.py:24:27: error[unsupported-syntax] unpacking an object is not supported
+    input.py:39:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:39:17: error[unsupported-syntax] unpacking an object is not supported
+    input.py:41:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:41:17: error[unsupported-syntax] unpacking an object is not supported
     input.py:56:12: error[unsupported-syntax] unpacking an object is not supported
     input.py:56:22: error[unsupported-union] `table` has union type dict[str, Box] | Safe where it needs one type
-    input.py:56:22: error[unsupported-type] `table.items()` has type dict_items[str, Box] | list[tuple[str, tuple[int, int]]]
+    input.py:56:22: error[not-iterable] Object of type `Box` is not iterable
     input.py:58:17: error[unsupported-union] `table` has union type dict[str, Box] | Safe where it needs one type
+    input.py:58:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:58:17: error[unsupported-syntax] unpacking an object is not supported
-    input.py:58:17: error[unsupported-type] `table.values()` has type dict_values[str, Box] | list[tuple[int, int]]
     input.py:60:17: error[unsupported-union] `boxes` has union type dict[str, tuple[int, int]] | Source where it needs one type
+    input.py:60:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:60:17: error[unsupported-syntax] unpacking an object is not supported
-    input.py:60:17: error[unsupported-type] `boxes.values()` has type dict_values[str, tuple[int, int]] | list[Box]
     input.py:65:17: error[unsupported-union] `table` has union type dict[Box, int] | Source where it needs one type
+    input.py:65:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:65:17: error[unsupported-syntax] unpacking an object is not supported
-    input.py:65:17: error[unsupported-type] `table.keys()` has type dict_keys[Box, int] | list[tuple[int, int]]
+    input.py:84:17: error[not-iterable] Object of type `Box` is not iterable
     input.py:84:17: error[unsupported-syntax] unpacking an object is not supported
     ");
 }
@@ -2081,10 +2102,10 @@ fn conversion_methods_report_their_types() {
 }
 
 #[test]
-fn slices_of_objects_are_rejected_in_every_target() {
+fn slices_of_objects_with_wrong_key_type_are_rejected_in_every_target() {
     let errors = report(indoc! {"
         class Box:
-            def __setitem__(self, key: object, value: object) -> None:
+            def __setitem__(self, key: int, value: object) -> None:
                 pass
 
 
@@ -2095,9 +2116,12 @@ fn slices_of_objects_are_rejected_in_every_target() {
                 print(a)
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:7:9: error[unsupported-syntax] assigning to a slice of an object is not supported
-    input.py:8:7: error[unsupported-syntax] assigning to a slice of an object is not supported
-    input.py:9:9: error[unsupported-syntax] assigning to a slice of an object is not supported
+    input.py:7:9: error[unsupported-syntax] `[]=` that can call `Box.__setitem__` with a type that it does not accept is not supported
+    input.py:7:9: error[invalid-assignment] Invalid subscript assignment with key of type `slice[Literal[1], Literal[2], None]` and value of type `list[int]` on object of type `Box`
+    input.py:8:7: error[unsupported-syntax] `[]=` that can call `Box.__setitem__` with a type that it does not accept is not supported
+    input.py:8:7: error[invalid-assignment] Invalid subscript assignment with key of type `slice[Literal[2], Literal[3], None]` and value of type `Literal[1]` on object of type `Box`
+    input.py:9:9: error[unsupported-syntax] `[]=` that can call `Box.__setitem__` with a type that it does not accept is not supported
+    input.py:9:9: error[invalid-assignment] Invalid subscript assignment with key of type `slice[Literal[3], Literal[4], None]` and value of type `Literal[1]` on object of type `Box`
     ");
 }
 
@@ -2155,17 +2179,22 @@ fn union_protocols_stay_rejected_where_a_member_lacks_them() {
                 yield 1
 
 
+        class StrKey:
+            def __getitem__(self, i: str) -> int:
+                return 0
+
+
         class NoIter:
             def __getitem__(self, i: object) -> int:
                 return 0
 
 
         class Keyed:
-            def __getitem__(self, i: object) -> int:
+            def __getitem__(self, i: int) -> int:
                 return 0
 
 
-        def loop(x: Iter | NoIter) -> None:
+        def loop(x: Iter | StrKey) -> None:
             for item in x:
                 print(item)
 
@@ -2174,8 +2203,10 @@ fn union_protocols_stay_rejected_where_a_member_lacks_them() {
             return x[1:2]
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:20:17: error[unsupported-syntax] iterating over an object is not supported
-    input.py:25:12: error[unsupported-syntax] slicing an object is not supported
+    input.py:25:17: error[not-iterable] Object of type `Iter | StrKey` may not be iterable
+    input.py:25:17: error[unsupported-syntax] iterating over an object is not supported
+    input.py:30:12: error[invalid-argument-type] Method `__getitem__` of type `bound method Keyed.__getitem__(i: int) -> int` cannot be called with key of type `slice[Literal[1], Literal[2], None]` on object of type `Keyed`
+    input.py:30:12: error[unsupported-syntax] `[]` that can call `Keyed.__getitem__` with a type that it does not accept is not supported
     ");
 }
 

@@ -270,9 +270,7 @@ fn unsupported_async_iteration_is_rejected() {
     input.py:23:15: error[unsupported-syntax] `async` method `__aiter__` is not supported yet
     input.py:47:20: error[not-iterable] Object of type `NoNext` is not async-iterable
     input.py:49:20: error[not-iterable] Object of type `Wrong` is not async-iterable
-    input.py:53:23: error[unsupported-syntax] unpacking an object is not supported
     input.py:55:20: error[unsupported-operation] iterator of an object whose classes return different iterators from `__aiter__` is not supported
-    input.py:57:32: error[unsupported-syntax] unpacking an object is not supported
     input.py:58:16: error[invalid-argument-type] Argument to `list.__init__` is incorrect: Expected `Iterable[Unknown]`, found `AsyncGeneratorType[Row, None]`
     ");
 }

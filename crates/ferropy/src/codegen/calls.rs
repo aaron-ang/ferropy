@@ -462,6 +462,10 @@ impl Emitter<'_, '_> {
                     format!("`dict.{name}()` outside a `for` loop iterable"),
                 ));
             }
+            (RustType::Slice, "indices", [length]) => {
+                let length = self.index_operand(length)?;
+                return Ok((quote!(#value.indices(#length)?), Tuple));
+            }
             _ => match self.dict_item_method(receiver, &value, ty, name, args, inferred)? {
                 Some(found) => found,
                 None => {
@@ -545,7 +549,17 @@ impl Emitter<'_, '_> {
             ("format", [] | [_]) => self.object_format(arg, rest.first())?,
             ("iter", []) => {
                 let value = self.value_operand(arg)?;
-                self.object_iterator(range, Dunder::Iter, value)?
+                if value
+                    .1
+                    .receivers()
+                    .is_some_and(|receivers| !self.iterators_agree(receivers, Dunder::Iter))
+                    && inferred == RustType::Generator
+                {
+                    let boxed = expr::boxed(value);
+                    (quote!(rt::object::iterate(#boxed)?), RustType::Generator)
+                } else {
+                    self.object_iterator(range, Dunder::Iter, value)?
+                }
             }
             ("next", []) => {
                 let value = self.value_operand(arg)?;
@@ -716,6 +730,7 @@ impl Emitter<'_, '_> {
                 (quote!(#n.round(#digits)?), RustType::Number)
             }
             ("set" | "frozenset", _) => self.set_constructor(node, name, args)?,
+            ("slice", [_, ..]) if args.len() <= 3 => self.slice_constructor(args)?,
             ("list" | "tuple" | "any" | "all" | "sum", _) => {
                 self.iterable_builtin(node, name, args)?
             }
@@ -759,6 +774,29 @@ impl Emitter<'_, '_> {
             }
         };
         Ok(result)
+    }
+
+    // Emit a `slice(stop)`, `slice(start, stop)`, or `slice(start, stop, step)` call.
+    fn slice_constructor(&mut self, args: &[Operand]) -> Result<Typed> {
+        let (lower, upper, step) = match args {
+            [upper] => (
+                quote!(Value::None),
+                self.boxed_operand(upper)?,
+                quote!(Value::None),
+            ),
+            [lower, upper] => (
+                self.boxed_operand(lower)?,
+                self.boxed_operand(upper)?,
+                quote!(Value::None),
+            ),
+            [lower, upper, step] => (
+                self.boxed_operand(lower)?,
+                self.boxed_operand(upper)?,
+                self.boxed_operand(step)?,
+            ),
+            _ => unreachable!("slice_constructor takes 1 to 3 arguments"),
+        };
+        Ok((quote!(PySlice::new(#lower, #upper, #step)), RustType::Slice))
     }
 
     // Emit a call of `object.__setattr__`, which does what `setattr` does since

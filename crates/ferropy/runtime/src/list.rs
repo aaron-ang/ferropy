@@ -85,6 +85,7 @@ impl PyList {
         // indices, which an `__next__` can change.
         let values = match values {
             Value::Object(object) => object_items(&object)?.collect::<Result<Vec<_>>>()?,
+            Value::Generator(generator) => generator.collect::<Result<Vec<_>>>()?,
             other => {
                 let step = slice.indices(self.len()).step;
                 other.elements().ok_or_else(|| {

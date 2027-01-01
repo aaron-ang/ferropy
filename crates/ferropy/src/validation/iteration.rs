@@ -15,7 +15,7 @@ use crate::{
         closure,
         dunder::Dunder,
         iterables::{self, Form},
-        named,
+        named, operators,
     },
     library::Conversion,
     rust_type::{self, RustType},
@@ -23,9 +23,25 @@ use crate::{
 };
 
 impl<'a> Validator<'a, '_> {
-    // Reject iterating an object whose class, or a subclass, lacks an `__iter__`,
-    // also as a member of a union. ty takes an object with `__getitem__` for an
-    // iterable, but the emitter iterates an object only through its `__iter__`.
+    // Report whether a concrete class iterates through the legacy sequence
+    // protocol: it has no `__iter__`, defines `__getitem__`, and its
+    // `__getitem__` accepts an `int` index and has a known return type.
+    pub(super) fn iterates_by_index(&self, concrete: usize) -> bool {
+        if self.classes.defined(concrete, Dunder::Iter).is_some() {
+            return false;
+        }
+        let Some(method) = self.special_method(concrete, Dunder::GetItem) else {
+            return false;
+        };
+        let accepts_int = self
+            .parameter_type(method, 1)
+            .is_some_and(|param| operators::accepts(param, RustType::Int));
+        accepts_int && self.return_type(method).is_some()
+    }
+
+    // Reject iterating an object whose class, or a subclass, has neither
+    // `__iter__` nor a `__getitem__` that accepts `int`, also as a member of a
+    // union.
     pub(super) fn check_iterated(&mut self, iterable: &Expr) {
         let Some(ty) = iterable.inferred_type(self.model) else {
             return;
@@ -37,7 +53,10 @@ impl<'a> Validator<'a, '_> {
                 _ => None,
             })
             .flat_map(|class| self.program.classes.family(class))
-            .any(|class| self.classes.defined(class, Dunder::Iter).is_none());
+            .any(|class| {
+                self.classes.defined(class, Dunder::Iter).is_none()
+                    && !self.iterates_by_index(class)
+            });
         if lacking {
             self.unsupported(
                 iterable.range(),
@@ -122,6 +141,11 @@ impl<'a> Validator<'a, '_> {
     // the one that `sorted` orders. A `range`, a dict view or a generator
     // expression has no value of its type there.
     pub(super) fn visit_iterated(&mut self, iterable: &'a Expr) {
+        self.check_iterated(iterable);
+        self.visit_iterated_source(iterable);
+    }
+
+    fn visit_iterated_source(&mut self, iterable: &'a Expr) {
         if let Expr::Generator(generator) = iterable {
             self.visit_consumed(iterable, generator);
         } else if !self.visit_iterable_source(iterable) {
@@ -136,7 +160,7 @@ impl<'a> Validator<'a, '_> {
         if self.operand_type(haystack) == Some(RustType::Iterable) {
             self.visit_expr(haystack);
         } else {
-            self.visit_iterated(haystack);
+            self.visit_iterated_source(haystack);
         }
     }
 
@@ -224,7 +248,9 @@ impl<'a> Validator<'a, '_> {
     // it is written. `sum` iterates its first argument only, because its start
     // is not an iterable.
     pub(super) fn consumes_argument(&self, call: &ExprCall, index: usize) -> bool {
-        if analysis::builtin(self.model, &call.func, "sum") {
+        if analysis::builtin(self.model, &call.func, "sum")
+            || containers::dict_class_method(self.model, &call.func)
+        {
             return index == 0;
         }
         if let Some(function) = self.program.library_function(self.module, &call.func) {
