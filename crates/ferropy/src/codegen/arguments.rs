@@ -8,36 +8,8 @@ use ruff_python_ast::Keyword;
 use ruff_text_size::Ranged;
 
 use super::{Emitter, operands::Operand, sequence::Sequence};
+use crate::hir::resolve::builtins;
 use crate::rust_type::RustType;
-
-/// The parameters that a call can name of `bytes`, for `None`, or of a method
-/// of `receiver`. ty reports the names that only take a positional argument.
-pub(crate) fn parameters(
-    receiver: Option<RustType>,
-    method: &str,
-) -> Option<&'static [&'static str]> {
-    Some(match (receiver, method) {
-        (None, "bytes") => &["source", "encoding", "errors"],
-        (None, "pow") => &["base", "exp", "mod"],
-        (None, "round") => &["number", "ndigits"],
-        (Some(RustType::Bytes), "decode") | (Some(RustType::String), "encode") => {
-            &["encoding", "errors"]
-        }
-        (Some(RustType::Bytes | RustType::String), "split" | "rsplit") => &["sep", "maxsplit"],
-        (Some(RustType::Bytes | RustType::String), "splitlines") => &["keepends"],
-        (Some(RustType::Bytes | RustType::String), "expandtabs") => &["tabsize"],
-        (Some(RustType::Bytes), "hex") => &["sep", "bytes_per_sep"],
-        (Some(RustType::Bytes), "translate") => &["table", "delete"],
-        (Some(RustType::Bytes | RustType::String), "replace") => &["old", "new", "count"],
-        (
-            Some(RustType::String),
-            "find" | "rfind" | "index" | "rindex" | "count" | "startswith" | "endswith"
-            | "partition" | "rpartition" | "strip" | "lstrip" | "rstrip" | "join" | "removeprefix"
-            | "removesuffix",
-        ) => &[],
-        _ => return None,
-    })
-}
 
 // Whether the parameter at `index` of that call takes an integer, which an
 // object gives through `__index__`.
@@ -101,7 +73,7 @@ impl Emitter<'_, '_> {
         keywords: &'e [Keyword],
         receiver: Option<&mut TokenStream>,
     ) -> Result<Arguments<'e>> {
-        let names = parameters(ty, method).unwrap_or_default();
+        let names = builtins::method_parameters(ty, method).unwrap_or_default();
         let mut given = args.into_iter().enumerate().collect::<Vec<_>>();
         for keyword in keywords {
             let index = names

@@ -9,7 +9,7 @@ use super::Validator;
 use super::function_values::simple_parameters;
 use crate::{
     analysis::{self, aliases::InferredType, classes::specializes, dynamic, exceptions, narrowing},
-    codegen::{arguments, bytes, containers, strings},
+    hir::resolve::builtins,
     library::{self, Operation},
     program::FunctionRead,
     rust_type::RustType,
@@ -137,9 +137,9 @@ impl<'a> Validator<'a, '_> {
                     self.holders.insert(attr.value.range());
                 }
                 if !qualifier
-                    && !bytes::class_method(self.model, callee)
-                    && !strings::class_method(self.model, callee)
-                    && !containers::dict_class_method(self.model, callee)
+                    && !builtins::bytes_class_method(self.model, callee)
+                    && !builtins::str_class_method(self.model, callee)
+                    && !builtins::dict_class_method(self.model, callee)
                 {
                     self.visit_expr(&attr.value);
                 }
@@ -417,16 +417,16 @@ impl<'a> Validator<'a, '_> {
         } else if builtin("zip") || builtin("map") {
             &["strict"]
         } else if builtin("bytes") {
-            arguments::parameters(None, "bytes").unwrap_or_default()
+            builtins::method_parameters(None, "bytes").unwrap_or_default()
         } else if builtin("pow") {
-            arguments::parameters(None, "pow").unwrap_or_default()
+            builtins::method_parameters(None, "pow").unwrap_or_default()
         } else if builtin("round") {
-            arguments::parameters(None, "round").unwrap_or_default()
+            builtins::method_parameters(None, "round").unwrap_or_default()
         } else if let Expr::Attribute(attr) = callee {
             if attr.attr.as_str() == "cancel" && self.receiver(attr) == Some(RustType::Future) {
                 return &["msg"];
             }
-            arguments::parameters(self.receiver(attr), &attr.attr).unwrap_or_default()
+            builtins::method_parameters(self.receiver(attr), &attr.attr).unwrap_or_default()
         } else {
             &[]
         }

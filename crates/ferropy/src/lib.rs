@@ -12,6 +12,7 @@ mod cpython;
 pub mod db;
 pub mod diagnostics;
 mod exports;
+mod hir;
 mod library;
 mod marker;
 mod program;

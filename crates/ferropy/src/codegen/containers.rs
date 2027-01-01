@@ -5,14 +5,12 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::{Ranged, TextRange};
-use ty_python_semantic::SemanticModel;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, classes, state::Shared};
 use crate::{
     analysis::{
-        self,
         classes::{Lookup, Role},
         ownership::Operations,
     },
@@ -21,15 +19,6 @@ use crate::{
         RustType::{self, Dict, List},
     },
 };
-
-/// Report whether `callee` is `dict.fromkeys`, which the emitter calls on the
-/// builtin class.
-pub(crate) fn dict_class_method(model: &SemanticModel, callee: &Expr) -> bool {
-    callee.as_attribute_expr().is_some_and(|attr| {
-        attr.attr.as_str() == "fromkeys"
-            && analysis::builtin_class(model, &attr.value) == Some("Dict")
-    })
-}
 
 // The name of the function that adds the entries of an object of `class` to a
 // dict.

@@ -15,6 +15,7 @@ use super::{
     unwind,
 };
 use crate::analysis::{self, deletions, dunder::Dunder, flow, ownership::Operations};
+use crate::hir::resolve::builtins;
 use crate::rust_type::RustType::{self, Int, List};
 
 // The head of a loop whose iterable is evaluated, ready to bind its target.
@@ -405,7 +406,7 @@ impl Emitter<'_, '_> {
     }
 
     fn step(&self, expr: &Expr) -> Result<i64> {
-        let construct = match expr::signed_literal(expr) {
+        let construct = match builtins::signed_literal(expr) {
             Some(value) if value != 0 && self.ty(expr)? == Int => return Ok(value),
             Some(0) => "`range` step of zero",
             _ => "`range` step other than a nonzero integer literal",
