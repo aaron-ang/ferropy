@@ -288,7 +288,7 @@ impl Emitter<'_, '_> {
             let (item, ty) = scope.expr(generator.elt().as_ast())?;
             let item = stmt::ungroup(item);
             let frame = scope.comprehensions.pop().expect("the generator's frame");
-            let body_slice = StmtSlice(stmt.body().as_ast());
+            let body_slice = StmtSlice(stmt.body());
             scope.forget_deleted(body_slice);
             let target = stmt.target();
             let body = scope.loop_body(hir_body, body_slice, body_id, &mut exits, |scope| {

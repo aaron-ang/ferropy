@@ -5,7 +5,6 @@ use std::iter;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
 use ruff_text_size::{Ranged, TextSize};
 
 use super::{CALL, ClassGuard, new, original};
@@ -36,7 +35,7 @@ impl Emitter<'_, '_> {
     // defines, or return `None` for any other call.
     pub(in crate::codegen) fn class_call(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         inferred: RustType,
     ) -> Result<Option<Typed>> {
         let called = self.called_class(call, inferred)?;
@@ -46,48 +45,49 @@ impl Emitter<'_, '_> {
             .transpose()
     }
 
-    fn called_class(&mut self, call: &ExprCall, inferred: RustType) -> Result<Option<Typed>> {
-        if let Expr::Attribute(attr) = call.func.as_ref()
-            && analysis::is_super(&self.model, &attr.value)
+    fn called_class(&mut self, call: CallNode<'_>, inferred: RustType) -> Result<Option<Typed>> {
+        let func = call.func();
+        if let Some(attr) = func.as_attr()
+            && self.resolve().is_super(attr.value())
         {
             return self.super_call(call, attr, inferred);
         }
-        if let Some(called) = self.initialize_exception(CallNode::from_ast(call))? {
+        if let Some(called) = self.initialize_exception(call)? {
             return Ok(Some(called));
         }
-        if self.union_of(&call.func).is_some() {
+        if self.union_of(func).is_some() {
             return self.called_object(call, inferred).map(Some);
         }
-        if let Some((_, false)) = self.class_of(&call.func)? {
+        if let Some((_, false)) = self.class_of(func)? {
             return self.called_object(call, inferred).map(Some);
         }
-        if let Some((class, true)) = self.class_of(&call.func)? {
-            let ClassGuard::Declared(guard) = self.class_guard(&call.func, "calling")? else {
-                return self.undeclared_class(call, inferred).map(Some);
+        if let Some((class, true)) = self.class_of(func)? {
+            let ClassGuard::Declared(guard) = self.class_guard(func, "calling")? else {
+                return self.undeclared_class(&call, inferred).map(Some);
             };
             let object = self.construct(call, class, inferred)?;
             return Ok(Some(imports::guarded(guard, object)));
         }
-        let Expr::Attribute(attr) = call.func.as_ref() else {
+        let Some(attr) = func.as_attr() else {
             return Ok(None);
         };
-        let receiver = Operand::Expr(&attr.value);
+        let receiver = Operand::from_node(attr.value());
         if let Some(classes) = self.held_classes(&receiver) {
             return self.call_through_class(
-                CallSite(call),
+                CallSite::from_node(call),
                 &receiver,
-                &attr.attr,
+                attr.attr(),
                 &classes,
                 inferred,
             );
         }
-        if let Some(union) = self.union_of(&attr.value) {
+        if let Some(union) = self.union_of(attr.value()) {
             return self.called_union_method(call, attr, union, inferred);
         }
-        let Some((class, on_class)) = self.class_of(&attr.value)? else {
+        let Some((class, on_class)) = self.class_of(attr.value())? else {
             return Ok(None);
         };
-        let name = self.classes.mangled(self.defining, &attr.attr);
+        let name = self.classes.mangled(self.defining, attr.attr());
         let dunder = name.parse::<Dunder>().ok();
         let text = dunder.filter(|dunder| dunder.converts_to_text());
         let role = match self.classes.lookup(class, &name) {
@@ -96,99 +96,94 @@ impl Emitter<'_, '_> {
             Lookup::Instance if dunder == Some(Dunder::Init) => None,
             Lookup::Instance | Lookup::Exception(_) if text.is_some() => None,
             Lookup::Exception(_) if !on_class && analysis::exceptions::is_group_method(&name) => {
-                let args: Vec<_> = call.arguments.args.iter().map(ExprNode::from_ast).collect();
-                return self
-                    .group_method(AttrNode::from_ast(attr), &args, inferred)
-                    .map(Some);
+                let args = call.args_vec();
+                return self.group_method(attr, &args, inferred).map(Some);
             }
             _ if self.held_function(call) => return Ok(None),
             _ => None,
         };
         if on_class {
-            let ClassGuard::Declared(guard) = self.class_guard(&attr.value, "reading")? else {
-                return self.undeclared_class(call, inferred).map(Some);
+            let ClassGuard::Declared(guard) = self.class_guard(attr.value(), "reading")? else {
+                return self.undeclared_class(&call, inferred).map(Some);
             };
             return self
                 .unbound_call(call, guard, class, &name, inferred)
                 .map(Some);
         }
         if let Some(text) = text {
-            let (value, class) = self.object(&attr.value)?;
+            let (value, class) = self.object(attr.value())?;
             return self.text_call(call, &value, class, text).map(Some);
         }
         let Some(role) = role else {
-            return self.undeclared_class(call, inferred).map(Some);
+            return self.undeclared_class(&call, inferred).map(Some);
         };
         if self.classes.is_metaclass(class) {
             return self.called_metaclass_method(call, attr, class, &name, inferred);
         }
-        let (value, class) = self.object(&attr.value)?;
+        let (value, class) = self.object(attr.value())?;
         if self.decorated(class, &name) {
             let selector = Selector::Object(Receivers::Class(class));
-            let object = (attr.value.as_ref(), (value, selector));
+            let object = (attr.value(), (value, selector));
             return self.call_decorated(call, &name, object, inferred).map(Some);
         }
         let Some(mut targets) = self.targets(class, &name, |concrete| concrete) else {
-            return self.undeclared_class(call, inferred).map(Some);
+            return self.undeclared_class(&call, inferred).map(Some);
         };
         let label = original(&targets[0].sig.name).to_owned();
-        let call_node = CallNode::from_ast(call);
-        let value_node = ExprNode::from_ast(&attr.value);
+        let value_node = attr.value();
         if class.extended {
             if let Some(sig) = shared_target(&targets, class) {
                 let receiver = Receiver::Object(value_node, (value, RustType::Object(class)));
-                return self.invoke_on(call_node, sig, &label, &receiver).map(Some);
+                return self.invoke_on(call, sig, &label, &receiver).map(Some);
             }
             let selector = Selector::Object(Receivers::Class(class));
             return self
-                .invoke_dispatched(call_node, &label, (value_node, (value, selector)), &targets)
+                .invoke_dispatched(call, &label, (value_node, (value, selector)), &targets)
                 .map(Some);
         }
         let sig = targets.remove(0).sig;
         if role == Role::Method {
             let receiver = Receiver::Object(value_node, (value, RustType::Object(class)));
-            return self.invoke_on(call_node, sig, &label, &receiver).map(Some);
+            return self.invoke_on(call, sig, &label, &receiver).map(Some);
         }
-        let effects = (!self.stable(&attr.value)).then(|| quote!(#value;));
-        let called = self.invoke(call_node, sig, &label)?;
+        let effects = (!self.stable(attr.value())).then(|| quote!(#value;));
+        let called = self.invoke(call, sig, &label)?;
         Ok(Some(imports::guarded(effects, called)))
     }
 
     fn called_metaclass_method(
         &mut self,
-        call: &ExprCall,
-        attr: &ExprAttribute,
+        call: CallNode<'_>,
+        attr: AttrNode<'_>,
         class: usize,
         name: &str,
         inferred: RustType,
     ) -> Result<Option<Typed>> {
-        let (value, _) = self.borrowed(&attr.value)?;
+        let (value, _) = self.borrowed(attr.value())?;
         let Lookup::Function { owner, role, .. } = self.classes.lookup(class, name) else {
-            return self.undeclared_class(call, inferred).map(Some);
+            return self.undeclared_class(&call, inferred).map(Some);
         };
         let Some(sig) = self.method_signature(owner, class, name, role) else {
-            return self.undeclared_class(call, inferred).map(Some);
+            return self.undeclared_class(&call, inferred).map(Some);
         };
         let label = original(&sig.name).to_owned();
         if role == Role::Method {
             let receiver = Receiver::This((value, RustType::Class));
-            return self
-                .invoke_on(CallNode::from_ast(call), sig, &label, &receiver)
-                .map(Some);
+            return self.invoke_on(call, sig, &label, &receiver).map(Some);
         }
-        self.invoke(CallNode::from_ast(call), sig, &label).map(Some)
+        self.invoke(call, sig, &label).map(Some)
     }
 
     // Call the method `attr` of an object of one of a union's classes. Return
     // `None` if a class lacks it.
     fn called_union_method(
         &mut self,
-        call: &ExprCall,
-        attr: &ExprAttribute,
+        call: CallNode<'_>,
+        attr: AttrNode<'_>,
         union: &'static Union,
         inferred: RustType,
     ) -> Result<Option<Typed>> {
-        let name = self.classes.mangled(self.defining, &attr.attr);
+        let name = self.classes.mangled(self.defining, attr.attr());
         let concrete = self.program.classes.concrete(Receivers::Union(union));
         // A decorated method or a function held in an attribute is called
         // as a value, which the class of each member decides.
@@ -203,8 +198,8 @@ impl Emitter<'_, '_> {
             )
         });
         if tagged {
-            let (value, receivers) = self.object_receivers(&attr.value)?;
-            let object = (attr.value.as_ref(), (value, Selector::Object(receivers)));
+            let (value, receivers) = self.object_receivers(attr.value())?;
+            let object = (attr.value(), (value, Selector::Object(receivers)));
             return self.call_decorated(call, &name, object, inferred).map(Some);
         }
         let methods = concrete
@@ -214,10 +209,8 @@ impl Emitter<'_, '_> {
             if analysis::exceptions::is_group_method(&name)
                 && concrete.iter().all(|&class| self.classes.is_group(class))
             {
-                let args: Vec<_> = call.arguments.args.iter().map(ExprNode::from_ast).collect();
-                return self
-                    .group_method(AttrNode::from_ast(attr), &args, inferred)
-                    .map(Some);
+                let args = call.args_vec();
+                return self.group_method(attr, &args, inferred).map(Some);
             }
             return Ok(None);
         }
@@ -229,55 +222,47 @@ impl Emitter<'_, '_> {
     // runs the method of the class that the object has.
     fn union_call(
         &mut self,
-        call: &ExprCall,
-        attr: &ExprAttribute,
+        call: CallNode<'_>,
+        attr: AttrNode<'_>,
         union: &'static Union,
         inferred: RustType,
     ) -> Result<Typed> {
-        let name = self.classes.mangled(self.defining, &attr.attr);
+        let name = self.classes.mangled(self.defining, attr.attr());
         let Some(targets) = self.union_targets(union, &name) else {
-            return self.undeclared_class(call, inferred);
+            return self.undeclared_class(&call, inferred);
         };
         let label = original(&targets[0].sig.name).to_owned();
-        let (value, receivers) = self.object_receivers(&attr.value)?;
-        let object = (
-            ExprNode::from_ast(attr.value.as_ref()),
-            (value, Selector::Object(receivers)),
-        );
-        self.invoke_dispatched(CallNode::from_ast(call), &label, object, &targets)
+        let (value, receivers) = self.object_receivers(attr.value())?;
+        let object = (attr.value(), (value, Selector::Object(receivers)));
+        self.invoke_dispatched(call, &label, object, &targets)
     }
 
     // Call the `__call__` of the object that `call` calls, which takes the
     // arguments of the call as a method takes them.
-    fn called_object(&mut self, call: &ExprCall, inferred: RustType) -> Result<Typed> {
-        if let Some(union) = self.union_of(&call.func) {
+    fn called_object(&mut self, call: CallNode<'_>, inferred: RustType) -> Result<Typed> {
+        let func = call.func();
+        if let Some(union) = self.union_of(func) {
             let Some(targets) = self.union_targets(union, CALL) else {
-                return self.undeclared_class(call, inferred);
+                return self.undeclared_class(&call, inferred);
             };
             let label = original(&targets[0].sig.name).to_owned();
-            let (value, receivers) = self.object_receivers(&call.func)?;
-            let object = (
-                ExprNode::from_ast(call.func.as_ref()),
-                (value, Selector::Object(receivers)),
-            );
-            return self.invoke_dispatched(CallNode::from_ast(call), &label, object, &targets);
+            let (value, receivers) = self.object_receivers(func)?;
+            let object = (func, (value, Selector::Object(receivers)));
+            return self.invoke_dispatched(call, &label, object, &targets);
         }
-        let (value, class) = self.object(&call.func)?;
+        let (value, class) = self.object(func)?;
         let Some(mut targets) = self.targets(class, CALL, |concrete| concrete) else {
-            return self.undeclared_class(call, inferred);
+            return self.undeclared_class(&call, inferred);
         };
         let label = original(&targets[0].sig.name).to_owned();
         if class.extended {
             let selector = Selector::Object(Receivers::Class(class));
-            let object = (ExprNode::from_ast(call.func.as_ref()), (value, selector));
-            return self.invoke_dispatched(CallNode::from_ast(call), &label, object, &targets);
+            let object = (func, (value, selector));
+            return self.invoke_dispatched(call, &label, object, &targets);
         }
         let sig = targets.remove(0).sig;
-        let receiver = Receiver::Object(
-            ExprNode::from_ast(&call.func),
-            (value, RustType::Object(class)),
-        );
-        self.invoke_on(CallNode::from_ast(call), sig, &label, &receiver)
+        let receiver = Receiver::Object(func, (value, RustType::Object(class)));
+        self.invoke_on(call, sig, &label, &receiver)
     }
 
     // Report whether an object of `class` can have a decorated or runtime-replaced method `name`.
@@ -341,19 +326,19 @@ impl Emitter<'_, '_> {
     // class that takes no object is called with the arguments alone.
     pub(in crate::codegen) fn call_decorated(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         name: &str,
-        (object, (value, selector)): (&Expr, (TokenStream, Selector)),
+        (object, (value, selector)): (ExprNode<'_>, (TokenStream, Selector)),
         inferred: RustType,
     ) -> Result<Typed> {
         let mut statements = Sequence::default();
         let object = statements.hold_code(self.stable(object), "object", value);
         // Python reads the attribute before it evaluates the arguments, which can
         // store another function in it.
-        if let Some(held) = self.read_held(call, &object, selector, name)? {
+        if let Some(held) = self.read_held(&call, &object, selector, name)? {
             statements.bind("held", held);
         }
-        let passing = match self.passing(CallNode::from_ast(call))? {
+        let passing = match self.passing(call)? {
             stored::Passing::Values { values, names } => {
                 let held = values.into_iter().enumerate();
                 let held = held.map(|(i, value)| statements.bind(&format!("a{i}"), value));
@@ -385,7 +370,7 @@ impl Emitter<'_, '_> {
             }
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = scope.method_signature(owner, concrete, name, role) else {
-                    return scope.undeclared_class(call, inferred);
+                    return scope.undeclared_class(&call, inferred);
                 };
                 let object = (role == Role::Method).then_some((object, concrete));
                 scope.call_tagged(sig, object, &passing, at)
@@ -394,7 +379,7 @@ impl Emitter<'_, '_> {
                 let callee = quote!(rt::object::present(held.as_ref())?);
                 Ok((passing.call(&callee, None), RustType::Value))
             }
-            _ => scope.undeclared_class(call, inferred),
+            _ => scope.undeclared_class(&call, inferred),
         })?;
         let (code, ty) = expr::checked(expr::boxed(called), inferred)?;
         Ok((statements.value(code), ty))
@@ -403,7 +388,7 @@ impl Emitter<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     fn metaclass_method_call(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         class: usize,
         meta: usize,
         owner: usize,
@@ -412,14 +397,14 @@ impl Emitter<'_, '_> {
         inferred: RustType,
     ) -> Result<Typed> {
         if self.classes.is_dynamic_method(owner, role, name) {
-            let passing = self.passing(CallNode::from_ast(call))?;
+            let passing = self.passing(call)?;
             let (function, _) = self.class_value(owner, name, RustType::Function);
             let cls = expr::boxed((class_values::program_class(class), RustType::Class));
             let code = passing.bound_in_place(&quote!(rt::Global::get(&#function)), cls, name);
             return expr::checked(code, inferred);
         }
         let Some(sig) = self.method_signature(owner, meta, name, role) else {
-            return self.undeclared_class(call, inferred);
+            return self.undeclared_class(&call, inferred);
         };
         let receiver = if role == Role::Method {
             Receiver::This((class_values::program_class(class), RustType::Class))
@@ -427,14 +412,14 @@ impl Emitter<'_, '_> {
             Receiver::None
         };
         let label = original(&sig.name).to_owned();
-        self.invoke_on(CallNode::from_ast(call), sig, &label, &receiver)
+        self.invoke_on(call, sig, &label, &receiver)
     }
 
     // Call a function that a class names, such as `Class.method(object)`,
     // after `guard`.
     pub(in crate::codegen) fn unbound_call(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         guard: Option<TokenStream>,
         class: usize,
         name: &str,
@@ -445,7 +430,7 @@ impl Emitter<'_, '_> {
             Lookup::Function { owner, role, .. }
                 if self.classes.is_dynamic_method(owner, role, name) =>
             {
-                let passing = self.passing(CallNode::from_ast(call))?;
+                let passing = self.passing(call)?;
                 let (function, _) = self.class_value(owner, name, RustType::Function);
                 let code = passing.evaluated(&quote!(rt::Global::get(&#function)));
                 expr::checked(code, inferred)?
@@ -455,10 +440,10 @@ impl Emitter<'_, '_> {
                 role: Role::Method,
                 ..
             } => {
-                let Some(object) = call.arguments.args.first() else {
+                let Some(object) = call.args().next() else {
                     return Err(without_object(call));
                 };
-                if object.is_starred_expr() {
+                if object.is_starred() {
                     return Err(without_object(call));
                 }
                 let (value, own) = self.object(object)?;
@@ -476,7 +461,7 @@ impl Emitter<'_, '_> {
                     unreachable!("an object stays one")
                 };
                 let Some(targets) = self.targets(own, name, |_| class) else {
-                    return self.undeclared_class(call, inferred);
+                    return self.undeclared_class(&call, inferred);
                 };
                 let label = original(&targets[0].sig.name).to_owned();
                 if !narrows
@@ -485,10 +470,7 @@ impl Emitter<'_, '_> {
                         _ => shared_target(&targets, own),
                     }
                 {
-                    return Ok(imports::guarded(
-                        guard,
-                        self.invoke(CallNode::from_ast(call), sig, &label)?,
-                    ));
+                    return Ok(imports::guarded(guard, self.invoke(call, sig, &label)?));
                 }
                 // The object is the first argument of the call, not a receiver.
                 let mut targets = targets;
@@ -496,21 +478,21 @@ impl Emitter<'_, '_> {
                     target.passed = Passed::Explicit;
                 }
                 let selector = Selector::Object(Receivers::Class(own));
-                let object = (ExprNode::from_ast(object), (value, selector));
-                self.invoke_dispatched(CallNode::from_ast(call), &label, object, &targets)?
+                let object = (object, (value, selector));
+                self.invoke_dispatched(call, &label, object, &targets)?
             }
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, name, role) else {
-                    return self.undeclared_class(call, inferred);
+                    return self.undeclared_class(&call, inferred);
                 };
                 let label = original(&sig.name).to_owned();
-                self.invoke(CallNode::from_ast(call), sig, &label)?
+                self.invoke(call, sig, &label)?
             }
             Lookup::Exception(builtin) if dunder == Some(Dunder::Init) => {
-                self.initialize_first(CallNode::from_ast(call), builtin)?
+                self.initialize_first(call, builtin)?
             }
-            Lookup::Instance if dunder == Some(Dunder::Init) => match call.arguments.args.first() {
-                Some(object) if !object.is_starred_expr() => {
+            Lookup::Instance if dunder == Some(Dunder::Init) => match call.args().next() {
+                Some(object) if !object.is_starred() => {
                     let held = self.hold(object)?;
                     let called = self.initialize_object(call, 1, inferred)?;
                     imports::guarded(held, called)
@@ -526,12 +508,13 @@ impl Emitter<'_, '_> {
             Lookup::Instance | Lookup::Exception(_)
                 if let Some(text) = dunder.filter(|dunder| dunder.converts_to_text()) =>
             {
-                match call.arguments.args.as_ref() {
+                let args = call.args_vec();
+                match args.as_slice() {
                     [object]
-                        if !object.is_starred_expr()
+                        if !object.is_starred()
                             && matches!(self.ty(object)?, RustType::Object(_)) =>
                     {
-                        let (value, own) = self.object(object)?;
+                        let (value, own) = self.object(*object)?;
                         self.dispatch(
                             call.start(),
                             &value,
@@ -542,7 +525,7 @@ impl Emitter<'_, '_> {
                     _ => return Err(without_object(call)),
                 }
             }
-            _ => return self.undeclared_class(call, inferred),
+            _ => return self.undeclared_class(&call, inferred),
         };
         Ok(imports::guarded(guard, called))
     }
@@ -550,7 +533,7 @@ impl Emitter<'_, '_> {
     // Call the `__str__` or `__repr__` of an object of `class`.
     fn text_call(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         receiver: &TokenStream,
         class: &'static Class,
         name: Dunder,
@@ -566,7 +549,7 @@ impl Emitter<'_, '_> {
                 };
                 let sig = scope.method_signature(owner, concrete, name.into(), Role::Method);
                 let Some(sig) = sig else {
-                    return scope.undeclared_class(call, RustType::String);
+                    return scope.undeclared_class(&call, RustType::String);
                 };
                 scope.accessor(call.start(), sig, &object, concrete, Vec::new())
             },
@@ -596,38 +579,38 @@ impl Emitter<'_, '_> {
     // the `leading` ones.
     fn initialize_object(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         leading: usize,
         inferred: RustType,
     ) -> Result<Typed> {
         let done = (quote!(()), RustType::None);
-        if call.arguments.args.len() == leading && call.arguments.keywords.is_empty() {
+        if call.args().count() == leading && !call.has_keywords() {
             return Ok(done);
         }
-        match self.pass_nothing(CallNode::from_ast(call), "object.__init__", leading)? {
+        match self.pass_nothing(call, "object.__init__", leading)? {
             Some(checks) => Ok(imports::guarded(Some(checks), done)),
-            None => self.undeclared_class(call, inferred),
+            None => self.undeclared_class(&call, inferred),
         }
     }
 
     // Call a function that `super()` finds in a base class.
     fn super_call(
         &mut self,
-        call: &ExprCall,
-        attr: &ExprAttribute,
+        call: CallNode<'_>,
+        attr: AttrNode<'_>,
         inferred: RustType,
     ) -> Result<Option<Typed>> {
         let (Some(class), Some(defining)) = (self.class, self.defining) else {
             bail!("{}: super() outside a class", self.location(call.start()));
         };
-        let name = self.classes.mangled(self.defining, &attr.attr);
+        let name = self.classes.mangled(self.defining, attr.attr());
         let dunder = name.parse::<Dunder>().ok();
         let called = match self.classes.lookup_after(class, defining, &name) {
             Lookup::Function { owner, role, .. }
                 if self.classes.is_dynamic_method(owner, role, &name) =>
             {
-                let object = expr::boxed(self.this(attr, true)?);
-                let passing = self.passing(CallNode::from_ast(call))?;
+                let object = expr::boxed(self.this(&attr, true)?);
+                let passing = self.passing(call)?;
                 let (function, _) = self.class_value(owner, &name, RustType::Function);
                 let callee = quote!(rt::Global::get(&#function));
                 let code = passing.bound_in_place(&callee, object, name.as_str());
@@ -635,44 +618,37 @@ impl Emitter<'_, '_> {
             }
             Lookup::Function { owner, role, .. } => {
                 let Some(sig) = self.method_signature(owner, class, &name, role) else {
-                    return self.undeclared_class(call, inferred).map(Some);
+                    return self.undeclared_class(&call, inferred).map(Some);
                 };
                 let receiver = if role == Role::Method {
-                    let owned =
-                        !sig.borrowed[0] || sig.params[0] != self.program.classes.exact(class);
-                    Receiver::This(self.this(attr, owned)?)
+                    let owned = !sig.borrowed[0];
+                    Receiver::This(self.this(&attr, owned)?)
                 } else {
                     Receiver::None
                 };
                 let label = original(&sig.name).to_owned();
-                self.invoke_super(
-                    CallNode::from_ast(call),
-                    sig,
-                    &label,
-                    &receiver,
-                    class != defining,
-                )
+                self.invoke_super(call, sig, &label, &receiver, class != defining)
             }
             Lookup::Exception(builtin) if dunder == Some(Dunder::Init) => {
-                let object = self.this(attr, false)?;
-                let args: Vec<_> = call.arguments.args.iter().map(ExprNode::from_ast).collect();
+                let object = self.this(&attr, false)?;
+                let args = call.args_vec();
                 self.initialize(&object, builtin, &args)
             }
             Lookup::Instance
                 if self.classes.is_metaclass(class) && dunder == Some(Dunder::Call) =>
             {
-                let (cls, _) = self.this(attr, false)?;
-                let passing = self.passing(CallNode::from_ast(call))?;
+                let (cls, _) = self.this(&attr, false)?;
+                let passing = self.passing(call)?;
                 expr::checked(passing.evaluated_type(&cls), inferred)
             }
             Lookup::Instance if self.classes.is_metaclass(class) && dunder == Some(Dunder::New) => {
                 let mut effects = TokenStream::new();
-                for arg in &call.arguments.args {
+                for arg in call.args() {
                     let (val, _) = self.expr(arg)?;
                     effects.extend(quote!(let _ = #val;));
                 }
-                for kw in &call.arguments.keywords {
-                    let (val, _) = self.expr(&kw.value)?;
+                for kw in call.keywords() {
+                    let (val, _) = self.expr(kw.value())?;
                     effects.extend(quote!(let _ = #val;));
                 }
                 let created = (quote!({ #effects rt::Class::creating()? }), RustType::Class);
@@ -683,12 +659,12 @@ impl Emitter<'_, '_> {
                 if self.classes.is_metaclass(class) && dunder == Some(Dunder::Init) =>
             {
                 let mut effects = TokenStream::new();
-                for arg in &call.arguments.args {
+                for arg in call.args() {
                     let (val, _) = self.expr(arg)?;
                     effects.extend(quote!(let _ = #val;));
                 }
-                for kw in &call.arguments.keywords {
-                    let (val, _) = self.expr(&kw.value)?;
+                for kw in call.keywords() {
+                    let (val, _) = self.expr(kw.value())?;
                     effects.extend(quote!(let _ = #val;));
                 }
                 Ok((quote!({ #effects }), RustType::None))
@@ -697,28 +673,28 @@ impl Emitter<'_, '_> {
                 self.initialize_object(call, 0, inferred)
             }
             Lookup::Instance | Lookup::Exception(_) if dunder == Some(Dunder::InitSubclass) => {
-                self.end_init_subclass(CallNode::from_ast(call), inferred)
+                self.end_init_subclass(call, inferred)
             }
             Lookup::Instance | Lookup::Exception(_)
                 if let Some(text) = dunder.filter(|dunder| dunder.converts_to_text()) =>
             {
-                let (object, _) = self.this(attr, false)?;
+                let (object, _) = self.this(&attr, false)?;
                 Ok(default_text(&object, text))
             }
             Lookup::Exception(_) if analysis::exceptions::is_group_method(&name) => {
-                let (object, _) = self.this(attr, true)?;
-                let args: Vec<_> = call.arguments.args.iter().map(ExprNode::from_ast).collect();
-                self.super_group_method(AttrNode::from_ast(attr), &object, &args, inferred)
+                let (object, _) = self.this(&attr, true)?;
+                let args = call.args_vec();
+                self.super_group_method(attr, &object, &args, inferred)
             }
             _ if self.held_function(call) => return Ok(None),
-            _ => self.undeclared_class(call, inferred),
+            _ => self.undeclared_class(&call, inferred),
         };
         called.map(Some)
     }
 
     // Report whether a call calls a value that is a function.
-    fn held_function(&self, call: &ExprCall) -> bool {
-        matches!(self.ty(call.func.as_ref()), Ok(RustType::Function))
+    fn held_function(&self, call: CallNode<'_>) -> bool {
+        matches!(self.ty(&call.func()), Ok(RustType::Function))
     }
 
     // An override can return a narrower type than the method it replaces, and
@@ -746,7 +722,7 @@ impl Emitter<'_, '_> {
 
     // The statement that holds the value of `expr` until the end of a call, if
     // evaluating it has any effect.
-    fn hold(&mut self, expr: &Expr) -> Result<Option<TokenStream>> {
+    fn hold(&mut self, expr: ExprNode<'_>) -> Result<Option<TokenStream>> {
         if self.stable(expr) {
             return Ok(None);
         }
@@ -756,7 +732,7 @@ impl Emitter<'_, '_> {
 
     pub(in crate::codegen) fn construct(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         class: usize,
         inferred: RustType,
     ) -> Result<Typed> {
@@ -764,13 +740,13 @@ impl Emitter<'_, '_> {
             && let Lookup::Function { owner, role, .. } =
                 self.classes.lookup(meta, Dunder::Call.into())
         {
-            self.call_later([class], call);
+            self.call_later([class], &call);
             let Some(sig) = self.method_signature(owner, meta, Dunder::Call.into(), role) else {
-                return self.undeclared_class(call, inferred);
+                return self.undeclared_class(&call, inferred);
             };
             let label = self.classes.entries[class].statement.name.to_string();
             let receiver = Receiver::This((class_values::program_class(class), RustType::Class));
-            let called = self.invoke_on(CallNode::from_ast(call), sig, &label, &receiver)?;
+            let called = self.invoke_on(call, sig, &label, &receiver)?;
             return if called.1 == inferred {
                 Ok(called)
             } else {
@@ -778,34 +754,34 @@ impl Emitter<'_, '_> {
             };
         }
         if self.classes.entries[class].enumeration.is_some() {
-            let pos = operands::positional_args(&call.arguments.args);
-            let kw = operands::keyword_args(&call.arguments.keywords);
-            return self.member_by_value(call, &pos, &kw, class);
+            let pos = operands::call_positional_args(call);
+            let kw = operands::call_keyword_args(call);
+            return self.member_by_value(&call, &pos, &kw, class);
         }
         let (owner, role) = match self.classes.lookup(class, Dunder::Init.into()) {
             Lookup::Function { owner, role, .. } => (owner, role),
-            Lookup::Instance if call.arguments.is_empty() => {
+            Lookup::Instance if call.is_empty_args() => {
                 return Ok((new(class), self.program.classes.exact(class)));
             }
             Lookup::Instance => {
                 let name = self.classes.entries[class].statement.name.as_str();
-                let Some(checks) = self.pass_nothing(CallNode::from_ast(call), name, 0)? else {
-                    return self.undeclared_class(call, inferred);
+                let Some(checks) = self.pass_nothing(call, name, 0)? else {
+                    return self.undeclared_class(&call, inferred);
                 };
                 let object = (new(class), self.program.classes.exact(class));
                 return Ok(imports::guarded(Some(checks), object));
             }
             Lookup::Exception(builtin) => {
-                let args: Vec<_> = call.arguments.args.iter().map(ExprNode::from_ast).collect();
+                let args = call.args_vec();
                 return self.instantiate(class, builtin, &args);
             }
-            _ => return self.undeclared_class(call, inferred),
+            _ => return self.undeclared_class(&call, inferred),
         };
         let Some(sig) = self.method_signature(owner, class, Dunder::Init.into(), role) else {
-            return self.undeclared_class(call, inferred);
+            return self.undeclared_class(&call, inferred);
         };
         let label = self.classes.entries[class].statement.name.to_string();
-        self.invoke_on(CallNode::from_ast(call), sig, &label, &Receiver::New(class))
+        self.invoke_on(call, sig, &label, &Receiver::New(class))
     }
 
     // Call an accessor of a property with the instance at `receiver`.
@@ -855,9 +831,9 @@ fn default_text(object: &TokenStream, dunder: Dunder) -> Typed {
     (text, RustType::String)
 }
 
-fn without_object(call: &ExprCall) -> anyhow::Error {
+fn without_object(call: CallNode<'_>) -> anyhow::Error {
     Unsupported::operation(
-        call,
+        &call,
         "calling a method of a class without the object as the first positional argument",
     )
 }

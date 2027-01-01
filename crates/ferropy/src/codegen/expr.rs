@@ -6,11 +6,8 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::sequence::Sequence;
 use super::{
-    Emitter, Mismatch, Unsupported, classes, functions, imports,
-    operands::{Operand, SubscriptSite},
-    projection::Consumption,
-    scope::Access,
-    stdlib, stmt,
+    Emitter, Mismatch, Unsupported, classes, functions, imports, operands::Operand,
+    projection::Consumption, scope::Access, stdlib, stmt,
 };
 use crate::analysis::{self, ownership::Operations};
 use crate::hir::{
@@ -888,7 +885,12 @@ impl Emitter<'_, '_> {
                 return self.call(CallNode::from_ast(raw), inferred, consumption);
             }
             HirExpr::Await { raw, .. } => {
-                return self.awaited(*raw, &Operand::Expr(&raw.value), inferred, consumption);
+                return self.awaited(
+                    *raw,
+                    &Operand::Expr(ExprNode::from_ast(&raw.value)),
+                    inferred,
+                    consumption,
+                );
             }
             HirExpr::Attribute { value, attr, raw } => {
                 return self.attribute(
@@ -903,7 +905,11 @@ impl Emitter<'_, '_> {
             }
             HirExpr::Named { raw, .. } => return self.named(NamedExprNode::from_ast(raw)),
             HirExpr::Subscript { raw, .. } => {
-                return self.item(SubscriptSite(raw), inferred, consumption);
+                return self.item(
+                    super::operands::SubscriptSite(crate::hir::nodes::SubscriptNode::from_ast(raw)),
+                    inferred,
+                    consumption,
+                );
             }
             HirExpr::UnaryOp {
                 op: HirUnaryOp::Not,
@@ -950,12 +956,19 @@ impl Emitter<'_, '_> {
             HirExpr::Yield { raw, .. } => {
                 return self.sent(
                     *raw,
-                    raw.value.as_deref().map(Operand::Expr).as_ref(),
+                    raw.value
+                        .as_deref()
+                        .map(|expr| Operand::Expr(ExprNode::from_ast(expr)))
+                        .as_ref(),
                     inferred,
                 );
             }
             HirExpr::YieldFrom { raw, .. } => {
-                return self.delegated(*raw, &Operand::Expr(&raw.value), inferred);
+                return self.delegated(
+                    *raw,
+                    &Operand::Expr(ExprNode::from_ast(&raw.value)),
+                    inferred,
+                );
             }
             _ => bail!(
                 "{}: unsupported expression",
@@ -1213,12 +1226,12 @@ impl Emitter<'_, '_> {
         let value_node = ctx.expr_node(value);
         let value_ast = value_node.as_ast();
         if name == "__name__" && self.ty_in(ctx, value)? == RustType::Class {
-            self.only_inspects([value_ast]);
+            self.only_inspects([value_node]);
             let class = self.expected_in(ctx, value, RustType::Class)?;
             return Ok((quote!(#class.name().to_owned()), RustType::String));
         }
         if name == "__callback__" && self.ty_in(ctx, value)? == RustType::WeakRef {
-            self.only_inspects([value_ast]);
+            self.only_inspects([value_node]);
             let (weak, _) = self.borrowed_in(ctx, value)?;
             return self.widened(
                 (quote!(#weak.callback()), RustType::Function.optional()),
@@ -1238,7 +1251,7 @@ impl Emitter<'_, '_> {
             let guard = self.guard_module(value_node)?;
             return Ok(imports::guarded(guard, stdlib::constant(*ty, path, *call)));
         }
-        if let Some(read) = self.member(attr.as_ast(), inferred, consumption)? {
+        if let Some(read) = self.member(attr, inferred, consumption)? {
             return self.widened(read, inferred, attr.start());
         }
         if matches!(name, "start" | "stop" | "step") {

@@ -22,6 +22,7 @@ use crate::analysis::{
 };
 pub(super) use crate::hir::decl::nested_key;
 use crate::hir::decl::{HirClass, HirClassRole, HirFunction, HirParameter, HirProgram};
+use crate::hir::nodes::ExprNode;
 use crate::hir::resolve::call_free::{self, Reads, call_free};
 use crate::rust_type::RustType;
 
@@ -291,13 +292,13 @@ impl Emitter<'_, '_> {
             // (possibly optional) can widen when a caller supplies a `bool`.
             let (mut ty, admitted) = self.resolve_parameter(hir_fn, param, same_class)?;
             annotated.push((ty, admitted));
-            let default = match param.default {
-                Some(default) => {
-                    let captures = nested.then_some(&mut captures);
-                    let local = default_key(classes::original(&key), &param.name);
-                    Some(self.declare_default(&Operand::Expr(default), &mut ty, local, captures)?)
-                }
-                None => None,
+            let default = if let Some(default) = param.default {
+                let captures = nested.then_some(&mut captures);
+                let local = default_key(classes::original(&key), &param.name);
+                let default = Operand::Expr(ExprNode::from_ast(default));
+                Some(self.declare_default(&default, &mut ty, local, captures)?)
+            } else {
+                None
             };
             params.push(ty);
             names.push(Some((param.name.clone(), param.kind)));

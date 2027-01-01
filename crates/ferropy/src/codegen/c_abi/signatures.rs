@@ -117,7 +117,13 @@ fn check_export<'a>(
         .non_variadic_params()
         .zip(&parameters)
         .map(|(parameter, ty)| {
-            takes_given(parameter.default.map(Operand::Expr).as_ref(), ty.optional)
+            takes_given(
+                parameter
+                    .default
+                    .map(|expr| Operand::Expr(crate::hir::nodes::ExprNode::from_ast(expr)))
+                    .as_ref(),
+                ty.optional,
+            )
         })
         .collect();
     Some(Function {

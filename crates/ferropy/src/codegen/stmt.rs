@@ -369,7 +369,7 @@ impl Emitter<'_, '_> {
             } => self.for_loop(
                 hir_body,
                 stmt_id,
-                super::operands::ForLoopSite(stmt),
+                super::operands::ForLoopSite(crate::hir::nodes::ForNode::from_ast(stmt)),
                 *body,
                 *orelse,
             ),
@@ -381,7 +381,7 @@ impl Emitter<'_, '_> {
             } => self.while_loop(
                 hir_body,
                 stmt_id,
-                super::operands::WhileLoopSite(stmt),
+                super::operands::WhileLoopSite(crate::hir::nodes::WhileNode::from_ast(stmt)),
                 *body,
                 *orelse,
             ),

@@ -11,14 +11,14 @@ use ruff_python_ast::{
     Pattern, PatternMatchAs, PatternMatchClass, PatternMatchMapping, PatternMatchOr,
     PatternMatchSequence, PatternOrKeyword, Singleton, Stmt, StmtAssert, StmtAssign, StmtAugAssign,
     StmtClassDef, StmtFor, StmtFunctionDef, StmtImport, StmtImportFrom, StmtRaise, StmtTry,
-    StmtWith, WithItem,
+    StmtWhile, StmtWith, WithItem,
 };
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::types::Type;
 
 use super::ops::{HirBoolOp, HirOperator, HirUnaryOp};
-use crate::analysis::{Model, aliases::InferredType};
-use crate::program;
+use crate::analysis::{Model, aliases::InferredType, flow};
+use crate::{program, syntax};
 
 /// Opaque handle to a Python expression node.
 #[derive(Clone, Copy)]
@@ -87,6 +87,13 @@ pub(crate) struct GeneratorNode<'a>(pub(in crate::hir) &'a ExprGenerator);
 /// Opaque handle to a Python `for` statement node.
 #[derive(Clone, Copy)]
 pub(crate) struct ForNode<'a>(pub(in crate::hir) &'a StmtFor);
+
+/// Opaque handle to a Python `while` statement node.
+#[derive(Clone, Copy)]
+pub(crate) struct WhileNode<'a>(pub(in crate::hir) &'a StmtWhile);
+
+/// Owned expression node built from a name expression.
+pub(crate) struct OwnedExprNode(Expr);
 
 /// Opaque handle to a slice of Python statements.
 #[derive(Clone, Copy)]
@@ -387,6 +394,34 @@ impl<'a> ExprNode<'a> {
         self.0.is_string_literal_expr()
     }
 
+    pub(crate) fn is_constant(self) -> bool {
+        syntax::constant(self.0)
+    }
+
+    pub(crate) fn is_call(self) -> bool {
+        matches!(self.0, Expr::Call(_))
+    }
+
+    pub(crate) fn is_sequence_target(self) -> bool {
+        matches!(self.0, Expr::Tuple(_) | Expr::List(_))
+    }
+
+    pub(crate) fn as_generator(self) -> Option<GeneratorNode<'a>> {
+        match self.0 {
+            Expr::Generator(generator) => Some(GeneratorNode(generator)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn display_elts(self) -> Option<Vec<ExprNode<'a>>> {
+        match self.0 {
+            Expr::Tuple(tuple) => Some(tuple.elts.iter().map(ExprNode).collect()),
+            Expr::List(list) => Some(list.elts.iter().map(ExprNode).collect()),
+            Expr::Set(set) => Some(set.elts.iter().map(ExprNode).collect()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn as_string_literal(self) -> Option<&'a str> {
         match self.0 {
             Expr::StringLiteral(literal) => Some(literal.value.to_str()),
@@ -497,6 +532,10 @@ impl<'a> AttrNode<'a> {
         self.0
     }
 
+    pub(crate) fn is_load(self) -> bool {
+        self.0.ctx.is_load()
+    }
+
     pub(crate) fn value(self) -> ExprNode<'a> {
         ExprNode(&self.0.value)
     }
@@ -560,6 +599,10 @@ impl<'a> CallNode<'a> {
 
     pub(crate) fn has_keywords(self) -> bool {
         !self.0.arguments.keywords.is_empty()
+    }
+
+    pub(crate) fn is_empty_args(self) -> bool {
+        self.0.arguments.is_empty()
     }
 
     pub(crate) fn keywords(self) -> impl Iterator<Item = KeywordNode<'a>> + 'a {
@@ -886,16 +929,8 @@ impl<'a> ForNode<'a> {
         Self(stmt)
     }
 
-    pub(crate) fn target(self) -> ExprNode<'a> {
-        ExprNode(&self.0.target)
-    }
-
-    pub(crate) fn body(self) -> StmtSliceNode<'a> {
-        StmtSliceNode(&self.0.body)
-    }
-
-    pub(crate) fn has_orelse(self) -> bool {
-        !self.0.orelse.is_empty()
+    pub(crate) fn start(self) -> TextSize {
+        self.0.start()
     }
 }
 
@@ -1188,10 +1223,6 @@ impl<'a> WithItemNode<'a> {
 }
 
 impl<'a> DecoratorNode<'a> {
-    pub(crate) fn from_slice(decorators: &'a [Decorator]) -> Vec<Self> {
-        decorators.iter().map(Self).collect()
-    }
-
     pub(crate) fn expression(self) -> ExprNode<'a> {
         ExprNode(&self.0.expression)
     }
@@ -1289,6 +1320,18 @@ impl<'a> ClassDefNode<'a> {
         self.0.name.range()
     }
 
+    pub(crate) fn bases(self) -> Vec<ExprNode<'a>> {
+        self.0.bases().iter().map(ExprNode).collect()
+    }
+
+    pub(crate) fn decorators(self) -> Vec<DecoratorNode<'a>> {
+        self.0.decorator_list.iter().map(DecoratorNode).collect()
+    }
+
+    pub(crate) fn body(self) -> Vec<StmtNode<'a>> {
+        self.0.body.iter().map(StmtNode).collect()
+    }
+
     pub(crate) fn keywords(self) -> impl Iterator<Item = KeywordNode<'a>> + 'a {
         self.0
             .arguments
@@ -1377,6 +1420,19 @@ impl<'a> SubscriptNode<'a> {
     pub(crate) fn as_ast(self) -> &'a ExprSubscript {
         self.0
     }
+
+    pub(crate) fn value(self) -> ExprNode<'a> {
+        ExprNode(&self.0.value)
+    }
+
+    pub(crate) fn slice(self) -> ExprNode<'a> {
+        ExprNode(&self.0.slice)
+    }
+
+    pub(crate) fn slice_bounds(self) -> Option<[Option<ExprNode<'a>>; 3]> {
+        let slice = self.0.slice.as_slice_expr()?;
+        Some([&slice.lower, &slice.upper, &slice.step].map(|bound| bound.as_deref().map(ExprNode)))
+    }
 }
 
 impl Ranged for SubscriptNode<'_> {
@@ -1410,16 +1466,16 @@ impl<'a> AugAssignNode<'a> {
         Self(assign)
     }
 
-    pub(crate) fn as_ast(self) -> &'a StmtAugAssign {
-        self.0
-    }
-
     pub(crate) fn target(self) -> ExprNode<'a> {
         ExprNode(&self.0.target)
     }
 
     pub(crate) fn value(self) -> ExprNode<'a> {
         ExprNode(&self.0.value)
+    }
+
+    pub(crate) fn op(self) -> HirOperator {
+        self.0.op.into()
     }
 }
 
@@ -1451,6 +1507,116 @@ impl<'a> StmtNode<'a> {
             .map(|arg| ExprNode(arg.value()))
             .collect();
         Some((ExprNode(&call.func), args))
+    }
+
+    pub(crate) fn as_ann_assign(
+        self,
+    ) -> Option<(ExprNode<'a>, ExprNode<'a>, Option<ExprNode<'a>>)> {
+        let Stmt::AnnAssign(assign) = self.0 else {
+            return None;
+        };
+        Some((
+            ExprNode(&assign.target),
+            ExprNode(&assign.annotation),
+            assign.value.as_deref().map(ExprNode),
+        ))
+    }
+
+    pub(crate) fn as_assign(self) -> Option<AssignNode<'a>> {
+        match self.0 {
+            Stmt::Assign(assign) => Some(AssignNode(assign)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_function_def(self) -> Option<FunctionDefNode<'a>> {
+        match self.0 {
+            Stmt::FunctionDef(def) => Some(FunctionDefNode(def)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_pass(self) -> bool {
+        matches!(self.0, Stmt::Pass(_))
+    }
+
+    pub(crate) fn is_string_expr(self) -> bool {
+        matches!(self.0, Stmt::Expr(expr) if expr.value.is_string_literal_expr())
+    }
+}
+
+impl<'a> ForNode<'a> {
+    pub(crate) fn is_async(self) -> bool {
+        self.0.is_async
+    }
+
+    pub(crate) fn is_generator_iter(self) -> bool {
+        self.0.iter.is_generator_expr()
+    }
+
+    pub(crate) fn iterable(self) -> ExprNode<'a> {
+        ExprNode(&self.0.iter)
+    }
+
+    pub(crate) fn target(self) -> ExprNode<'a> {
+        ExprNode(&self.0.target)
+    }
+
+    pub(crate) fn body(self) -> StmtSliceNode<'a> {
+        StmtSliceNode(&self.0.body)
+    }
+
+    pub(crate) fn has_orelse(self) -> bool {
+        !self.0.orelse.is_empty()
+    }
+}
+
+impl<'a> WhileNode<'a> {
+    pub(crate) fn from_ast(stmt: &'a StmtWhile) -> Self {
+        Self(stmt)
+    }
+
+    pub(crate) fn is_endless(self) -> bool {
+        flow::is_true(&self.0.test)
+    }
+
+    pub(crate) fn test(self) -> ExprNode<'a> {
+        ExprNode(&self.0.test)
+    }
+
+    pub(crate) fn body(self) -> StmtSliceNode<'a> {
+        StmtSliceNode(&self.0.body)
+    }
+
+    pub(crate) fn has_orelse(self) -> bool {
+        !self.0.orelse.is_empty()
+    }
+}
+
+impl Ranged for WhileNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl OwnedExprNode {
+    pub(crate) fn from_name(name: NameNode<'_>) -> Self {
+        Self(Expr::Name(name.0.clone()))
+    }
+
+    pub(crate) fn as_node(&self) -> ExprNode<'_> {
+        ExprNode(&self.0)
+    }
+}
+
+impl<'a> FunctionDefNode<'a> {
+    pub(crate) fn setter_annotation(self) -> Option<ExprNode<'a>> {
+        self.0
+            .parameters
+            .iter_non_variadic_params()
+            .nth(1)?
+            .annotation()
+            .map(ExprNode)
     }
 }
 

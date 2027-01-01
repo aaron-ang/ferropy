@@ -33,9 +33,9 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::types::Type;
 
 use super::nodes::{
-    AssertNode, ComprehensionNode, DecoratorNode, ExprNode, FunctionDefNode, GeneratorNode,
-    LambdaNode, MatchClassNode, NameNode, OwnedNameNode, PatternNode, StmtNode, StmtSliceNode,
-    TryNode, WithItemNode, WithNode,
+    AssertNode, ClassDefNode, ComprehensionNode, DecoratorNode, ExprNode, FunctionDefNode,
+    GeneratorNode, LambdaNode, MatchClassNode, NameNode, OwnedNameNode, PatternNode, StmtNode,
+    StmtSliceNode, TryNode, WithItemNode, WithNode,
 };
 use super::ops::HirPythonVersion;
 
@@ -523,6 +523,93 @@ impl<'a, 'db> Context<'a, 'db> {
 
     pub(crate) fn is_implicit_name(&self, name: NameNode<'_>) -> bool {
         analysis::implicit(self.model, name.0)
+    }
+
+    pub(crate) fn is_generic_base(&self, expr: ExprNode<'_>) -> bool {
+        analysis::classes::generic_base(self.model, expr.0)
+    }
+
+    pub(crate) fn is_unreachable(&self, range: TextRange) -> bool {
+        analysis::unreachable(self.model, range)
+    }
+
+    pub(crate) fn reads_alias_name(&self, name: NameNode<'_>) -> bool {
+        self.program.reads_alias_name(self.module, name.0)
+    }
+
+    pub(crate) fn module_of(&self, expr: ExprNode<'_>) -> Option<usize> {
+        self.program.module_of(self.module, expr.0)
+    }
+
+    pub(crate) fn class_defined_by(&self, class: ClassDefNode<'_>) -> usize {
+        self.classes.defined_by(self.model, class.0)
+    }
+
+    pub(crate) fn method_role_of(&self, class: usize, def: FunctionDefNode<'_>) -> (String, Role) {
+        self.classes.role_of(class, def.0)
+    }
+
+    pub(crate) fn holds_only_objects(&self, expr: ExprNode<'_>) -> bool {
+        let Some(ty) = expr.inferred_type(self.model) else {
+            return false;
+        };
+        let classes = self.program.classes.scope(self.defining.or(self.class));
+        let environment = self.model.program_environment();
+        rust_type::holds_only_objects(self.model.db(), &environment, classes, ty)
+    }
+
+    pub(crate) fn names_class_parameter(&self, name: NameNode<'_>, range: TextRange) -> bool {
+        let parsed = &self.program.modules[self.module].parsed;
+        analysis::names_parameter(self.model, parsed, name.0, range)
+    }
+
+    pub(crate) fn can_read_class_parameter(
+        &self,
+        name: NameNode<'_>,
+        param_name: &str,
+        range: TextRange,
+    ) -> bool {
+        let parsed = &self.program.modules[self.module].parsed;
+        analysis::can_read_parameter(
+            self.model,
+            parsed,
+            name.0,
+            &ruff_python_ast::Identifier::new(param_name.to_owned(), range),
+        )
+    }
+
+    pub(crate) fn order_items_from_nodes(
+        &self,
+        exprs: &[ExprNode<'_>],
+    ) -> ordering::OrderItems<'db> {
+        let cloned: Vec<_> = exprs.iter().map(|expr| (*expr.0).clone()).collect();
+        ordering::OrderItems::from_iterables(self, &cloned)
+    }
+
+    pub(crate) fn builtin_class_info(
+        &self,
+        expr: ExprNode<'_>,
+    ) -> Option<(classes::BuiltinClass, bool, bool)> {
+        let class = classes::builtin_class(self.model, expr.0)?;
+        let is_type = analysis::builtin(self.model, expr.0, "type");
+        let is_dict = analysis::builtin_class(self.model, expr.0) == Some("Dict");
+        Some((class, is_type, is_dict))
+    }
+
+    pub(crate) fn aliased_builtin_class_info(
+        &self,
+        expr: ExprNode<'_>,
+    ) -> Option<(classes::BuiltinClass, bool, bool)> {
+        let (module, builtin) = self.program.aliased_builtin(self.module, expr.0)?;
+        let model = &self.program.modules[module].model;
+        let class = classes::builtin_class(model, builtin)?;
+        let is_type = analysis::builtin(model, builtin, "type");
+        let is_dict = analysis::builtin_class(model, builtin) == Some("Dict");
+        Some((class, is_type, is_dict))
+    }
+
+    pub(crate) fn python_type_node(&self, expr: ExprNode<'_>) -> String {
+        self.python_type(expr.0)
     }
 
     pub(crate) fn lambda_walrus_targets<'e>(&self, lambda: LambdaNode<'e>) -> Vec<&'e str> {

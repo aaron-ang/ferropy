@@ -6,14 +6,12 @@ use std::collections::HashMap;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprName, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
 
 use super::{CALL, ClassGuard, copy_key, method_key};
 use crate::{
     analysis::{
-        self,
-        classes::{MemberKind, Role, generic_base},
+        classes::{MemberKind, Role},
         decorators,
     },
     codegen::{
@@ -28,7 +26,7 @@ use crate::{
     },
     hir::{
         decl::HirFunction,
-        nodes::{ClassDefNode, DecoratorNode, ExprNode, FunctionDefNode, NameNode, StmtNode},
+        nodes::{ClassDefNode, FunctionDefNode, NameNode, StmtNode},
     },
     rust_type::RustType,
     syntax,
@@ -38,11 +36,11 @@ impl Emitter<'_, '_> {
     // Read a name in a class body that the body binds, or return `None` for
     // any other name. Only the body's own code sees its names, so a lambda
     // or comprehension in it reads past them.
-    pub(in crate::codegen) fn class_name(&mut self, name: &ExprName) -> Result<Option<Typed>> {
+    pub(in crate::codegen) fn class_name(&mut self, name: NameNode<'_>) -> Result<Option<Typed>> {
         let Some(class) = self.class_body else {
             return Ok(None);
         };
-        let key = self.classes.mangled(Some(class), &name.id);
+        let key = self.classes.mangled(Some(class), name.id());
         let member = self.classes.entries[class]
             .members
             .iter()
@@ -65,31 +63,30 @@ impl Emitter<'_, '_> {
             || !self.comprehensions.is_empty()
         {
             return Err(Unsupported::operation(
-                name,
+                &name,
                 format!(
                     "reading `{}` where the class body that also binds it cannot give its value",
-                    name.id
+                    name.id()
                 ),
             ));
         }
-        let narrowed = self.ty(name)?;
-        self.read_class(name, class, &key, narrowed, Consumption::Typed)
+        let narrowed = self.ty(&name)?;
+        self.read_class(&name, class, &key, narrowed, Consumption::Typed)
             .map(Some)
     }
 
     // Run a class statement: bind what its body binds, in order, then its
     // name.
     pub(in crate::codegen) fn class_definition(&mut self, class: ClassDefNode<'_>) -> Result<()> {
-        let class = class.as_ast();
-        let index = self.classes.defined_by(&self.model, class);
+        let index = self.resolve().class_defined_by(class);
         // Record each rejection and go on, so one run reports them all.
-        if let Err(error) = self.check_markers(&DecoratorNode::from_slice(&class.decorator_list)) {
+        if let Err(error) = self.check_markers(&class.decorators()) {
             self.rejected.push(error.downcast()?);
         }
         self.check_library_names(index)?;
         for base in class.bases() {
-            if generic_base(&self.model, base) {
-                let checks = self.check_bound(ExprNode::from_ast(base))?;
+            if self.resolve().is_generic_base(base) {
+                let checks = self.check_bound(base)?;
                 self.push(checks);
             } else if let Some((_, true)) = self.class_of(base)?
                 && let ClassGuard::Declared(Some(guard)) = self.class_guard(base, "reading")?
@@ -102,15 +99,14 @@ impl Emitter<'_, '_> {
         let mut bound = Vec::new();
         let body = self.capture(|scope| {
             scope.in_class(index, index, |scope| {
-                for stmt in &class.body {
+                for stmt in class.body() {
                     match scope.class_statement(index, stmt) {
                         Ok(value) => bound.extend(value),
                         Err(error) => scope.rejected.push(error.downcast()?),
                     }
-                    if let Stmt::AnnAssign(assign) = stmt
-                        && !scope.gated(StmtNode::from_ast(stmt))
-                        && let Err(error) =
-                            scope.check_annotation(ExprNode::from_ast(&assign.annotation))
+                    if let Some((_, annotation, _)) = stmt.as_ann_assign()
+                        && !scope.gated(stmt)
+                        && let Err(error) = scope.check_annotation(annotation)
                     {
                         scope.rejected.push(error.downcast()?);
                     }
@@ -119,97 +115,90 @@ impl Emitter<'_, '_> {
             })
         });
         self.class_body = outer;
-        self.init_subclass(ClassDefNode::from_ast(class), body?)?;
-        self.metaclass_hooks(ClassDefNode::from_ast(class), index, &bound)?;
+        self.init_subclass(class, body?)?;
+        self.metaclass_hooks(class, index, &bound)?;
         self.store_field_defaults(index)?;
         if self.returns.is_some() {
-            self.bound.insert(class.name.to_string());
+            self.bound.insert(class.name().to_owned());
         } else {
-            self.bind_import(&class.name);
+            self.bind_import(class.name());
         }
         Ok(())
     }
 
     // Run a statement of a class body, and return the value that it binds.
-    fn class_statement<'c>(&mut self, class: usize, stmt: &'c Stmt) -> Result<Option<Bound<'c>>> {
-        if self.gated(StmtNode::from_ast(stmt)) || analysis::unreachable(&self.model, stmt.range())
-        {
+    fn class_statement<'c>(
+        &mut self,
+        class: usize,
+        stmt: StmtNode<'c>,
+    ) -> Result<Option<Bound<'c>>> {
+        if self.gated(stmt) || self.resolve().is_unreachable(stmt.range()) {
             return Ok(None);
         }
-        let assign_target = match stmt {
-            Stmt::Assign(assign) => Some(assign.targets[0].range()),
-            _ => None,
-        };
+        let assign_target = stmt
+            .as_assign()
+            .and_then(|assign| assign.targets().first().map(Ranged::range));
         if self.member_statement(class, assign_target)? {
             return Ok(None);
         }
-        let ann_assign_target = stmt
-            .as_ann_assign_stmt()
-            .map(|assign| assign.target.range());
+        let ann_assign_target = stmt.as_ann_assign().map(|(target, _, _)| target.range());
         let field = self.field_statement(class, ann_assign_target)?;
         if matches!(field, Some(Given::Other)) {
             return Ok(None);
         }
-        let (target, value) = match stmt {
-            Stmt::FunctionDef(def) if decorators::overload(&self.model, def) => {
+        let (target, value) = if let Some(def) = stmt.as_function_def() {
+            if self.resolve().is_overload_def(def) {
+                return self.function_definition(def).map(|()| None);
+            }
+            self.check_markers(&def.decorators())?;
+            let (name, role) = self.resolve().method_role_of(class, def);
+            let owner = &self.classes.entries[class].key;
+            let key = method_key(owner, &name, role);
+            if role == Role::Decorated {
                 return self
-                    .function_definition(FunctionDefNode::from_ast(def))
+                    .decorated_method(class, def, &name, &key)
                     .map(|()| None);
             }
-            Stmt::FunctionDef(def) => {
-                self.check_markers(&DecoratorNode::from_slice(&def.decorator_list))?;
-                let (name, role) = self.classes.role_of(class, def);
-                let owner = &self.classes.entries[class].key;
-                let key = method_key(owner, &name, role);
-                if role == Role::Decorated {
-                    return self
-                        .decorated_method(class, def, &name, &key)
-                        .map(|()| None);
-                }
-                let def_node = FunctionDefNode::from_ast(def);
-                let defaults = self.def_default_operands(def_node);
-                self.store_defaults(&key, &defaults, |scope| scope.check_signature(def_node))?;
-                return self
-                    .store_method_value(class, def, &name, role)
-                    .map(|()| None);
-            }
-            Stmt::Assign(assign) if let [target] = assign.targets.as_slice() => {
-                (target, Operand::Expr(assign.value.as_ref()))
-            }
-            Stmt::AnnAssign(assign) => match &assign.value {
+            let defaults = self.def_default_operands(def);
+            self.store_defaults(&key, &defaults, |scope| scope.check_signature(def))?;
+            return self
+                .store_method_value(class, def, &name, role)
+                .map(|()| None);
+        } else if let Some(assign) = stmt.as_assign()
+            && let [target] = assign.targets().as_slice()
+        {
+            (*target, Operand::from_node(assign.value()))
+        } else if let Some((target, _, value)) = stmt.as_ann_assign() {
+            match value {
                 Some(value) => match field {
-                    Some(Given::Value(value)) => (assign.target.as_ref(), value),
-                    _ => (assign.target.as_ref(), Operand::Expr(value.as_ref())),
+                    Some(Given::Value(value)) => (target, value),
+                    _ => (target, Operand::from_node(value)),
                 },
                 None => return Ok(None),
-            },
-            Stmt::Pass(_) => return Ok(None),
-            Stmt::Expr(s) if s.value.is_string_literal_expr() => return Ok(None),
-            _ => bail!("{}: unsupported statement", self.location(stmt.start())),
+            }
+        } else if stmt.is_pass() || stmt.is_string_expr() {
+            return Ok(None);
+        } else {
+            bail!("{}: unsupported statement", self.location(stmt.start()));
         };
-        let Expr::Name(name) = target else {
+        let Some(name) = target.as_name() else {
             bail!(
                 "{}: unsupported assignment target",
                 self.location(target.start())
             );
         };
-        let key = self.classes.mangled(Some(class), &name.id);
+        let key = self.classes.mangled(Some(class), name.id());
         if key == "__slots__" {
             return Ok(None);
         }
-        let value = match stmt {
-            Stmt::AnnAssign(assign) => {
-                self.annotated(&value, &Operand::Expr(&assign.annotation))?
-            }
-            _ => self.value_operand(&value)?,
+        let value = if let Some((_, annotation, _)) = stmt.as_ann_assign() {
+            self.annotated(&value, &Operand::from_node(annotation))?
+        } else {
+            self.value_operand(&value)?
         };
         let ty = value.1;
-        self.write_class(name, class, &key, value)?;
-        Ok(Some(Bound {
-            name: NameNode::from_ast(name),
-            key,
-            ty,
-        }))
+        self.write_class(&name, class, &key, value)?;
+        Ok(Some(Bound { name, key, ty }))
     }
 
     // Run the `def` of the decorated method `name` of `class`, which stores
@@ -217,7 +206,7 @@ impl Emitter<'_, '_> {
     fn decorated_method(
         &mut self,
         class: usize,
-        def: &StmtFunctionDef,
+        def: FunctionDefNode<'_>,
         name: &str,
         key: &str,
     ) -> Result<()> {
@@ -227,23 +216,24 @@ impl Emitter<'_, '_> {
             let Some(sig) = self.method_signature(class, concrete, name, Role::Decorated) else {
                 return Ok(());
             };
-            stored::check_storable(&sig, &def.name)?;
+            stored::check_storable(&sig, &def.name_range())?;
             copies.push((concrete, sig));
         }
         let RustType::Object(object) = self.program.classes.object(class) else {
             unreachable!("a class has objects");
         };
-        self.check_unnamed(&def.name, RustType::Function)?;
-        let decs: Vec<_> = decorators::running(self.program, self.module, def)
+        self.check_unnamed(&def.name_range(), RustType::Function)?;
+        let decs: Vec<_> = self
+            .resolve()
+            .running_decorators(def)
             .into_iter()
-            .map(|d| (d.range(), Operand::Expr(&d.expression)))
+            .map(|d| (d.range(), Operand::from_node(d.expression())))
             .collect();
-        let def_node = FunctionDefNode::from_ast(def);
-        let defaults = self.def_default_operands(def_node);
+        let defaults = self.def_default_operands(def);
         let value = self.decorate(
             &decs,
-            |scope| scope.store_defaults(key, &defaults, |scope| scope.check_signature(def_node)),
-            |scope| scope.stored_method(object, copies, def.name.start()),
+            |scope| scope.store_defaults(key, &defaults, |scope| scope.check_signature(def)),
+            |scope| scope.stored_method(object, copies, def.name_range().start()),
         )?;
         let (value, _) = expr::checked(value, RustType::Function)?;
         let (path, _) = self.class_value(class, name, RustType::Function);
@@ -256,7 +246,7 @@ impl Emitter<'_, '_> {
     fn store_method_value(
         &mut self,
         class: usize,
-        def: &StmtFunctionDef,
+        def: FunctionDefNode<'_>,
         name: &str,
         role: Role,
     ) -> Result<()> {
@@ -270,14 +260,14 @@ impl Emitter<'_, '_> {
         }
         let owner = &self.classes.entries[class].key;
         let key = method_key(owner, name, role);
-        let at = def.name.start();
+        let at = def.name_range().start();
         if replaced {
             let mut copies = Vec::new();
             for concrete in self.program.classes.family(class).collect::<Vec<_>>() {
                 let Some(sig) = self.method_signature(class, concrete, name, role) else {
                     return Ok(());
                 };
-                stored::check_storable(&sig, &def.name)?;
+                stored::check_storable(&sig, &def.name_range())?;
                 copies.push((concrete, sig));
             }
             let RustType::Object(object) = self.program.classes.object(class) else {
@@ -297,7 +287,7 @@ impl Emitter<'_, '_> {
                     let Some(sig) = self.method_signature(class, concrete, name, role) else {
                         return Ok(());
                     };
-                    stored::check_storable(&sig, &def.name)?;
+                    stored::check_storable(&sig, &def.name_range())?;
                     copies.push((concrete, sig));
                 }
                 let RustType::Object(object) = self.program.classes.object(class) else {
@@ -306,16 +296,16 @@ impl Emitter<'_, '_> {
                 values.push((key, self.stored_method(object, copies, at)?));
             }
             Role::Static => {
-                stored::check_storable(&own, &def.name)?;
-                values.push((key, self.stored_function(own, &def.name)?));
+                stored::check_storable(&own, &def.name_range())?;
+                values.push((key, self.stored_function(own, &def.name_range())?));
             }
             _ => {
                 for concrete in self.program.classes.family(class).collect::<Vec<_>>() {
                     let Some(sig) = self.method_signature(class, concrete, name, role) else {
                         return Ok(());
                     };
-                    stored::check_storable(&sig, &def.name)?;
-                    let value = self.stored_class_method(sig, &def.name)?;
+                    stored::check_storable(&sig, &def.name_range())?;
+                    let value = self.stored_class_method(sig, &def.name_range())?;
                     values.push((copy_key(key.clone(), class, concrete), value));
                 }
             }

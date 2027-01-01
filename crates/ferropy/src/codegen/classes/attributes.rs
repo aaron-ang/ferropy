@@ -4,13 +4,12 @@
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use ruff_python_ast::{Expr, ExprAttribute};
 use ruff_text_size::Ranged;
 
 use super::{ClassGuard, description, narrow, reads_as_value};
 use crate::{
     analysis::{
-        self, class_patterns,
+        class_patterns,
         classes::{Descriptor, Lookup, Role},
         exceptions::Attribute,
         ownership::Operations,
@@ -23,7 +22,7 @@ use crate::{
         projection::Consumption,
         stmt::{self, Source},
     },
-    hir::nodes::{AttrNode, AugAssignNode},
+    hir::nodes::{AttrNode, AugAssignNode, ExprNode},
     rust_type::{self, Class, Receivers, RustType, Union},
 };
 
@@ -259,35 +258,35 @@ impl Emitter<'_, '_> {
     // Read an attribute that `super()` finds in a base class.
     fn super_member(
         &mut self,
-        attr: &ExprAttribute,
+        attr: AttrNode<'_>,
         narrowed: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
         let (Some(class), Some(defining)) = (self.class, self.defining) else {
             bail!("{}: super() outside a class", self.location(attr.start()));
         };
-        let name = self.classes.mangled(self.defining, &attr.attr);
+        let name = self.classes.mangled(self.defining, attr.attr());
         match self.classes.lookup_after(class, defining, &name) {
             Lookup::Value { owner, .. } => {
                 self.read_class_value(owner, &name, narrowed, consumption)
             }
             Lookup::Property { owner } => {
                 let Some(sig) = self.method_signature(owner, class, &name, Role::Getter) else {
-                    return self.undeclared_class(attr, narrowed);
+                    return self.undeclared_class(&attr, narrowed);
                 };
-                let (object, _) = self.this(attr, false)?;
+                let (object, _) = self.this(&attr, false)?;
                 self.accessor(attr.start(), sig, &object, class, Vec::new())
             }
             Lookup::Descriptor(desc) => {
                 if self.class_parameter.is_some() {
-                    self.read_descriptor_class(attr, class, &name, desc, narrowed, consumption)
+                    self.read_descriptor_class(&attr, class, &name, desc, narrowed, consumption)
                 } else {
-                    let (object, _) = self.this(attr, false)?;
+                    let (object, _) = self.this(&attr, false)?;
                     let RustType::Object(exact) = self.program.classes.exact(class) else {
                         unreachable!("a class has objects");
                     };
                     self.read_descriptor_instance(
-                        attr,
+                        &attr,
                         (&object, exact),
                         &name,
                         desc,
@@ -296,7 +295,7 @@ impl Emitter<'_, '_> {
                     )
                 }
             }
-            _ => self.undeclared_class(attr, narrowed),
+            _ => self.undeclared_class(&attr, narrowed),
         }
     }
 
@@ -304,57 +303,57 @@ impl Emitter<'_, '_> {
     // `attr` reads neither.
     pub(in crate::codegen) fn member(
         &mut self,
-        attr: &ExprAttribute,
+        attr: AttrNode<'_>,
         narrowed: RustType,
         consumption: Consumption,
     ) -> Result<Option<Typed>> {
-        if attr.ctx.is_load() && matches!(consumption, Consumption::Typed) {
+        if attr.is_load() && matches!(consumption, Consumption::Typed) {
             self.check_attribute(attr)?;
         }
-        if analysis::is_super(&self.model, &attr.value) {
+        if self.resolve().is_super(attr.value()) {
             return self.super_member(attr, narrowed, consumption).map(Some);
         }
-        let receiver = Operand::Expr(&attr.value);
+        let receiver = Operand::from_node(attr.value());
         if let Some(classes) = self.held_classes(&receiver) {
             let class = self.inspected(&receiver)?;
-            let name = self.classes.mangled(self.defining, &attr.attr);
+            let name = self.classes.mangled(self.defining, attr.attr());
             return self
-                .read_through_class(attr, (&class, &classes), &name, narrowed, consumption)
+                .read_through_class(&attr, (&class, &classes), &name, narrowed, consumption)
                 .map(Some);
         }
-        if let Some((exception, attribute)) = self.exception_attribute(AttrNode::from_ast(attr))? {
+        if let Some((exception, attribute)) = self.exception_attribute(attr)? {
             let read = exceptions::read(&exception, attribute);
             return narrow(read, narrowed, consumption).map(Some);
         }
-        if let Some(union) = self.union_of(&attr.value) {
-            let name = self.classes.mangled(self.defining, &attr.attr);
-            let (receiver, _) = self.object_receivers(&attr.value)?;
+        if let Some(union) = self.union_of(attr.value()) {
+            let name = self.classes.mangled(self.defining, attr.attr());
+            let (receiver, _) = self.object_receivers(attr.value())?;
             return self
-                .read_union(attr, union, &receiver, &name, narrowed, consumption)
+                .read_union(&attr, union, &receiver, &name, narrowed, consumption)
                 .map(Some);
         }
-        let Some((class, on_class)) = self.class_of(&attr.value)? else {
+        let Some((class, on_class)) = self.class_of(attr.value())? else {
             return Ok(None);
         };
-        let name = self.classes.mangled(self.defining, &attr.attr);
+        let name = self.classes.mangled(self.defining, attr.attr());
         if on_class {
-            let ClassGuard::Declared(guard) = self.class_guard(&attr.value, "reading")? else {
-                return self.undeclared_class(attr, narrowed).map(Some);
+            let ClassGuard::Declared(guard) = self.class_guard(attr.value(), "reading")? else {
+                return self.undeclared_class(&attr, narrowed).map(Some);
             };
-            let read = self.read_class(attr, class, &name, narrowed, consumption)?;
+            let read = self.read_class(&attr, class, &name, narrowed, consumption)?;
             return Ok(Some(imports::guarded(guard, read)));
         }
-        let (receiver, class) = self.object(&attr.value)?;
+        let (receiver, class) = self.object(attr.value())?;
         if !class.extended
             && let Lookup::Value {
                 instance: false, ..
             } = self.classes.lookup(class.index, &name)
         {
-            let effects = (!self.stable(&attr.value)).then(|| quote!(#receiver;));
-            let read = self.read_class(attr, class.index, &name, narrowed, consumption)?;
+            let effects = (!self.stable(attr.value())).then(|| quote!(#receiver;));
+            let read = self.read_class(&attr, class.index, &name, narrowed, consumption)?;
             return Ok(Some(imports::guarded(effects, read)));
         }
-        self.read_member(attr, (&receiver, class), &name, narrowed, consumption)
+        self.read_member(&attr, (&receiver, class), &name, narrowed, consumption)
             .map(Some)
     }
 
@@ -436,13 +435,13 @@ impl Emitter<'_, '_> {
     // value is evaluated once, before the class of the object is tested.
     fn write_union(
         &mut self,
-        node: &ExprAttribute,
+        node: AttrNode<'_>,
         receiver: &TokenStream,
         union: &'static Union,
         name: &str,
         value: Typed,
     ) -> Result<()> {
-        Self::storable(node, value.1)?;
+        Self::storable(&node, value.1)?;
         let ty = value.1;
         let (code, _) = self.dispatch(
             node.start(),
@@ -459,14 +458,9 @@ impl Emitter<'_, '_> {
                         && let Some(attribute) = Attribute::named(name)
                     {
                         let exception = (object, RustType::Object(class));
-                        return scope.write_exception(
-                            AttrNode::from_ast(node),
-                            &exception,
-                            attribute,
-                            written,
-                        );
+                        return scope.write_exception(node, &exception, attribute, written);
                     }
-                    scope.write_member(node, (&object, class), name, written)
+                    scope.write_member(&node, (&object, class), name, written)
                 })?;
                 Ok((quote!({ #block }), RustType::None))
             },
@@ -507,46 +501,48 @@ impl Emitter<'_, '_> {
     }
 
     // What an attribute target sets, unless its class did not declare.
-    fn target(&mut self, attr: &ExprAttribute) -> Result<Option<Target>> {
-        let receiver = Operand::Expr(&attr.value);
+    fn target(&mut self, attr: AttrNode<'_>) -> Result<Option<Target>> {
+        let receiver = Operand::from_node(attr.value());
         if let Some(classes) = self.held_classes(&receiver) {
             return Ok(Some(Target::Held(self.inspected(&receiver)?, classes)));
         }
-        if let Some((exception, attribute)) = self.exception_attribute(AttrNode::from_ast(attr))? {
+        if let Some((exception, attribute)) = self.exception_attribute(attr)? {
             return Ok(Some(Target::Exception(exception, attribute)));
         }
-        if let Some(union) = self.union_of(&attr.value) {
-            let (receiver, _) = self.object_receivers(&attr.value)?;
+        if let Some(union) = self.union_of(attr.value()) {
+            let (receiver, _) = self.object_receivers(attr.value())?;
             return Ok(Some(Target::Union(receiver, union)));
         }
-        let Some((class, on_class)) = self.class_of(&attr.value)? else {
+        let Some((class, on_class)) = self.class_of(attr.value())? else {
             bail!(
                 "{}: unsupported assignment target",
                 self.location(attr.start())
             );
         };
         if on_class {
-            let ClassGuard::Declared(guard) = self.class_guard(&attr.value, "reading")? else {
+            let ClassGuard::Declared(guard) = self.class_guard(attr.value(), "reading")? else {
                 return Ok(None);
             };
             self.push(quote!(#guard));
             return Ok(Some(Target::Class(class)));
         }
-        let (receiver, class) = self.object(&attr.value)?;
+        let (receiver, class) = self.object(attr.value())?;
         Ok(Some(Target::Object(receiver, class)))
     }
 
-    fn write(&mut self, attr: &ExprAttribute, target: &Target, value: Typed) -> Result<()> {
-        let name = self.classes.mangled(self.defining, &attr.attr);
+    fn write(&mut self, attr: AttrNode<'_>, target: &Target, value: Typed) -> Result<()> {
+        let name = self.classes.mangled(self.defining, attr.attr());
         match target {
-            Target::Class(class) => self.write_class(attr, *class, &name, value),
+            Target::Class(class) => self.write_class(&attr, *class, &name, value),
             Target::Held(class, classes) => {
-                self.write_through_class(attr, (class, classes), &name, value)
+                self.write_through_class(&attr, (class, classes), &name, value)
             }
-            Target::Object(object, class) => self.write_member(attr, (object, class), &name, value),
+            Target::Object(object, class) => {
+                self.write_member(&attr, (object, class), &name, value)
+            }
             Target::Union(object, union) => self.write_union(attr, object, union, &name, value),
             Target::Exception(exception, attribute) => {
-                self.write_exception(AttrNode::from_ast(attr), exception, *attribute, value)
+                self.write_exception(attr, exception, *attribute, value)
             }
         }
     }
@@ -558,10 +554,9 @@ impl Emitter<'_, '_> {
         value: TokenStream,
         source: Source,
     ) -> Result<()> {
-        let attr = attr.as_ast();
         let value = match source {
             Source::Typed(ty) => (value, ty),
-            Source::Boxed => expr::unbox(value, self.ty(attr)?)?,
+            Source::Boxed => expr::unbox(value, self.ty(&attr)?)?,
         };
         let Some(target) = self.target(attr)? else {
             return Ok(());
@@ -576,25 +571,23 @@ impl Emitter<'_, '_> {
         assign: AugAssignNode<'_>,
         attr: AttrNode<'_>,
     ) -> Result<()> {
-        let assign = assign.as_ast();
-        let attr = attr.as_ast();
         let block = self.capture(|scope| {
             let Some(target) = scope.target(attr)? else {
                 return Ok(());
             };
-            let name = scope.classes.mangled(scope.defining, &attr.attr);
-            let narrowed = scope.ty(attr)?;
+            let name = scope.classes.mangled(scope.defining, attr.attr());
+            let narrowed = scope.ty(&attr)?;
             scope.check_attribute(attr)?;
             let (target, left) = match target {
                 Target::Class(class) => {
                     let left =
-                        scope.read_class(attr, class, &name, narrowed, Consumption::Typed)?;
+                        scope.read_class(&attr, class, &name, narrowed, Consumption::Typed)?;
                     (Target::Class(class), left)
                 }
                 Target::Held(class, classes) => {
-                    let place = scope.bind_target(&attr.value, class);
+                    let place = scope.bind_target(attr.value(), class);
                     let left = scope.read_through_class(
-                        attr,
+                        &attr,
                         (&place, &classes),
                         &name,
                         narrowed,
@@ -603,22 +596,22 @@ impl Emitter<'_, '_> {
                     (Target::Held(place, classes), left)
                 }
                 Target::Exception((object, ty), attribute) => {
-                    let exception = (scope.bind_target(&attr.value, object), ty);
+                    let exception = (scope.bind_target(attr.value(), object), ty);
                     let read = exceptions::read(&exception, attribute);
                     let left = narrow(read, narrowed, Consumption::Typed)?;
                     (Target::Exception(exception, attribute), left)
                 }
                 Target::Object(object, class) => {
-                    let place = scope.bind_target(&attr.value, object);
+                    let place = scope.bind_target(attr.value(), object);
                     let receiver = (&place, class);
                     let left =
-                        scope.read_member(attr, receiver, &name, narrowed, Consumption::Typed)?;
+                        scope.read_member(&attr, receiver, &name, narrowed, Consumption::Typed)?;
                     (Target::Object(place, class), left)
                 }
                 Target::Union(object, union) => {
-                    let place = scope.bind_target(&attr.value, object);
+                    let place = scope.bind_target(attr.value(), object);
                     let left = scope.read_union(
-                        attr,
+                        &attr,
                         union,
                         &place,
                         &name,
@@ -629,9 +622,9 @@ impl Emitter<'_, '_> {
                 }
             };
             let (value, ty) = scope.augmented(
-                assign.op.into(),
-                &Operand::Expr(&assign.target),
-                &Operand::Expr(&assign.value),
+                assign.op(),
+                &Operand::from_node(assign.target()),
+                &Operand::from_node(assign.value()),
                 left,
             )?;
             let value = stmt::ungroup(value);
@@ -644,7 +637,7 @@ impl Emitter<'_, '_> {
 
     // Bind the object that `expr` gives, which `code` reads, so that the right
     // side cannot change what the target is.
-    fn bind_target(&mut self, expr: &Expr, code: TokenStream) -> TokenStream {
+    fn bind_target(&mut self, expr: ExprNode<'_>, code: TokenStream) -> TokenStream {
         let object = if self.stable(expr) {
             quote!(#code.clone())
         } else {
@@ -656,16 +649,15 @@ impl Emitter<'_, '_> {
     }
 
     pub(in crate::codegen) fn delete_attribute(&mut self, attr: AttrNode<'_>) -> Result<()> {
-        let attr = attr.as_ast();
         let Some(target) = self.target(attr)? else {
             return Ok(());
         };
-        let name = self.classes.mangled(self.defining, &attr.attr);
+        let name = self.classes.mangled(self.defining, attr.attr());
         match target {
             Target::Object(receiver, class) => self.delete_member(attr, &receiver, class, &name),
             Target::Union(receiver, union) => self.delete_union(attr, &receiver, union, &name),
             _ => Err(Unsupported::operation(
-                attr,
+                &attr,
                 format!("deleting the class attribute `{name}`"),
             )),
         }
@@ -674,7 +666,7 @@ impl Emitter<'_, '_> {
     // Delete the attribute `name` of an object of one of several classes.
     fn delete_union(
         &mut self,
-        node: &ExprAttribute,
+        node: AttrNode<'_>,
         receiver: &TokenStream,
         union: &'static Union,
         name: &str,
@@ -699,7 +691,7 @@ impl Emitter<'_, '_> {
     // Delete the attribute `name` of an object of `class` at `receiver`.
     fn delete_member(
         &mut self,
-        node: &ExprAttribute,
+        node: AttrNode<'_>,
         receiver: &TokenStream,
         class: &'static Class,
         name: &str,
@@ -711,9 +703,9 @@ impl Emitter<'_, '_> {
                 Receivers::Class(class),
                 |scope, concrete, object| {
                     let Lookup::Descriptor(desc) = scope.classes.lookup(concrete, name) else {
-                        return scope.undeclared_class(node, RustType::None);
+                        return scope.undeclared_class(&node, RustType::None);
                     };
-                    scope.delete_descriptor(node, &object, concrete, name, desc)
+                    scope.delete_descriptor(&node, &object, concrete, name, desc)
                 },
             )?;
             let code = stmt::ungroup(code);
@@ -727,11 +719,11 @@ impl Emitter<'_, '_> {
                 Receivers::Class(class),
                 |scope, concrete, object| {
                     let Lookup::Property { owner } = scope.classes.lookup(concrete, name) else {
-                        return scope.undeclared_class(node, RustType::None);
+                        return scope.undeclared_class(&node, RustType::None);
                     };
                     let sig = scope.method_signature(owner, concrete, name, Role::Deleter);
                     let Some(sig) = sig else {
-                        return scope.undeclared_class(node, RustType::None);
+                        return scope.undeclared_class(&node, RustType::None);
                     };
                     scope.accessor(node.start(), sig, &object, concrete, Vec::new())
                 },
@@ -740,7 +732,7 @@ impl Emitter<'_, '_> {
             self.push(quote!(#code;));
             return Ok(());
         }
-        let ty = self.ty(node).unwrap_or(RustType::None);
+        let ty = self.ty(&node).unwrap_or(RustType::None);
         let (id, _) = self.attribute_storage(class.index, name, ty);
         self.push(if class.extended {
             quote!({ let object = &#receiver; object.#id().delete(object.class(), #name)?; })

@@ -379,7 +379,7 @@ impl Emitter<'_, '_> {
             return Ok(self.undeclared_class(node, access.result())?.0);
         };
         let values = if access == Access::Set {
-            let admitted = self.setter_admitted(def);
+            let admitted = self.setter_admitted(crate::hir::nodes::FunctionDefNode::from_ast(def));
             vec![expr::conforming(
                 quote!(value),
                 sig.params[1],

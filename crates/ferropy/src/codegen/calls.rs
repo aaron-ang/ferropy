@@ -46,12 +46,12 @@ impl Emitter<'_, '_> {
         }
         if self.held_class(&Operand::from_node(func)) {
             return self.call_held_class(
-                operands::CallSite(call.as_ast()),
+                operands::CallSite(call),
                 &Operand::from_node(func),
                 inferred,
             );
         }
-        if let Some(called) = self.class_call(call.as_ast(), inferred)? {
+        if let Some(called) = self.class_call(call, inferred)? {
             let inferred = self.result_type(inferred);
             return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
@@ -64,7 +64,7 @@ impl Emitter<'_, '_> {
                 None
             };
             let kinds = resolve_types::fold_kinds(&self.resolve(), call.as_ast());
-            let python = self.python_type(call.as_ast());
+            let python = self.resolve().python_type(call.as_ast());
             return self.library_function_call(
                 &call,
                 &Operand::from_node(func),
@@ -149,7 +149,7 @@ impl Emitter<'_, '_> {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             return self.sort(
-                operands::CallSite(call.as_ast()),
+                operands::CallSite(call),
                 &Operand::from_node(receiver),
                 &pos,
                 &kw,
@@ -204,13 +204,7 @@ impl Emitter<'_, '_> {
         if matches!(name.id(), "min" | "max") {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
-            return self.extreme(
-                operands::CallSite(call.as_ast()),
-                &pos,
-                &kw,
-                name.id(),
-                inferred,
-            );
+            return self.extreme(operands::CallSite(call), &pos, &kw, name.id(), inferred);
         }
         if name.id() == "aiter"
             && let [iterable] = args.as_slice()
@@ -220,7 +214,7 @@ impl Emitter<'_, '_> {
         if name.id() == "sorted" {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
-            return self.sorted(operands::CallSite(call.as_ast()), &pos, &kw);
+            return self.sorted(operands::CallSite(call), &pos, &kw);
         }
         if name.id() == "print" {
             let print = self.print(call)?;
@@ -241,7 +235,7 @@ impl Emitter<'_, '_> {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             let kinds = resolve_types::fold_kinds(&self.resolve(), call.as_ast());
-            let python = self.python_type(call.as_ast());
+            let python = self.resolve().python_type(call.as_ast());
             return self.fold(&call, &pos, &kw, kinds, &python, &iterables::SUM);
         }
         if name.id() == "dict" {
@@ -378,7 +372,7 @@ impl Emitter<'_, '_> {
         let signature = self.returns.is_none()
             && !self.bound.contains(name.id())
             && self.program.reads_overload(self.module, name.as_ast());
-        if self.unbound(name.as_ast()) || signature {
+        if self.unbound(name) || signature {
             return Err(unrun(name, verb));
         }
         // A callback during initialization can precede a later def.
@@ -396,7 +390,7 @@ impl Emitter<'_, '_> {
                 // call is safe too if nothing between the two defs can
                 // invoke the caller, even indirectly.
                 // Code in a class runs only once its statement has.
-                if name.start() < sig.last_effect && !self.enclosed(name.as_ast()) {
+                if name.start() < sig.last_effect && !self.enclosed(name) {
                     return Err(unrun(name, verb));
                 }
             }
@@ -456,7 +450,7 @@ impl Emitter<'_, '_> {
         } else {
             // Methods borrow the receiver, so a local is used without cloning.
             let value = self.borrowed(attr.value())?;
-            Operand::Read(value, attr.value().as_ast())
+            Operand::Read(value, attr.value())
         };
         let args: Vec<_> = args.iter().copied().map(Operand::from_node).collect();
         let python = self.python_type(attr.value().as_ast());
@@ -970,7 +964,7 @@ impl Emitter<'_, '_> {
             ("len", [arg]) => (self.length(node.range(), arg)?, RustType::Int),
             ("isinstance", [value, classes]) if let Some(classes) = classes.as_node() => {
                 if let Some(value) = value.as_node() {
-                    self.only_inspects([value.as_ast()]);
+                    self.only_inspects([value]);
                 }
                 let value = self.tagged_operand(value)?;
                 (self.class_test(&value, classes, "is_instance")?, Bool)
@@ -1115,8 +1109,8 @@ impl Emitter<'_, '_> {
             let test = format_ident!("{test}");
             return Ok(quote!(#value.#test(&[#(#classes),*])));
         }
-        self.check_origin(classes.as_ast())?;
-        self.only_inspects([classes.as_ast()]);
+        self.check_origin(classes)?;
+        self.only_inspects([classes]);
         let classes = self.tagged(classes)?;
         let test = format_ident!("{test}_of");
         Ok(quote!(#value.#test(&#classes)?))
@@ -1134,7 +1128,7 @@ impl Emitter<'_, '_> {
     // check that the program has defined it.
     pub(super) fn classes(&mut self, classes: ExprNode<'_>) -> Result<Vec<TokenStream>> {
         let names = self.resolve().named_exceptions(classes);
-        self.only_inspects(names.iter().map(|name| name.as_ast()));
+        self.only_inspects(names.iter().copied());
         let mut found = Vec::new();
         for name in names {
             let class = if name.as_name().is_some() {

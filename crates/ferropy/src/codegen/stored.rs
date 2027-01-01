@@ -18,7 +18,7 @@ use super::state::{Capture, Fallback, Kind};
 use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
 use crate::analysis::{self, decorators};
-use crate::hir::nodes::{AttrNode, CallNode, ExprNode, FunctionDefNode, LambdaNode};
+use crate::hir::nodes::{CallNode, ExprNode, FunctionDefNode, LambdaNode};
 use crate::hir::resolve::{builtin_methods as resolve_methods, types as resolve_types};
 use crate::program::FunctionRead;
 use crate::rust_type::{Class, Receivers, RustType};
@@ -153,8 +153,7 @@ impl Emitter<'_, '_> {
         } else {
             return Ok(None);
         };
-        if let Some(attr) = self.builtin_method_read(expr.as_ast()) {
-            let attr = AttrNode::from_ast(attr);
+        if let Some(attr) = self.builtin_method_read(expr) {
             let taken = resolve_methods::argument_types(&self.resolve(), attr.as_ast());
             return self
                 .stored_builtin_method(&attr, &Operand::from_node(attr.value()), attr.attr(), taken)

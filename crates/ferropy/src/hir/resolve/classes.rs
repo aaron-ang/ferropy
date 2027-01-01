@@ -13,6 +13,7 @@ use crate::analysis::{
     aliases::{self, InferredType},
     exceptions,
 };
+use crate::hir::nodes::ExprNode;
 
 /// A built-in class or built-in exception class named by an expression.
 pub(crate) enum BuiltinClass {
@@ -22,7 +23,11 @@ pub(crate) enum BuiltinClass {
 
 /// The class of the program that `expr` is an instance of, or that it names
 /// when the flag is set.
-pub(crate) fn class_of(ctx: &Context<'_, '_>, expr: &Expr) -> Result<Option<(usize, bool)>> {
+pub(crate) fn class_of<'e>(
+    ctx: &Context<'_, '_>,
+    expr: impl Into<ExprNode<'e>>,
+) -> Result<Option<(usize, bool)>> {
+    let expr = expr.into().as_ast();
     let ty = expr
         .inferred_type(ctx.model)
         .ok_or_else(|| anyhow!("{}: missing type", ctx.location(expr.start())))?;
@@ -38,7 +43,8 @@ pub(crate) fn class_of(ctx: &Context<'_, '_>, expr: &Expr) -> Result<Option<(usi
 }
 
 /// Report whether `expr`'s inferred type is `type[T]` (`SubclassOf`).
-pub(crate) fn is_subclass_of(ctx: &Context<'_, '_>, expr: &Expr) -> bool {
+pub(crate) fn is_subclass_of<'e>(ctx: &Context<'_, '_>, expr: impl Into<ExprNode<'e>>) -> bool {
+    let expr = expr.into().as_ast();
     matches!(expr.inferred_type(ctx.model), Some(Type::SubclassOf(_)))
 }
 

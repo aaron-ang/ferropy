@@ -156,8 +156,7 @@ impl Emitter<'_, '_> {
         key: ExprNode<'_>,
         item: RustType,
     ) -> Result<(TokenStream, TokenStream, RustType)> {
-        let arg = if self.builtin_function(key) || self.builtin_method_read(key.as_ast()).is_some()
-        {
+        let arg = if self.builtin_function(key) || self.builtin_method_read(key).is_some() {
             expr::unbox(quote!(item.clone()), item)?
         } else {
             (quote!(item.clone()), RustType::Value)
@@ -323,13 +322,12 @@ impl Emitter<'_, '_> {
         }
         if self.builtin_function(function) {
             return Ok(Body {
-                setup: self.library_guard(function.as_ast())?.unwrap_or_default(),
+                setup: self.library_guard(function)?.unwrap_or_default(),
                 bindings: TokenStream::new(),
                 value: self.builtin_value(function, args, returns)?,
             });
         }
-        if let Some(attr) = self.builtin_method_read(function.as_ast()) {
-            let attr = crate::hir::nodes::AttrNode::from_ast(attr);
+        if let Some(attr) = self.builtin_method_read(function) {
             let (setup, receiver) =
                 self.held_receiver(attr.as_ast(), &Operand::from_node(attr.value()))?;
             let python = self.python_type(attr.value().as_ast());

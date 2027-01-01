@@ -102,7 +102,12 @@ impl Emitter<'_, '_> {
                     continue;
                 };
                 let optional = matches!(sig.annotated[index].0, RustType::Optional(_));
-                if !takes_given(Some(&Operand::Expr(default)), optional) {
+                if !takes_given(
+                    Some(&Operand::Expr(crate::hir::nodes::ExprNode::from_ast(
+                        default,
+                    ))),
+                    optional,
+                ) {
                     continue;
                 }
                 let at = default.range().start();

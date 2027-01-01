@@ -33,7 +33,7 @@ impl Emitter<'_, '_> {
             operands,
         };
         if self.compares_unseen(cmp) {
-            self.only_inspects(operands.iter().map(|&id| ctx.expr_node(id).as_ast()));
+            self.only_inspects(operands.iter().map(|&id| ctx.expr_node(id)));
         }
         let first = Operand::from_node(ctx.expr_node(operands[0]));
         if ops.len() == 1 {
@@ -111,13 +111,13 @@ impl Emitter<'_, '_> {
         id: ExprId<'e>,
     ) -> Result<(Operand<'e>, Sequence)> {
         let mut sequence = Sequence::default();
-        let expr = ctx.expr_node(id).as_ast();
-        if self.stable(expr) {
-            return Ok((Operand::Expr(expr), sequence));
+        let node = ctx.expr_node(id);
+        if self.stable(node.as_ast()) {
+            return Ok((Operand::Expr(node), sequence));
         }
         let (code, ty) = self.expr_in(ctx, id)?;
         let held = sequence.bind(&format!("o{index}"), code);
-        Ok((Operand::Held((held, ty), expr), sequence))
+        Ok((Operand::Held((held, ty), node), sequence))
     }
 
     fn compared(
@@ -193,12 +193,9 @@ impl Emitter<'_, '_> {
             let test = quote!(#a.equals(&#b)?);
             return Ok(negate_if(*op != HirCmpOp::Eq, test));
         }
-        let (left_ast, right_ast) = (
-            cmp.ctx.expr_node(left_id).as_ast(),
-            cmp.ctx.expr_node(right_id).as_ast(),
-        );
+        let (left_node, right_node) = (cmp.ctx.expr_node(left_id), cmp.ctx.expr_node(right_id));
         if l == r && ordering && matches!(l, List | Tuple | RustType::Slice) {
-            self.check_ordered_pair(*op, left_ast, right_ast)?;
+            self.check_ordered_pair(*op, left_node, right_node)?;
             let order = order(*op);
             return Ok(quote!(#a.compare(&#b, #order)?));
         }
@@ -207,8 +204,8 @@ impl Emitter<'_, '_> {
                 &cmp.range,
                 format!(
                     "comparing `{}` with `{}` using `{}`",
-                    self.python_type(left_ast),
-                    self.python_type(right_ast),
+                    self.python_type(left_node),
+                    self.python_type(right_node),
                     op.as_str()
                 ),
             ));

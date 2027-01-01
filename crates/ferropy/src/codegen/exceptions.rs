@@ -83,7 +83,7 @@ impl Emitter<'_, '_> {
     // Report whether `expr` reads a value that is a class, or that can be one.
     pub(super) fn reads_class(&self, expr: ExprNode<'_>) -> bool {
         let mixed = RustType::Optional(&RustType::Class);
-        self.held_class(&Operand::Expr(expr.as_ast()))
+        self.held_class(&Operand::Expr(expr))
             || matches!(self.ty(&expr), Ok(ty) if ty == RustType::Value || ty == mixed)
     }
 
@@ -123,7 +123,7 @@ impl Emitter<'_, '_> {
     fn is_class(&self, expr: ExprNode<'_>) -> Result<bool> {
         Ok(
             resolve_exceptions::builtin_exception_kind(&self.resolve(), expr.as_ast()).is_some()
-                || self.held_class(&Operand::Expr(expr.as_ast()))
+                || self.held_class(&Operand::Expr(expr))
                 || matches!(self.class_of(expr.as_ast())?, Some((_, true))),
         )
     }
@@ -221,11 +221,7 @@ impl Emitter<'_, '_> {
             return Ok((quote!(unreachable!()), false));
         };
         let call = OwnedCallNode::empty(expr);
-        let object = self.construct(
-            call.as_node().as_ast(),
-            class,
-            self.program.classes.exact(class),
-        )?;
+        let object = self.construct(call.as_node(), class, self.program.classes.exact(class))?;
         let object = imports::guarded(guard, object);
         let made = self.converted(object, RustType::Exception, expr.start())?;
         Ok((made, false))
@@ -251,7 +247,7 @@ impl Emitter<'_, '_> {
         };
         let kind = format_ident!("{kind_name}");
         let arguments = if args.iter().any(|arg| arg.is_starred()) {
-            let args: Vec<_> = args.iter().map(|arg| Operand::Expr(arg.as_ast())).collect();
+            let args: Vec<_> = args.iter().copied().map(Operand::Expr).collect();
             self.elements(&args)?
         } else {
             let values = args.iter().map(|arg| self.boxed(arg.as_ast()));
@@ -276,7 +272,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let (new, ty) = (classes::new(class), self.program.classes.exact(class));
         let object = (quote!(object), ty);
-        let args: Vec<_> = args.iter().map(|arg| Operand::Expr(arg.as_ast())).collect();
+        let args: Vec<_> = args.iter().copied().map(Operand::Expr).collect();
         let arguments = self.elements(&args)?;
         let state = state(&object);
         let init = if self.classes.is_group(class) {
@@ -304,7 +300,7 @@ impl Emitter<'_, '_> {
         args: &[ExprNode<'_>],
     ) -> Result<Typed> {
         let state = state(object);
-        let args: Vec<_> = args.iter().map(|arg| Operand::Expr(arg.as_ast())).collect();
+        let args: Vec<_> = args.iter().copied().map(Operand::Expr).collect();
         let arguments = self.elements(&args)?;
         let kind = format_ident!("{builtin}");
         let code = quote!({
@@ -475,10 +471,10 @@ impl Emitter<'_, '_> {
         let names = self.resolve().named_exceptions(classes);
         if !names
             .iter()
-            .all(|name| self.names_class_statically(&Operand::Expr(name.as_ast())))
+            .all(|&name| self.names_class_statically(&Operand::Expr(name)))
         {
-            self.check_origin(classes.as_ast())?;
-            self.only_inspects([classes.as_ast()]);
+            self.check_origin(classes)?;
+            self.only_inspects([classes]);
             let classes = self.tagged(classes.as_ast())?;
             return Ok((
                 quote!(let classes = #matched(&#classes)?;),
@@ -492,7 +488,7 @@ impl Emitter<'_, '_> {
                 resolve_exceptions::resolve_builtin_exception_alias(&self.resolve(), name.as_ast())
             {
                 if needs_guard {
-                    guards.extend(self.alias_guard(&Operand::Expr(name.as_ast()))?);
+                    guards.extend(self.alias_guard(&Operand::Expr(name))?);
                 }
                 let kind = format_ident!("{kind_name}");
                 tests.push(quote!(#exception.is(rt::ExceptionKind::#kind)));
@@ -899,8 +895,7 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         self.capture(|scope| {
             if let Some(target) = target {
-                let bound =
-                    scope.capture(|scope| scope.bind_item(&Operand::Expr(target.as_ast())))?;
+                let bound = scope.capture(|scope| scope.bind_item(&Operand::Expr(target)))?;
                 scope.push(quote!({ let item = #entered; #bound }));
             }
             scope.with_items(hir_body, statement, rest, body_id)

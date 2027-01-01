@@ -209,7 +209,7 @@ impl Emitter<'_, '_> {
                 // ty checks the values of `P.kwargs` one by one.
                 let forwarded = self.resolve().is_param_spec_attribute(mapping);
                 if !forwarded && self.ty(&mapping)? == RustType::Dict {
-                    items.keyword(self.mutable_item_type(mapping.as_ast(), RustType::Dict)?);
+                    items.keyword(self.mutable_item_type(mapping, RustType::Dict)?);
                 }
                 merge
             }
@@ -221,7 +221,7 @@ impl Emitter<'_, '_> {
     // only once the call runs.
     pub(super) fn string_mapping(&mut self, mapping: ExprNode<'_>) -> Result<TokenStream> {
         if self.ty(&mapping)? == RustType::Dict
-            && !matches!(self.dict_key_type(mapping.as_ast()), Ok(RustType::String))
+            && !matches!(self.dict_key_type(mapping), Ok(RustType::String))
         {
             return Err(Unsupported::operation(
                 &mapping,
@@ -245,7 +245,7 @@ impl Emitter<'_, '_> {
             RustType::FrozenSet => ContainerKind::FrozenSet,
             _ => return Ok(Some(RustType::Value)),
         };
-        self.type_argument(iterable.as_ast(), class, 0).map(Some)
+        self.type_argument(iterable, class, 0).map(Some)
     }
 
     // The value that binding gives parameter `index` in `slot`, or else its

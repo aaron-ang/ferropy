@@ -322,7 +322,7 @@ impl Emitter<'_, '_> {
         if let Some(name) = value.as_name() {
             if self.class_body.is_some()
                 && resolve::reads_member(&self.resolve(), name.as_ast())
-                && let Some((value, _)) = self.class_name(name.as_ast())?
+                && let Some((value, _)) = self.class_name(name)?
             {
                 return Ok(quote!(let _ = #value;));
             }
