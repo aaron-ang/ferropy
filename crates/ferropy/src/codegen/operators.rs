@@ -6,7 +6,6 @@
 
 mod builtin;
 
-use crate::hir::span::Span;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -18,14 +17,13 @@ use super::{
     operands::Operand as CallOperand,
 };
 use crate::{
-    analysis::{
-        dunder::Dunder,
-        operators::{self, Builtin},
-    },
+    analysis::operators::{self, Builtin},
     hir::{
         body::ExprId,
-        ops::{HirCmpOp, HirOperator},
+        dunder::Dunder,
+        ops::{self as hir_ops, HirCmpOp, HirOperator},
         resolve::Role,
+        span::Span,
     },
     rust_type::{Receivers, RustType},
 };
@@ -176,7 +174,7 @@ impl Emitter<'_, '_> {
         let object = left.ty.receivers().is_some() || right.ty.receivers().is_some();
         if let operators::Operation::Binary(op) | operators::Operation::Augmented(op) =
             operation.kind
-            && (!object || operators::formats_text(op, left.ty))
+            && (!object || hir_ops::formats_text(op, left.ty))
         {
             return Err(Unsupported::operation(
                 &operation.range,

@@ -2,7 +2,6 @@
 //! object for a call of one, and the calls of a class that a variable, a
 //! container or a call result holds.
 
-use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -14,8 +13,9 @@ use super::functions::boundary;
 use super::operands::{CallSite, Operand};
 use super::projection::Consumption;
 use super::{Emitter, Shared, stmt};
-use crate::analysis::dunder::Dunder;
+use crate::hir::dunder::Dunder;
 use crate::hir::resolve::{Classes, Lookup, Role};
+use crate::hir::span::Spanned;
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {

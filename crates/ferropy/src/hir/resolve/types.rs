@@ -7,9 +7,8 @@ use ruff_python_ast::{Expr, ExprCall, StmtFunctionDef};
 use ty_python_semantic::types::Type;
 
 use super::Context;
-use crate::analysis::{
-    aliases::InferredType, class_patterns, dunder::Dunder, dynamic::Uses, exceptions,
-};
+use crate::analysis::{aliases::InferredType, class_patterns, dynamic::Uses, exceptions};
+use crate::hir::dunder::Dunder;
 use crate::hir::span::Span;
 use crate::rust_type::{self, Receivers, RustType, Union};
 

@@ -1,6 +1,5 @@
 //! Call the methods that Python runs once the body of a class statement ends.
 
-use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -9,8 +8,13 @@ use syn::Index;
 use super::class_values::program_class;
 use super::invocation::Receiver;
 use super::projection::Consumption;
-use super::{Emitter, Mismatch, Unsupported, expr::Typed, imports};
-use crate::analysis::dunder::Dunder;
+use super::{
+    Emitter, Mismatch, Signature, Unsupported,
+    expr::{self, Typed},
+    imports,
+};
+use crate::hir::dunder::Dunder;
+use crate::hir::span::{Offset, Span, Spanned};
 use crate::hir::{
     nodes::{CallNode, ClassDefNode, FunctionDefNode, NameNode},
     ops::HirPythonVersion,
@@ -310,7 +314,7 @@ impl Emitter<'_, '_> {
         });
         for Bound { key, ty, .. } in bound {
             let (value, storage) = self.read_class_value(index, key, *ty, Consumption::Typed)?;
-            let boxed = super::expr::boxed((value, storage));
+            let boxed = expr::boxed((value, storage));
             ns_inserts.push(quote! {
                 namespace.set(rt::Value::Str(#key.to_owned()), #boxed)?;
             });
@@ -354,7 +358,7 @@ impl Emitter<'_, '_> {
 
     fn emit_metaclass_hook_call(
         &mut self,
-        sig: super::Signature,
+        sig: Signature,
         first: Typed,
         extra_kw: &[(String, Typed)],
         at: Offset,

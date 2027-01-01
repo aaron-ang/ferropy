@@ -1,7 +1,6 @@
 //! Emit the members of the classes that inherit from `enum.Enum`, and what
 //! such a class does as a container of them.
 
-use crate::hir::span::{Span, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -15,8 +14,9 @@ use super::{
     operands::Operand,
     stmt,
 };
+use crate::hir::dunder::Dunder;
+use crate::hir::span::{Span, Spanned};
 use crate::{
-    analysis::dunder::Dunder,
     hir::resolve::{Classes, EnumGiven as Given, Enumeration},
     rust_type::{Class, RustType},
 };

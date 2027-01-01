@@ -6,7 +6,6 @@ use std::{
     rc::Rc,
 };
 
-use crate::hir::span::{Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -18,6 +17,7 @@ use super::{
     functions, stmt, unwind,
 };
 use crate::analysis::ownership::Operations;
+use crate::hir::span::{Span, Spanned};
 use crate::hir::{
     nodes::{ExprNode, LambdaNode, NameNode, NamedExprNode},
     resolve,

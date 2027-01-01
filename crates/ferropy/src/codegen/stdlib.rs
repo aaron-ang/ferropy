@@ -1,6 +1,5 @@
 //! Emit the names of the standard library modules that the runtime provides.
 
-use crate::hir::span::{Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -12,10 +11,12 @@ use super::{
     expr::{self, Typed},
     imports, iterables,
     operands::Operand,
+    stored::Passing,
 };
-use crate::analysis::dunder::Dunder;
+use crate::hir::dunder::Dunder;
 use crate::hir::ops::HirPythonVersion;
 use crate::hir::resolve::InferredType;
+use crate::hir::span::{Span, Spanned};
 use crate::library::{self, Conversion, Function, Item, Kind, Parameter};
 use crate::rust_type::RustType;
 
@@ -117,7 +118,7 @@ impl Emitter<'_, '_> {
         target: &Operand,
         args: Vec<Operand<'_>>,
         keywords: Vec<KeywordArg<'_>>,
-        passing: Option<super::stored::Passing>,
+        passing: Option<Passing>,
         fold_kinds: Option<Vec<RustType>>,
         python: &str,
         function: &Function,

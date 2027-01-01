@@ -2,7 +2,9 @@
 //! and Rust code generation (`codegen`).
 
 pub(crate) mod body;
+pub(crate) mod builtins;
 pub(crate) mod decl;
+pub(crate) mod dunder;
 pub(crate) mod expr;
 pub(crate) mod nodes;
 pub(crate) mod ops;

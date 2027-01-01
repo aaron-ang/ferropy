@@ -66,20 +66,21 @@ use std::{
     slice,
 };
 
-use crate::hir::span::{Span, Spanned};
 use anyhow::{Context, Result, anyhow, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use self::module::{declare_globals, emit_module, identifiers, reads_functions, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
-use crate::analysis::{classes::Classes, dunder::Dunder, ownership::Operations};
+use crate::analysis::{classes::Classes, ownership::Operations};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
 use crate::hir::decl::HirProgram;
+use crate::hir::dunder::Dunder;
 use crate::hir::resolve::{
     self, File, Module, ModuleName, Program, PythonVersion, Root, SystemPath, SystemPathBuf,
 };
+use crate::hir::span::{Span, Spanned};
 use crate::python_version::Environment;
 use crate::{Release, analysis, cpython, marker, syntax, third_party, units, validation};
 

@@ -3,7 +3,6 @@
 
 use std::{collections::HashSet, mem};
 
-use crate::hir::span::{Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -17,6 +16,7 @@ use crate::hir::nodes::{
     ExprNode, HirPattern, HirSingleton, MatchClassNode, MatchMapNode, MatchOrNode, MatchSeqNode,
     PatternNode,
 };
+use crate::hir::span::{Span, Spanned};
 use crate::rust_type::RustType;
 
 // A value that a pattern tests: the subject, or an item of a container.

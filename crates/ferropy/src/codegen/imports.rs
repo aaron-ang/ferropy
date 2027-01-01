@@ -3,7 +3,6 @@
 
 use std::rc::Rc;
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -14,6 +13,7 @@ use super::{
     scope::{Access, BoundGlobal},
 };
 use crate::hir::resolve::{Binding, Source};
+use crate::hir::span::Spanned;
 use crate::hir::{
     decl::HirModule,
     nodes::{

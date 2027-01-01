@@ -16,7 +16,8 @@ use ty_python_semantic::{
 };
 
 use super::Blocked;
-use crate::analysis::{Model, aliases::InferredType as _, dunder::Dunder};
+use crate::analysis::{Model, aliases::InferredType as _};
+use crate::hir::dunder::Dunder;
 use crate::rust_type;
 
 /// The functions of the standard library that read or change the calling

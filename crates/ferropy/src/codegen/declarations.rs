@@ -2,7 +2,6 @@
 
 use std::{collections::HashSet, rc::Rc};
 
-use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::{Result, anyhow, bail};
 use strum::IntoEnumIterator;
 
@@ -14,14 +13,15 @@ use super::{
     operands::Operand,
     state::{Capture, Coroutine},
 };
-use crate::analysis::dunder::Dunder;
 pub(super) use crate::hir::decl::nested_key;
 use crate::hir::decl::{HirClass, HirClassRole, HirFunction, HirParameter, HirProgram};
+use crate::hir::dunder::Dunder;
 use crate::hir::nodes::{ExprNode, StmtNode};
 use crate::hir::resolve::{
     Lookup, Role,
     call_free::{self, Reads, call_free},
 };
+use crate::hir::span::{Offset, Span, Spanned};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {

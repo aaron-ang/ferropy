@@ -1,6 +1,5 @@
 use std::mem;
 
-use crate::hir::span::{Span, Spanned};
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
@@ -9,11 +8,14 @@ use super::sequence::Sequence;
 use super::{
     Emitter, Unsupported, classes, expr,
     iteration::{Iterated, Kind},
+    operands::{self, ForLoopSite, Operand, StmtSite, SubscriptSite, WhileLoopSite},
     projection::Consumption,
 };
 use crate::analysis::ownership::Operations;
+use crate::hir::span::{Span, Spanned};
 use crate::hir::{
     body::{BlockId, ExprId, HirBody, HirElifElse, HirExpr, HirExprStmtKind, HirStmt, StmtId},
+    builtins::Builtin,
     nodes::{
         AssertNode, AssignNode, AttrNode, AugAssignNode, CallNode, ClassDefNode, ExprNode, ForNode,
         FunctionDefNode, ImportStmtNode, NameNode, RaiseNode, StmtNode, SubscriptNode, TryNode,
@@ -72,7 +74,7 @@ impl Emitter<'_, '_> {
                     Ok(rejection) if !gated => self.rejected.push(rejection),
                     Err(error)
                         if !self.shared.rejected()
-                            || !self.partial_unit(super::operands::StmtSite::from_node(stmt)) =>
+                            || !self.partial_unit(StmtSite::from_node(stmt)) =>
                     {
                         return Err(error);
                     }
@@ -82,7 +84,7 @@ impl Emitter<'_, '_> {
                 (self.loop_depth, self.bound, self.poisoned) = (loop_depth, bound, poisoned);
             }
         }
-        self.independent_rejections(super::operands::StmtSite::from_node(stmt));
+        self.independent_rejections(StmtSite::from_node(stmt));
         // A def's defaults assign no names, and its body binds its own. A
         // rejected nested def or class leaves its name without storage.
         match &node.kind {
@@ -195,18 +197,18 @@ impl Emitter<'_, '_> {
     // Emit a statement that calls a function or awaits its coroutine.
     fn call_statement(&mut self, expr: ExprNode<'_>) -> Result<()> {
         let code = if let Some(call) = expr.as_call()
-            && self.resolve().is_builtin(call.func(), "print")
+            && self.resolve().named_builtin(call.func()) == Some(Builtin::Print)
         {
             self.print(call)?
         } else if let Some(call) = expr.as_call()
             && let Some(driven) = self.drive(
-                &super::operands::Operand::from_node(call.func()),
-                &super::operands::positional_arg_nodes(&call.args_vec()),
+                &Operand::from_node(call.func()),
+                &operands::positional_arg_nodes(&call.args_vec()),
             )?
         {
             quote!(#driven;)
         } else if let Some(awaited) = expr.as_await() {
-            let value = super::operands::Operand::from_node(awaited);
+            let value = Operand::from_node(awaited);
             if self.resolve().is_never(expr) {
                 let code = self.await_statement(&value, RustType::None)?;
                 quote!(#code unreachable!();)
@@ -250,12 +252,7 @@ impl Emitter<'_, '_> {
                 .resolve()
                 .running_decorators(def)
                 .into_iter()
-                .map(|d| {
-                    (
-                        d.range(),
-                        super::operands::Operand::from_node(d.expression()),
-                    )
-                })
+                .map(|d| (d.range(), Operand::from_node(d.expression())))
                 .collect();
             let ty = self.ty(&def)?;
             let defaults = self.def_default_operands(def);
@@ -369,7 +366,7 @@ impl Emitter<'_, '_> {
             } => self.for_loop(
                 hir_body,
                 stmt_id,
-                super::operands::ForLoopSite(ForNode::from_ast(stmt)),
+                ForLoopSite(ForNode::from_ast(stmt)),
                 *body,
                 *orelse,
             ),
@@ -381,7 +378,7 @@ impl Emitter<'_, '_> {
             } => self.while_loop(
                 hir_body,
                 stmt_id,
-                super::operands::WhileLoopSite(WhileNode::from_ast(stmt)),
+                WhileLoopSite(WhileNode::from_ast(stmt)),
                 *body,
                 *orelse,
             ),
@@ -457,17 +454,17 @@ impl Emitter<'_, '_> {
                 let left = self.expr_id(hir_body, target)?;
                 let (value, ty) = self.augmented(
                     op,
-                    &super::operands::Operand::from_node(assign.target()),
-                    &super::operands::Operand::from_node(assign.value()),
+                    &Operand::from_node(assign.target()),
+                    &Operand::from_node(assign.value()),
                     left,
                 )?;
                 self.assign(NameNode::from_ast(name), value, ty)
             }
             HirExpr::Subscript { raw: sub, .. } => self.augment_item(
                 op,
-                &super::operands::Operand::from_node(assign.target()),
-                &super::operands::Operand::from_node(assign.value()),
-                super::operands::SubscriptSite::from_node(SubscriptNode::from_ast(sub)),
+                &Operand::from_node(assign.target()),
+                &Operand::from_node(assign.value()),
+                SubscriptSite::from_node(SubscriptNode::from_ast(sub)),
             ),
             HirExpr::Attribute { raw: attr, .. } => {
                 self.augment_attribute(assign, AttrNode::from_ast(attr))
@@ -529,12 +526,12 @@ impl Emitter<'_, '_> {
             HirExprStmtKind::Yield(item) => self.yield_item(
                 item.value
                     .as_deref()
-                    .map(|v| super::operands::Operand::from_node(ExprNode::from_ast(v)))
+                    .map(|v| Operand::from_node(ExprNode::from_ast(v)))
                     .as_ref(),
             ),
-            HirExprStmtKind::YieldFrom(delegation) => self.yield_from(
-                &super::operands::Operand::from_node(ExprNode::from_ast(&delegation.value)),
-            ),
+            HirExprStmtKind::YieldFrom(delegation) => {
+                self.yield_from(&Operand::from_node(ExprNode::from_ast(&delegation.value)))
+            }
             HirExprStmtKind::Other => {
                 bail!("{}: unsupported statement", self.location(range.start()))
             }
@@ -570,10 +567,8 @@ impl Emitter<'_, '_> {
                     self.ty(&annotation)?;
                 }
                 let (value, ty) = self.annotated(
-                    &super::operands::Operand::from_node(ExprNode::from_ast(
-                        hir_body.expr(value).ast,
-                    )),
-                    &super::operands::Operand::from_node(annotation),
+                    &Operand::from_node(ExprNode::from_ast(hir_body.expr(value).ast)),
+                    &Operand::from_node(annotation),
                 )?;
                 self.assign(name, value, ty)
             }
@@ -603,10 +598,7 @@ impl Emitter<'_, '_> {
             let (code, ty) = self.expr(value)?;
             self.assign(name, code, ty)?;
         } else if let Some(sub) = target.as_subscript() {
-            self.assign_item(
-                super::operands::SubscriptSite::from_node(sub),
-                &super::operands::Operand::from_node(value),
-            )?;
+            self.assign_item(SubscriptSite::from_node(sub), &Operand::from_node(value))?;
         } else if let Some(attr) = target.as_attr() {
             self.assign_attribute(attr, value)?;
         } else if let Some(elts) = target.collection_elts() {
@@ -773,16 +765,14 @@ impl Emitter<'_, '_> {
             && let Some(starred) = only.as_starred()
             && evaluated > 0
         {
-            let iterable = temporaries.bind(
-                "p0",
-                self.starred(&super::operands::Operand::from_node(starred.value()))?,
-            );
+            let iterable =
+                temporaries.bind("p0", self.starred(&Operand::from_node(starred.value()))?);
             Some(quote!(#iterable.starred()?))
         } else if evaluated == 0 {
-            let args = super::operands::positional_arg_nodes(args);
+            let args = operands::positional_arg_nodes(args);
             Some(self.elements(&args)?)
         } else {
-            let args = super::operands::positional_arg_nodes(args);
+            let args = operands::positional_arg_nodes(args);
             Some(temporaries.bind("p0", self.elements(&args)?))
         })
     }
@@ -855,7 +845,7 @@ impl Emitter<'_, '_> {
                 self.delete(element)?;
             }
         } else if let Some(sub) = target.as_subscript() {
-            self.delete_item(super::operands::SubscriptSite::from_node(sub))?;
+            self.delete_item(SubscriptSite::from_node(sub))?;
         } else if let Some(attr) = target.as_attr() {
             self.delete_attribute(attr)?;
         } else {
@@ -885,7 +875,7 @@ impl Emitter<'_, '_> {
                 Source::Typed(ty) => ty,
                 Source::Boxed => RustType::Value,
             };
-            self.set_item(super::operands::SubscriptSite::from_node(sub), (value, ty))
+            self.set_item(SubscriptSite::from_node(sub), (value, ty))
         } else if let Some(attr) = target.as_attr() {
             self.set_attribute(attr, value, source)
         } else {
@@ -971,8 +961,7 @@ impl Emitter<'_, '_> {
                 }
             }
         } else {
-            let Iterated { value: code, kind } =
-                self.iterated(&super::operands::Operand::from_node(value))?;
+            let Iterated { value: code, kind } = self.iterated(&Operand::from_node(value))?;
             let code = match kind {
                 Kind::Typed(RustType::Tuple | RustType::Value | RustType::Union(_), _) => code,
                 Kind::Typed(ty, _) if !matches!(ty, RustType::Generator | RustType::Iterable) => {

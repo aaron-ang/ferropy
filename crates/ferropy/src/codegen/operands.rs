@@ -3,7 +3,6 @@
 
 use std::{collections::HashSet, rc::Rc};
 
-use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -20,8 +19,9 @@ use super::projection::Consumption;
 use super::stmt::Source;
 use super::stored::Passing;
 use super::{Emitter, Unsupported, sequence::Sequence};
+use crate::hir::dunder::Dunder;
+use crate::hir::span::{Offset, Span, Spanned};
 use crate::{
-    analysis::dunder::Dunder,
     hir::{
         body::{BlockId, HirBody, StmtId},
         nodes::{

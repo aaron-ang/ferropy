@@ -1,4 +1,3 @@
-use crate::hir::span::Span;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -6,7 +5,8 @@ use quote::quote;
 use super::expr::{ExprContext, comparator, discard, number, supports_comparison};
 use super::sequence::Sequence;
 use super::{Emitter, Unsupported, operands::Operand};
-use crate::analysis::dunder::Dunder;
+use crate::hir::dunder::Dunder;
+use crate::hir::span::Span;
 use crate::hir::{expr::ExprId, ops::HirCmpOp};
 use crate::rust_type::RustType::{self, Dict, List, Tuple};
 

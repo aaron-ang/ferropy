@@ -1,7 +1,6 @@
 //! The builtins that read every item of an iterable: `list`, `tuple`, `any`,
 //! `all` and `sum`, and `math.prod`.
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
@@ -11,8 +10,10 @@ use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::operators::{self, Operation};
 use super::{Emitter, Unsupported};
+use crate::hir::dunder::Dunder;
+use crate::hir::span::Spanned;
 use crate::{
-    analysis::{dunder::Dunder, operators as analysis_operators},
+    analysis::operators as analysis_operators,
     hir::ops::HirOperator,
     rust_type::{self, Class, RustType},
 };

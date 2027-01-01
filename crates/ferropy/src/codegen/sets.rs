@@ -1,13 +1,14 @@
 //! Sets and frozensets: displays, methods, operators and comparisons.
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use super::expr::{ExprContext, Typed, unbox};
 use super::{Emitter, Unsupported, operands::Operand, stmt};
+use crate::hir::span::Spanned;
 use crate::hir::{
+    builtins,
     expr::ExprId,
     ops::{HirCmpOp, HirOperator},
 };
@@ -108,7 +109,7 @@ impl Emitter<'_, '_> {
         args: &[Operand],
         inferred: RustType,
     ) -> Result<Typed> {
-        if variadic(receiver, name) {
+        if builtins::set_variadic(receiver, name) {
             let sources = self.sources(args)?;
             return Ok(from_sources((value, receiver), name, &sources));
         }
@@ -178,15 +179,6 @@ impl Emitter<'_, '_> {
             HirCmpOp::GtE => quote!(#a.is_superset(Source::from(#b))?),
             _ => unreachable!("only equality and ordering compare sets"),
         })
-    }
-}
-
-/// Report whether the method `name` of a set takes any number of iterables.
-pub(super) fn variadic(receiver: RustType, name: &str) -> bool {
-    match name {
-        "union" | "difference" | "intersection" => receiver.is_set(),
-        "update" | "difference_update" | "intersection_update" => receiver == RustType::Set,
-        _ => false,
     }
 }
 

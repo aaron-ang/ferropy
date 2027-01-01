@@ -11,13 +11,13 @@ use ty_python_semantic::types::{KnownClass, Type};
 
 use super::Validator;
 use crate::analysis::Model;
+use crate::hir::dunder::Dunder;
 use crate::{
     analysis::{
         self,
         aliases::InferredType,
         classes::{Action, Lookup, MemberKind, Role},
         dataclasses::{self, Dataclass, Default, Field},
-        dunder::Dunder,
         enums,
     },
     rust_type::{self, RustType},

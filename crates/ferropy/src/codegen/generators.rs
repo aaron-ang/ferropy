@@ -1,6 +1,5 @@
 //! Emit what a generator's body and the code that drives it hand to each other.
 
-use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -12,6 +11,7 @@ use super::{
     stmt::ungroup,
 };
 use crate::hir::ops::HirPythonVersion;
+use crate::hir::span::Spanned;
 use crate::{
     hir::resolve::types as resolve_types,
     hir::resolve::{ExceptionAttribute as Attribute, InferredType},

@@ -11,14 +11,13 @@ use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::{KnownClass, Type};
 
 use super::Validator;
+use crate::hir::{builtins::Builtin, dunder::Dunder};
 use crate::{
     analysis::{
         self,
         aliases::InferredType,
         classes::{Lookup, Role},
-        closure,
-        dunder::Dunder,
-        exceptions,
+        closure, exceptions,
         literals::Uses,
     },
     rust_type::{self, Class, RustType},
@@ -197,21 +196,21 @@ impl<'a> Validator<'a, '_> {
     fn forwarding(&self, value: &Expr, restarts: bool) -> Option<usize> {
         if let Expr::Call(call) = value {
             // The iterators of these builtins have none of the methods.
-            let plain = ["enumerate", "zip", "map", "filter"]
-                .iter()
-                .any(|name| analysis::builtin(self.model, &call.func, name))
-                || call.arguments.args.len() == 2
-                    && analysis::builtin(self.model, &call.func, "iter");
+            let builtin = analysis::named_builtin(self.model, &call.func);
+            let plain = matches!(
+                builtin,
+                Some(Builtin::Enumerate | Builtin::Zip | Builtin::Map | Builtin::Filter)
+            ) || (call.arguments.args.len() == 2 && builtin == Some(Builtin::Iter));
             if plain || self.makes_generator(&call.func) {
                 return None;
             }
             if let [iterable] = call.arguments.args.as_ref()
-                && analysis::builtin(self.model, &call.func, "iter")
+                && builtin == Some(Builtin::Iter)
             {
                 return self.forwarding(iterable, true);
             }
             if let [source] = call.arguments.args.as_ref()
-                && analysis::builtin(self.model, &call.func, "reversed")
+                && builtin == Some(Builtin::Reversed)
                 && self.reverses_builtin(source)
             {
                 return None;
@@ -396,7 +395,7 @@ impl<'a> Validator<'a, '_> {
             .and_then(|(def, _)| def.returns.as_deref());
         let iterable = returns.is_some_and(|returns| self.iterable(returns));
         if self.defers() {
-            if analysis::builtin(self.model, value, "NotImplemented") {
+            if analysis::named_builtin(self.model, value) == Some(Builtin::NotImplemented) {
                 return;
             }
             if let Some(function) = analysis::classes::overridden(self.model, value) {

@@ -4,7 +4,6 @@
 
 use std::slice;
 
-use crate::hir::span::{Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -17,9 +16,10 @@ use super::{
     projection::Consumption,
     sequence::Sequence,
 };
+use crate::hir::span::{Span, Spanned};
 use crate::{
-    analysis::{dunder::Dunder, ownership::Operations},
-    hir::ops::HirOperator,
+    analysis::ownership::Operations,
+    hir::{dunder::Dunder, ops::HirOperator},
     rust_type::{Receivers, RustType},
 };
 

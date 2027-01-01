@@ -7,12 +7,11 @@
 
 use std::mem;
 
-use crate::hir::span::Span;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
 
-use super::operands::Operand;
+use super::operands::{CallSite, Operand};
 use super::sequence::Sequence;
 use super::state::{Awaiting, Kind};
 use super::{
@@ -20,15 +19,14 @@ use super::{
     expr::{self, Typed, discard},
     functions, iteration,
 };
+use crate::hir::dunder::Dunder;
+use crate::hir::span::Span;
 use crate::hir::{
     nodes::{CallNode, ExprNode},
     ops::HirPythonVersion,
     resolve::{Form, Lookup, Role},
 };
-use crate::{
-    analysis::dunder::Dunder,
-    rust_type::{Receivers, RustType},
-};
+use crate::rust_type::{Receivers, RustType};
 
 // Report whether a value of `ty` can hold an object whose methods can raise.
 fn fallible(ty: RustType) -> bool {
@@ -149,7 +147,7 @@ impl Emitter<'_, '_> {
         Ok(match self.operand_form(operand) {
             Form::Range(call) => {
                 let (operands, start, end, step) =
-                    self.range_parts(super::operands::CallSite(CallNode::from_ast(call)))?;
+                    self.range_parts(CallSite(CallNode::from_ast(call)))?;
                 let test = quote!(rt::range_truth(&#start, &#end, #step));
                 Some(operands.value(test))
             }
@@ -171,7 +169,7 @@ impl Emitter<'_, '_> {
         match self.operand_form(arg) {
             Form::Range(call) => {
                 let (operands, start, end, step) =
-                    self.range_parts(super::operands::CallSite(CallNode::from_ast(call)))?;
+                    self.range_parts(CallSite(CallNode::from_ast(call)))?;
                 let length = quote!(rt::range_length(#start, #end, #step)?);
                 return Ok(operands.value(length));
             }
@@ -348,7 +346,7 @@ impl Emitter<'_, '_> {
         let needle = sequence.bind("needle", self.boxed_operand(needle)?);
         if let Form::Range(call) = form {
             let (operands, start, end, step) =
-                self.range_parts(super::operands::CallSite(CallNode::from_ast(call)))?;
+                self.range_parts(CallSite(CallNode::from_ast(call)))?;
             sequence.append(operands);
             let test = quote!(rt::range_contains(#start, #end, #step, &#needle)?);
             return Ok(sequence.value(test));

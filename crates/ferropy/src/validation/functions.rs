@@ -7,13 +7,12 @@ use ruff_text_size::{Ranged, TextRange};
 
 use super::imports::{imported, imports};
 use super::{Validator, classes};
+use crate::hir::dunder::Dunder;
 use crate::{
     analysis::{
         self,
         classes::{Role, Scope},
-        closure, decorators,
-        dunder::Dunder,
-        unwinding,
+        closure, decorators, unwinding,
     },
     marker,
     syntax::{self, Unsupported},

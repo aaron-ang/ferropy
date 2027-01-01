@@ -1,6 +1,5 @@
 use std::iter;
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -11,15 +10,20 @@ use super::operands::{self, Operand};
 use super::operators;
 use super::sequence::Sequence;
 use super::{
-    Emitter, Signature, Unsupported, bytes, imports, iterables, projection::Consumption,
-    scope::Access, strings,
+    Emitter, Signature, Unsupported, imports, iterables, projection::Consumption, scope::Access,
+    unpacking,
 };
-use crate::analysis::{dunder::Dunder, operators as analysis_operators};
-use crate::hir::resolve::{Binding, exceptions as resolve_exceptions};
+use crate::analysis::operators as analysis_operators;
+use crate::hir::dunder::Dunder;
+use crate::hir::resolve::{
+    Binding, builtins as resolve_builtins, exceptions as resolve_exceptions,
+};
+use crate::hir::span::Spanned;
 use crate::hir::{
+    builtins::{self, Builtin},
     nodes::{AttrNode, CallNode, ExprNode, NameNode},
     ops::HirOperator,
-    resolve::{builtins, types as resolve_types},
+    resolve::types as resolve_types,
 };
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
@@ -58,7 +62,7 @@ impl Emitter<'_, '_> {
         if let Some(function) = self.resolve().library_function(func) {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
-            let passing = if super::unpacking::unpacks(call) {
+            let passing = if unpacking::unpacks(call) {
                 Some(self.passing(call)?)
             } else {
                 None
@@ -140,7 +144,7 @@ impl Emitter<'_, '_> {
             let called = specialized(called, self.result_type(inferred))?;
             return Ok(imports::guarded(guard, called));
         }
-        if builtins::dict_class_method(&self.model, call.func().as_ast()) {
+        if resolve_builtins::dict_class_method(&self.model, call.func().as_ast()) {
             self.check_no_keywords(call)?;
             let args = operands::call_positional_args(call);
             return self.dict_from_keys(&call, &args);
@@ -155,21 +159,21 @@ impl Emitter<'_, '_> {
                 &kw,
             );
         }
-        if builtins::bytes_class_method(&self.model, call.func().as_ast()) {
+        if resolve_builtins::bytes_class_method(&self.model, call.func().as_ast()) {
             let args = operands::call_positional_args(call);
             return self.bytes_class_method(&attr, attr.attr(), &args);
         }
-        if builtins::str_class_method(&self.model, call.func().as_ast()) {
+        if resolve_builtins::str_class_method(&self.model, call.func().as_ast()) {
             self.check_no_keywords(call)?;
             let args = operands::call_positional_args(call);
             return self.str_maketrans(&call, &args);
         }
-        if bytes::method(self.ty(&receiver)?, attr.attr()) {
+        if builtins::bytes_method(self.ty(&receiver)?, attr.attr()) {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             return self.bytes_method(&attr, &Operand::from_node(receiver), attr.attr(), pos, kw);
         }
-        if strings::method(self.ty(&receiver)?, attr.attr()) {
+        if builtins::str_method(self.ty(&receiver)?, attr.attr()) {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             return self.str_method(
@@ -201,60 +205,58 @@ impl Emitter<'_, '_> {
         if let Some(made) = self.builtin_exception(call.func(), &args)? {
             return Ok((quote!(#made.shared()), RustType::Exception));
         }
-        if matches!(name.id(), "min" | "max") {
-            let pos = operands::call_positional_args(call);
-            let kw = operands::call_keyword_args(call);
-            return self.extreme(operands::CallSite(call), &pos, &kw, name.id(), inferred);
-        }
-        if name.id() == "aiter"
-            && let [iterable] = args.as_slice()
-        {
-            return self.aiter(&Operand::from_node(*iterable), inferred);
-        }
-        if name.id() == "sorted" {
-            let pos = operands::call_positional_args(call);
-            let kw = operands::call_keyword_args(call);
-            return self.sorted(operands::CallSite(call), &pos, &kw);
-        }
-        if name.id() == "print" {
-            let print = self.print(call)?;
-            return Ok((quote!({ #print }), RustType::None));
-        }
-        if name.id() == "bytes" {
-            let pos = operands::call_positional_args(call);
-            let kw = operands::call_keyword_args(call);
-            return self.bytes_constructor(&call, pos, kw);
-        }
-        if name.id() == "pow" && call.has_keywords() {
-            return self.pow_keyword_call(call, inferred);
-        }
-        if name.id() == "round" && call.has_keywords() {
-            return self.round_keyword_call(call, inferred);
-        }
-        if name.id() == "sum" {
-            let pos = operands::call_positional_args(call);
-            let kw = operands::call_keyword_args(call);
-            let kinds = resolve_types::fold_kinds(&self.resolve(), call.as_ast());
-            let python = self.resolve().python_type(call.as_ast());
-            return self.fold(&call, &pos, &kw, kinds, &python, &iterables::SUM);
-        }
-        if name.id() == "dict" {
-            let pos = operands::call_positional_args(call);
-            let kw = operands::call_keyword_args(call);
-            return self.dict_constructor(&call, &pos, &kw);
-        }
-        if matches!(
-            name.id(),
-            "enumerate" | "zip" | "map" | "filter" | "reversed"
-        ) {
-            let pos = operands::call_positional_args(call);
-            let kw = operands::call_keyword_args(call);
-            return self.lazy_builtin(&call, &pos, &kw, name.id());
-        }
-        if name.id() == "iter" && args.len() == 2 {
-            let pos = operands::call_positional_args(call);
-            let kw = operands::call_keyword_args(call);
-            return self.lazy_builtin(&call, &pos, &kw, "iter");
+        match name.id().parse::<Builtin>() {
+            Ok(Builtin::Min | Builtin::Max) => {
+                let pos = operands::call_positional_args(call);
+                let kw = operands::call_keyword_args(call);
+                return self.extreme(operands::CallSite(call), &pos, &kw, name.id(), inferred);
+            }
+            Ok(Builtin::AIter) if args.len() == 1 => {
+                return self.aiter(&Operand::from_node(args[0]), inferred);
+            }
+            Ok(Builtin::Sorted) => {
+                let pos = operands::call_positional_args(call);
+                let kw = operands::call_keyword_args(call);
+                return self.sorted(operands::CallSite(call), &pos, &kw);
+            }
+            Ok(Builtin::Print) => {
+                let print = self.print(call)?;
+                return Ok((quote!({ #print }), RustType::None));
+            }
+            Ok(Builtin::Bytes) => {
+                let pos = operands::call_positional_args(call);
+                let kw = operands::call_keyword_args(call);
+                return self.bytes_constructor(&call, pos, kw);
+            }
+            Ok(Builtin::Pow) if call.has_keywords() => {
+                return self.pow_keyword_call(call, inferred);
+            }
+            Ok(Builtin::Round) if call.has_keywords() => {
+                return self.round_keyword_call(call, inferred);
+            }
+            Ok(Builtin::Sum) => {
+                let pos = operands::call_positional_args(call);
+                let kw = operands::call_keyword_args(call);
+                let kinds = resolve_types::fold_kinds(&self.resolve(), call.as_ast());
+                let python = self.resolve().python_type(call.as_ast());
+                return self.fold(&call, &pos, &kw, kinds, &python, &iterables::SUM);
+            }
+            Ok(Builtin::Dict) => {
+                let pos = operands::call_positional_args(call);
+                let kw = operands::call_keyword_args(call);
+                return self.dict_constructor(&call, &pos, &kw);
+            }
+            Ok(builtin) if builtin.is_lazy() => {
+                let pos = operands::call_positional_args(call);
+                let kw = operands::call_keyword_args(call);
+                return self.lazy_builtin(&call, &pos, &kw, builtin.as_str());
+            }
+            Ok(Builtin::Iter) if args.len() == 2 => {
+                let pos = operands::call_positional_args(call);
+                let kw = operands::call_keyword_args(call);
+                return self.lazy_builtin(&call, &pos, &kw, Builtin::Iter.as_str());
+            }
+            _ => {}
         }
         self.check_no_keywords(call)?;
         let args: Vec<_> = args.into_iter().map(Operand::from_node).collect();
@@ -417,7 +419,10 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         let receiver = self.ty(&attr.value())?;
-        if attr.attr() == "__aiter__" && args.is_empty() && receiver.receivers().is_none() {
+        if attr.attr() == Dunder::AIter.as_str()
+            && args.is_empty()
+            && receiver.receivers().is_none()
+        {
             return self.aiter(&Operand::from_node(attr.value()), inferred);
         }
         if receiver.is_set() {

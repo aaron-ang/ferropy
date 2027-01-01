@@ -1,12 +1,10 @@
 //! Functions that `Callable` parameters borrow, and the lambdas and functions
 //! that calls pass to those parameters.
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use super::classes;
 use super::dispatch;
 use super::expr::{self, Typed};
 use super::functions::boundary;
@@ -14,8 +12,10 @@ use super::operands::Operand;
 use super::state::Kind;
 use super::unpacking::unpacks;
 use super::{Emitter, Mismatch, Signature, Unsupported};
+use crate::hir::span::Spanned;
 use crate::hir::{
     decl,
+    dunder::Dunder,
     nodes::{CallNode, ExprNode, LambdaNode},
 };
 use crate::rust_type::{Callable, RustType};
@@ -374,7 +374,7 @@ impl Emitter<'_, '_> {
         function: ExprNode<'e>,
     ) -> Result<Option<(ExprNode<'e>, String)>> {
         if self.holds_object(function)? {
-            return Ok(Some((function, classes::CALL.to_owned())));
+            return Ok(Some((function, Dunder::Call.as_str().to_owned())));
         }
         let Some(attr) = function.as_attr() else {
             return Ok(None);

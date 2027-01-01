@@ -20,8 +20,8 @@ use super::sites::{Check, Site};
 use super::values::{self, Item, Repr, Shape, Value};
 use super::{Blocked, ident, order};
 use crate::analysis::Model;
-use crate::analysis::dunder::Dunder;
 use crate::analysis::{self, aliases::InferredType};
+use crate::hir::dunder::Dunder;
 use crate::program::Program;
 
 /// A native function's code.

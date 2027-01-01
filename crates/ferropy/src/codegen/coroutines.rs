@@ -2,7 +2,6 @@
 
 use std::{collections::HashSet, mem, rc::Rc};
 
-use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -15,6 +14,7 @@ use super::{
     state::{Awaiting, Coroutine, FunctionKey},
 };
 use crate::hir::ops::HirPythonVersion;
+use crate::hir::span::Spanned;
 use crate::{
     hir::resolve::{AsyncKind as Kind, InferredType},
     rust_type::RustType,

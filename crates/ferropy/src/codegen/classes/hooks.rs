@@ -8,9 +8,9 @@ use quote::{format_ident, quote};
 
 use super::{CALL, copy_key, method_key};
 use crate::{
-    analysis::dunder::Dunder,
     codegen::{Shared, Signature, coroutines, expr, stored},
     hir::{
+        dunder::Dunder,
         ops::HirPythonVersion,
         resolve::{Classes, Lookup, Program, Role},
     },

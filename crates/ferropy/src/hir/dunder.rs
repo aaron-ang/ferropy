@@ -240,6 +240,11 @@ enum Kind {
 }
 
 impl Dunder {
+    /// Python name of this special method (e.g. `"__init__"`).
+    pub(crate) fn as_str(self) -> &'static str {
+        self.into()
+    }
+
     fn kind(self) -> Kind {
         match self {
             Self::Init | Self::PostInit => Kind::Init,

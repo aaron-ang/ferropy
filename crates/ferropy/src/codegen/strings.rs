@@ -1,7 +1,6 @@
 //! `str`: the methods of text, which are free functions of `rt::strings` over
 //! a `&str`.
 
-use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -9,61 +8,8 @@ use quote::{format_ident, quote};
 use super::arguments::{Arguments, KeywordArg};
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, operands::Operand, sequence::Sequence};
+use crate::hir::span::Spanned;
 use crate::rust_type::RustType;
-
-// The methods that [`Emitter::str_method_of`] emits.
-const METHODS: &[&str] = &[
-    "find",
-    "rfind",
-    "index",
-    "rindex",
-    "count",
-    "startswith",
-    "endswith",
-    "split",
-    "rsplit",
-    "splitlines",
-    "partition",
-    "rpartition",
-    "strip",
-    "lstrip",
-    "rstrip",
-    "join",
-    "removeprefix",
-    "removesuffix",
-    "replace",
-    "center",
-    "ljust",
-    "rjust",
-    "zfill",
-    "expandtabs",
-    "upper",
-    "lower",
-    "casefold",
-    "capitalize",
-    "title",
-    "swapcase",
-    "islower",
-    "isupper",
-    "istitle",
-    "isalpha",
-    "isdecimal",
-    "isdigit",
-    "isnumeric",
-    "isalnum",
-    "isascii",
-    "isspace",
-    "isprintable",
-    "isidentifier",
-    "translate",
-    "maketrans",
-];
-
-/// Report whether [`Emitter::str_method_of`] emits method `name` of a value of
-/// type `receiver`.
-pub(super) fn method(receiver: RustType, name: &str) -> bool {
-    receiver == RustType::String && METHODS.contains(&name)
-}
 
 impl Emitter<'_, '_> {
     // Emit `str.maketrans` with one dict, or with two or three strings.

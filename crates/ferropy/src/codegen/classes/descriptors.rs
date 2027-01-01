@@ -6,14 +6,13 @@ use quote::quote;
 
 use super::{description, narrow};
 use crate::{
-    analysis::dunder::Dunder,
     codegen::{
         Emitter, class_values,
         expr::{self, Typed},
         projection::Consumption,
         stmt,
     },
-    hir::{resolve::Descriptor, span::Spanned},
+    hir::{dunder::Dunder, resolve::Descriptor, span::Spanned},
     rust_type::{Class, RustType},
 };
 

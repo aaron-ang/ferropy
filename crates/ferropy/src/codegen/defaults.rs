@@ -1,6 +1,5 @@
 //! Default values of parameters.
 
-use crate::hir::span::{Offset, Spanned};
 use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -16,6 +15,7 @@ use super::{
 };
 use crate::hir::decl::HirProgram;
 use crate::hir::nodes::ExprNode;
+use crate::hir::span::{Offset, Spanned};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {

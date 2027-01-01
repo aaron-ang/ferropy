@@ -13,7 +13,6 @@ use crate::analysis::{
     self, Model,
     aliases::{self, InferredType},
     classes::{Classes, Lookup},
-    operators,
 };
 use crate::hir::ops::HirCmpOp;
 use crate::hir::span::Span;
@@ -427,7 +426,7 @@ fn accept<'db>(
     let db = ctx.model.db();
     let environment = ctx.model.program_environment();
     let program = ctx.program;
-    let Some((forward, swapped)) = operators::ordering_methods(op) else {
+    let Some((forward, swapped)) = op.ordering_dunders() else {
         return false;
     };
     let accepts = |owner: usize, annotation: &Expr| {

@@ -9,7 +9,10 @@ use super::Validator;
 use super::function_values::simple_parameters;
 use crate::{
     analysis::{self, aliases::InferredType, classes::specializes, dynamic, exceptions, narrowing},
-    hir::resolve::builtins,
+    hir::{
+        builtins::{self, Builtin},
+        resolve::builtins as resolve_builtins,
+    },
     library::{self, Operation},
     program::FunctionRead,
     rust_type::RustType,
@@ -137,9 +140,9 @@ impl<'a> Validator<'a, '_> {
                     self.holders.insert(attr.value.range());
                 }
                 if !qualifier
-                    && !builtins::bytes_class_method(self.model, callee)
-                    && !builtins::str_class_method(self.model, callee)
-                    && !builtins::dict_class_method(self.model, callee)
+                    && !resolve_builtins::bytes_class_method(self.model, callee)
+                    && !resolve_builtins::str_class_method(self.model, callee)
+                    && !resolve_builtins::dict_class_method(self.model, callee)
                 {
                     self.visit_expr(&attr.value);
                 }
@@ -151,36 +154,26 @@ impl<'a> Validator<'a, '_> {
     // Report whether a call takes a generator or a range that it keeps, as the
     // lazy builtins do, or the `iter` and `next` builtins.
     fn takes_lazily(&self, call: &ExprCall) -> bool {
-        [
-            "iter",
-            "next",
-            "enumerate",
-            "zip",
-            "map",
-            "filter",
-            "reversed",
-        ]
-        .iter()
-        .any(|name| analysis::builtin(self.model, &call.func, name))
+        analysis::named_builtin(self.model, &call.func).is_some_and(Builtin::takes_lazily)
     }
 
     // Report whether the positional argument at `index` is iterated as an
     // iterable (rather than treated as a mapping, integer length, or iterator
     // stepped directly).
     fn iterates_argument(&self, call: &ExprCall, index: usize, consumes: bool) -> bool {
-        if consumes
-            && !self.takes_keywords(call)
-            && !analysis::builtin(self.model, &call.func, "bytes")
-        {
+        let builtin = analysis::named_builtin(self.model, &call.func);
+        if consumes && !self.takes_keywords(call) && builtin != Some(Builtin::Bytes) {
             return true;
         }
-        (index == 0
-            && call.arguments.args.len() == 1
-            && analysis::builtin(self.model, &call.func, "iter"))
-            || (index == 0 && analysis::builtin(self.model, &call.func, "enumerate"))
-            || analysis::builtin(self.model, &call.func, "zip")
-            || (index >= 1 && analysis::builtin(self.model, &call.func, "map"))
-            || (index == 1 && analysis::builtin(self.model, &call.func, "filter"))
+        matches!(
+            builtin,
+            Some(Builtin::Iter) if index == 0 && call.arguments.args.len() == 1
+        ) || matches!(
+            builtin,
+            Some(Builtin::Enumerate) if index == 0
+        ) || builtin == Some(Builtin::Zip)
+            || matches!(builtin, Some(Builtin::Map) if index >= 1)
+            || matches!(builtin, Some(Builtin::Filter) if index == 1)
     }
 
     // Check the mappings that a call unpacks, or that a dict takes the entries
@@ -205,9 +198,8 @@ impl<'a> Validator<'a, '_> {
     // emitter spreads them only into `print`, `zip`, the iterables of `map`,
     // exceptions and the functions that forward them.
     fn check_starred_arguments(&mut self, call: &'a ExprCall, spreads: bool) {
-        let spread = ["zip", "map", "print"]
-            .iter()
-            .any(|name| analysis::builtin(self.model, &call.func, name));
+        let spread =
+            analysis::named_builtin(self.model, &call.func).is_some_and(Builtin::spreads_starred);
         if spreads || spread {
             return;
         }
@@ -258,9 +250,8 @@ impl<'a> Validator<'a, '_> {
         // keep it.
         let takes = self.takes_lazily(call);
         self.check_merged_entries(call, forwards || library_function.is_some());
-        let ordering = ["min", "max", "sorted"]
-            .iter()
-            .any(|name| analysis::builtin(self.model, &call.func, name));
+        let callee_builtin = analysis::named_builtin(self.model, &call.func);
+        let ordering = callee_builtin.is_some_and(Builtin::is_ordering);
         match call.arguments.args.as_ref() {
             [iterable] if ordering => {
                 self.check_later_assignments(call, 0);
@@ -270,9 +261,9 @@ impl<'a> Validator<'a, '_> {
             _ if matches => {}
             _ if self.throws(call) => self.visit_thrown(call),
             args => {
-                let map = analysis::builtin(self.model, &call.func, "map");
-                let filter = analysis::builtin(self.model, &call.func, "filter");
-                let calls = args.len() == 2 && analysis::builtin(self.model, &call.func, "iter");
+                let map = callee_builtin == Some(Builtin::Map);
+                let filter = callee_builtin == Some(Builtin::Filter);
+                let calls = args.len() == 2 && callee_builtin == Some(Builtin::Iter);
                 // A builtin function takes one item of each iterable, and the
                 // emitter counts them, so it does not take starred ones.
                 if map && args.iter().any(Expr::is_starred_expr) && self.builtin_callee(&args[0]) {
@@ -403,32 +394,30 @@ impl<'a> Validator<'a, '_> {
     // The keyword arguments that the emitter accepts for a builtin function
     // or method callee.
     fn builtin_keywords(&self, callee: &Expr) -> &'static [&'static str] {
-        let builtin = |name| analysis::builtin(self.model, callee, name);
         if let Some(operation) = self.asyncio(callee) {
-            operation.keywords()
-        } else if builtin("min") || builtin("max") {
-            &["default", "key"]
-        } else if builtin("sorted") || self.list_sort(callee) {
-            &["reverse", "key"]
-        } else if builtin("sum") {
-            &["start"]
-        } else if builtin("enumerate") {
-            &["iterable", "start"]
-        } else if builtin("zip") || builtin("map") {
-            &["strict"]
-        } else if builtin("bytes") {
-            builtins::method_parameters(None, "bytes").unwrap_or_default()
-        } else if builtin("pow") {
-            builtins::method_parameters(None, "pow").unwrap_or_default()
-        } else if builtin("round") {
-            builtins::method_parameters(None, "round").unwrap_or_default()
-        } else if let Expr::Attribute(attr) = callee {
-            if attr.attr.as_str() == "cancel" && self.receiver(attr) == Some(RustType::Future) {
-                return &["msg"];
+            return operation.keywords();
+        }
+        match analysis::named_builtin(self.model, callee) {
+            Some(Builtin::Min | Builtin::Max) => &["default", "key"],
+            Some(Builtin::Sorted) => &["reverse", "key"],
+            Some(Builtin::Sum) => &["start"],
+            Some(Builtin::Enumerate) => &["iterable", "start"],
+            Some(Builtin::Zip | Builtin::Map) => &["strict"],
+            Some(builtin @ (Builtin::Bytes | Builtin::Pow | Builtin::Round)) => {
+                builtins::method_parameters(None, builtin.as_str()).unwrap_or_default()
             }
-            builtins::method_parameters(self.receiver(attr), &attr.attr).unwrap_or_default()
-        } else {
-            &[]
+            _ if self.list_sort(callee) => &["reverse", "key"],
+            _ => match callee {
+                Expr::Attribute(attr) => {
+                    if attr.attr.as_str() == "cancel"
+                        && self.receiver(attr) == Some(RustType::Future)
+                    {
+                        return &["msg"];
+                    }
+                    builtins::method_parameters(self.receiver(attr), &attr.attr).unwrap_or_default()
+                }
+                _ => &[],
+            },
         }
     }
 

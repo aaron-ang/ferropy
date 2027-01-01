@@ -7,15 +7,19 @@ use ruff_text_size::Ranged;
 use ty_python_semantic::types::Type;
 
 use super::{Validator, names};
-use crate::hir::resolve::builtins;
+use crate::hir::{
+    builtins::{self as hir_builtins, Builtin},
+    dunder::Dunder,
+    ops,
+    resolve::builtins,
+};
 use crate::{
     analysis::{
         self,
         aliases::InferredType,
         closure,
-        dunder::Dunder,
         iterables::{self, Form},
-        named, operators,
+        named,
     },
     library::Conversion,
     rust_type::{self, RustType},
@@ -35,7 +39,7 @@ impl<'a> Validator<'a, '_> {
         };
         let accepts_int = self
             .parameter_type(method, 1)
-            .is_some_and(|param| operators::accepts(param, RustType::Int));
+            .is_some_and(|param| ops::accepts(param, RustType::Int));
         accepts_int && self.return_type(method).is_some()
     }
 
@@ -277,19 +281,7 @@ impl<'a> Validator<'a, '_> {
         if !call.arguments.keywords.is_empty() && !self.takes_keywords(call) {
             return false;
         }
-        if [
-            "set",
-            "frozenset",
-            "dict",
-            "list",
-            "tuple",
-            "any",
-            "all",
-            "bytes",
-        ]
-        .iter()
-        .any(|name| analysis::builtin(self.model, &call.func, name))
-        {
+        if analysis::named_builtin(self.model, &call.func).is_some_and(Builtin::consumes_iterable) {
             return true;
         }
         let Expr::Attribute(attr) = call.func.as_ref() else {
@@ -299,27 +291,12 @@ impl<'a> Validator<'a, '_> {
         if attr.attr.as_str() == "join" {
             return matches!(receiver, Some(RustType::Bytes | RustType::String));
         }
-        let consumer = matches!(
-            attr.attr.as_str(),
-            "union"
-                | "intersection"
-                | "difference"
-                | "symmetric_difference"
-                | "issubset"
-                | "issuperset"
-                | "isdisjoint"
-                | "update"
-                | "intersection_update"
-                | "difference_update"
-                | "symmetric_difference_update"
-        );
         let list_extend = attr.attr.as_str() == "extend" && receiver == Some(RustType::List);
         let dict_update = attr.attr.as_str() == "update" && receiver == Some(RustType::Dict);
         let dict_fromkeys = builtins::dict_class_method(self.model, &call.func);
-        list_extend
-            || dict_update
-            || dict_fromkeys
-            || consumer && receiver.is_some_and(RustType::is_set)
+        let set_consumer =
+            receiver.is_some_and(|ty| hir_builtins::set_consumes_iterable(ty, attr.attr.as_str()));
+        list_extend || dict_update || dict_fromkeys || set_consumer
     }
 
     // Check a value whose entries `dict`, `dict.update` or `|=` adds to a dict,

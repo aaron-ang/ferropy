@@ -9,13 +9,13 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::types::{KnownClass, Type, UnionType, list_members};
 
 use crate::analysis::Model;
+use crate::hir::dunder::Dunder;
 use crate::{
     analysis::{
         self,
         aliases::InferredType,
         classes::{Action, Classes, Lookup, MemberKind, Role},
         dataclasses::Dataclass,
-        dunder::Dunder,
     },
     program::Program,
     syntax::Unsupported,

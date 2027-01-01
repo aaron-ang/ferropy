@@ -6,7 +6,6 @@ use std::{
     iter,
 };
 
-use crate::hir::span::{Offset, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::{format_ident, quote};
@@ -16,11 +15,14 @@ use super::functions::{self, boundary};
 use super::operands::{Operand, call_keyword_args, call_positional_args};
 use super::state::{Capture, Fallback, Kind};
 use super::unpacking::{self, unpacks};
-use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
+use super::{
+    Emitter, Signature, Unsupported, class_values, classes, comprehensions, enums, imports,
+};
 use crate::hir::nodes::{CallNode, ExprNode, FunctionDefNode, LambdaNode, NameNode};
 use crate::hir::resolve::{
     FunctionRead, builtin_methods as resolve_methods, types as resolve_types,
 };
+use crate::hir::span::{Offset, Spanned};
 use crate::rust_type::{Class, Receivers, RustType};
 
 // The builtin functions that take one argument of any type and can be stored.
@@ -491,7 +493,7 @@ impl Emitter<'_, '_> {
         let object = parameters.remove(0);
         let receiver = Some((object.name, object.kind));
         let (bindings, values) = self.received(label, receiver.as_ref(), &parameters, at)?;
-        let cls = (super::class_values::program_class(class), RustType::Class);
+        let cls = (class_values::program_class(class), RustType::Class);
         let arguments = iter::once(cls).chain(values);
         let arguments: Vec<_> = arguments.map(|value| Some((at, value))).collect();
         let reachable = vec![true; arguments.len()];

@@ -19,12 +19,12 @@ use strum::IntoEnumIterator;
 use ty_python_semantic::types::{KnownClass, KnownInstanceType, Type, TypeVarKind};
 
 use crate::analysis::Model;
+use crate::hir::dunder::Dunder;
 use crate::{
     analysis::{
         self,
         aliases::{self, InferredType},
         dataclasses::{Dataclass, Field},
-        dunder::Dunder,
         enums::{self, Enumeration},
         exceptions::{self, Builtin},
     },

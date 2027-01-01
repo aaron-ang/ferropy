@@ -1,6 +1,5 @@
 //! Call the method that the class of an object selects.
 
-use crate::hir::span::{Offset, Spanned};
 use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -15,6 +14,7 @@ use super::{
     stmt,
 };
 use crate::hir::nodes::{CallNode, ExprNode, KeywordNode};
+use crate::hir::span::{Offset, Spanned};
 use crate::rust_type::{Receivers, RustType};
 
 impl Emitter<'_, '_> {

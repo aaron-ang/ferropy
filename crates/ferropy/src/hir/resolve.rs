@@ -32,10 +32,11 @@ use ruff_python_stdlib::{builtins as stdlib_builtins, identifiers};
 use ruff_text_size::TextRange;
 use ty_python_semantic::types::Type;
 
+use super::builtins::Builtin;
 use super::nodes::{
-    AssertNode, ClassDefNode, ComprehensionNode, DecoratorNode, ExprNode, FunctionDefNode,
-    GeneratorNode, LambdaNode, MatchClassNode, NameNode, OwnedNameNode, PatternNode, StmtNode,
-    StmtSliceNode, TryNode, WithItemNode, WithNode,
+    AliasNode, AssertNode, CallNode, ClassDefNode, ComprehensionNode, DecoratorNode, ExprNode,
+    FunctionDefNode, GeneratorNode, ImportFromNode, LambdaNode, MatchClassNode, NameNode,
+    OwnedNameNode, PatternNode, StmtNode, StmtSliceNode, TryNode, WithItemNode, WithNode,
 };
 use super::ops::HirPythonVersion;
 use super::span::{Offset, Span, Spanned};
@@ -54,13 +55,14 @@ pub(crate) use crate::analysis::exceptions::Attribute as ExceptionAttribute;
 pub(crate) use crate::analysis::iterables::Form;
 pub(crate) use crate::analysis::rebinding::Rebound;
 use crate::analysis::{
-    self, Model as AnalysisModel, class_patterns, closure, decorators, dunder::Dunder, flow,
-    managers, named, rebinding,
+    self, Model as AnalysisModel, class_patterns, closure, decorators, flow, managers, named,
+    rebinding,
 };
 #[cfg(test)]
 pub(crate) use crate::analysis::{Purpose, open};
 use crate::db::TranspilerDb;
 use crate::diagnostics;
+use crate::hir::dunder::Dunder;
 use crate::library;
 use crate::program;
 pub(crate) use crate::program::{Binding, FunctionRead, Module, Program, Root, Source};
@@ -277,6 +279,10 @@ impl<'a, 'db> Context<'a, 'db> {
 
     pub(crate) fn is_builtin(&self, expr: ExprNode<'_>, name: &str) -> bool {
         analysis::builtin(self.model, expr.0, name)
+    }
+
+    pub(crate) fn named_builtin(&self, expr: ExprNode<'_>) -> Option<Builtin> {
+        analysis::named_builtin(self.model, expr.0)
     }
 
     pub(crate) fn builtin_class(&self, expr: ExprNode<'_>) -> Option<&'static str> {
@@ -761,35 +767,35 @@ impl<'a, 'db> Context<'a, 'db> {
         self.program.names_class_statically(self.module, expr.0)
     }
 
-    pub(crate) fn import_top_level(&self, alias: super::nodes::AliasNode<'_>) -> Vec<usize> {
+    pub(crate) fn import_top_level(&self, alias: AliasNode<'_>) -> Vec<usize> {
         self.program.import_top_level(self.module, alias.0)
     }
 
-    pub(crate) fn import_alias(&self, alias: super::nodes::AliasNode<'_>) -> Vec<usize> {
+    pub(crate) fn import_alias(&self, alias: AliasNode<'_>) -> Vec<usize> {
         self.program.import_alias(self.module, alias.0)
     }
 
-    pub(crate) fn import_from(&self, import: super::nodes::ImportFromNode<'_>) -> Vec<usize> {
+    pub(crate) fn import_from(&self, import: ImportFromNode<'_>) -> Vec<usize> {
         self.program.import_from(self.module, import.0)
     }
 
     pub(crate) fn import_from_alias(
         &self,
-        import: super::nodes::ImportFromNode<'_>,
-        alias: super::nodes::AliasNode<'_>,
+        import: ImportFromNode<'_>,
+        alias: AliasNode<'_>,
     ) -> Vec<usize> {
         self.program
             .import_from_alias(self.module, import.0, alias.0)
     }
 
-    pub(crate) fn source_index(&self, import: super::nodes::ImportFromNode<'_>) -> Option<usize> {
+    pub(crate) fn source_index(&self, import: ImportFromNode<'_>) -> Option<usize> {
         self.program.source_index(self.module, import.0)
     }
 
     pub(crate) fn imports_type_checking(
         &self,
-        import: super::nodes::ImportFromNode<'_>,
-        alias: super::nodes::AliasNode<'_>,
+        import: ImportFromNode<'_>,
+        alias: AliasNode<'_>,
     ) -> bool {
         let _ = self;
         program::imports_type_checking(import.0, alias.0)
@@ -846,7 +852,7 @@ impl<'a, 'db> Context<'a, 'db> {
 
     pub(crate) fn async_operation<'e>(
         &self,
-        call: super::nodes::CallNode<'e>,
+        call: CallNode<'e>,
     ) -> Option<(AsyncKind, ExprNode<'e>, Vec<ExprNode<'e>>)> {
         let environment = self.model.program_environment();
         let operation = analysis::asynchronous::operation(self.model, &environment, call.0)?;

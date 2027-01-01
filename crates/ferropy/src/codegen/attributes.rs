@@ -4,7 +4,6 @@
 //! attribute. An attribute that the program does not declare goes to storage
 //! that only the classes that such a call can reach have.
 
-use crate::hir::span::{Offset, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
@@ -13,8 +12,10 @@ use super::{
     Emitter, Unsupported, classes, expr, expr::Typed, functions, operands::Operand,
     projection::Consumption, stmt,
 };
+use crate::hir::dunder::Dunder;
+use crate::hir::span::{Offset, Spanned};
 use crate::{
-    analysis::{dunder::Dunder, ownership::Operations},
+    analysis::ownership::Operations,
     hir::{
         nodes::FunctionDefNode,
         resolve::{Lookup, MemberKind, Role, types as resolve_types},

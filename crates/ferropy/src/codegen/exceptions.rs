@@ -1,6 +1,5 @@
 use std::{collections::HashSet, mem};
 
-use crate::hir::span::Spanned;
 use anyhow::{Context, Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -13,7 +12,8 @@ use super::{
     operands::Operand,
     stmt, unwind,
 };
-use crate::analysis::dunder::Dunder;
+use crate::hir::dunder::Dunder;
+use crate::hir::span::Spanned;
 use crate::hir::{
     body::{BlockId, HirBody, HirExceptHandler},
     nodes::{
@@ -336,7 +336,7 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         match resolve_exceptions::builtin_exception_kind(&self.resolve(), attr.value().as_ast()) {
-            Some((kind_name, _)) if attr.attr() == "__init__" => {
+            Some((kind_name, _)) if attr.attr() == Dunder::Init.as_str() => {
                 self.initialize_first(call, kind_name).map(Some)
             }
             _ => Ok(None),

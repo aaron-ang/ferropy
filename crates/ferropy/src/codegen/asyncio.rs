@@ -1,6 +1,5 @@
 //! Emit the calls of `asyncio` and of the methods of its futures.
 
-use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -12,6 +11,7 @@ use super::{
     expr::{self, Typed},
     operands::Operand,
 };
+use crate::hir::span::Spanned;
 use crate::{hir::resolve::InferredType, library::Operation, rust_type::RustType};
 
 impl Emitter<'_, '_> {

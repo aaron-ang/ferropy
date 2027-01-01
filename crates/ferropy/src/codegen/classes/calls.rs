@@ -8,7 +8,6 @@ use quote::quote;
 
 use super::{CALL, ClassGuard, new, original};
 use crate::{
-    analysis::dunder::Dunder,
     codegen::{
         Emitter, Signature, Unsupported, calls, class_values,
         dispatch::{Callee, Passed, Selector},
@@ -22,6 +21,7 @@ use crate::{
         stored,
     },
     hir::{
+        dunder::Dunder,
         nodes::{AttrNode, CallNode, ExprNode},
         resolve::{Lookup, Role, exceptions as resolve_exceptions},
         span::{Offset, Spanned},

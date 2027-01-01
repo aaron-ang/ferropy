@@ -22,10 +22,9 @@ use crate::{
         self,
         aliases::{self, InferredType, Model},
         classes::{Base, Classes, Lookup, MemberKind, Role, Scope, generic_base, origin},
-        decorators,
-        dunder::Dunder,
-        exceptions as exception_analysis,
+        decorators, exceptions as exception_analysis,
     },
+    hir::dunder::Dunder,
     syntax::{self, Unsupported},
 };
 

@@ -13,12 +13,12 @@ use ty_python_semantic::{
 };
 
 use crate::analysis::Model;
+use crate::hir::dunder::Dunder;
 use crate::{
     analysis::{
         self,
         aliases::InferredType,
         classes::{Member, MemberKind, Role, mangle},
-        dunder::Dunder,
     },
     library,
     syntax::Unsupported,

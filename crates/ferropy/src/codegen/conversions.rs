@@ -2,12 +2,12 @@
 //! An object converts with its own methods, as [`protocols`](super::protocols)
 //! does.
 
-use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{Emitter, Unsupported, expr::Typed, operands::Operand};
+use crate::hir::span::Spanned;
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {

@@ -1,4 +1,3 @@
-use crate::hir::span::Spanned;
 use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
 
@@ -7,6 +6,7 @@ use super::{
     expr::{self, Typed},
 };
 use crate::hir::resolve::projection::{self, ProjectionError};
+use crate::hir::span::Spanned;
 use crate::rust_type::RustType;
 
 #[derive(Clone, Copy)]

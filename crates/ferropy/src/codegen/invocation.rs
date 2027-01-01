@@ -2,7 +2,6 @@
 
 use std::mem;
 
-use crate::hir::span::{Offset, Spanned};
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -17,6 +16,7 @@ use super::{
     state::Kind,
 };
 use crate::hir::nodes::{CallNode, ExprNode, KeywordNode};
+use crate::hir::span::{Offset, Spanned};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
