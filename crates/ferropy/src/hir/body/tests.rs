@@ -1,7 +1,7 @@
 use indoc::indoc;
 use ruff_db::system::SystemPath;
 
-use super::{HirExprKind, HirExprStmtKind, HirStmt};
+use super::{HirExpr, HirExprStmtKind, HirStmt};
 use crate::analysis::{self, Purpose, classes::Classes};
 use crate::hir::decl::HirProgram;
 use crate::program::Program;
@@ -179,7 +179,7 @@ fn lowers_try_match_and_return_into_hir_body() {
         ..
     } = fn_body.stmt(fn_stmts[2]).kind
     {
-        assert!(matches!(fn_body.expr(subject).kind, HirExprKind::Name(_)));
+        assert!(matches!(fn_body.expr(subject).kind, HirExpr::Name(_)));
         assert_eq!(cases.len(), 2);
         assert!(exhaustive);
     } else {
