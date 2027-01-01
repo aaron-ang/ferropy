@@ -222,6 +222,8 @@ impl Emitter<'_, '_> {
             self.retry = false;
             self.ownership = Operations::default();
             self.tries = 0;
+            self.unwind_frames.clear();
+            self.unwind_loops = 0;
             // Each pass checks the whole scope again.
             self.rejected.truncate(rejected);
             self.silenced.truncate(silenced);
@@ -1078,6 +1080,56 @@ impl Emitter<'_, '_> {
             return Ok(body);
         }
         unwind::route(&body)
+    }
+
+    pub(super) fn return_expr(&self, value: &TokenStream) -> TokenStream {
+        for frame in self.unwind_frames.iter().rev() {
+            if let unwind::ActiveFrame::Finally(label) = frame {
+                return quote!(break #label rt::Exit::Return(#value));
+            }
+        }
+        quote!(return Ok(#value))
+    }
+
+    pub(super) fn raise_expr(&self, error: &TokenStream) -> TokenStream {
+        for frame in self.unwind_frames.iter().rev() {
+            match frame {
+                unwind::ActiveFrame::Try(label) => return quote!(break #label #error),
+                unwind::ActiveFrame::Finally(label) => {
+                    return quote!(break #label rt::Exit::Raise(#error));
+                }
+                unwind::ActiveFrame::Loop => {}
+            }
+        }
+        quote!(return Err(#error))
+    }
+
+    pub(super) fn break_expr(&self) -> TokenStream {
+        for frame in self.unwind_frames.iter().rev() {
+            match frame {
+                unwind::ActiveFrame::Finally(label) => {
+                    return quote!(break #label rt::Exit::Break);
+                }
+                unwind::ActiveFrame::Loop => break,
+                unwind::ActiveFrame::Try(_) => {}
+            }
+        }
+        let label = &self.exits.after;
+        quote!(break #label)
+    }
+
+    pub(super) fn continue_expr(&self) -> TokenStream {
+        for frame in self.unwind_frames.iter().rev() {
+            match frame {
+                unwind::ActiveFrame::Finally(label) => {
+                    return quote!(break #label rt::Exit::Continue);
+                }
+                unwind::ActiveFrame::Loop => break,
+                unwind::ActiveFrame::Try(_) => {}
+            }
+        }
+        let label = &self.exits.next;
+        quote!(continue #label)
     }
 
     // Hoist declarations because Python locals have function scope.

@@ -16,17 +16,23 @@ use super::{
 };
 use crate::analysis::{self, deletions, dunder::Dunder, flow, ownership::Operations};
 use crate::hir::{
-    body::{BlockId, HirBody},
+    body::{BlockId, HirBody, StmtId},
     resolve::builtins,
 };
 use crate::rust_type::RustType::{self, Int, List};
+
+// How an `async for` or async comprehension awaits its next item.
+enum Awaited {
+    Generator(TokenStream),
+    Custom { number: usize, item: TokenStream },
+}
 
 // The head of a loop whose iterable is evaluated, ready to bind its target.
 pub(super) struct Head<'a> {
     pass: Pass,
     target: &'a Expr,
     // The code that awaits the next item of `items`, in an `async` pass.
-    awaited: Option<TokenStream>,
+    awaited: Option<Awaited>,
 }
 
 // Where the exits of a loop go, and the names bound there.
@@ -119,23 +125,60 @@ impl Head<'_> {
 
     // Loop over the `items` that `evaluate` binds.
     pub(super) fn repeat(&self, label: Option<&Lifetime>, body: &TokenStream) -> TokenStream {
-        let label = label.map(|label| quote!(#label:));
-        if let Some(awaited) = &self.awaited {
-            // Python releases the iterator before the `else` clause runs.
-            return quote!(#label loop { let item = #awaited; #body } drop(items););
+        match &self.awaited {
+            Some(Awaited::Generator(awaited)) => {
+                let label = label.map(|label| quote!(#label:));
+                // Python releases the iterator before the `else` clause runs.
+                quote!(#label loop { let item = #awaited; #body } drop(items);)
+            }
+            Some(Awaited::Custom { number, item }) => {
+                let loop_label = label
+                    .cloned()
+                    .unwrap_or_else(|| unwind::label("a", *number));
+                let attempt = unwind::try_label(*number);
+                let next = unwind::label("next", *number);
+                quote!(#loop_label: loop {
+                    let item = #next: {
+                        let raised: rt::Exception = #attempt: { break #next #item; };
+                        if !raised.is(rt::ExceptionKind::StopAsyncIteration) {
+                            return Err(raised);
+                        }
+                        break #loop_label;
+                    };
+                    #body
+                } drop(items);)
+            }
+            None => {
+                let label = label.map(|label| quote!(#label:));
+                let items = Operations::iterator(quote!(items));
+                quote!(#label for item in #items { #body })
+            }
         }
-        let items = Operations::iterator(quote!(items));
-        quote!(#label for item in #items { #body })
     }
 }
 
 impl Emitter<'_, '_> {
     // Find the labels that the exits of a loop need, when it emits `loops`
     // nested Rust loops for `body`.
-    pub(super) fn exits(&self, body: &[Stmt], orelse: &[Stmt], loops: usize) -> Exits {
-        let block = (flow::breaks(body) && (loops > 1 || !orelse.is_empty()))
-            .then(|| unwind::loop_label(self.loop_depth));
-        let next = flow::exits_from_else(body).then(|| unwind::label("n", self.loop_depth));
+    pub(super) fn exits(
+        &mut self,
+        hir_body: &HirBody,
+        loop_stmt: StmtId,
+        has_orelse: bool,
+        loops: usize,
+    ) -> Exits {
+        let info = hir_body.unwind().loop_info(loop_stmt);
+        let block =
+            (info.breaks && (loops > 1 || has_orelse)).then(|| unwind::loop_label(self.loop_depth));
+        let next = if info.exits_from_else {
+            Some(unwind::label("n", self.loop_depth))
+        } else if info.continues_across_block || (block.is_none() && info.breaks_across_block) {
+            let number = self.unwind_loops;
+            self.unwind_loops += 1;
+            Some(unwind::label("loop", number))
+        } else {
+            None
+        };
         Exits {
             after: block.clone().or_else(|| next.clone()),
             block,
@@ -160,10 +203,12 @@ impl Emitter<'_, '_> {
         let before = self.bound.clone();
         mem::swap(&mut self.exits, exits);
         self.loop_depth += 1;
+        self.unwind_frames.push(unwind::ActiveFrame::Loop);
         let code = self.capture(prologue).and_then(|mut code| {
             code.extend(self.block(hir_body, body_id)?);
             Ok(code)
         });
+        self.unwind_frames.pop();
         self.loop_depth -= 1;
         mem::swap(&mut self.exits, exits);
         // A `finally` clause that a `break` runs can delete more names.
@@ -212,8 +257,8 @@ impl Emitter<'_, '_> {
     // where every `break` runs.
     pub(super) fn break_loop(&mut self) {
         self.exits.leave(&self.bound);
-        let label = &self.exits.after;
-        self.push(quote!(break #label;));
+        let code = self.break_expr();
+        self.push(quote!(#code;));
     }
 
     // Treat the names that `body` may leave deleted for its next iteration
@@ -228,6 +273,7 @@ impl Emitter<'_, '_> {
     pub(super) fn for_loop(
         &mut self,
         hir_body: &HirBody,
+        stmt_id: StmtId,
         stmt: &StmtFor,
         body_id: BlockId,
         orelse_id: BlockId,
@@ -235,7 +281,7 @@ impl Emitter<'_, '_> {
         let head = match stmt.iter.as_ref() {
             iter if stmt.is_async => self.async_head(iter, &stmt.target)?,
             Expr::Generator(generator) if !self.shared.stop_iteration => {
-                return self.for_generator(hir_body, stmt, generator, body_id, orelse_id);
+                return self.for_generator(hir_body, stmt_id, stmt, generator, body_id, orelse_id);
             }
             // An inlined loop lets a `StopIteration` from the element pass
             // unchanged, where Python makes it a `RuntimeError`. A stored
@@ -251,7 +297,7 @@ impl Emitter<'_, '_> {
             },
             iter => self.head(iter, &stmt.target)?,
         };
-        let mut exits = self.exits(&stmt.body, &stmt.orelse, 1);
+        let mut exits = self.exits(hir_body, stmt_id, !stmt.orelse.is_empty(), 1);
         self.forget_deleted(&stmt.body);
         let body = self.loop_body(hir_body, &stmt.body, body_id, &mut exits, |scope| {
             scope.bind_head(&head)
@@ -264,6 +310,7 @@ impl Emitter<'_, '_> {
     pub(super) fn while_loop(
         &mut self,
         hir_body: &HirBody,
+        stmt_id: StmtId,
         stmt: &StmtWhile,
         body_id: BlockId,
         orelse_id: BlockId,
@@ -273,7 +320,12 @@ impl Emitter<'_, '_> {
         let endless = flow::is_true(&stmt.test);
         let orelse = (!endless).then_some(stmt.orelse.as_slice());
         let orelse_block = (!endless).then_some(orelse_id);
-        let mut exits = self.exits(&stmt.body, orelse.unwrap_or_default(), 1);
+        let mut exits = self.exits(
+            hir_body,
+            stmt_id,
+            orelse.is_some_and(|clause| !clause.is_empty()),
+            1,
+        );
         let before = self.bound.clone();
         self.loop_depth += 1;
         let test = self.condition(&stmt.test)?;
@@ -340,24 +392,17 @@ impl Emitter<'_, '_> {
                     fallible: false,
                 },
                 target,
-                awaited: Some(quote!(match yields.next_item(&items).await? {
-                    Some(item) => item,
-                    None => break,
-                })),
+                awaited: Some(Awaited::Generator(quote!(
+                    match yields.next_item(&items).await? {
+                        Some(item) => item,
+                        None => break,
+                    }
+                ))),
             });
         }
         let (item, item_ty) = self.awaited_item(range, (quote!(items), ty))?;
         let number = self.tries;
         self.tries += 1;
-        let attempt = unwind::try_label(number);
-        let next = unwind::label("next", number);
-        let awaited = quote!(#next: {
-            let raised: rt::Exception = #attempt: { break #next #item; };
-            if !raised.is(rt::ExceptionKind::StopAsyncIteration) {
-                return Err(raised);
-            }
-            break;
-        });
         let pass = Pass {
             items: iterator,
             item: item_ty,
@@ -366,7 +411,7 @@ impl Emitter<'_, '_> {
         Ok(Head {
             pass,
             target,
-            awaited: Some(awaited),
+            awaited: Some(Awaited::Custom { number, item }),
         })
     }
 

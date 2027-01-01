@@ -3,4 +3,7 @@
 
 pub(crate) mod body;
 pub(crate) mod decl;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod ownership;
 pub(crate) mod resolve;
+pub(crate) mod unwind;

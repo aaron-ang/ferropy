@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use proc_macro2::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 use quote::quote;
 use ruff_text_size::TextRange;
-use syn::{Block, Expr, ExprMacro, LitInt};
+use syn::{Block, ExprMacro};
 
 use super::{Analysis, lower};
 
@@ -55,10 +55,10 @@ impl Operations {
         {
             return group.stream();
         }
-        if let Ok(mac) = syn::parse2::<ExprMacro>(value.clone())
-            && mac.mac.path.is_ident(OWNED)
+        if let Some((name, inner)) = parse_macro_call(value.clone())
+            && name == OWNED
         {
-            return Self::owned(Self::ungroup(mac.mac.tokens));
+            return Self::owned(Self::ungroup(inner));
         }
         value
     }
@@ -95,13 +95,21 @@ impl Operations {
     }
 
     pub(crate) fn same_place(&self, left: &TokenStream, right: &TokenStream) -> bool {
-        let place = |tokens: &TokenStream| match syn::parse2::<Expr>(tokens.clone()).ok()? {
-            Expr::Path(path) => path.path.get_ident().cloned(),
-            Expr::Macro(mac) => {
-                let (index, _) = self.operation(&mac)?;
-                (!self.0[index].owned).then(|| self.0[index].place.clone())
+        let place = |tokens: &TokenStream| {
+            let mut iter = tokens.clone().into_iter();
+            match (iter.next(), iter.next(), iter.next(), iter.next()) {
+                (Some(TokenTree::Ident(id)), None, None, None) => Some(id),
+                (
+                    Some(TokenTree::Ident(id)),
+                    Some(TokenTree::Punct(bang)),
+                    Some(TokenTree::Group(group)),
+                    None,
+                ) if id == READ && bang.as_char() == '!' => {
+                    let (index, _) = self.read_index(group.stream())?;
+                    (!self.0[index].owned).then(|| self.0[index].place.clone())
+                }
+                _ => None,
             }
-            _ => None,
         };
         matches!((place(left), place(right)), (Some(left), Some(right)) if left == right)
     }
@@ -132,9 +140,18 @@ impl Operations {
         if !expr.mac.path.is_ident(READ) {
             return None;
         }
-        let index = syn::parse2::<LitInt>(expr.mac.tokens.clone())
-            .ok()?
-            .base10_parse::<usize>()
+        self.read_index(expr.mac.tokens.clone())
+    }
+
+    fn read_index(&self, tokens: TokenStream) -> Option<(usize, TextRange)> {
+        let mut iter = tokens.into_iter();
+        let (Some(TokenTree::Literal(literal)), None) = (iter.next(), iter.next()) else {
+            return None;
+        };
+        let index = literal
+            .to_string()
+            .trim_end_matches("usize")
+            .parse::<usize>()
             .ok()?;
         let read = self.0.get(index)?;
         Some((index, read.range))
@@ -168,15 +185,11 @@ impl Operations {
                 && matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!')
             {
                 tokens.next();
-                let group = tokens
-                    .next()
-                    .context("internal error: incomplete ownership operation")?;
-                let expr = syn::parse2::<Expr>(quote!(#token ! #group))?;
-                let Expr::Macro(expr) = expr else {
-                    unreachable!()
+                let Some(TokenTree::Group(group)) = tokens.next() else {
+                    anyhow::bail!("internal error: incomplete ownership operation");
                 };
                 let (index, range) = self
-                    .operation(&expr)
+                    .read_index(group.stream())
                     .context("internal error: invalid ownership operation")?;
                 let place = self.place(index);
                 let value = if borrowed.contains(place) {
@@ -201,5 +214,18 @@ impl Operations {
             }
         }
         Ok(output)
+    }
+}
+
+fn parse_macro_call(tokens: TokenStream) -> Option<(Ident, TokenStream)> {
+    let mut iter = tokens.into_iter();
+    match (iter.next(), iter.next(), iter.next(), iter.next()) {
+        (
+            Some(TokenTree::Ident(name)),
+            Some(TokenTree::Punct(bang)),
+            Some(TokenTree::Group(group)),
+            None,
+        ) if bang.as_char() == '!' => Some((name, group.stream())),
+        _ => None,
     }
 }

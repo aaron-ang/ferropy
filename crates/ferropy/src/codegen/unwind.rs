@@ -1,10 +1,12 @@
-//! Route the exceptions, returns and loop exits of a `try` statement's
-//! clauses to the code that handles them.
+//! Route fallible `?` expressions and `return Err(...)` helpers inside `try`
+//! and `finally` blocks to their enclosing `'try` or `'finally` label.
 //!
-//! The emitter writes every clause as ordinary code inside a labeled block.
-//! This pass then rewrites what leaves the block early. In a `'try` block, an
-//! exception becomes the block's value. In a `'finally` block, so does a
-//! return, a `break` or a `continue` that leaves the block, as an `rt::Exit`.
+//! Statement-level exits (`return`, `break`, `continue`, `raise`) and loop
+//! labels needed across `try`/`with`/`finally` blocks are routed directly on
+//! [`HirBody`](crate::hir::body::HirBody) during emission using
+//! [`HirUnwind`](crate::hir::unwind::HirUnwind). This pass only rewrites
+//! expression-level `?` operators (and any helper `return Err(...)`) inside
+//! `'tryN` and `'finallyN` blocks.
 
 use std::mem;
 
@@ -12,13 +14,23 @@ use anyhow::{Context, Result, anyhow};
 use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::{
-    Block, Expr, Item, Label, Lifetime, Macro, Token, parse::Parser, parse_quote,
-    punctuated::Punctuated, visit_mut, visit_mut::VisitMut,
+    Block, Expr, Item, Lifetime, Macro, Token, parse::Parser, parse_quote, punctuated::Punctuated,
+    visit_mut, visit_mut::VisitMut,
 };
 
 const TRY: &str = "try";
 const FINALLY: &str = "finally";
 const LOOP: &str = "l";
+
+/// Active control-flow frame tracked on [`Emitter`](super::Emitter) during HIR
+/// statement emission so `return`, `break`, `continue`, and `raise` route
+/// directly without `syn` post-rewriting.
+#[derive(Clone)]
+pub(super) enum ActiveFrame {
+    Try(Lifetime),
+    Finally(Lifetime),
+    Loop,
+}
 
 pub(super) fn try_label(number: usize) -> Lifetime {
     label(TRY, number)
@@ -37,7 +49,8 @@ pub(super) fn label(name: &str, number: usize) -> Lifetime {
     Lifetime::new(&format!("'{name}{number}"), Span::call_site())
 }
 
-/// Rewrite the body of a function that holds `try` statements.
+/// Rewrite fallible `?` expressions (and any helper `return Err(...)`) inside
+/// `'try` / `'finally` blocks of a function that holds `try` statements.
 pub(super) fn route(body: &TokenStream) -> Result<TokenStream> {
     let mut block = syn::parse2::<Block>(quote!({ #body }))
         .context("internal error: exception routing received invalid Rust")?;
@@ -53,34 +66,27 @@ pub(super) fn route(body: &TokenStream) -> Result<TokenStream> {
 enum Frame {
     Try(Lifetime),
     Finally(Lifetime),
-    // Any other labeled block, which an unlabeled `break` cannot cross.
-    Block(Lifetime),
-    // A loop, which gets a label once a `break` or `continue` needs one, or
-    // the labeled block around it.
-    Loop(Option<Lifetime>),
 }
 
 #[derive(Default)]
 struct Router {
     frames: Vec<Frame>,
-    loops: usize,
     error: Option<anyhow::Error>,
 }
 
 impl Router {
-    fn within(&mut self, frame: Frame, visit: impl FnOnce(&mut Self)) -> Option<Frame> {
+    fn within(&mut self, frame: Frame, visit: impl FnOnce(&mut Self)) {
         self.frames.push(frame);
         visit(self);
-        self.frames.pop()
+        self.frames.pop();
     }
 
     // The expression that hands an exception to the innermost clause around
     // it, or `None` where it leaves the function.
     fn raise(&self, exception: &Expr) -> Option<Expr> {
-        self.frames.iter().rev().find_map(|frame| match frame {
-            Frame::Try(label) => Some(parse_quote!(break #label #exception)),
-            Frame::Finally(label) => Some(parse_quote!(break #label rt::Exit::Raise(#exception))),
-            Frame::Block(_) | Frame::Loop(_) => None,
+        self.frames.last().map(|frame| match frame {
+            Frame::Try(label) => parse_quote!(break #label #exception),
+            Frame::Finally(label) => parse_quote!(break #label rt::Exit::Raise(#exception)),
         })
     }
 
@@ -88,72 +94,11 @@ impl Router {
         if let Expr::Call(call) = value
             && let Expr::Path(path) = call.func.as_ref()
             && let Some(argument) = call.args.first()
+            && path.path.is_ident("Err")
         {
-            if path.path.is_ident("Err") {
-                return self.raise(argument);
-            }
-            if path.path.is_ident("Ok") {
-                return self.frames.iter().rev().find_map(|frame| match frame {
-                    Frame::Finally(label) => {
-                        Some(parse_quote!(break #label rt::Exit::Return(#argument)))
-                    }
-                    _ => None,
-                });
-            }
-        }
-        if self.raise(value).is_some() {
-            self.error.get_or_insert_with(|| {
-                anyhow!("internal error: a clause returns neither `Ok` nor `Err`")
-            });
+            return self.raise(argument);
         }
         None
-    }
-
-    // Send a `break` or `continue` to its loop, through the innermost
-    // `finally` clause between them.
-    fn exit(&mut self, target: &mut Option<Lifetime>, exit: &Expr) -> Option<Expr> {
-        let block =
-            |frame: &Frame| matches!(frame, Frame::Block(label) if Some(label) == target.as_ref());
-        if self.frames.iter().any(block) {
-            return None;
-        }
-        let mut crossed = false;
-        for frame in self.frames.iter_mut().rev() {
-            match frame {
-                Frame::Finally(label) => return Some(parse_quote!(break #label #exit)),
-                Frame::Try(_) | Frame::Block(_) => crossed = true,
-                Frame::Loop(label) => {
-                    if target.is_some() && target != label {
-                        continue;
-                    }
-                    if crossed && target.is_none() {
-                        *target = Some(
-                            label
-                                .get_or_insert_with(|| {
-                                    self.loops += 1;
-                                    self::label("loop", self.loops - 1)
-                                })
-                                .clone(),
-                        );
-                    }
-                    return None;
-                }
-            }
-        }
-        None
-    }
-
-    // Visit a loop, which can be labeled already, and return its label.
-    fn body(&mut self, label: Option<Label>, block: &mut Block) -> Option<Label> {
-        let label = label.map(|label| label.name);
-        let frame = self.within(Frame::Loop(label), |router| router.visit_block_mut(block));
-        match frame {
-            Some(Frame::Loop(Some(name))) => Some(Label {
-                name,
-                colon_token: <Token![:]>::default(),
-            }),
-            _ => None,
-        }
     }
 }
 
@@ -168,38 +113,14 @@ impl VisitMut for Router {
             Expr::Block(block) if let Some(label) = &block.label => {
                 let label = label.name.clone();
                 let name = label.ident.to_string();
-                let frame = match name.trim_end_matches(|c: char| c.is_ascii_digit()) {
-                    TRY => Frame::Try(label),
-                    FINALLY => Frame::Finally(label),
-                    LOOP => Frame::Loop(Some(label)),
-                    _ => Frame::Block(label),
-                };
-                self.within(frame, |router| router.visit_block_mut(&mut block.block));
-            }
-            Expr::Loop(repeat) => {
-                repeat.label = self.body(repeat.label.take(), &mut repeat.body);
-            }
-            Expr::While(repeat) => {
-                self.visit_expr_mut(&mut repeat.cond);
-                repeat.label = self.body(repeat.label.take(), &mut repeat.body);
-            }
-            Expr::ForLoop(repeat) => {
-                self.visit_expr_mut(&mut repeat.expr);
-                repeat.label = self.body(repeat.label.take(), &mut repeat.body);
-            }
-            Expr::Break(leave) => {
-                if let Some(value) = &mut leave.expr {
-                    self.visit_expr_mut(value);
-                } else if let Some(routed) =
-                    self.exit(&mut leave.label, &parse_quote!(rt::Exit::Break))
-                {
-                    *expr = routed;
-                }
-            }
-            Expr::Continue(leave) => {
-                if let Some(routed) = self.exit(&mut leave.label, &parse_quote!(rt::Exit::Continue))
-                {
-                    *expr = routed;
+                match name.trim_end_matches(|c: char| c.is_ascii_digit()) {
+                    TRY => self.within(Frame::Try(label), |router| {
+                        router.visit_block_mut(&mut block.block);
+                    }),
+                    FINALLY => self.within(Frame::Finally(label), |router| {
+                        router.visit_block_mut(&mut block.block);
+                    }),
+                    _ => visit_mut::visit_block_mut(self, &mut block.block),
                 }
             }
             Expr::Return(leave) => {

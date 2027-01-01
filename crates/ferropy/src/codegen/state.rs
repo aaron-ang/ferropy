@@ -14,6 +14,7 @@ use super::comprehensions::Frame;
 use super::expr::{Admitted, Typed};
 use super::loops::Exits;
 use super::scope::Local;
+use super::unwind::ActiveFrame;
 use super::{Crate, Unsupported, finals, functions};
 use crate::analysis::{
     aliases::InferredType,
@@ -365,6 +366,10 @@ pub(super) struct Emitter<'a, 'db> {
     // The number of `try` statements in the scope so far, which numbers
     // their labels.
     pub(super) tries: usize,
+    // Active `'try`, `'finally`, and loop frames for HIR-driven exit routing.
+    pub(super) unwind_frames: Vec<ActiveFrame>,
+    // Counter for `'loopN` labels allocated for loops crossed by `try`/`with`.
+    pub(super) unwind_loops: usize,
     // The names that assignment expressions in the statement being emitted
     // bind, whose values an operand read earlier must not share.
     pub(super) rebinding: HashSet<String>,
@@ -438,6 +443,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
             loop_depth: 0,
             caught: Vec::new(),
             tries: 0,
+            unwind_frames: Vec::new(),
+            unwind_loops: 0,
             rebinding: HashSet::new(),
             exits: Exits::default(),
             comprehensions: Vec::new(),

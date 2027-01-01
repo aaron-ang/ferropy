@@ -320,8 +320,8 @@ impl Emitter<'_, '_> {
                 Ok(())
             }
             HirStmt::Continue if self.loop_depth > 0 => {
-                let label = &self.exits.next;
-                self.push(quote!(continue #label;));
+                let code = self.continue_expr();
+                self.push(quote!(#code;));
                 Ok(())
             }
             HirStmt::Pass | HirStmt::Global | HirStmt::Nonlocal => Ok(()),
@@ -333,13 +333,13 @@ impl Emitter<'_, '_> {
                 orelse,
                 raw: stmt,
                 ..
-            } => self.for_loop(hir_body, stmt, *body, *orelse),
+            } => self.for_loop(hir_body, stmt_id, stmt, *body, *orelse),
             HirStmt::While {
                 body,
                 orelse,
                 raw: stmt,
                 ..
-            } => self.while_loop(hir_body, stmt, *body, *orelse),
+            } => self.while_loop(hir_body, stmt_id, stmt, *body, *orelse),
             HirStmt::If {
                 test,
                 body,
@@ -435,7 +435,8 @@ impl Emitter<'_, '_> {
             }
             (_, None) => bail!("{}: return outside function", self.location(range.start())),
         };
-        self.push(quote!(return Ok(#value);));
+        let code = self.return_expr(&value);
+        self.push(quote!(#code;));
         Ok(())
     }
 

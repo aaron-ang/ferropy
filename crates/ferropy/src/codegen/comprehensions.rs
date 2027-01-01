@@ -23,7 +23,7 @@ use super::{
     unwind,
 };
 use crate::analysis::{self, aliases::InferredType, closure};
-use crate::hir::body::{BlockId, HirBody};
+use crate::hir::body::{BlockId, HirBody, StmtId};
 use crate::rust_type::RustType;
 
 // The names a comprehension's targets bind, which only its own code sees.
@@ -275,12 +275,18 @@ impl Emitter<'_, '_> {
     pub(super) fn for_generator(
         &mut self,
         hir_body: &HirBody,
+        stmt_id: StmtId,
         stmt: &StmtFor,
         generator: &ExprGenerator,
         body_id: BlockId,
         orelse_id: BlockId,
     ) -> Result<()> {
-        let mut exits = self.exits(&stmt.body, &stmt.orelse, generator.generators.len());
+        let mut exits = self.exits(
+            hir_body,
+            stmt_id,
+            !stmt.orelse.is_empty(),
+            generator.generators.len(),
+        );
         let label = exits.next.clone();
         let loops = self.comprehension(&generator.generators, label.as_ref(), false, |scope| {
             let (item, ty) = scope.expr(&generator.elt)?;

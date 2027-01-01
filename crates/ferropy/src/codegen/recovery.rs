@@ -214,6 +214,8 @@ impl<'db> Emitter<'_, 'db> {
             loop_depth: self.loop_depth,
             caught: self.caught.clone(),
             tries: self.tries,
+            unwind_frames: self.unwind_frames.clone(),
+            unwind_loops: self.unwind_loops,
             rebinding: self.rebinding.clone(),
             exits: self.exits.clone(),
             comprehensions: self.comprehensions.clone(),
