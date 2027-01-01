@@ -137,6 +137,9 @@ pub(crate) struct Classes<'a, 'db> {
 pub(crate) struct Class<'a, 'db> {
     pub(crate) module: usize,
     pub(crate) statement: &'a StmtClassDef,
+    /// Unique key within the module: the class's name at module level, or
+    /// `<enclosing>.<locals>.<name>` for a class defined in a function.
+    pub(crate) key: String,
     pub(crate) scope: Scope,
     /// The bases the statement names, in order.
     pub(crate) bases: Vec<Base<'db>>,
@@ -307,6 +310,7 @@ impl<'a, 'db> Classes<'a, 'db> {
                 model: &loaded.model,
                 module,
                 scope: Scope::Module,
+                prefix: Vec::new(),
                 found: &mut found,
             };
             finder.visit_body(loaded.parsed.suite());
@@ -1048,6 +1052,7 @@ struct Finder<'f, 'a, 'db> {
     model: &'f SemanticModel<'db>,
     module: usize,
     scope: Scope,
+    prefix: Vec<&'a str>,
     found: &'f mut Classes<'a, 'db>,
 }
 
@@ -1057,15 +1062,22 @@ impl<'a> Visitor<'a> for Finder<'_, 'a, '_> {
             return;
         }
         let scope = self.scope;
+        let mut pushed = false;
         match stmt {
             Stmt::ClassDef(class) => {
                 let position = self.found.entries.len();
+                let key = if self.prefix.is_empty() {
+                    class.name.to_string()
+                } else {
+                    format!("{}.<locals>.{}", self.prefix.join(".<locals>."), class.name)
+                };
                 self.found
                     .index
                     .insert((self.model.file(), class.name.start()), position);
                 self.found.entries.push(Class {
                     module: self.module,
                     statement: class,
+                    key,
                     scope,
                     bases: Vec::new(),
                     members: Vec::new(),
@@ -1076,11 +1088,18 @@ impl<'a> Visitor<'a> for Finder<'_, 'a, '_> {
                 });
                 self.scope = Scope::Class;
             }
-            Stmt::FunctionDef(_) => self.scope = Scope::Function,
-            _ if matches!(scope, Scope::Module) => self.scope = Scope::Block,
+            Stmt::FunctionDef(def) => {
+                self.prefix.push(def.name.as_str());
+                pushed = true;
+                self.scope = Scope::Function;
+            }
+            _ if matches!(scope, Scope::Module | Scope::Function) => self.scope = Scope::Block,
             _ => {}
         }
         visitor::walk_stmt(self, stmt);
+        if pushed {
+            self.prefix.pop();
+        }
         self.scope = scope;
     }
 

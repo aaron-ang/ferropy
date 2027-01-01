@@ -16,7 +16,12 @@ use super::{
     Emitter, Signature, classes,
     state::{Capture, Coroutine, Kind},
 };
-use crate::analysis::{self, classes::Role, decorators, dunder::Dunder};
+use crate::analysis::{
+    self,
+    classes::{Role, Scope},
+    decorators,
+    dunder::Dunder,
+};
 use crate::exports;
 use crate::rust_type::RustType;
 
@@ -62,6 +67,16 @@ impl Emitter<'_, '_> {
                 }
             }
         }
+        let local_classes: Vec<&StmtClassDef> = self
+            .classes
+            .entries
+            .iter()
+            .filter(|entry| entry.module == self.module && matches!(entry.scope, Scope::Function))
+            .map(|entry| entry.statement)
+            .collect();
+        for class in local_classes {
+            self.declare_class(class, TextSize::default())?;
+        }
         Ok(())
     }
 
@@ -69,9 +84,10 @@ impl Emitter<'_, '_> {
     // the functions in its body.
     fn declare_class(&mut self, class: &StmtClassDef, last_effect: TextSize) -> Result<()> {
         let index = self.classes.defined_by(&self.model, class);
+        let class_key = self.classes.entries[index].key.clone();
         let signature = Signature {
             module: self.module,
-            name: class.name.to_string(),
+            name: class_key.clone(),
             last_effect,
             index: self.functions.len(),
             block: false,
@@ -87,7 +103,7 @@ impl Emitter<'_, '_> {
             stored: false,
             coroutine: None,
         };
-        Rc::make_mut(&mut self.functions).insert(class.name.to_string(), signature);
+        Rc::make_mut(&mut self.functions).insert(class_key, signature);
         // Each class that inherits a method has its own copy, whose `self` has
         // the type of that class's objects.
         for concrete in self.program.classes.family(index).collect::<Vec<_>>() {
@@ -107,8 +123,7 @@ impl Emitter<'_, '_> {
                 && owner != index
             {
                 let owner_class = &self.classes.entries[owner];
-                let key =
-                    classes::method_key(&owner_class.statement.name, name.into(), Role::Method);
+                let key = classes::method_key(&owner_class.key, name.into(), Role::Method);
                 let key = classes::copy_key(key, owner, index);
                 Rc::make_mut(&mut self.shared.inherited).insert((owner_class.module, key));
             }
@@ -160,11 +175,17 @@ impl Emitter<'_, '_> {
     }
 
     // Report whether the emitter supports the kind of function `def` is. A
-    // decorated function must be `top`, which the gate ensures.
-    fn translates(&self, def: &StmtFunctionDef, role: Option<Role>, top: bool) -> bool {
+    // decorated module-level function must be `top`, which the gate ensures.
+    fn translates(
+        &self,
+        def: &StmtFunctionDef,
+        role: Option<Role>,
+        top: bool,
+        nested: bool,
+    ) -> bool {
         let args = &def.parameters;
         match role {
-            None => top || !decorators::decorated(self.program, self.module, def),
+            None => top || nested || !decorators::decorated(self.program, self.module, def),
             Some(Role::Static) => true,
             Some(Role::Decorated) if decorators::descriptor(&self.model, def).is_some() => false,
             Some(_) => !args.posonlyargs.is_empty() || !args.args.is_empty(),
@@ -186,15 +207,15 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         let args = &def.parameters;
         let implicit = role.is_some_and(|role| role != Role::Static);
-        let top = captures.is_none() && !block;
-        if !self.translates(def, role, top) {
+        let nested = captures.is_some();
+        let top = !nested && !block;
+        if !self.translates(def, role, top, nested) {
             bail!(
                 "{}: unsupported function signature",
                 self.location(def.start())
             );
         }
         let yields = analysis::yields(def);
-        let nested = captures.is_some();
         let mut captures = captures.unwrap_or_default();
         let mut params = Vec::new();
         let mut annotated = Vec::new();

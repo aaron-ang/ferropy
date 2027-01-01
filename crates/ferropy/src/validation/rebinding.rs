@@ -13,6 +13,7 @@ use crate::{
     analysis::{
         aliases::InferredType,
         closure::{self, Binding},
+        decorators,
         literals::Uses,
         rebinding,
     },
@@ -57,7 +58,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             let bindings = closure::bindings_at(holder, suite, bindings);
             if bindings
                 .iter()
-                .any(|binding| Self::function_binding(binding))
+                .any(|binding| self.function_binding(binding))
             {
                 let construct =
                     format!("rebinding `{name}`, which a function, class or import binds,");
@@ -76,7 +77,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             let bindings = closure::bindings_at(self.function_scope(holder), suite, bindings);
             if bindings
                 .iter()
-                .any(|binding| Self::function_binding(binding))
+                .any(|binding| self.function_binding(binding))
             {
                 continue;
             }
@@ -197,6 +198,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                     vec![parameter.as_parameter().inferred_type(model)?]
                 }
                 Binding::Handler(handler) => vec![handler.inferred_type(model)?],
+                Binding::Function(def) => vec![def.inferred_type(model)?],
                 Binding::Capture | Binding::Other => return None,
             };
             for bound in bound {
@@ -280,10 +282,14 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     // Report whether `binding` binds a function, a class or another value
-    // that no cell holds: anything but an assignment to a name or a
-    // parameter.
-    pub(super) fn function_binding(binding: &Binding) -> bool {
-        matches!(binding, Binding::Other)
+    // that no cell holds: anything but an assignment to a name, a parameter,
+    // or a decorated `def`.
+    pub(super) fn function_binding(&self, binding: &Binding) -> bool {
+        match binding {
+            Binding::Other => true,
+            Binding::Function(def) => !decorators::decorated(self.program, self.module, def),
+            _ => false,
+        }
     }
 }
 

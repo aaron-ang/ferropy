@@ -8,7 +8,13 @@ use ruff_text_size::{Ranged, TextRange};
 use super::imports::{imported, imports};
 use super::{Validator, classes};
 use crate::{
-    analysis::{self, classes::Role, closure, decorators, dunder::Dunder, unwinding},
+    analysis::{
+        self,
+        classes::{Role, Scope},
+        closure, decorators,
+        dunder::Dunder,
+        unwinding,
+    },
     marker,
     syntax::{self, Unsupported},
 };
@@ -83,20 +89,11 @@ impl<'a> Validator<'a, '_> {
         self.enclosing.pop();
     }
 
-    // Check the decorators that run when a `def` runs. The emitter calls them
-    // once, when the module runs, so the def must be a statement of the module
-    // and its value must be one that the runtime can hold.
+    // Check the decorators that run when a `def` runs.
     fn decorated_function(&mut self, def: &'a StmtFunctionDef, top_level: bool) {
-        let construct = if !top_level && self.enclosing.is_empty() {
-            Some("decorator on a function defined in a block")
-        } else if !top_level {
-            Some("decorator on a nested function")
-        } else {
-            None
-        };
         let running = decorators::running(self.program, self.module, def);
-        if let Some(construct) = construct {
-            let unsupported = Unsupported::new(construct, false);
+        if !top_level && self.enclosing.is_empty() {
+            let unsupported = Unsupported::new("decorator on a function defined in a block", false);
             self.unsupported(running[0].range(), &unsupported);
         }
         for decorator in running {
@@ -136,7 +133,7 @@ impl<'a> Validator<'a, '_> {
             } else if bindings.is_empty()
                 || bindings
                     .iter()
-                    .any(|binding| Self::function_binding(binding))
+                    .any(|binding| self.function_binding(binding))
             {
                 let construct = if closure::deletes(&outer.body, name) {
                     format!("closure over `{name}`, which `{}` deletes", outer.name)
@@ -225,6 +222,21 @@ impl<'a> Validator<'a, '_> {
                 }
             }
             self.supers.extend(supers.found);
+        }
+        if self
+            .class
+            .is_some_and(|class| matches!(self.classes.entries[class].scope, Scope::Function))
+        {
+            for free in closure::free_names(self.model, self.parsed, def) {
+                if free.binder.is_some()
+                    && !self
+                        .program
+                        .names_class_statically(self.module, &Expr::Name(free.name.clone()))
+                {
+                    let construct = format!("method of a local class capturing `{}`", free.name.id);
+                    self.unsupported(free.name.range(), &Unsupported::new(construct, false));
+                }
+            }
         }
         let in_method = mem::replace(&mut self.in_method, true);
         self.enclosing.push((def, HashSet::new()));

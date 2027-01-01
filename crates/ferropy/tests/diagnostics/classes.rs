@@ -2,25 +2,42 @@ use indoc::indoc;
 
 use crate::report;
 
-// The checks that follow the rejected class read its name.
 #[test]
-fn reads_of_a_class_defined_in_a_function() {
+fn local_class_rejections() {
     let errors = report(indoc! {"
-        def outer() -> int:
-            class Local:
-                size = 3
-
-                def val(self) -> int:
-                    return 3
-
-            make = Local
-            kinds = [Local]
-            return make().val() + Local().val() + Local.size + len(kinds)
+        def in_block(flag: bool) -> None:
+            if flag:
+                class Hidden:
+                    pass
 
 
-        print(outer())
+        def capturing(n: int) -> int:
+            class Adder:
+                def add(self, x: int) -> int:
+                    return x + n
+
+            return Adder().add(1)
+
+
+        def redefined() -> None:
+            class Dup:
+                pass
+
+            class Dup:
+                pass
+
+
+        class Outer:
+            def method(self) -> None:
+                class InMethod:
+                    pass
     "});
-    insta::assert_snapshot!(errors, @"input.py:2:11: error[unsupported-syntax] class defined in a function is not supported yet");
+    insta::assert_snapshot!(errors, @"
+    input.py:3:15: error[unsupported-syntax] class defined in a block is not supported yet
+    input.py:10:24: error[unsupported-syntax] method of a local class capturing `n` is not supported
+    input.py:19:11: error[unsupported-syntax] redefinition of `Dup` is not supported
+    input.py:25:15: error[unsupported-syntax] class defined in a method is not supported yet
+    ");
 }
 
 #[test]
@@ -65,11 +82,6 @@ fn class_statements() {
                 pass
 
 
-        def f() -> None:
-            class InFunction:
-                pass
-
-
         class Outer:
             class Inner:
                 pass
@@ -85,9 +97,8 @@ fn class_statements() {
     input.py:21:7: error[unsupported-syntax] `TypeVarTuple` type parameter is not supported
     input.py:29:1: error[unsupported-syntax] class decorator is not supported yet
     input.py:36:11: error[unsupported-syntax] class defined in a block is not supported yet
-    input.py:41:11: error[unsupported-syntax] class defined in a function is not supported yet
-    input.py:46:11: error[unsupported-syntax] class defined in a class is not supported yet
-    input.py:50:7: error[unsupported-syntax] redefinition of `Base` is not supported
+    input.py:41:11: error[unsupported-syntax] class defined in a class is not supported yet
+    input.py:45:7: error[unsupported-syntax] redefinition of `Base` is not supported
     ");
 }
 

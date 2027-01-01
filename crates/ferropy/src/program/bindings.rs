@@ -295,6 +295,9 @@ impl<'db> Program<'db> {
         let db = self.modules[0].model.db();
         let module = self.module_index(definition.file(db))?;
         let Module { model, parsed, .. } = &self.modules[module];
+        if matches!(definition.kind(db), DefinitionKind::Class(_)) {
+            return Some(ClassSource::Program);
+        }
         if !definition.file_scope(db).is_global() || !seen.insert((module, name)) {
             return None;
         }

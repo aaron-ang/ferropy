@@ -77,11 +77,7 @@ impl<'a> Emitter<'a, '_> {
         last_effect: TextSize,
     ) -> Result<Signature> {
         let object = self.program.classes.exact(index);
-        let key = method_key(
-            &self.classes.entries[index].statement.name,
-            name.into(),
-            Role::Method,
-        );
+        let key = method_key(&self.classes.entries[index].key, name.into(), Role::Method);
         // Fields can have the name `self`, which no keyword gives the object.
         let mut signature = Signature {
             module: self.module,
@@ -253,7 +249,7 @@ impl<'a> Emitter<'a, '_> {
     }
 
     fn stored_default(&self, index: usize, field: &Field) -> String {
-        let class = &self.classes.entries[index].statement.name;
+        let class = &self.classes.entries[index].key;
         let init = method_key(class, Dunder::Init.into(), Role::Method);
         default_key(&init, &field.name)
     }
@@ -262,7 +258,7 @@ impl<'a> Emitter<'a, '_> {
     // attributes hold when the decorator runs.
     pub(super) fn store_field_defaults(&mut self, index: usize) -> Result<()> {
         let init = method_key(
-            &self.classes.entries[index].statement.name,
+            &self.classes.entries[index].key,
             Dunder::Init.into(),
             Role::Method,
         );
@@ -279,7 +275,11 @@ impl<'a> Emitter<'a, '_> {
             };
             let ty = self.ty(value)?;
             let (value, ty) = self.read_class_value(index, &field.name, ty, Consumption::Tagged)?;
-            self.bind(key, field.target.range(), value, ty)?;
+            let (path, _) = self.global(self.module, key, ty);
+            let storage = self.widen_global(self.module, key, ty);
+            let value =
+                stmt::ungroup(self.converted((value, ty), storage, field.target.start())?);
+            self.push(quote!(rt::Global::store(&#path, #value);));
         }
         Ok(())
     }
@@ -302,7 +302,7 @@ impl<'a> Emitter<'a, '_> {
         }
         let mut items = TokenStream::new();
         for name in METHODS {
-            let class = &self.classes.entries[index].statement.name;
+            let class = &self.classes.entries[index].key;
             let key = method_key(class, name.into(), Role::Method);
             if !self.classes.generates(index, name.into()) || !self.functions.contains_key(&key) {
                 continue;

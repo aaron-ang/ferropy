@@ -14,7 +14,7 @@ use ty_python_semantic::{
     types::{BoundTypeVarInstance, KnownInstanceType, Type, TypeVarKind, list_members},
 };
 
-use super::{Validator, exits};
+use super::{Validator, exits, imports::imported};
 use crate::{
     analysis::{
         self,
@@ -58,13 +58,24 @@ impl<'a, 'db> Validator<'a, 'db> {
         let classes = self.classes;
         let found = &classes.entries[index];
         let place = match found.scope {
-            Scope::Module => None,
+            Scope::Module | Scope::Function => None,
             Scope::Block => Some("class defined in a block"),
             Scope::Class => Some("class defined in a class"),
-            Scope::Function => Some("class defined in a function"),
         };
         if let Some(place) = place {
             self.unsupported(name, &Unsupported::new(place, true));
+        } else if matches!(found.scope, Scope::Function) {
+            if self.in_method {
+                self.unsupported(name, &Unsupported::new("class defined in a method", true));
+            } else if let Some((outer, names)) = self.enclosing.last_mut() {
+                if !names.insert(class.name.as_str()) {
+                    let construct = format!("redefinition of `{}`", class.name);
+                    self.unsupported(name, &Unsupported::new(construct, false));
+                } else if imported(self.model, &outer.body).contains(class.name.as_str()) {
+                    let construct = format!("class `{}` with the name of an import", class.name);
+                    self.unsupported(name, &Unsupported::new(construct, false));
+                }
+            }
         } else if !self.functions.insert(class.name.as_str()) {
             let construct = format!("redefinition of `{}`", class.name);
             self.unsupported(name, &Unsupported::new(construct, false));

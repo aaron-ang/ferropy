@@ -6,11 +6,14 @@ use std::{
 use anyhow::Result;
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Stmt, StmtFunctionDef};
+use ruff_python_ast::{Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Crate, Emitter, Shared, Unsupported, declarations};
-use crate::analysis::{self, classes::Classes};
+use crate::analysis::{
+    self,
+    classes::{Classes, Scope},
+};
 use crate::program::Program;
 
 pub(super) struct Emitted {
@@ -38,20 +41,7 @@ pub(super) fn emit_module<'db>(
     for &stmt in &suite {
         if let Stmt::ClassDef(class) = stmt {
             let owner = classes.defined_by(&emitter.model, class);
-            for (def, key, _) in emitter.methods(owner, class) {
-                items.extend(emitter.in_class(owner, owner, |emitter| {
-                    emit_functions(emitter, def, &key, &HashMap::new())
-                })?);
-                items.extend(emitter.inherited(owner, def, &key)?);
-            }
-            items.extend(emitter.generated(owner)?);
-            items.extend(emitter.scope(|scope| Ok(scope.members_function(owner)))?);
-            if emitter.shared.constructed.contains(&owner) {
-                items.extend(emitter.scope(|scope| scope.constructor(owner))?);
-            }
-            if emitter.shared.mappings.contains(&owner) {
-                items.extend(emitter.scope(|scope| scope.merger(owner))?);
-            }
+            items.extend(emit_class(&mut emitter, owner, class)?);
         }
         for def in analysis::scope_functions(&emitter.model, slice::from_ref(stmt)) {
             items.extend(emit_functions(
@@ -60,6 +50,11 @@ pub(super) fn emit_module<'db>(
                 def.name.as_str(),
                 &HashMap::new(),
             )?);
+        }
+    }
+    for (owner, entry) in classes.entries.iter().enumerate() {
+        if entry.module == index && matches!(entry.scope, Scope::Function) {
+            items.extend(emit_class(&mut emitter, owner, entry.statement)?);
         }
     }
     items.extend(emitter.scope(|scope| {
@@ -129,6 +124,26 @@ pub(super) fn emit_module<'db>(
         rejected: emitter.rejected,
         silenced: emitter.silenced,
     })
+}
+
+// Emit the methods, generated hooks and runtime helpers of one class.
+fn emit_class(emitter: &mut Emitter, owner: usize, class: &StmtClassDef) -> Result<TokenStream> {
+    let mut items = TokenStream::new();
+    for (def, key, _) in emitter.methods(owner, class) {
+        items.extend(emitter.in_class(owner, owner, |emitter| {
+            emit_functions(emitter, def, &key, &HashMap::new())
+        })?);
+        items.extend(emitter.inherited(owner, def, &key)?);
+    }
+    items.extend(emitter.generated(owner)?);
+    items.extend(emitter.scope(|scope| Ok(scope.members_function(owner)))?);
+    if emitter.shared.constructed.contains(&owner) {
+        items.extend(emitter.scope(|scope| scope.constructor(owner))?);
+    }
+    if emitter.shared.mappings.contains(&owner) {
+        items.extend(emitter.scope(|scope| scope.merger(owner))?);
+    }
+    Ok(items)
 }
 
 // Emit a function and the functions nested in it. Their bodies call by name

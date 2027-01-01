@@ -12,6 +12,7 @@ use super::{
     expr::{self, Typed},
     library,
     state::{Capture, Fallback},
+    stmt,
 };
 
 use super::functions::{Implicit, boundary};
@@ -75,8 +76,11 @@ impl Emitter<'_, '_> {
             let (value, ty) = match fallback {
                 Some(Fallback::Stored(key)) => {
                     let value = self.expr(default)?;
-                    self.global(self.module, key, value.1);
-                    (key, value)
+                    let (path, _) = self.global(self.module, key, value.1);
+                    let storage = self.widen_global(self.module, key, value.1);
+                    let value = stmt::ungroup(self.converted(value, storage, default.start())?);
+                    self.push(quote!(rt::Global::store(&#path, #value);));
+                    continue;
                 }
                 Some(Fallback::Captured(key)) => (key, self.expr(default)?),
                 _ => continue,
