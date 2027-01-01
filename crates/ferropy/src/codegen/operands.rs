@@ -1388,7 +1388,7 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn has_aliased_builtin_operand(&self, operand: &Operand) -> bool {
         matches!(
             operand,
-            Operand::Expr(expr) if self.program.aliased_builtin(self.module, expr.as_ast()).is_some()
+            Operand::Expr(expr) if self.resolve().is_aliased_builtin(*expr)
         )
     }
 
@@ -1402,7 +1402,7 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn program_names_class_statically(&self, operand: &Operand) -> bool {
         matches!(
             operand,
-            Operand::Expr(expr) if self.program.names_class_statically(self.module, expr.as_ast())
+            Operand::Expr(expr) if self.resolve().names_class_statically(*expr)
         )
     }
 

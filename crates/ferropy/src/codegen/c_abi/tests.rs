@@ -1,7 +1,7 @@
 use crate::analysis::{self, Purpose};
 use crate::diagnostics::OutputFormat;
+use crate::hir::resolve::Program;
 use crate::hir::resolve::SystemPath;
-use crate::program::Program;
 use crate::testing;
 use anyhow::Result;
 use indoc::indoc;

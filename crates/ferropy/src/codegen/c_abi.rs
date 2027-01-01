@@ -8,7 +8,7 @@ use quote::quote;
 use super::{Checked, Crate};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Report};
-use crate::program::Program;
+use crate::hir::resolve::Program;
 use crate::units;
 
 pub(crate) fn emit(

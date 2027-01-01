@@ -7,8 +7,8 @@ use quote::{format_ident, quote};
 use super::{Crate, Emitter, Shared, Unsupported, declarations};
 use crate::analysis::classes::Classes;
 use crate::hir::decl::{HirClass, HirFunction, HirProgram};
+use crate::hir::resolve::Program;
 use crate::hir::span::{Span, Spanned};
-use crate::program::Program;
 
 pub(super) struct Emitted {
     pub(super) items: TokenStream,

@@ -19,8 +19,9 @@ use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
 use crate::analysis::decorators;
 use crate::hir::nodes::{CallNode, ExprNode, FunctionDefNode, LambdaNode, NameNode};
-use crate::hir::resolve::{builtin_methods as resolve_methods, types as resolve_types};
-use crate::program::FunctionRead;
+use crate::hir::resolve::{
+    FunctionRead, builtin_methods as resolve_methods, types as resolve_types,
+};
 use crate::rust_type::{Class, Receivers, RustType};
 
 // The builtin functions that take one argument of any type and can be stored.
@@ -210,7 +211,7 @@ impl Emitter<'_, '_> {
     // Report whether `expr` names its function, so code can use the function
     // without a value for it.
     pub(super) fn direct(&self, expr: ExprNode<'_>) -> Result<bool> {
-        match self.program.function_read(self.module, expr.as_ast()) {
+        match self.resolve().function_read(expr) {
             FunctionRead::Direct => Ok(true),
             FunctionRead::Stored => Ok(false),
             FunctionRead::Mixed => Err(Unsupported::operation(

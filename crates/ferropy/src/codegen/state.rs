@@ -24,8 +24,10 @@ use crate::analysis::{
     ownership::Operations,
     rebinding::Rebound,
 };
-use crate::hir::{self, resolve::shared_methods};
-use crate::program::{Module, Program};
+use crate::hir::{
+    self,
+    resolve::{Module, Program, shared_methods},
+};
 use crate::rust_type::RustType;
 
 // The tables are shared until written, since each probe for diagnostics works on

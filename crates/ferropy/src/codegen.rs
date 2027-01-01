@@ -77,8 +77,9 @@ use crate::analysis::{classes::Classes, dunder::Dunder, ownership::Operations};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
 use crate::hir::decl::HirProgram;
-use crate::hir::resolve::{self, File, ModuleName, PythonVersion, SystemPath, SystemPathBuf};
-use crate::program::{self, Module, Program, Root};
+use crate::hir::resolve::{
+    self, File, Module, ModuleName, Program, PythonVersion, Root, SystemPath, SystemPathBuf,
+};
 use crate::python_version::Environment;
 use crate::{Release, analysis, cpython, marker, syntax, third_party, units, validation};
 
@@ -708,7 +709,7 @@ fn programs<'db>(
         let mut called = Vec::new();
         for module in &program.modules {
             let importing = module.model.file();
-            for (_, load) in program::loads(&module.model, resolver, &module.dead) {
+            for load in resolve::module_loads(module, resolver) {
                 for (name, local) in third_party::local_loads(db, root, importing, &load)? {
                     if loaded.insert(local) {
                         called.push(local_root(db, local, &name)?);
@@ -718,16 +719,12 @@ fn programs<'db>(
             if !doctests {
                 continue;
             }
-            for (stmt, _) in
-                program::doctests::imports(module.parsed.suite(), &module.dead, version)
-            {
-                for name in program::imported_names(db, importing, &stmt) {
-                    if let Some(local) = third_party::local(db, root, importing, &name)
-                        .and_then(|module| module.file(db))
-                        && loaded.insert(local)
-                    {
-                        found.push(local_root(db, local, &name)?);
-                    }
+            for name in resolve::doctest_imported_names(db, module, version) {
+                if let Some(local) = third_party::local(db, root, importing, &name)
+                    .and_then(|module| module.file(db))
+                    && loaded.insert(local)
+                {
+                    found.push(local_root(db, local, &name)?);
                 }
             }
         }
@@ -785,10 +782,7 @@ fn local_root(db: &TranspilerDb, file: File, name: &ModuleName) -> Result<Root> 
 // Whether a module of `programs` imports `doctest`, which runs the examples
 // in docstrings.
 fn runs_doctests(programs: &[Program]) -> bool {
-    programs
-        .iter()
-        .flat_map(|program| &program.modules)
-        .any(|module| program::doctests::runs(module.parsed.suite(), &module.dead))
+    resolve::runs_doctests(programs)
 }
 
 // Whether the program runs on the free-threaded build of `version`. A release

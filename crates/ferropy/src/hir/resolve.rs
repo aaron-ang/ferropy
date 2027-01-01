@@ -50,8 +50,11 @@ use crate::analysis::{
     enums::Enumeration,
     flow, managers, named, rebinding,
 };
+use crate::db::TranspilerDb;
 use crate::diagnostics;
-use crate::program::{self, Module, Program};
+use crate::library;
+use crate::program;
+pub(crate) use crate::program::{Binding, FunctionRead, Module, Program, Root, Source};
 use crate::rust_type::{self, RustType, UnsupportedType};
 
 /// Opaque semantic model handle passed through `codegen/` without importing `ty_*`.
@@ -85,6 +88,38 @@ pub(crate) fn is_python_builtin(name: &str, minor: u8) -> bool {
 /// Report whether `name` is a valid Python identifier.
 pub(crate) fn is_identifier(name: &str) -> bool {
     identifiers::is_identifier(name)
+}
+
+/// Return the dynamic module loads found in `module`.
+pub(crate) fn module_loads<'db>(
+    module: &Module<'db>,
+    resolver: ty_module_resolver::ResolverEnvironment<'db>,
+) -> Vec<program::Load> {
+    program::loads(&module.model, resolver, &module.dead)
+        .into_iter()
+        .map(|(_, load)| load)
+        .collect()
+}
+
+/// Return the imported module names referenced by doctests in `module`.
+pub(crate) fn doctest_imported_names(
+    db: &TranspilerDb,
+    module: &Module<'_>,
+    version: PythonVersion,
+) -> Vec<ModuleName> {
+    let importing = module.model.file();
+    program::doctests::imports(module.parsed.suite(), &module.dead, version)
+        .into_iter()
+        .flat_map(|(stmt, _)| program::imported_names(db, importing, &stmt))
+        .collect()
+}
+
+/// Return whether any module in `programs` imports `doctest`.
+pub(crate) fn runs_doctests(programs: &[Program<'_>]) -> bool {
+    programs
+        .iter()
+        .flat_map(|program| &program.modules)
+        .any(|module| program::doctests::runs(module.parsed.suite(), &module.dead))
 }
 
 /// Return the `(module_name, range)` pairs for runtime imports in `module`.
@@ -674,9 +709,66 @@ impl<'a, 'db> Context<'a, 'db> {
 
     pub(crate) fn binding_callable_name(&self, module: usize, name: &str) -> Option<(usize, &str)> {
         match self.program.binding(module, name) {
-            program::Binding::Function(source, def) => Some((source, def.name.as_str())),
-            program::Binding::Class(source, class) => Some((source, class.name.as_str())),
+            Binding::Function(source, def) => Some((source, def.name.as_str())),
+            Binding::Class(source, class) => Some((source, class.name.as_str())),
             _ => None,
         }
+    }
+
+    pub(crate) fn library_function(
+        &self,
+        func: ExprNode<'_>,
+    ) -> Option<&'static library::Function> {
+        self.program.library_function(self.module, func.0)
+    }
+
+    pub(crate) fn reads_overload(&self, name: NameNode<'_>) -> bool {
+        self.program.reads_overload(self.module, name.0)
+    }
+
+    pub(crate) fn function_read(&self, expr: ExprNode<'_>) -> FunctionRead {
+        self.program.function_read(self.module, expr.0)
+    }
+
+    pub(crate) fn is_aliased_builtin(&self, expr: ExprNode<'_>) -> bool {
+        self.program.aliased_builtin(self.module, expr.0).is_some()
+    }
+
+    pub(crate) fn names_class_statically(&self, expr: ExprNode<'_>) -> bool {
+        self.program.names_class_statically(self.module, expr.0)
+    }
+
+    pub(crate) fn import_top_level(&self, alias: super::nodes::AliasNode<'_>) -> Vec<usize> {
+        self.program.import_top_level(self.module, alias.0)
+    }
+
+    pub(crate) fn import_alias(&self, alias: super::nodes::AliasNode<'_>) -> Vec<usize> {
+        self.program.import_alias(self.module, alias.0)
+    }
+
+    pub(crate) fn import_from(&self, import: super::nodes::ImportFromNode<'_>) -> Vec<usize> {
+        self.program.import_from(self.module, import.0)
+    }
+
+    pub(crate) fn import_from_alias(
+        &self,
+        import: super::nodes::ImportFromNode<'_>,
+        alias: super::nodes::AliasNode<'_>,
+    ) -> Vec<usize> {
+        self.program
+            .import_from_alias(self.module, import.0, alias.0)
+    }
+
+    pub(crate) fn source_index(&self, import: super::nodes::ImportFromNode<'_>) -> Option<usize> {
+        self.program.source_index(self.module, import.0)
+    }
+
+    pub(crate) fn imports_type_checking(
+        &self,
+        import: super::nodes::ImportFromNode<'_>,
+        alias: super::nodes::AliasNode<'_>,
+    ) -> bool {
+        let _ = self;
+        program::imports_type_checking(import.0, alias.0)
     }
 }

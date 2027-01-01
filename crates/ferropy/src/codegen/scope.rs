@@ -592,7 +592,7 @@ impl Emitter<'_, '_> {
         }
         // The gate rejected the read. Continue with ty's type to collect
         // further rejections.
-        if !parameter && self.program.reads_alias_name(self.module, name.as_ast()) {
+        if !parameter && self.resolve().reads_alias_name(name) {
             return Ok((quote!(unreachable!()), self.ty(&name)?));
         }
         // A lambda's parameter is a local, even in module code.

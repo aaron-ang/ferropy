@@ -15,12 +15,12 @@ use super::{
     scope::Access, strings,
 };
 use crate::analysis::{self, dunder::Dunder, exceptions, operators as analysis_operators};
+use crate::hir::resolve::Binding;
 use crate::hir::{
     nodes::{AttrNode, CallNode, ExprNode, NameNode},
     ops::HirOperator,
     resolve::{builtins, types as resolve_types},
 };
-use crate::program::Binding;
 use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
 
 impl Emitter<'_, '_> {
@@ -55,7 +55,7 @@ impl Emitter<'_, '_> {
             let inferred = self.result_type(inferred);
             return self.widened(specialized(called, inferred)?, inferred, call.start());
         }
-        if let Some(function) = self.program.library_function(self.module, func.as_ast()) {
+        if let Some(function) = self.resolve().library_function(func) {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             let passing = if super::unpacking::unpacks(call) {
@@ -271,7 +271,7 @@ impl Emitter<'_, '_> {
         attr: AttrNode<'_>,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {
-        let Some(module) = self.program.module_of(self.module, attr.value().as_ast()) else {
+        let Some(module) = self.resolve().module_of(attr.value()) else {
             return Ok(None);
         };
         let found = self
@@ -371,7 +371,7 @@ impl Emitter<'_, '_> {
         // Python binds the name to a signature until the implementation runs.
         let signature = self.returns.is_none()
             && !self.bound.contains(name.id())
-            && self.program.reads_overload(self.module, name.as_ast());
+            && self.resolve().reads_overload(name);
         if self.unbound(name) || signature {
             return Err(unrun(name, verb));
         }

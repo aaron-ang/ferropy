@@ -15,8 +15,7 @@ use crate::{
         Shared, class_values, containers, enums,
         module::{identifiers, runtime_imports},
     },
-    hir::decl::HirProgram,
-    program::Program,
+    hir::{decl::HirProgram, resolve::Program},
     rust_type::{Class, RustType},
 };
 

@@ -1245,7 +1245,7 @@ impl Emitter<'_, '_> {
                 attr.start(),
             );
         }
-        if let Some(module) = self.program.module_of(self.module, value_ast) {
+        if let Some(module) = self.resolve().module_of(value_node) {
             let guard = self.guard_module(value_node)?;
             let read = self.read_global(module, name, inferred, Access::Attribute)?;
             return Ok(imports::guarded(guard, read));

@@ -13,8 +13,7 @@ use crate::{
         dunder::Dunder,
     },
     codegen::{Shared, Signature, coroutines, expr, stored},
-    hir::ops::HirPythonVersion,
-    program::Program,
+    hir::{ops::HirPythonVersion, resolve::Program},
     rust_type::RustType,
 };
 
