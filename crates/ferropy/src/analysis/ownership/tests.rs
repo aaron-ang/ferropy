@@ -16,7 +16,20 @@ fn inspect(tokens: TokenStream, reads: &Operations) -> Body {
     let tokens = TokenStream::from(TokenTree::Group(Group::new(Delimiter::Brace, tokens)));
     let tokens = Operations::formatted(tokens);
     let block = syn::parse2(quote!({ #tokens })).unwrap();
-    lower::function(&block, &[parameter()], reads).unwrap()
+    let body = lower::function(&block, &[parameter()], reads).unwrap();
+    compare_with_polonius(&body);
+    body
+}
+
+fn compare_with_polonius(body: &Body) {
+    let expected = solve::verify(body, &[], &[], true);
+    let read_later = body.read_later();
+    assert_eq!(read_later.is_some(), expected.violations.is_empty());
+    for (index, read_later) in read_later.into_iter().flatten().enumerate() {
+        if let Action::Use { binding, .. } = body.events[index].action {
+            assert_eq!(read_later, expected.live_after(index, binding), "{index}");
+        }
+    }
 }
 
 #[test]
@@ -153,6 +166,17 @@ fn respects_lexical_shadowing_and_branch_local_initialization() {
         &reads,
     );
     assert!(Analysis::body(&body).can_move(range(0)));
+}
+
+#[test]
+fn moves_nothing_when_a_local_may_be_read_before_its_definition() {
+    let mut reads = Operations::default();
+    let read = reads.read(parameter(), range(0));
+    let body = inspect(
+        quote!(let ys; if condition { ys = fresh(); } rt::println!("{}", ys); f(#read);),
+        &reads,
+    );
+    assert!(!Analysis::body(&body).can_move(range(0)));
 }
 
 #[test]
