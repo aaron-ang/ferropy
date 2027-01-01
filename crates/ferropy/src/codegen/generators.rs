@@ -3,12 +3,12 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprAttribute, ExprYield, ExprYieldFrom};
 use ruff_text_size::Ranged;
 
 use super::{
     Emitter, coroutines, exceptions,
     expr::{self, Typed},
+    operands::Operand,
     stmt::ungroup,
 };
 use crate::hir::ops::HirPythonVersion;
@@ -19,16 +19,16 @@ use crate::{
 };
 
 impl Emitter<'_, '_> {
-    pub(super) fn yield_item(&mut self, expr: &ExprYield) -> Result<()> {
-        let item = self.yielded(expr)?;
+    pub(super) fn yield_item(&mut self, value: Option<&Operand>) -> Result<()> {
+        let item = self.yielded(value)?;
         self.yield_value(&item, self.produces);
         Ok(())
     }
 
     // The tagged item that a `yield` hands to the consumer.
-    fn yielded(&mut self, expr: &ExprYield) -> Result<TokenStream> {
-        match &expr.value {
-            Some(value) => Ok(ungroup(self.boxed(value)?)),
+    fn yielded(&mut self, value: Option<&Operand>) -> Result<TokenStream> {
+        match value {
+            Some(value) => Ok(ungroup(self.boxed_operand(value)?)),
             None => Ok(quote!(Value::None)),
         }
     }
@@ -45,37 +45,47 @@ impl Emitter<'_, '_> {
         self.push(quote!(let item = #item; yields.#hand(item).await?;));
     }
 
-    pub(super) fn yield_from(&mut self, expr: &ExprYieldFrom) -> Result<()> {
-        let delegate = self.delegate(expr)?;
+    pub(super) fn yield_from(&mut self, value: &Operand) -> Result<()> {
+        let delegate = self.delegate(value)?;
         self.push(quote!(let items = #delegate; yields.all(items).await?;));
         Ok(())
     }
 
     // The iterable whose items a `yield from` hands to the consumer.
-    fn delegate(&mut self, expr: &ExprYieldFrom) -> Result<TokenStream> {
-        let iterable = self.iterable(&expr.value)?;
-        self.converted(iterable, RustType::Iterable, expr.value.start())
+    fn delegate(&mut self, value: &Operand) -> Result<TokenStream> {
+        let iterable = self.iterable_operand(value)?;
+        self.converted(iterable, RustType::Iterable, value.start())
     }
 
     // The value of a `yield`, which is what the consumer sends. A generator
     // whose annotation leaves out `None` still receives it from `next`, which
     // the conversion rejects.
-    pub(super) fn sent(&mut self, expr: &ExprYield, inferred: RustType) -> Result<Typed> {
-        let item = self.yielded(expr)?;
+    pub(super) fn sent(
+        &mut self,
+        node: &impl InferredType,
+        value: Option<&Operand>,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let item = self.yielded(value)?;
         let hand = if self.produces {
             quote!(produced)
         } else {
             quote!(sent)
         };
         let value = quote!(({ let item = #item; yields.#hand(item).await? }));
-        self.resumed(value, expr, inferred)
+        self.resumed(value, node, inferred)
     }
 
     // The value of a `yield from`, which is what the subgenerator returns.
-    pub(super) fn delegated(&mut self, expr: &ExprYieldFrom, inferred: RustType) -> Result<Typed> {
-        let delegate = self.delegate(expr)?;
+    pub(super) fn delegated(
+        &mut self,
+        node: &impl InferredType,
+        value: &Operand,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        let delegate = self.delegate(value)?;
         let value = quote!(({ let items = #delegate; yields.all(items).await? }));
-        self.resumed(value, expr, inferred)
+        self.resumed(value, node, inferred)
     }
 
     // Unbox the value with which the body goes on. Only `None` can be there
@@ -91,17 +101,18 @@ impl Emitter<'_, '_> {
         expr::conforming(value, inferred, admitted.as_ref())
     }
 
-    // Emit `send`, `throw` or `close` of the generator or coroutine that `attr`
-    // reads the method of.
+    // Emit `send`, `throw` or `close` of the generator or coroutine.
     pub(super) fn generator_method(
         &mut self,
-        attr: &ExprAttribute,
-        args: &[Expr],
+        attr_node: &impl Ranged,
+        receiver: &Operand,
+        method: &str,
+        args: &[Operand],
         inferred: RustType,
         kind: &str,
     ) -> Result<Typed> {
-        let result = self.resumption(attr, args, kind)?;
-        if attr.attr.as_str() == "close" && inferred == RustType::None {
+        let result = self.resumption(attr_node, receiver, method, args, kind)?;
+        if method == "close" && inferred == RustType::None {
             return Ok((quote!(({ #result; })), inferred));
         }
         expr::checked(result, inferred)
@@ -111,16 +122,17 @@ impl Emitter<'_, '_> {
     // a rejection.
     pub(super) fn resumption(
         &mut self,
-        attr: &ExprAttribute,
-        args: &[Expr],
+        attr_node: &impl Ranged,
+        receiver: &Operand,
+        method: &str,
+        args: &[Operand],
         kind: &str,
     ) -> Result<TokenStream> {
-        let (resumed, ty) = self.borrowed(&attr.value)?;
-        let method = attr.attr.as_str();
+        let (resumed, ty) = self.borrowed_operand(receiver)?;
         let check = (ty == RustType::Generator).then(|| quote!(resumed.has_method(#method)?;));
         let resume = match (method, args) {
             ("send", [value]) => {
-                let value = self.boxed(value)?;
+                let value = self.boxed_operand(value)?;
                 quote!(resumed.send(#value)?)
             }
             ("throw", [exception]) => {
@@ -133,7 +145,7 @@ impl Emitter<'_, '_> {
                 quote!(#setup resumed.#throw(#exception)?)
             }
             ("close", []) => quote!(resumed.close()?),
-            _ => return Err(coroutines::unknown_method(attr, &attr.attr, kind)),
+            _ => return Err(coroutines::unknown_method(attr_node, method, kind)),
         };
         Ok(quote!(({
             let resumed = &#resumed;
@@ -146,9 +158,9 @@ impl Emitter<'_, '_> {
     // exception, which the second part creates if the argument is a class. As in
     // CPython, the call holds an exception that it gets until it ends, but not
     // one that it creates.
-    pub(super) fn thrown(&mut self, exception: &Expr) -> Result<(TokenStream, TokenStream)> {
-        if self.reads_class(exception) {
-            let value = self.boxed(exception)?;
+    pub(super) fn thrown(&mut self, exception: &Operand) -> Result<(TokenStream, TokenStream)> {
+        if self.reads_class_operand(exception) {
+            let value = self.boxed_operand(exception)?;
             // The generator receives what creating the exception raises, but not
             // what reading its class raises.
             return Ok((
@@ -156,9 +168,9 @@ impl Emitter<'_, '_> {
                 quote!(exception.raised().unwrap_or_else(|error| error)),
             ));
         }
-        let made = self.exception(exception)?;
-        let creates =
-            self.names_group(exception) || matches!(self.class_of(exception)?, Some((_, true)));
+        let made = self.exception_operand(exception)?;
+        let creates = self.names_group_operand(exception)
+            || matches!(self.class_of_operand(exception)?, Some((_, true)));
         // The generator receives what creating the exception raises.
         Ok(if creates {
             let create = quote!((|| -> rt::Result<_> { Ok(#made) })());
@@ -177,14 +189,12 @@ impl Emitter<'_, '_> {
     // The value that an assignment gives a variable with `annotation`. ty knows
     // no type for the `value` of a `StopIteration`, so the conversion to the
     // declared type checks it.
-    pub(super) fn annotated(&mut self, value: &Expr, annotation: &Expr) -> Result<Typed> {
-        if let Expr::Attribute(attr) = value
-            && let Some((exception, Attribute::Value)) = self.exception_attribute(attr)?
-        {
+    pub(super) fn annotated(&mut self, value: &Operand, annotation: &Operand) -> Result<Typed> {
+        if let Some((exception, Attribute::Value)) = self.exception_attribute_operand(value)? {
             let (value, _) = exceptions::read(&exception, Attribute::Value);
-            let admitted = self.admitted(annotation);
-            return expr::conforming(value, self.ty(annotation)?, admitted.as_ref());
+            let admitted = self.admitted_operand(annotation);
+            return expr::conforming(value, self.operand_type(annotation)?, admitted.as_ref());
         }
-        self.expr(value)
+        self.value_operand(value)
     }
 }

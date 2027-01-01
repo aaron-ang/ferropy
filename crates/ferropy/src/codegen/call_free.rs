@@ -15,8 +15,32 @@ use crate::program::Program;
 
 use crate::syntax;
 
+// Report whether a top-level statement runs no code that can read the
+// module's names. An imported module cannot reach this one: the gate
+// rejects imports of the entry module and eager import cycles. The emitter
+// skips this analysis for every module that participates in a cycle
+// through a function.
+pub(super) fn inert(program: &Program, module: usize, stmt: &Stmt) -> bool {
+    let model = &program.modules[module].model;
+    match stmt {
+        _ if aliases::type_name(model, stmt).is_some() => true,
+        Stmt::FunctionDef(def) => {
+            literal_defaults(def) && !decorators::decorated(program, module, def)
+        }
+        Stmt::ClassDef(class) => {
+            class.arguments.is_none() && class.body.iter().all(|stmt| inert(program, module, stmt))
+        }
+        Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
+        Stmt::Expr(s) => syntax::inert(&s.value),
+        // Storing in an element or attribute evaluates the target.
+        Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && syntax::constant(&s.value),
+        Stmt::AnnAssign(s) => s.value.as_deref().is_none_or(syntax::constant),
+        _ => false,
+    }
+}
+
 // Report whether running a top-level statement cannot call any function.
-// An imported module cannot reach this one, for the reasons `finals::inert`
+// An imported module cannot reach this one, for the reasons `inert`
 // gives. A def runs its decorators and defaults, and before Python 3.14 its
 // annotations and those of annotated assignments, while a subscript target
 // can call a function even with a literal value.

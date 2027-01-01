@@ -208,16 +208,20 @@ impl Emitter<'_, '_> {
         {
             self.print(call)?
         } else if let Expr::Call(call) = expr
-            && let Some(driven) = self.drive(call)?
+            && let Some(driven) = self.drive(
+                &super::operands::Operand::Expr(&call.func),
+                &super::operands::positional_args(&call.arguments.args),
+            )?
         {
             quote!(#driven;)
         } else if let Expr::Await(awaited) = expr {
+            let value = super::operands::Operand::Expr(&awaited.value);
             if analysis::never(&self.model, expr) {
-                let code = self.await_statement(awaited, RustType::None)?;
+                let code = self.await_statement(&value, RustType::None)?;
                 quote!(#code unreachable!();)
             } else {
                 let ty = self.ty(expr)?;
-                self.await_statement(awaited, ty)?
+                self.await_statement(&value, ty)?
             }
         } else if analysis::never(&self.model, expr) {
             let Expr::Call(call) = expr else {
@@ -476,8 +480,15 @@ impl Emitter<'_, '_> {
                 let (value, ty) = self.expr_id(hir_body, *value)?;
                 self.assign_target(hir_body.expr(*target).ast, value, Source::Typed(ty))
             }
-            HirExprStmtKind::Yield(item) => self.yield_item(item),
-            HirExprStmtKind::YieldFrom(delegation) => self.yield_from(delegation),
+            HirExprStmtKind::Yield(item) => self.yield_item(
+                item.value
+                    .as_deref()
+                    .map(super::operands::Operand::Expr)
+                    .as_ref(),
+            ),
+            HirExprStmtKind::YieldFrom(delegation) => {
+                self.yield_from(&super::operands::Operand::Expr(&delegation.value))
+            }
             HirExprStmtKind::Other => {
                 bail!("{}: unsupported statement", self.location(range.start()))
             }
@@ -502,7 +513,10 @@ impl Emitter<'_, '_> {
             (HirExpr::Name(name), Some(value)) => {
                 // Only the entry module, which no module imports, can skip
                 // the module state of a constant.
-                if self.module == 0 && self.returns.is_none() && self.is_final_constant(name) {
+                if self.module == 0
+                    && self.returns.is_none()
+                    && self.is_final_constant(name.id.as_str())
+                {
                     self.bound.insert(name.id.to_string());
                     return Ok(());
                 }
@@ -510,7 +524,10 @@ impl Emitter<'_, '_> {
                 if !analysis::is_final(&self.model, name) {
                     self.ty(annotation)?;
                 }
-                let (value, ty) = self.annotated(hir_body.expr(value).ast, annotation)?;
+                let (value, ty) = self.annotated(
+                    &super::operands::Operand::Expr(hir_body.expr(value).ast),
+                    &super::operands::Operand::Expr(annotation),
+                )?;
                 self.assign(name, value, ty)
             }
             _ => bail!(

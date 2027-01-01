@@ -5,18 +5,18 @@ use std::{collections::HashSet, mem, rc::Rc};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAwait, ExprCall};
 use ruff_text_size::Ranged;
 
 use super::{
     Emitter, Signature, Unsupported,
     expr::{self, Typed},
+    operands::Operand,
     projection::Consumption,
     state::{Awaiting, Coroutine, FunctionKey},
 };
 use crate::hir::ops::HirPythonVersion;
 use crate::{
-    analysis::asynchronous::{self, Kind},
+    analysis::{aliases::InferredType, asynchronous::Kind},
     rust_type::RustType,
 };
 
@@ -29,79 +29,65 @@ enum Awaited {
 }
 
 impl Emitter<'_, '_> {
-    /// Run the body of the function that `expr` calls as part of the one that
+    /// Run the body of the function that `operand` calls as part of the one that
     /// awaits it, or await the value that the operand gives.
     pub(super) fn awaited(
         &mut self,
-        expr: &ExprAwait,
+        node: &impl InferredType,
+        operand: &Operand,
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let value = match self.awaited_operand(&expr.value, inferred, consumption)? {
+        let value = match self.awaited_operand(operand, inferred, consumption)? {
             Awaited::Result(result) => return Ok(result),
             Awaited::Value(value) => value,
         };
-        self.resumed(value, expr, inferred)
+        self.resumed(value, node, inferred)
     }
 
-    /// Await the operand of `expr` in a statement, which drops the result
-    /// unchecked.
+    /// Await `operand` in a statement, which drops the result unchecked.
     pub(super) fn await_statement(
         &mut self,
-        expr: &ExprAwait,
+        operand: &Operand,
         inferred: RustType,
     ) -> Result<TokenStream> {
-        let operand = self.awaited_operand(&expr.value, inferred, Consumption::Typed)?;
+        let operand = self.awaited_operand(operand, inferred, Consumption::Typed)?;
         let (Awaited::Result((code, _)) | Awaited::Value(code)) = operand;
         Ok(quote!(#code;))
     }
 
     fn awaited_operand(
         &mut self,
-        operand: &Expr,
+        operand: &Operand,
         result: RustType,
         consumption: Consumption,
     ) -> Result<Awaited> {
         if let Some(value) = self.async_operation(operand)? {
             return Ok(Awaited::Value(value));
         }
-        if let Expr::Call(call) = operand
-            && let Some(operation) = self
-                .program
-                .library_function(self.module, &call.func)
-                .and_then(|function| function.operation)
-        {
-            let guard = self.library_guard(&call.func)?;
-            let pos = super::operands::positional_args(&call.arguments.args);
-            let kw = super::operands::keyword_args(&call.arguments.keywords);
-            if let Some(value) =
-                self.asyncio_awaited(call, operation, guard.as_ref(), &pos, &kw, result)?
-            {
-                return Ok(Awaited::Value(value));
-            }
+        if let Some(value) = self.asyncio_awaited_operand(operand, result)? {
+            return Ok(Awaited::Value(value));
         }
-        let ty = self.ty(operand)?;
-        let (value, ty) = match operand {
-            Expr::Call(call) if ty == RustType::Coroutine => {
-                let awaiting = Awaiting {
-                    result,
-                    in_place: false,
-                };
-                let outer = self.awaiting.replace(awaiting);
-                let called = self.emit_call(call, ty, consumption);
-                let awaiting = mem::replace(&mut self.awaiting, outer);
-                let called = called?;
-                if awaiting.is_some_and(|awaiting| awaiting.in_place) {
-                    return Ok(Awaited::Result(called));
-                }
-                called
+        let ty = self.operand_type(operand)?;
+        let (value, ty) = if ty == RustType::Coroutine && operand.is_call() {
+            let awaiting = Awaiting {
+                result,
+                in_place: false,
+            };
+            let outer = self.awaiting.replace(awaiting);
+            let called = self.emit_call_operand(operand, ty, consumption);
+            let awaiting = mem::replace(&mut self.awaiting, outer);
+            let called = called?;
+            if awaiting.is_some_and(|awaiting| awaiting.in_place) {
+                return Ok(Awaited::Result(called));
             }
-            _ if matches!(ty, RustType::Object(_) | RustType::Union(_)) => {
-                let items = self.awaitable(operand)?;
-                let value = quote!(({ let items = #items; yields.all(items).await? }));
-                return Ok(Awaited::Value(value));
-            }
-            _ => self.expr(operand)?,
+            called
+        } else if matches!(ty, RustType::Object(_) | RustType::Union(_)) {
+            let items = self.awaitable(operand)?;
+            let value = quote!(({ let items = #items; yields.all(items).await? }));
+            return Ok(Awaited::Value(value));
+        } else {
+            self.value_operand(operand)?
         };
         Ok(Awaited::Value(if ty == RustType::Coroutine {
             quote!(({ let coroutine = #value; yields.coroutine(coroutine).await? }))
@@ -115,23 +101,25 @@ impl Emitter<'_, '_> {
 
     // Await the call `operand` in place if it advances or ends an asynchronous
     // iterator, and give the tagged result.
-    fn async_operation(&mut self, operand: &Expr) -> Result<Option<TokenStream>> {
-        let environment = self.model.program_environment();
-        let Expr::Call(call) = operand else {
+    fn async_operation(&mut self, operand: &Operand) -> Result<Option<TokenStream>> {
+        let Some((call_range, has_keywords, kind, iterator, arguments)) =
+            self.async_operation_operand(operand)
+        else {
             return Ok(None);
         };
-        let Some(operation) = asynchronous::operation(&self.model, &environment, call) else {
-            return Ok(None);
-        };
-        self.check_no_keywords(call)?;
-        let iterator = self.boxed(operation.iterator)?;
-        let arguments = operation.arguments;
-        Ok(Some(match (operation.kind, arguments) {
+        if has_keywords {
+            return Err(Unsupported::operation(
+                &call_range,
+                "a call with keyword arguments",
+            ));
+        }
+        let iterator = self.boxed_operand(&iterator)?;
+        Ok(Some(match (kind, arguments.as_slice()) {
             (Kind::Next, []) => {
                 quote!(({ let iterator = #iterator; yields.anext(iterator).await? }))
             }
             (Kind::Next, [default]) => {
-                let default = self.boxed(default)?;
+                let default = self.boxed_operand(default)?;
                 quote!(({
                     let iterator = #iterator;
                     let default = #default;
@@ -139,7 +127,7 @@ impl Emitter<'_, '_> {
                 }))
             }
             (Kind::Send, [value]) => {
-                let value = self.boxed(value)?;
+                let value = self.boxed_operand(value)?;
                 quote!(({
                     let generator = #iterator.async_generator()?;
                     let value = #value;
@@ -166,14 +154,14 @@ impl Emitter<'_, '_> {
             })),
             _ => {
                 let construct = "this call of a method of an asynchronous generator";
-                return Err(Unsupported::operation(call, construct));
+                return Err(Unsupported::operation(&call_range, construct));
             }
         }))
     }
 
     /// Emit `aiter` of `iterable`, whose result has the type `inferred`.
-    pub(super) fn aiter(&mut self, iterable: &Expr, inferred: RustType) -> Result<Typed> {
-        let iterable = self.boxed(iterable)?;
+    pub(super) fn aiter(&mut self, iterable: &Operand, inferred: RustType) -> Result<Typed> {
+        let iterable = self.boxed_operand(iterable)?;
         expr::checked(quote!(rt::aiter(#iterable)?), inferred)
     }
 
@@ -193,8 +181,8 @@ impl Emitter<'_, '_> {
     }
 
     // The generator that the `__await__` of the object `operand` gives.
-    fn awaitable(&mut self, operand: &Expr) -> Result<TokenStream> {
-        let object = self.borrowed(operand)?;
+    fn awaitable(&mut self, operand: &Operand) -> Result<TokenStream> {
+        let object = self.borrowed_operand(operand)?;
         let generator = self.object_await(operand.range(), object)?;
         self.converted(generator, RustType::Iterable, operand.start())
     }
@@ -279,16 +267,17 @@ impl Emitter<'_, '_> {
         cyclic
     }
 
-    /// Emit `send`, `throw` or `close` of the coroutine that `attr` reads the
+    /// Emit `send`, `throw` or `close` of the coroutine that `callee` reads the
     /// method of, or return `None` for a call of anything else.
-    pub(super) fn drive(&mut self, call: &ExprCall) -> Result<Option<TokenStream>> {
-        let Expr::Attribute(attr) = call.func.as_ref() else {
+    pub(super) fn drive(
+        &mut self,
+        callee: &Operand,
+        args: &[Operand],
+    ) -> Result<Option<TokenStream>> {
+        let Some((attr_range, receiver, name)) = self.coroutine_method_target(callee) else {
             return Ok(None);
         };
-        if !matches!(self.ty(attr.value.as_ref()), Ok(RustType::Coroutine)) {
-            return Ok(None);
-        }
-        self.resumption(attr, &call.arguments.args, "coroutine")
+        self.resumption(&attr_range, &receiver, name, args, "coroutine")
             .map(Some)
     }
 }

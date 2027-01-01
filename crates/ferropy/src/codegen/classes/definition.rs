@@ -182,7 +182,9 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         let value = match stmt {
-            Stmt::AnnAssign(assign) => self.annotated(value, &assign.annotation)?,
+            Stmt::AnnAssign(assign) => {
+                self.annotated(&Operand::Expr(value), &Operand::Expr(&assign.annotation))?
+            }
             _ => self.expr(value)?,
         };
         let ty = value.1;

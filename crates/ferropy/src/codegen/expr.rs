@@ -865,7 +865,9 @@ impl Emitter<'_, '_> {
             // Cloning a list or dict handle aliases it, as Python binding does.
             HirExpr::Name(name) => return self.read(name, true),
             HirExpr::Call { raw, .. } => return self.call(raw, inferred, consumption),
-            HirExpr::Await { raw, .. } => return self.awaited(raw, inferred, consumption),
+            HirExpr::Await { raw, .. } => {
+                return self.awaited(*raw, &Operand::Expr(&raw.value), inferred, consumption);
+            }
             HirExpr::Attribute { value, attr, raw } => {
                 return self.attribute(ctx, *value, attr, raw, inferred, consumption);
             }
@@ -896,8 +898,16 @@ impl Emitter<'_, '_> {
                 test, body, orelse, ..
             } => return self.choice(ctx, node.ast, *test, *body, *orelse, inferred),
             HirExpr::FString { parts } => self.fstring(ctx, parts)?,
-            HirExpr::Yield { raw, .. } => return self.sent(raw, inferred),
-            HirExpr::YieldFrom { raw, .. } => return self.delegated(raw, inferred),
+            HirExpr::Yield { raw, .. } => {
+                return self.sent(
+                    *raw,
+                    raw.value.as_deref().map(Operand::Expr).as_ref(),
+                    inferred,
+                );
+            }
+            HirExpr::YieldFrom { raw, .. } => {
+                return self.delegated(*raw, &Operand::Expr(&raw.value), inferred);
+            }
             _ => bail!(
                 "{}: unsupported expression",
                 self.location(node.range.start())

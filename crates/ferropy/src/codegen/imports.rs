@@ -18,7 +18,6 @@ use ruff_text_size::Ranged;
 use super::{
     Emitter, Signature, Unsupported,
     expr::{self, Typed},
-    finals,
     scope::{Access, BoundGlobal},
 };
 use crate::analysis::{self, Annotations, decorators};
@@ -64,7 +63,7 @@ impl Emitter<'_, '_> {
         let prefix = suite
             .iter()
             .copied()
-            .take_while(|&stmt| finals::inert(self.program, self.module, stmt))
+            .take_while(|&stmt| super::call_free::inert(self.program, self.module, stmt))
             .collect::<Vec<_>>();
         let mut early = bound_names(prefix.iter().copied());
         for stmt in &prefix {

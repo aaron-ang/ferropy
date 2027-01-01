@@ -4,17 +4,29 @@
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use ruff_python_ast::{Expr, ExprAttribute, ExprSlice, Keyword, StmtFunctionDef};
+use ruff_python_ast::{Expr, ExprAttribute, ExprSlice, ExprSubscript, Keyword, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::arguments::KeywordArg;
 use super::expr::{self, Admitted, Typed};
 use super::functions::Implicit;
 use super::iteration::{Iterated, Kind as IterKind};
+use super::projection::Consumption;
 use super::{Emitter, Unsupported, sequence::Sequence};
 use crate::{
-    analysis::{self, dunder::Dunder, iterables::Form},
-    hir::resolve::{builtins, ordering::OrderItems, types as resolve_types},
+    analysis::{
+        self,
+        asynchronous::{self, Kind as AsyncKind},
+        dunder::Dunder,
+        exceptions::Attribute,
+        iterables::Form,
+    },
+    hir::resolve::{
+        builtins,
+        ordering::OrderItems,
+        projection::{self, ContainerKind},
+        types as resolve_types,
+    },
     rust_type::{self, Receivers, RustType},
     syntax,
 };
@@ -85,6 +97,10 @@ impl<'e> Operand<'e> {
 
     pub(super) fn is_constant(&self) -> bool {
         matches!(self, Operand::Expr(expr) if syntax::constant(expr))
+    }
+
+    pub(super) fn is_call(&self) -> bool {
+        matches!(self, Operand::Expr(Expr::Call(_)))
     }
 
     pub(super) fn source_range(&self) -> Option<TextRange> {
@@ -566,5 +582,168 @@ impl<'db> Emitter<'_, 'db> {
             }
             _ => Ok(None),
         }
+    }
+
+    // Reject a read of `attr` at a type that only a test or an assignment before
+    // it gave, since other code can change the attribute.
+    pub(super) fn check_attribute(&self, attr: &ExprAttribute) -> Result<()> {
+        projection::check_attribute(&self.resolve(), attr)
+            .map_err(|error| self.projection_error(error))
+    }
+
+    // Reject the same reads where the code takes a value of any type from `expr`,
+    // but ty gives another expression a type that depends on it, as for `type(expr)`.
+    pub(super) fn check_origin(&self, expr: &Expr) -> Result<()> {
+        projection::check_origin(&self.resolve(), expr)
+            .map_err(|error| self.projection_error(error))
+    }
+
+    pub(super) fn mutable_item_type(
+        &self,
+        receiver: &Expr,
+        container: RustType,
+    ) -> Result<RustType> {
+        projection::mutable_item_type(&self.resolve(), receiver, container)
+            .map_err(|error| self.projection_error(error))
+    }
+
+    // The type of the items that the members of `container` can give, or
+    // `inferred` where ty does not tell.
+    pub(super) fn union_item_type(
+        &self,
+        container: &Expr,
+        item: Option<(&ExprSubscript, Consumption)>,
+        inferred: RustType,
+    ) -> Result<RustType> {
+        let item = item.map(|(sub, consumption)| (sub, matches!(consumption, Consumption::Typed)));
+        projection::union_item_type(&self.resolve(), container, item, inferred)
+            .map_err(|error| self.projection_error(error))
+    }
+
+    // Reject a read of `item` at a type that only a test or an assignment before
+    // it gave.
+    pub(super) fn check_item(&self, item: &ExprSubscript) -> Result<()> {
+        projection::check_item(&self.resolve(), item).map_err(|error| self.projection_error(error))
+    }
+
+    pub(super) fn dict_key_type(&self, receiver: &Expr) -> Result<RustType> {
+        projection::dict_key_type(&self.resolve(), receiver)
+            .map_err(|error| self.projection_error(error))
+    }
+
+    pub(super) fn type_argument(
+        &self,
+        receiver: &Expr,
+        container: ContainerKind,
+        position: usize,
+    ) -> Result<RustType> {
+        projection::type_argument(&self.resolve(), receiver, container, position)
+            .map_err(|error| self.projection_error(error))
+    }
+
+    pub(super) fn reads_class_operand(&self, operand: &Operand) -> bool {
+        matches!(operand, Operand::Expr(expr) if self.reads_class(expr))
+    }
+
+    pub(super) fn exception_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
+        let Operand::Expr(expr) = operand else {
+            bail!("{}: expected exception", self.location(operand.start()));
+        };
+        self.exception(expr)
+    }
+
+    pub(super) fn names_group_operand(&self, operand: &Operand) -> bool {
+        matches!(operand, Operand::Expr(expr) if self.names_group(expr))
+    }
+
+    pub(super) fn class_of_operand(&self, operand: &Operand) -> Result<Option<(usize, bool)>> {
+        if let Operand::Expr(expr) = operand {
+            self.class_of(expr)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(super) fn exception_attribute_operand(
+        &mut self,
+        operand: &Operand,
+    ) -> Result<Option<(Typed, Attribute)>> {
+        let Operand::Expr(Expr::Attribute(attr)) = operand else {
+            return Ok(None);
+        };
+        self.exception_attribute(attr)
+    }
+
+    pub(super) fn admitted_operand(&self, operand: &Operand) -> Option<Admitted> {
+        let Operand::Expr(expr) = operand else {
+            return None;
+        };
+        self.admitted(expr)
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(super) fn async_operation_operand<'e>(
+        &self,
+        operand: &Operand<'e>,
+    ) -> Option<(TextRange, bool, AsyncKind, Operand<'e>, Vec<Operand<'e>>)> {
+        let Operand::Expr(Expr::Call(call)) = operand else {
+            return None;
+        };
+        let environment = self.model.program_environment();
+        let operation = asynchronous::operation(&self.model, &environment, call)?;
+        let arguments = positional_args(operation.arguments);
+        Some((
+            call.range(),
+            !call.arguments.keywords.is_empty(),
+            operation.kind,
+            Operand::Expr(operation.iterator),
+            arguments,
+        ))
+    }
+
+    pub(super) fn asyncio_awaited_operand(
+        &mut self,
+        operand: &Operand,
+        result: RustType,
+    ) -> Result<Option<TokenStream>> {
+        let Operand::Expr(Expr::Call(call)) = operand else {
+            return Ok(None);
+        };
+        let Some(operation) = self
+            .program
+            .library_function(self.module, &call.func)
+            .and_then(|function| function.operation)
+        else {
+            return Ok(None);
+        };
+        let guard = self.library_guard(&call.func)?;
+        let pos = positional_args(&call.arguments.args);
+        let kw = keyword_args(&call.arguments.keywords);
+        self.asyncio_awaited(call, operation, guard.as_ref(), &pos, &kw, result)
+    }
+
+    pub(super) fn emit_call_operand(
+        &mut self,
+        operand: &Operand,
+        ty: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
+        let Operand::Expr(Expr::Call(call)) = operand else {
+            bail!("{}: expected call", self.location(operand.start()));
+        };
+        self.emit_call(call, ty, consumption)
+    }
+
+    pub(super) fn coroutine_method_target<'e>(
+        &self,
+        operand: &Operand<'e>,
+    ) -> Option<(TextRange, Operand<'e>, &'e str)> {
+        let Operand::Expr(Expr::Attribute(attr)) = operand else {
+            return None;
+        };
+        if !matches!(self.ty(attr.value.as_ref()), Ok(RustType::Coroutine)) {
+            return None;
+        }
+        Some((attr.range(), Operand::Expr(&attr.value), attr.attr.as_str()))
     }
 }

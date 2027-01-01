@@ -2,14 +2,10 @@ use std::rc::Rc;
 
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprName, Stmt};
 
 use super::{Emitter, Shared, call_free, expr::Typed};
-use crate::analysis::{aliases, decorators};
 use crate::hir::decl::{HirLiteral, HirModule};
-use crate::program::Program;
 use crate::rust_type::RustType;
-use crate::syntax;
 
 #[derive(Clone)]
 pub(super) struct Constant {
@@ -36,37 +32,13 @@ fn render_literal(literal: &HirLiteral) -> (TokenStream, TokenStream, RustType) 
     }
 }
 
-// Report whether a top-level statement runs no code that can read the
-// module's names. An imported module cannot reach this one: the gate
-// rejects imports of the entry module and eager import cycles. The emitter
-// skips this analysis for every module that participates in a cycle
-// through a function.
-pub(super) fn inert(program: &Program, module: usize, stmt: &Stmt) -> bool {
-    let model = &program.modules[module].model;
-    match stmt {
-        _ if aliases::type_name(model, stmt).is_some() => true,
-        Stmt::FunctionDef(def) => {
-            call_free::literal_defaults(def) && !decorators::decorated(program, module, def)
-        }
-        Stmt::ClassDef(class) => {
-            class.arguments.is_none() && class.body.iter().all(|stmt| inert(program, module, stmt))
-        }
-        Stmt::Pass(_) | Stmt::Import(_) | Stmt::ImportFrom(_) => true,
-        Stmt::Expr(s) => syntax::inert(&s.value),
-        // Storing in an element or attribute evaluates the target.
-        Stmt::Assign(s) => s.targets.iter().all(Expr::is_name_expr) && syntax::constant(&s.value),
-        Stmt::AnnAssign(s) => s.value.as_deref().is_none_or(syntax::constant),
-        _ => false,
-    }
-}
-
 impl Emitter<'_, '_> {
     // A Final literal can be constant only if no code can read it before binding.
     pub(super) fn find_constants(&mut self, hir_module: &HirModule) {
         let inert_end = hir_module
             .reachable
             .iter()
-            .take_while(|&&stmt| inert(self.program, self.module, stmt))
+            .take_while(|&&stmt| call_free::inert(self.program, self.module, stmt))
             .count();
         let mut slot = 0;
         for global in &hir_module.globals {
@@ -92,8 +64,8 @@ impl Emitter<'_, '_> {
         }
     }
 
-    pub(super) fn is_final_constant(&self, name: &ExprName) -> bool {
-        let key = (self.module, name.id.to_string());
+    pub(super) fn is_final_constant(&self, name: &str) -> bool {
+        let key = (self.module, name.to_owned());
         self.shared.constants.contains_key(&key)
     }
 

@@ -185,7 +185,7 @@ impl Emitter<'_, '_> {
         if name.id.as_str() == "aiter"
             && let [iterable] = args
         {
-            return self.aiter(iterable, inferred);
+            return self.aiter(&Operand::Expr(iterable), inferred);
         }
         if name.id.as_str() == "sorted" {
             return self.sorted(call);
@@ -402,7 +402,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let receiver = self.ty(attr.value.as_ref())?;
         if attr.attr.as_str() == "__aiter__" && args.is_empty() && receiver.receivers().is_none() {
-            return self.aiter(&attr.value, inferred);
+            return self.aiter(&Operand::Expr(&attr.value), inferred);
         }
         if receiver.is_set() {
             let receiver = self.borrowed(&attr.value)?;
@@ -419,7 +419,15 @@ impl Emitter<'_, '_> {
             _ => None,
         };
         if let Some(kind) = kind {
-            return self.generator_method(attr, args, inferred, kind);
+            let pos = super::operands::positional_args(args);
+            return self.generator_method(
+                attr,
+                &Operand::Expr(&attr.value),
+                &attr.attr,
+                &pos,
+                inferred,
+                kind,
+            );
         }
         let receiver = if receiver.is_numeric() {
             Operand::Expr(&attr.value)
