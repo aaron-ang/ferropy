@@ -8,18 +8,12 @@ use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, Parameter, Parameters, StmtFunctionDef};
 use ruff_text_size::Ranged;
 
-use ty_python_semantic::types::Type;
-
+use super::captures::inherited_key;
 use super::{
     Emitter, Signature, class_values::program_class, classes, expr, scope::Storage, state::Kind,
 };
-use crate::analysis::{
-    self, aliases::InferredType, classes::Role, closure, decorators, dunder::Dunder, flow,
-    rebinding,
-};
-
-use super::captures::inherited_key;
-use crate::hir::resolve::iteration;
+use crate::analysis::{self, classes::Role, closure, decorators, dunder::Dunder, flow, rebinding};
+use crate::hir::resolve::{iteration, types as resolve_types};
 use crate::rust_type::RustType;
 
 // The type that holds any argument an annotation admits, such as a `bool`
@@ -135,18 +129,7 @@ impl Emitter<'_, '_> {
 
     // A tagged return type joins any union, so check ty's type for `None`.
     fn returns_none(&self, def: &StmtFunctionDef) -> bool {
-        let db = self.model.db();
-        let Some(ty) = def
-            .returns
-            .as_deref()
-            .and_then(|annotation| annotation.inferred_type(&self.model))
-        else {
-            return false;
-        };
-        match ty {
-            Type::Union(union) => union.elements(db).iter().any(|item| item.is_none(db)),
-            _ => ty.is_none(db),
-        }
+        resolve_types::returns_none(&self.resolve(), def)
     }
 
     pub(super) fn function(&mut self, def: &StmtFunctionDef, key: &str) -> Result<TokenStream> {

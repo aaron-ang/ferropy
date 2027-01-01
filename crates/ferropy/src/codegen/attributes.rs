@@ -4,7 +4,7 @@
 //! attribute. An attribute that the program does not declare goes to storage
 //! that only the classes that such a call can reach have.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use ruff_python_ast::{Expr, StmtFunctionDef};
@@ -16,12 +16,12 @@ use super::{
 };
 use crate::{
     analysis::{
-        class_patterns,
         classes::{Lookup, MemberKind, Role},
         dunder::Dunder,
         ownership::Operations,
     },
-    rust_type::{self, Class, Receivers, RustType},
+    hir::resolve::types as resolve_types,
+    rust_type::{Class, Receivers, RustType},
     syntax,
 };
 
@@ -339,15 +339,10 @@ impl Emitter<'_, '_> {
     // The field that holds the attribute `name` of the objects of the class
     // `concrete`, with the code that converts the tagged `value` to its type.
     fn access_field(&mut self, concrete: usize, name: &str) -> Result<(Ident, TokenStream)> {
-        let held = class_patterns::held_type(self.program, self.classes, concrete, name);
-        let Some(held) = held else {
-            bail!("the attribute `{name}` has no type");
-        };
-        let scope = self.program.classes.scope(Some(concrete));
-        let environment = self.model.program_environment();
-        let ty = rust_type::to_rust_type(self.model.db(), &environment, scope, held)?;
+        let (ty, admitted) = resolve_types::held_attribute_type(&self.resolve(), concrete, name)?;
         let ty = functions::held(ty);
-        let value = expr::conforming(quote!(value), ty, self.admitted_type(held).as_ref())?;
+        let admitted = admitted.map(expr::render_admitted);
+        let value = expr::conforming(quote!(value), ty, admitted.as_ref())?;
         let (field, storage) = self.attribute_storage(concrete, name, value.1);
         if let Lookup::Value { owner, .. } = self.classes.lookup(concrete, name) {
             self.class_value(owner, name, storage);

@@ -7,10 +7,11 @@ pub(crate) mod imports;
 pub(crate) mod iteration;
 pub(crate) mod ordering;
 pub(crate) mod projection;
+pub(crate) mod types;
 
 use anyhow::{Context as _, Result, anyhow};
 use ruff_db::source;
-use ruff_python_ast::{Expr, ExprRef};
+use ruff_python_ast::{Expr, ExprRef, PythonVersion};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::{SemanticModel, types::Type};
 
@@ -20,6 +21,15 @@ use crate::analysis::{
 use crate::diagnostics;
 use crate::program::Program;
 use crate::rust_type::{self, RustType, UnsupportedType};
+
+/// Opaque semantic model handle passed through `codegen/` without importing `ty_*`.
+pub(crate) type Model<'db> = SemanticModel<'db>;
+
+/// Construct an owned semantic model for `module` in `program`.
+pub(crate) fn module_model<'db>(program: &Program<'db>, module: usize) -> Model<'db> {
+    let model = &program.modules[module].model;
+    SemanticModel::new(model.db(), model.program_file())
+}
 
 /// Read-only semantic context for resolving queries within a module.
 pub(crate) struct Context<'a, 'db> {
@@ -35,6 +45,11 @@ impl<'a, 'db> Context<'a, 'db> {
     pub(crate) fn location(&self, offset: TextSize) -> String {
         let position = diagnostics::position(self.model.db(), self.model.file(), offset);
         format!("{}:{position}", self.program.modules[self.module].path)
+    }
+
+    pub(crate) fn python(&self) -> PythonVersion {
+        let db = self.model.db();
+        self.model.program_file().program(db).python_version(db)
     }
 
     pub(crate) fn python_type<'e>(&self, expr: impl Into<ExprRef<'e>>) -> String {

@@ -6,14 +6,14 @@ use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprCall, Operator};
 use ruff_text_size::Ranged;
-use ty_python_semantic::types::Type;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::operators::{self, Operation};
 use super::{Emitter, Unsupported};
 use crate::{
-    analysis::{self, aliases::InferredType, dunder::Dunder},
+    analysis::{self, dunder::Dunder},
+    hir::resolve::types as resolve_types,
     rust_type::{self, Class, RustType},
 };
 
@@ -301,18 +301,7 @@ impl Emitter<'_, '_> {
     // The representations of the types of a fold's result, or `None` when
     // one has none.
     fn fold_kinds(&self, call: &ExprCall) -> Option<Vec<RustType>> {
-        let elements = match call.inferred_type(&self.model)? {
-            Type::Union(union) => union.elements(self.model.db()).to_vec(),
-            ty => vec![ty],
-        };
-        let mut kinds = Vec::new();
-        for element in elements {
-            let kind = self.rust_type(element).ok()?;
-            if !kinds.contains(&kind) {
-                kinds.push(kind);
-            }
-        }
-        Some(kinds)
+        resolve_types::fold_kinds(&self.resolve(), call)
     }
 }
 

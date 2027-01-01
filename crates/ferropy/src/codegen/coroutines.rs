@@ -15,10 +15,7 @@ use super::{
     state::{Awaiting, Coroutine, FunctionKey},
 };
 use crate::{
-    analysis::{
-        aliases::InferredType,
-        asynchronous::{self, Kind},
-    },
+    analysis::asynchronous::{self, Kind},
     rust_type::RustType,
 };
 
@@ -43,7 +40,7 @@ impl Emitter<'_, '_> {
             Awaited::Result(result) => return Ok(result),
             Awaited::Value(value) => value,
         };
-        self.resumed(value, expr.inferred_type(&self.model), inferred)
+        self.resumed(value, expr, inferred)
     }
 
     /// Await the operand of `expr` in a statement, which drops the result

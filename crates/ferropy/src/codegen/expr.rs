@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use anyhow::{Result, bail};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
@@ -7,22 +5,19 @@ use ruff_python_ast::{
     BoolOp, CmpOp, Expr, ExprAttribute, ExprBoolOp, ExprIf, ExprUnaryOp, Number, UnaryOp,
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_python_semantic::types::Type;
 
 use super::sequence::Sequence;
 use super::{
     Emitter, Mismatch, Unsupported, classes, functions, imports, operands::Operand,
     projection::Consumption, scope::Access, stdlib, stmt,
 };
-use crate::analysis::{
-    self, aliases::InferredType, dunder::Dunder, exceptions, ownership::Operations,
+use crate::analysis::{self, ownership::Operations};
+use crate::hir::resolve::{
+    builtins,
+    types::{self as resolve_types, AdmittedClass},
 };
-use crate::hir::resolve::builtins;
 use crate::library;
-use crate::rust_type::{
-    self,
-    RustType::{self, Bool, Complex, Dict, F64, List, Tuple},
-};
+use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
 
 pub(super) type Typed = (TokenStream, RustType);
 
@@ -221,102 +216,52 @@ pub(super) fn conforming(
     })
 }
 
-impl Emitter<'_, '_> {
-    // What `annotation` admits, or `None` if unboxing the value checks its
-    // class.
-    pub(super) fn admitted(&self, annotation: &Expr) -> Option<Admitted> {
-        self.admitted_type(annotation.inferred_type(&self.model)?)
-    }
-
-    pub(super) fn admitted_type(&self, ty: Type) -> Option<Admitted> {
-        let parts = rust_type::elements(self.model.db(), ty);
-        let mut kinds = HashSet::new();
-        let mut classes = Vec::new();
-        let mut narrow = false;
-        for part in parts {
-            let kind = self.rust_type(part).ok()?;
-            let class = match kind {
-                Bool => quote!(rt::Class::Bool),
-                RustType::Int => quote!(rt::Class::Int),
-                F64 => quote!(rt::Class::Float),
-                Complex => quote!(rt::Class::Complex),
-                RustType::String => quote!(rt::Class::Str),
-                RustType::Bytes => quote!(rt::Class::Bytes),
-                List => quote!(rt::Class::List),
-                Dict => quote!(rt::Class::Dict),
-                Tuple => quote!(rt::Class::Tuple),
-                RustType::Set => quote!(rt::Class::Set),
-                RustType::FrozenSet => quote!(rt::Class::FrozenSet),
-                RustType::Slice => quote!(rt::Class::Slice),
-                RustType::Range => quote!(rt::Class::Range),
-                RustType::DictView => {
-                    quote!(
-                        rt::Class::DictKeys,
-                        rt::Class::DictValues,
-                        rt::Class::DictItems
-                    )
+pub(super) fn render_admitted(admitted: resolve_types::Admitted) -> Admitted {
+    match admitted {
+        resolve_types::Admitted::Real => Admitted::Real,
+        resolve_types::Admitted::Classes(classes) => {
+            let classes = classes.into_iter().map(|entry| match entry {
+                AdmittedClass::Builtin(name) => {
+                    let name = format_ident!("{name}");
+                    quote!(rt::Class::#name)
                 }
-                RustType::None => quote!(rt::Class::NoneType),
-                RustType::Function | RustType::Callable(_) => {
-                    // A class, and an object of a class with `__call__`, are callable too.
-                    let callable = (0..self.classes.entries.len())
-                        .filter(|&class| self.classes.defined(class, Dunder::Call).is_some())
-                        .map(classes::description);
+                AdmittedClass::DictViews => quote!(
+                    rt::Class::DictKeys,
+                    rt::Class::DictValues,
+                    rt::Class::DictItems
+                ),
+                AdmittedClass::Callable(callable) => {
+                    let callable = callable.into_iter().map(classes::description);
                     quote!(
                         rt::Class::Function, rt::Class::BuiltinFunction, rt::Class::Method,
                         rt::Class::Type #(, rt::Class::Program(&#callable))*
                     )
                 }
-                RustType::Class => quote!(rt::Class::Type),
-                RustType::Coroutine => quote!(rt::Class::Coroutine),
-                RustType::AsyncGenerator => quote!(rt::Class::AsyncGenerator),
-                RustType::Future => {
-                    let environment = self.model.program_environment();
-                    if rust_type::future(self.model.db(), &environment, part) == Some("Task") {
-                        narrow = true;
-                        quote!(rt::Class::Program(&rt::asyncio::TASK))
-                    } else {
-                        quote!(rt::Class::Program(&rt::asyncio::FUTURE))
-                    }
+                AdmittedClass::Future { task: true } => {
+                    quote!(rt::Class::Program(&rt::asyncio::TASK))
                 }
-                RustType::WeakRef => quote!(rt::Class::WeakRef),
-                RustType::Object(class) => {
-                    let description = classes::description(class.index);
+                AdmittedClass::Future { task: false } => {
+                    quote!(rt::Class::Program(&rt::asyncio::FUTURE))
+                }
+                AdmittedClass::Program(index) => {
+                    let description = classes::description(index);
                     quote!(rt::Class::Program(&#description))
                 }
-                RustType::Union(union) => {
-                    narrow = true;
-                    let members = union.members.iter();
-                    let members = members.map(|class| classes::description(class.index));
-                    quote!(#(rt::Class::Program(&#members)),*)
-                }
-                RustType::Exception => {
-                    let name = exceptions::nearest(&self.model, part)?;
-                    narrow |= name != "BaseException";
-                    // No value has a class that the runtime lacks.
-                    if exceptions::missing(name).is_some() {
-                        kinds.insert(kind);
-                        continue;
-                    }
+                AdmittedClass::Exception(name) => {
                     let name = format_ident!("{name}");
                     quote!(rt::Class::Program(rt::ExceptionKind::#name.class()))
                 }
-                // Any value, or one of a type variable.
-                RustType::Value
-                | RustType::Number
-                | RustType::Optional(_)
-                | RustType::Generator
-                | RustType::Iterable => return None,
-            };
-            if kind != RustType::None {
-                kinds.insert(kind);
-            }
-            classes.push(class);
+            });
+            Admitted::Classes(quote!(#(#classes),*))
         }
-        if kinds.iter().all(|kind| kind.is_numeric()) && kinds.contains(&F64) {
-            return (!kinds.contains(&Complex)).then_some(Admitted::Real);
-        }
-        (narrow || kinds.len() > 1).then(|| Admitted::Classes(quote!(#(#classes),*)))
+    }
+}
+
+impl Emitter<'_, '_> {
+    // What `annotation` admits, or `None` if unboxing the value checks its
+    // class.
+    pub(super) fn admitted(&self, annotation: &Expr) -> Option<Admitted> {
+        resolve_types::admitted(&self.resolve(), annotation).map(render_admitted)
     }
 }
 
@@ -721,11 +666,13 @@ impl Emitter<'_, '_> {
 
     // Convert a value of type `Any` to the type that the code around `expr` takes.
     fn checked_use(&self, expr: &Expr, value: Typed) -> Result<Typed> {
-        let Some(&Some(target)) = self.dynamic.get(&expr.range()) else {
+        let Some((target, admitted)) =
+            resolve_types::dynamic_target(&self.resolve(), &self.dynamic, expr.range())?
+        else {
             return Ok(value);
         };
-        let admitted = self.admitted_type(target);
-        conforming(boxed(value), self.rust_type(target)?, admitted.as_ref())
+        let admitted = admitted.map(render_admitted);
+        conforming(boxed(value), target, admitted.as_ref())
     }
 
     fn expression(&mut self, expr: &Expr, consumption: Consumption) -> Result<Typed> {

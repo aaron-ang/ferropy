@@ -5,7 +5,6 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_python_ast::{Expr, ExprAttribute, ExprYield, ExprYieldFrom, PythonVersion};
 use ruff_text_size::Ranged;
-use ty_python_semantic::types::Type;
 
 use super::{
     Emitter, coroutines, exceptions,
@@ -14,7 +13,8 @@ use super::{
 };
 use crate::{
     analysis::{aliases::InferredType, exceptions::Attribute},
-    rust_type::{self, RustType},
+    hir::resolve::types as resolve_types,
+    rust_type::RustType,
 };
 
 impl Emitter<'_, '_> {
@@ -67,32 +67,26 @@ impl Emitter<'_, '_> {
             quote!(sent)
         };
         let value = quote!(({ let item = #item; yields.#hand(item).await? }));
-        self.resumed(value, expr.inferred_type(&self.model), inferred)
+        self.resumed(value, expr, inferred)
     }
 
     // The value of a `yield from`, which is what the subgenerator returns.
     pub(super) fn delegated(&mut self, expr: &ExprYieldFrom, inferred: RustType) -> Result<Typed> {
         let delegate = self.delegate(expr)?;
         let value = quote!(({ let items = #delegate; yields.all(items).await? }));
-        self.resumed(value, expr.inferred_type(&self.model), inferred)
+        self.resumed(value, expr, inferred)
     }
 
     // Unbox the value with which the body goes on. Only `None` can be there
-    // against its declared type `ty`, so a type with `None` needs no check.
+    // against its declared type, so a type with `None` needs no check.
     pub(super) fn resumed(
         &self,
         value: TokenStream,
-        ty: Option<Type>,
+        node: &impl InferredType,
         inferred: RustType,
     ) -> Result<Typed> {
-        let excludes_none = |&ty: &Type| {
-            let parts = rust_type::elements(self.model.db(), ty);
-            let mut parts = parts.into_iter().map(|part| self.rust_type(part));
-            !parts.any(|part| part.is_ok_and(|part| part == RustType::None))
-        };
-        let admitted = ty
-            .filter(excludes_none)
-            .and_then(|ty| self.admitted_type(ty));
+        let admitted = resolve_types::admitted_excluding_none(&self.resolve(), node)
+            .map(expr::render_admitted);
         expr::conforming(value, inferred, admitted.as_ref())
     }
 

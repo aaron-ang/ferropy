@@ -23,12 +23,12 @@ use super::{
 };
 use crate::{
     analysis::{
-        aliases::InferredType,
         classes::{Lookup, Role},
         dunder::Dunder,
         iterables::Form,
     },
-    rust_type::{self, Receivers, RustType, Union},
+    hir::resolve::types as resolve_types,
+    rust_type::{Receivers, RustType},
 };
 
 // Report whether a value of `ty` can hold an object whose methods can raise.
@@ -475,22 +475,7 @@ impl Emitter<'_, '_> {
 
     // The classes of the objects among the members of the union type of `expr`.
     pub(super) fn member_objects(&self, expr: &Expr) -> Option<Receivers> {
-        let members = rust_type::elements(self.model.db(), expr.inferred_type(&self.model)?);
-        let classes: Vec<_> = members
-            .into_iter()
-            .filter_map(|member| match self.rust_type(member) {
-                Ok(RustType::Object(class)) => Some(class),
-                _ => None,
-            })
-            .collect();
-        if classes.is_empty() {
-            return None;
-        }
-        Some(match rust_type::of_classes(classes) {
-            RustType::Object(class) => Receivers::Union(Union::intern(vec![class])),
-            RustType::Union(union) => Receivers::Union(union),
-            _ => unreachable!("classes make an object or a union"),
-        })
+        resolve_types::member_objects(&self.resolve(), expr)
     }
 
     // Call the method `dunder` of an object of the class `concrete` and convert

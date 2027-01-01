@@ -10,7 +10,7 @@ use super::{
     Emitter, Unsupported, coroutines,
     expr::{self, Typed},
 };
-use crate::{analysis::aliases::InferredType, library::Operation, rust_type::RustType};
+use crate::{library::Operation, rust_type::RustType};
 
 impl Emitter<'_, '_> {
     /// Emit a call of the function `operation` whose result no `await` takes at
@@ -25,7 +25,7 @@ impl Emitter<'_, '_> {
             Operation::Run => {
                 let coroutine = self.scheduled(call, "asyncio.run")?;
                 let result = quote!(rt::asyncio::run(#coroutine)?);
-                self.resumed(result, call.inferred_type(&self.model), inferred)?
+                self.resumed(result, call, inferred)?
             }
             Operation::CreateTask => {
                 let coroutine = self.scheduled(call, "asyncio.create_task")?;
@@ -154,7 +154,7 @@ impl Emitter<'_, '_> {
             ("done", None) => (quote!(#future.is_done()), RustType::Bool),
             ("result", None) => {
                 let result = quote!(#future.result()?);
-                self.resumed(result, call.inferred_type(&self.model), inferred)?
+                self.resumed(result, call, inferred)?
             }
             ("exception", None) => (quote!(#future.exception()?), RustType::Exception.optional()),
             _ => return Err(coroutines::unknown_method(attr, "future")),
