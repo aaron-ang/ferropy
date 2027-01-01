@@ -69,7 +69,17 @@ impl Emitter<'_, '_> {
         }
         if let Expr::Attribute(attr) = call.func.as_ref() {
             if matches!(self.ty(attr.value.as_ref()), Ok(RustType::Future)) {
-                return self.future_method(call, attr, inferred);
+                let pos = super::operands::positional_args(args);
+                let kw = super::operands::keyword_args(&call.arguments.keywords);
+                return self.future_method(
+                    call,
+                    attr,
+                    &Operand::Expr(&attr.value),
+                    &attr.attr,
+                    &pos,
+                    &kw,
+                    inferred,
+                );
             }
             if let Some((sig, guard)) = self.module_attribute_function(call, attr, "calling")? {
                 let called = self.invoke(call, sig, &attr.attr)?;
@@ -78,28 +88,42 @@ impl Emitter<'_, '_> {
             }
             if builtins::dict_class_method(&self.model, &call.func) {
                 self.check_no_keywords(call)?;
-                let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
+                let args = super::operands::positional_args(args);
                 return self.dict_from_keys(call, &args);
             }
             if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
                 return self.sort(call, attr);
             }
             if builtins::bytes_class_method(&self.model, &call.func) {
-                return self.bytes_class_method(attr, args);
+                let args = super::operands::positional_args(args);
+                return self.bytes_class_method(attr, &attr.attr, &args);
             }
             if builtins::str_class_method(&self.model, &call.func) {
                 self.check_no_keywords(call)?;
-                let args = args.iter().map(Operand::Expr).collect::<Vec<_>>();
+                let args = super::operands::positional_args(args);
                 return self.str_maketrans(call, &args);
             }
             if bytes::method(self.ty(attr.value.as_ref())?, &attr.attr) {
-                return self.bytes_method(call, attr);
+                let pos = super::operands::positional_args(args);
+                let kw = super::operands::keyword_args(&call.arguments.keywords);
+                return self.bytes_method(attr, &Operand::Expr(&attr.value), &attr.attr, pos, kw);
             }
             if strings::method(self.ty(attr.value.as_ref())?, &attr.attr) {
-                return self.str_method(call, attr);
+                let pos = super::operands::positional_args(args);
+                let kw = super::operands::keyword_args(&call.arguments.keywords);
+                return self.str_method(
+                    call,
+                    attr,
+                    &Operand::Expr(&attr.value),
+                    &attr.attr,
+                    pos,
+                    kw,
+                );
             }
             if attr.attr.as_str() == "update" && self.ty(attr.value.as_ref())? == Dict {
-                return self.dict_update(call, attr);
+                let pos = super::operands::positional_args(args);
+                let kw = super::operands::keyword_args(&call.arguments.keywords);
+                return self.dict_update(call, &Operand::Expr(&attr.value), &pos, &kw);
             }
             self.check_no_keywords(call)?;
             return self.method(attr, args, inferred, consumption);
@@ -145,8 +169,9 @@ impl Emitter<'_, '_> {
             return Ok((quote!({ #print }), RustType::None));
         }
         if name.id.as_str() == "bytes" {
-            let args = args.iter().map(Operand::Expr).collect();
-            return self.bytes_constructor(call, args, &call.arguments.keywords);
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.bytes_constructor(call, pos, kw);
         }
         if name.id.as_str() == "pow" && !call.arguments.keywords.is_empty() {
             return self.pow_keyword_call(call, inferred);
@@ -158,7 +183,9 @@ impl Emitter<'_, '_> {
             return self.fold(call, &iterables::SUM);
         }
         if name.id.as_str() == "dict" {
-            return self.dict_constructor(call);
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.dict_constructor(call, &pos, &kw);
         }
         if matches!(
             name.id.as_str(),

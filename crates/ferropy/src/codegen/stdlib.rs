@@ -118,7 +118,9 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         if let Some(operation) = function.operation {
             let guard = self.library_guard(&call.func)?;
-            let called = self.asyncio_call(call, operation, inferred)?;
+            let pos = super::operands::positional_args(&call.arguments.args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            let called = self.asyncio_call(call, &pos, &kw, operation, inferred)?;
             return Ok(imports::guarded(guard, called));
         }
         if unpacking::unpacks(call) {

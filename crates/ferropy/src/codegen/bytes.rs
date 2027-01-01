@@ -3,10 +3,9 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
 
-use super::arguments::Arguments;
+use super::arguments::{Arguments, KeywordArg};
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, operands::Operand};
 use crate::hir::resolve::builtins;
@@ -22,25 +21,28 @@ impl Emitter<'_, '_> {
     // Emit `bytes.fromhex` or `bytes.maketrans`.
     pub(super) fn bytes_class_method(
         &mut self,
-        attr: &ExprAttribute,
-        args: &[Expr],
+        node: &impl Ranged,
+        name: &str,
+        args: &[Operand],
     ) -> Result<Typed> {
-        let code = match (attr.attr.as_str(), args) {
+        let code = match (name, args) {
             ("fromhex", [text]) => {
-                let (text, ty) = self.borrowed(text)?;
+                let (code, ty) = self.borrowed_operand(text)?;
                 if !matches!(ty, RustType::String | RustType::Bytes) {
-                    let python = self.python_type(&args[0]);
+                    let python = self
+                        .operand_python_type(text)
+                        .unwrap_or_else(|| "object".to_owned());
                     let construct = format!("`bytes.fromhex` of `{python}`");
-                    return Err(Unsupported::operation(&args[0], construct));
+                    return Err(Unsupported::operation(&text.range(), construct));
                 }
-                quote!(PyBytes::from_hex(&#text)?)
+                quote!(PyBytes::from_hex(&#code)?)
             }
             ("maketrans", [from, to]) => {
-                let from = self.bytes_operand(&Operand::Expr(from))?;
-                let to = self.bytes_operand(&Operand::Expr(to))?;
+                let from = self.bytes_operand(from)?;
+                let to = self.bytes_operand(to)?;
                 quote!(PyBytes::maketrans(&#from, &#to)?)
             }
-            _ => bail!("{}: invalid call", self.location(attr.start())),
+            _ => bail!("{}: invalid call", self.location(node.start())),
         };
         Ok((code, RustType::Bytes))
     }
@@ -50,15 +52,9 @@ impl Emitter<'_, '_> {
         &mut self,
         node: &impl Ranged,
         args: Vec<Operand>,
-        keywords: &[Keyword],
+        keywords: Vec<KeywordArg<'_>>,
     ) -> Result<Typed> {
-        let arguments = self.arguments(
-            None,
-            "bytes",
-            args,
-            super::operands::keyword_args(keywords),
-            None,
-        )?;
+        let arguments = self.arguments(None, "bytes", args, keywords, None)?;
         let Some(source) = arguments.get(0) else {
             return Ok((quote!(PyBytes::default()), RustType::Bytes));
         };
@@ -94,18 +90,19 @@ impl Emitter<'_, '_> {
     }
 
     // Emit a call of a method of `bytes`, or of `str.encode`.
-    pub(super) fn bytes_method(&mut self, call: &ExprCall, attr: &ExprAttribute) -> Result<Typed> {
-        let (receiver, ty) = self.borrowed(&attr.value)?;
-        let args = call.arguments.args.iter().map(Operand::Expr).collect();
-        let python = self.python_type(&attr.value);
-        self.bytes_method_of(
-            attr,
-            (receiver, ty),
-            &python,
-            &attr.attr,
-            args,
-            &call.arguments.keywords,
-        )
+    pub(super) fn bytes_method(
+        &mut self,
+        node: &impl Ranged,
+        receiver: &Operand,
+        name: &str,
+        args: Vec<Operand>,
+        keywords: Vec<KeywordArg<'_>>,
+    ) -> Result<Typed> {
+        let (code, ty) = self.borrowed_operand(receiver)?;
+        let python = self
+            .operand_python_type(receiver)
+            .unwrap_or_else(|| "bytes".to_owned());
+        self.bytes_method_of(node, (code, ty), &python, name, args, keywords)
     }
 
     // Emit method `name` of a receiver whose Python type is `python`.
@@ -116,17 +113,11 @@ impl Emitter<'_, '_> {
         python: &str,
         name: &str,
         args: Vec<Operand>,
-        keywords: &[Keyword],
+        keywords: Vec<KeywordArg<'_>>,
     ) -> Result<Typed> {
         let names = builtins::method_parameters(Some(ty), name).unwrap_or_default();
         let count = args.len() + keywords.len();
-        let arguments = self.arguments(
-            Some(ty),
-            name,
-            args,
-            super::operands::keyword_args(keywords),
-            Some(&mut value),
-        )?;
+        let arguments = self.arguments(Some(ty), name, args, keywords, Some(&mut value))?;
         let first = arguments.get(0);
         let typed = match (ty, name) {
             (RustType::String, "encode") => {
@@ -372,10 +363,15 @@ fn literal<'e>(
 ) -> Result<Option<&'e str>> {
     match operand {
         None => Ok(None),
-        Some(Operand::Expr(Expr::StringLiteral(literal))) => Ok(Some(literal.value.to_str())),
-        Some(_) => Err(Unsupported::operation(
-            node,
-            format!("an `{parameter}` argument that is not a string literal"),
-        )),
+        Some(operand) => {
+            if let Some(text) = operand.string_literal() {
+                Ok(Some(text))
+            } else {
+                Err(Unsupported::operation(
+                    node,
+                    format!("an `{parameter}` argument that is not a string literal"),
+                ))
+            }
+        }
     }
 }

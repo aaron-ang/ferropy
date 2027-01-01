@@ -4,10 +4,9 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprCall, Keyword};
 use ruff_text_size::Ranged;
 
-use super::arguments::Arguments;
+use super::arguments::{Arguments, KeywordArg};
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, operands::Operand, sequence::Sequence};
 use crate::rust_type::RustType;
@@ -104,25 +103,31 @@ impl Emitter<'_, '_> {
     }
 
     // Emit a method of `str`.
-    pub(super) fn str_method(&mut self, call: &ExprCall, attr: &ExprAttribute) -> Result<Typed> {
-        let receiver = self.borrowed(&attr.value)?;
-        if attr.attr.as_str() == "maketrans" {
-            let (text, _) = receiver;
-            self.check_no_keywords(call)?;
-            let args = call.arguments.args.iter().map(Operand::Expr);
-            let (table, ty) = self.str_maketrans(call, &args.collect::<Vec<_>>())?;
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn str_method(
+        &mut self,
+        call_node: &impl Ranged,
+        attr_node: &impl Ranged,
+        receiver: &Operand,
+        name: &str,
+        args: Vec<Operand>,
+        keywords: Vec<KeywordArg<'_>>,
+    ) -> Result<Typed> {
+        let (text, ty) = self.borrowed_operand(receiver)?;
+        if name == "maketrans" {
+            if !keywords.is_empty() {
+                return Err(Unsupported::operation(
+                    call_node,
+                    "a call with keyword arguments",
+                ));
+            }
+            let (table, ty) = self.str_maketrans(call_node, &args)?;
             return Ok((quote!({ let _ = &#text; #table }), ty));
         }
-        let args = call.arguments.args.iter().map(Operand::Expr).collect();
-        let python = self.python_type(&attr.value);
-        self.str_method_of(
-            attr,
-            receiver,
-            &python,
-            &attr.attr,
-            args,
-            &call.arguments.keywords,
-        )
+        let python = self
+            .operand_python_type(receiver)
+            .unwrap_or_else(|| "str".to_owned());
+        self.str_method_of(attr_node, (text, ty), &python, name, args, keywords)
     }
 
     // Emit method `name` of a `str` receiver whose Python type is `python`.
@@ -133,14 +138,14 @@ impl Emitter<'_, '_> {
         python: &str,
         name: &str,
         args: Vec<Operand>,
-        keywords: &[Keyword],
+        keywords: Vec<KeywordArg<'_>>,
     ) -> Result<Typed> {
         let count = args.len() + keywords.len();
         let arguments = self.arguments(
             Some(RustType::String),
             name,
             args,
-            super::operands::keyword_args(keywords),
+            keywords,
             Some(&mut value),
         )?;
         let typed = match self.str_search(&value, name, &arguments)? {
@@ -385,8 +390,7 @@ impl Emitter<'_, '_> {
 
     // A `&str` operand: a literal stays a literal, and a `str` is borrowed.
     fn text_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
-        if let Operand::Expr(Expr::StringLiteral(literal)) = operand {
-            let text = literal.value.to_str();
+        if let Some(text) = operand.string_literal() {
             return Ok(quote!(#text));
         }
         let (value, ty) = self.borrowed_operand(operand)?;
@@ -403,8 +407,7 @@ impl Emitter<'_, '_> {
         let Some(operand) = operand else {
             return Ok(quote!(None));
         };
-        if let Operand::Expr(Expr::StringLiteral(literal)) = operand {
-            let text = literal.value.to_str();
+        if let Some(text) = operand.string_literal() {
             return Ok(quote!(Some(#text)));
         }
         let (value, ty) = self.borrowed_operand(operand)?;

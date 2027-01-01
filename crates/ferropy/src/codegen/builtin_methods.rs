@@ -44,10 +44,10 @@ impl Emitter<'_, '_> {
             .map(|arg| Operand::Value(arg, at))
             .collect();
         if bytes::method(receiver.1, name) {
-            return self.bytes_method_of(node, receiver, python, name, args, &[]);
+            return self.bytes_method_of(node, receiver, python, name, args, Vec::new());
         }
         if strings::method(receiver.1, name) {
-            return self.str_method_of(node, receiver, python, name, args, &[]);
+            return self.str_method_of(node, receiver, python, name, args, Vec::new());
         }
         if receiver.1.is_set() {
             return self.set_method_of(node, receiver, python, name, &args, returns);

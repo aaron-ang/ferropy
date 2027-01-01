@@ -2,7 +2,7 @@
 //! from expressions and a function value receives already evaluated.
 
 use anyhow::{Result, bail};
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use ruff_python_ast::{Expr, Keyword};
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -10,7 +10,10 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, sequence::Sequence};
-use crate::{analysis::dunder::Dunder, rust_type::RustType};
+use crate::{
+    analysis::dunder::Dunder,
+    rust_type::{Receivers, RustType},
+};
 
 /// An argument of a builtin function or method.
 pub(super) enum Operand<'e> {
@@ -24,7 +27,7 @@ pub(super) enum Operand<'e> {
     Held(Typed, &'e Expr),
 }
 
-impl Operand<'_> {
+impl<'e> Operand<'e> {
     pub(super) fn start(&self) -> TextSize {
         match self {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => expr.start(),
@@ -50,6 +53,21 @@ impl Operand<'_> {
     pub(super) fn is_attribute(&self) -> bool {
         matches!(self, Operand::Expr(expr) if expr.is_attribute_expr())
     }
+
+    pub(super) fn is_starred(&self) -> bool {
+        matches!(self, Operand::Expr(expr) if expr.is_starred_expr())
+    }
+
+    pub(super) fn string_literal(&self) -> Option<&'e str> {
+        let Operand::Expr(Expr::StringLiteral(literal)) = self else {
+            return None;
+        };
+        Some(literal.value.to_str())
+    }
+}
+
+pub(super) fn positional_args(args: &[Expr]) -> Vec<Operand<'_>> {
+    args.iter().map(Operand::Expr).collect()
 }
 
 pub(super) fn keyword_args(keywords: &[Keyword]) -> Vec<KeywordArg<'_>> {
@@ -231,5 +249,68 @@ impl Emitter<'_, '_> {
             *operand = Operand::Held((held, ty), expr);
         }
         Ok(())
+    }
+
+    pub(super) fn operand_python_type(&self, operand: &Operand) -> Option<String> {
+        match operand {
+            Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
+                Some(self.python_type(*expr))
+            }
+            Operand::Value(..) => None,
+        }
+    }
+
+    pub(super) fn iterable_source_operand(
+        &mut self,
+        operand: &Operand,
+        name: &Ident,
+        stored: bool,
+    ) -> Result<(TokenStream, TokenStream)> {
+        if let Operand::Expr(expr) = operand {
+            return self.iterable_source(expr, name, stored);
+        }
+        let value = self.value_operand(operand)?;
+        let python = self.operand_python_type(operand);
+        let source = self.source_of((quote!(#name), value.1), operand.range(), python)?;
+        Ok((value.0, source))
+    }
+
+    pub(super) fn object_receivers_operand(
+        &mut self,
+        operand: &Operand,
+    ) -> Result<(TokenStream, Receivers)> {
+        if let Operand::Expr(expr) = operand {
+            return self.object_receivers(expr);
+        }
+        let (code, ty) = self.borrowed_operand(operand)?;
+        let Some(receivers) = ty.receivers() else {
+            bail!("{}: expected object", self.location(operand.start()));
+        };
+        Ok((code, receivers))
+    }
+
+    pub(super) fn operand_elements(&mut self, operands: &[Operand]) -> Result<TokenStream> {
+        if !operands.iter().any(Operand::is_starred) {
+            let values = operands
+                .iter()
+                .map(|operand| self.boxed_operand(operand))
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(quote!(vec![#(#values),*]));
+        }
+        let mut steps = Vec::new();
+        for operand in operands {
+            if let Operand::Expr(Expr::Starred(starred)) = operand {
+                let iterable = self.starred(starred)?;
+                steps.push(quote!(values.extend(#iterable.starred()?);));
+            } else {
+                let value = self.boxed_operand(operand)?;
+                steps.push(quote!(values.push(#value);));
+            }
+        }
+        Ok(quote!({
+            let mut values = Vec::new();
+            #(#steps)*
+            values
+        }))
     }
 }

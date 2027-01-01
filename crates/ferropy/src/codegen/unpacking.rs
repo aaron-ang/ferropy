@@ -229,7 +229,7 @@ impl Emitter<'_, '_> {
                 "`**` unpacking a mapping whose keys are not proven to be `str`",
             ));
         }
-        self.merge_mapping(mapping)
+        self.merge_mapping(&super::operands::Operand::Expr(mapping))
     }
 
     // The type of the items that a starred argument passes, or `None` for a
