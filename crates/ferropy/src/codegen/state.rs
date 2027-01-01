@@ -7,7 +7,7 @@ use std::{
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{ExprRef, Identifier, PythonVersion};
+use ruff_python_ast::{ExprRef, Identifier};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::comprehensions::Frame;
@@ -477,12 +477,12 @@ impl<'db> Emitter<'_, 'db> {
         self.resolve().location(offset)
     }
 
-    pub(super) fn python(&self) -> PythonVersion {
+    pub(super) fn python(&self) -> hir::ops::HirPythonVersion {
         self.resolve().python()
     }
 
     pub(super) fn converts_fstring_after_spec(&self) -> bool {
-        self.python() < PythonVersion::PY313
+        self.python() < hir::ops::HirPythonVersion::PY313
     }
 
     pub(super) fn python_type<'e>(&self, expr: impl Into<ExprRef<'e>>) -> String {

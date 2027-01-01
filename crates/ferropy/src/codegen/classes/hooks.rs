@@ -5,7 +5,6 @@ use std::iter;
 use anyhow::{Result, anyhow};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::PythonVersion;
 
 use super::{CALL, copy_key, method_key};
 use crate::{
@@ -14,6 +13,7 @@ use crate::{
         dunder::Dunder,
     },
     codegen::{Shared, Signature, coroutines, expr, stored},
+    hir::ops::HirPythonVersion,
     program::Program,
     rust_type::RustType,
 };
@@ -285,10 +285,10 @@ pub(super) fn conversion(
     }
     let model = &program.modules[classes.entries[index].module].model;
     let db = model.db();
-    let python = model.program_file().program(db).python_version(db);
+    let python = HirPythonVersion::from(model.program_file().program(db).python_version(db));
     // `int` uses `__trunc__` last, until Python 3.14.
     let lacks = |dunder| classes.defined(index, dunder).is_none();
-    if python < PythonVersion::PY314
+    if python < HirPythonVersion::PY314
         && lacks(Dunder::Int)
         && lacks(Dunder::Index)
         && !lacks(Dunder::Trunc)

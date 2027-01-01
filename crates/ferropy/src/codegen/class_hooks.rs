@@ -4,7 +4,7 @@ use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
 use ruff_python_ast::{
-    Arguments, AtomicNodeIndex, ExprCall, ExprName, PythonVersion, StmtClassDef, StmtFunctionDef,
+    Arguments, AtomicNodeIndex, ExprCall, ExprName, StmtClassDef, StmtFunctionDef,
 };
 use ruff_text_size::{Ranged, TextRange};
 use syn::Index;
@@ -17,7 +17,7 @@ use crate::analysis::{
     classes::{Base, Lookup, Role},
     dunder::Dunder,
 };
-use crate::hir::resolve::classes as resolve_classes;
+use crate::hir::{ops::HirPythonVersion, resolve::classes as resolve_classes};
 use crate::rust_type::{Receivers, RustType};
 
 // A value that the body of a class statement binds.
@@ -112,7 +112,7 @@ impl Emitter<'_, '_> {
         range: TextRange,
         receivers: Receivers,
     ) -> Result<TokenStream> {
-        let wraps = self.python() < PythonVersion::PY312;
+        let wraps = self.python() < HirPythonVersion::PY312;
         let unaccepted = || {
             Unsupported::operation(
                 &range,

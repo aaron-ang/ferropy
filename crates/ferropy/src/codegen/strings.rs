@@ -140,7 +140,7 @@ impl Emitter<'_, '_> {
             Some(RustType::String),
             name,
             args,
-            keywords,
+            super::operands::keyword_args(keywords),
             Some(&mut value),
         )?;
         let typed = match self.str_search(&value, name, &arguments)? {

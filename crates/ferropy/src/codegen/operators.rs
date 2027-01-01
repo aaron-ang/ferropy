@@ -9,7 +9,7 @@ mod builtin;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{CmpOp, Expr, Operator, StmtAugAssign};
+use ruff_python_ast::{Expr, StmtAugAssign};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{
@@ -23,7 +23,10 @@ use crate::{
         dunder::Dunder,
         operators::{self, Builtin},
     },
-    hir::body::ExprId,
+    hir::{
+        body::ExprId,
+        ops::{HirCmpOp, HirOperator},
+    },
     rust_type::{Receivers, RustType},
 };
 
@@ -72,7 +75,7 @@ impl Emitter<'_, '_> {
         &mut self,
         ctx: ExprContext,
         range: TextRange,
-        op: Operator,
+        op: HirOperator,
         left_id: ExprId,
         right_id: ExprId,
         inferred: RustType,
@@ -91,10 +94,11 @@ impl Emitter<'_, '_> {
     // Emit the update of an augmented assignment whose target holds `left`: the
     // right side, then the operation, whose value the caller stores.
     pub(super) fn augmented(&mut self, assign: &StmtAugAssign, left: Typed) -> Result<Typed> {
-        let right = self.augmented_right(&assign.value, assign.op, left.1)?;
+        let op: HirOperator = assign.op.into();
+        let right = self.augmented_right(&assign.value, op, left.1)?;
         let operation = Operation {
             range: assign.target.range().cover(assign.value.range()),
-            kind: operators::Operation::Augmented(assign.op),
+            kind: operators::Operation::Augmented(op),
         };
         // A method can return an instance of a subclass of the target's class.
         let result = match left.1 {
@@ -108,9 +112,9 @@ impl Emitter<'_, '_> {
 
     // The right operand of an augmented assignment. A list or dict takes the
     // items of any iterable, which a `range` has no value for.
-    fn augmented_right(&mut self, value: &Expr, op: Operator, left: RustType) -> Result<Typed> {
-        if (op == Operator::Add && left == RustType::List)
-            || (op == Operator::BitOr && left == RustType::Dict)
+    fn augmented_right(&mut self, value: &Expr, op: HirOperator, left: RustType) -> Result<Typed> {
+        if (op == HirOperator::Add && left == RustType::List)
+            || (op == HirOperator::BitOr && left == RustType::Dict)
         {
             self.iterable(value)
         } else {
@@ -228,7 +232,7 @@ impl Emitter<'_, '_> {
     pub(super) fn object_ordering(
         &mut self,
         range: TextRange,
-        op: CmpOp,
+        op: HirCmpOp,
         left: Operand,
         right: Operand,
     ) -> Result<Typed> {

@@ -3,40 +3,42 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{CmpOp, Operator};
 use ruff_text_size::Ranged;
 
 use super::expr::{ExprContext, Typed, unbox};
 use super::{Emitter, Unsupported, operands::Operand, stmt};
-use crate::hir::expr::ExprId;
+use crate::hir::{
+    expr::ExprId,
+    ops::{HirCmpOp, HirOperator},
+};
 use crate::rust_type::RustType;
 
 // The set operation an operator performs.
-fn operation(op: Operator) -> &'static str {
+fn operation(op: HirOperator) -> &'static str {
     match op {
-        Operator::BitOr => "union",
-        Operator::BitAnd => "intersection",
-        Operator::Sub => "difference",
-        Operator::BitXor => "symmetric_difference",
+        HirOperator::BitOr => "union",
+        HirOperator::BitAnd => "intersection",
+        HirOperator::Sub => "difference",
+        HirOperator::BitXor => "symmetric_difference",
         _ => unreachable!("no other operator takes two sets"),
     }
 }
 
 /// Combine two sets or frozensets with `|`, `&`, `-` or `^`. The result has
 /// the left operand's type.
-pub(super) fn binary(left: &TokenStream, op: Operator, right: &TokenStream) -> TokenStream {
-    call(left, operation(op), op == Operator::BitXor, right)
+pub(super) fn binary(left: &TokenStream, op: HirOperator, right: &TokenStream) -> TokenStream {
+    call(left, operation(op), op == HirOperator::BitXor, right)
 }
 
 /// Update a set in place with `|=`, `&=`, `-=` or `^=`, producing the set.
-pub(super) fn augmented(left: &TokenStream, op: Operator, right: &TokenStream) -> TokenStream {
+pub(super) fn augmented(left: &TokenStream, op: HirOperator, right: &TokenStream) -> TokenStream {
     let method = format!("{}_update", operation(op));
-    let method = if op == Operator::BitOr {
+    let method = if op == HirOperator::BitOr {
         "update"
     } else {
         &method
     };
-    let update = call(&quote!(set), method, op == Operator::BitXor, right);
+    let update = call(&quote!(set), method, op == HirOperator::BitXor, right);
     quote!({ let set = #left; #update; set })
 }
 
@@ -160,7 +162,7 @@ impl Emitter<'_, '_> {
     /// Compare two sets or frozensets, where ordering tests for subsets.
     pub(super) fn set_comparison(
         &mut self,
-        op: CmpOp,
+        op: HirCmpOp,
         left: &Operand,
         right: &Operand,
     ) -> Result<TokenStream> {
@@ -168,12 +170,12 @@ impl Emitter<'_, '_> {
         let (b, _) = self.value_operand(right)?;
         let b = stmt::ungroup(b);
         Ok(match op {
-            CmpOp::Eq => quote!(#a.equals(&Source::from(#b))?),
-            CmpOp::NotEq => quote!((!#a.equals(&Source::from(#b))?)),
-            CmpOp::Lt => quote!(#a.less(&Source::from(#b))?),
-            CmpOp::Gt => quote!(#a.greater(&Source::from(#b))?),
-            CmpOp::LtE => quote!(#a.is_subset(Source::from(#b))?),
-            CmpOp::GtE => quote!(#a.is_superset(Source::from(#b))?),
+            HirCmpOp::Eq => quote!(#a.equals(&Source::from(#b))?),
+            HirCmpOp::NotEq => quote!((!#a.equals(&Source::from(#b))?)),
+            HirCmpOp::Lt => quote!(#a.less(&Source::from(#b))?),
+            HirCmpOp::Gt => quote!(#a.greater(&Source::from(#b))?),
+            HirCmpOp::LtE => quote!(#a.is_subset(Source::from(#b))?),
+            HirCmpOp::GtE => quote!(#a.is_superset(Source::from(#b))?),
             _ => unreachable!("only equality and ordering compare sets"),
         })
     }

@@ -10,7 +10,7 @@ use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
     Comprehension, Expr, ExprDictComp, ExprGenerator, ExprList, ExprListComp, ExprName,
-    ExprSetComp, ExprTuple, PythonVersion, StmtFor,
+    ExprSetComp, ExprTuple, StmtFor,
 };
 use ruff_text_size::{Ranged, TextRange};
 use syn::Lifetime;
@@ -23,7 +23,10 @@ use super::{
     unwind,
 };
 use crate::analysis::{self, aliases::InferredType, closure};
-use crate::hir::body::{BlockId, HirBody, StmtId};
+use crate::hir::{
+    body::{BlockId, HirBody, StmtId},
+    ops::HirPythonVersion,
+};
 use crate::rust_type::RustType;
 
 // The names a comprehension's targets bind, which only its own code sees.
@@ -557,7 +560,7 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         let before = self.bound.clone();
         // An async comprehension is a coroutine before Python 3.12.
-        let coroutine = self.python() < PythonVersion::PY312
+        let coroutine = self.python() < HirPythonVersion::PY312
             && self.shared.stop_iteration
             && analysis::awaits_in(generators, elements);
         let loops = self.comprehension(generators, None, coroutine, finish)?;

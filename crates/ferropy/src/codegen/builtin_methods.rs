@@ -5,13 +5,14 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, PythonVersion};
+use ruff_python_ast::{Expr, ExprAttribute};
 use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::state::Kind;
 use super::{Emitter, Unsupported, bytes, projection::Consumption, sets, strings, unpacking};
+use crate::hir::ops::HirPythonVersion;
 use crate::{
     hir::resolve::builtin_methods::{self as resolve_methods, ParameterKind, Taken},
     rust_type::{self, RustType},
@@ -121,7 +122,7 @@ impl Emitter<'_, '_> {
                 .zip(types)
                 .map(|(id, &ty)| match ty {
                     // Such a parameter takes the truth of any object since 3.12.
-                    RustType::Bool if self.python() < PythonVersion::PY312 => {
+                    RustType::Bool if self.python() < HirPythonVersion::PY312 => {
                         Ok((quote!(#id.switch()?), ty))
                     }
                     RustType::Bool => Ok((quote!(TryTruth::try_truth(#id)?), ty)),

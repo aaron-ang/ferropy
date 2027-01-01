@@ -16,9 +16,11 @@ pub(crate) mod types;
 
 use anyhow::{Context as _, Result, anyhow};
 use ruff_db::source;
-use ruff_python_ast::{Expr, ExprRef, PythonVersion};
+use ruff_python_ast::{Expr, ExprRef};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::types::Type;
+
+use super::ops::HirPythonVersion;
 
 use crate::analysis::{
     Model as AnalysisModel, aliases::InferredType, classes::Classes, dunder::Dunder,
@@ -56,9 +58,13 @@ impl<'a, 'db> Context<'a, 'db> {
         format!("{}:{position}", self.program.modules[self.module].path)
     }
 
-    pub(crate) fn python(&self) -> PythonVersion {
+    pub(crate) fn python(&self) -> HirPythonVersion {
         let db = self.model.db();
-        self.model.program_file().program(db).python_version(db)
+        self.model
+            .program_file()
+            .program(db)
+            .python_version(db)
+            .into()
     }
 
     pub(crate) fn python_type<'e>(&self, expr: impl Into<ExprRef<'e>>) -> String {

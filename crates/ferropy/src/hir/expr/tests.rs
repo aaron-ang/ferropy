@@ -1,10 +1,13 @@
 use indoc::indoc;
 use ruff_db::system::SystemPath;
-use ruff_python_ast::{BoolOp, CmpOp, Operator, UnaryOp};
 
 use super::{HirConversion, HirExpr, HirFStringPart};
 use crate::analysis::{self, Purpose, classes::Classes};
-use crate::hir::{body::HirStmt, decl::HirProgram};
+use crate::hir::{
+    body::HirStmt,
+    decl::HirProgram,
+    ops::{HirBoolOp, HirCmpOp, HirOperator, HirUnaryOp},
+};
 use crate::program::Program;
 use crate::rust_type::RustType;
 use crate::testing;
@@ -48,14 +51,14 @@ fn lowers_recursive_operators_and_conditionals() {
     assert!(matches!(
         body.expr(*test).kind,
         HirExpr::BoolOp {
-            op: BoolOp::And,
+            op: HirBoolOp::And,
             ..
         }
     ));
     assert!(matches!(body.expr(*orelse).kind, HirExpr::Number(_)));
     let HirExpr::BinOp {
         left,
-        op: Operator::Add,
+        op: HirOperator::Add,
         right,
         ..
     } = &body.expr(*then_id).kind
@@ -64,7 +67,7 @@ fn lowers_recursive_operators_and_conditionals() {
     };
     assert!(matches!(body.expr(*right).kind, HirExpr::Number(_)));
     let HirExpr::UnaryOp {
-        op: UnaryOp::USub,
+        op: HirUnaryOp::USub,
         operand,
         ..
     } = &body.expr(*left).kind
@@ -193,7 +196,7 @@ fn lowers_compare_ops_and_fstring_specs() {
     let HirExpr::Compare { ops, operands, .. } = &body.expr(*cmp_id).kind else {
         panic!("expected Compare");
     };
-    assert_eq!(ops, &[CmpOp::Lt, CmpOp::LtE]);
+    assert_eq!(ops, &[HirCmpOp::Lt, HirCmpOp::LtE]);
     assert_eq!(operands.len(), 3);
 
     let HirStmt::Return {

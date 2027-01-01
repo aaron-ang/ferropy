@@ -4,12 +4,15 @@
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{CmpOp, Expr, ExprAttribute, ExprCall};
+use ruff_python_ast::{Expr, ExprAttribute, ExprCall};
 use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported};
-use crate::hir::resolve::ordering::{self, OrderItems, OrderRejection};
+use crate::hir::{
+    ops::HirCmpOp,
+    resolve::ordering::{self, OrderItems, OrderRejection},
+};
 use crate::rust_type::RustType;
 
 // The keyword arguments of an ordering call. A `key` of `None` is no key.
@@ -45,13 +48,13 @@ fn reject(rejection: OrderRejection) -> anyhow::Error {
 impl<'db> Emitter<'_, 'db> {
     // Report a comparison of two lists or tuples that hold objects whose
     // methods may not accept each other.
-    pub(super) fn check_ordered_pair(&self, op: CmpOp, left: &Expr, right: &Expr) -> Result<()> {
+    pub(super) fn check_ordered_pair(&self, op: HirCmpOp, left: &Expr, right: &Expr) -> Result<()> {
         ordering::check_ordered_pair(&self.resolve(), op, left, right).map_err(reject)
     }
 
     // Report the field that `annotation` declares if it holds objects whose
     // methods may not accept each other.
-    pub(super) fn check_ordered_field(&self, op: CmpOp, annotation: &Expr) -> Result<()> {
+    pub(super) fn check_ordered_field(&self, op: HirCmpOp, annotation: &Expr) -> Result<()> {
         ordering::check_ordered_field(&self.resolve(), op, annotation).map_err(reject)
     }
 

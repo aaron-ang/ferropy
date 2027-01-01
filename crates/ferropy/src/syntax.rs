@@ -175,12 +175,6 @@ fn star_counts(before: usize, after: usize) -> Option<&'static str> {
     }
 }
 
-/// Report whether the emitter translates an arithmetic operator.
-pub(crate) fn arithmetic(op: Operator) -> bool {
-    use Operator::{Add, Div, FloorDiv, Mod, Mult, Pow, Sub};
-    matches!(op, Add | Sub | Mult | Div | FloorDiv | Mod | Pow)
-}
-
 /// Report whether an expression statement has no effect: a string literal,
 /// such as a docstring, or `...`.
 pub(crate) fn inert(value: &Expr) -> bool {

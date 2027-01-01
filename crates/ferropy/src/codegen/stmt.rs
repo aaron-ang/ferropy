@@ -4,8 +4,8 @@ use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprList, ExprName, ExprTuple, Identifier, Operator, Stmt,
-    StmtAssign, StmtAugAssign, StmtFunctionDef,
+    Expr, ExprAttribute, ExprCall, ExprList, ExprName, ExprTuple, Identifier, Stmt, StmtAssign,
+    StmtAugAssign, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -17,8 +17,9 @@ use super::{
     projection::Consumption,
 };
 use crate::analysis::{self, decorators, named, ownership::Operations};
-use crate::hir::body::{
-    BlockId, ExprId, HirBody, HirElifElse, HirExpr, HirExprStmtKind, HirStmt, StmtId,
+use crate::hir::{
+    body::{BlockId, ExprId, HirBody, HirElifElse, HirExpr, HirExprStmtKind, HirStmt, StmtId},
+    ops::HirOperator,
 };
 use crate::rust_type::RustType;
 
@@ -388,13 +389,13 @@ impl Emitter<'_, '_> {
         hir_body: &HirBody,
         range: TextRange,
         target: ExprId,
-        op: Operator,
+        op: HirOperator,
         value: ExprId,
         assign: &StmtAugAssign,
     ) -> Result<()> {
         match &hir_body.expr(target).kind {
             HirExpr::Name(name)
-                if op == Operator::Add
+                if op == HirOperator::Add
                     && self.append(
                         name,
                         hir_body.expr(target).ast,
@@ -509,7 +510,7 @@ impl Emitter<'_, '_> {
         match target {
             Expr::Name(name)
                 if let Expr::BinOp(sum) = assign.value.as_ref()
-                    && sum.op == Operator::Add
+                    && HirOperator::from(sum.op) == HirOperator::Add
                     && matches!(sum.left.as_ref(), Expr::Name(left) if left.id == name.id)
                     && self.append(name, &sum.left, &sum.right)? => {}
             Expr::Name(name) => {

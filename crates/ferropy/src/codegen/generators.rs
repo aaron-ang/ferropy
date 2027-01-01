@@ -3,7 +3,7 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, ExprAttribute, ExprYield, ExprYieldFrom, PythonVersion};
+use ruff_python_ast::{Expr, ExprAttribute, ExprYield, ExprYieldFrom};
 use ruff_text_size::Ranged;
 
 use super::{
@@ -11,6 +11,7 @@ use super::{
     expr::{self, Typed},
     stmt::ungroup,
 };
+use crate::hir::ops::HirPythonVersion;
 use crate::{
     analysis::{aliases::InferredType, exceptions::Attribute},
     hir::resolve::types as resolve_types,
@@ -124,7 +125,7 @@ impl Emitter<'_, '_> {
             }
             ("throw", [exception]) => {
                 let (setup, exception) = self.thrown(exception)?;
-                let throw = if self.python() < PythonVersion::PY312 {
+                let throw = if self.python() < HirPythonVersion::PY312 {
                     quote!(throw_replacing_stop)
                 } else {
                     quote!(throw)

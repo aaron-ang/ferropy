@@ -6,7 +6,7 @@ use std::rc::Rc;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{CmpOp, Expr, ExprName, PythonVersion, Stmt};
+use ruff_python_ast::{Expr, ExprName, Stmt};
 use ruff_text_size::{Ranged, TextSize};
 
 use super::{
@@ -26,6 +26,7 @@ use crate::analysis::{
     dataclasses::{Default, Field},
     dunder::Dunder,
 };
+use crate::hir::ops::{HirCmpOp, HirPythonVersion};
 use crate::rust_type::{Class, RustType};
 use crate::syntax;
 
@@ -351,10 +352,16 @@ impl<'a> Emitter<'a, '_> {
             Dunder::Repr => (TokenStream::new(), self.repr_body(class)?),
             Dunder::Hash => (TokenStream::new(), self.hash_body(class)?),
             Dunder::Eq => (quote!(other: &Value), self.eq_body(class)?),
-            Dunder::Lt => (quote!(other: &Value), self.order_body(class, CmpOp::Lt)?),
-            Dunder::Le => (quote!(other: &Value), self.order_body(class, CmpOp::LtE)?),
-            Dunder::Gt => (quote!(other: &Value), self.order_body(class, CmpOp::Gt)?),
-            Dunder::Ge => (quote!(other: &Value), self.order_body(class, CmpOp::GtE)?),
+            Dunder::Lt => (quote!(other: &Value), self.order_body(class, HirCmpOp::Lt)?),
+            Dunder::Le => (
+                quote!(other: &Value),
+                self.order_body(class, HirCmpOp::LtE)?,
+            ),
+            Dunder::Gt => (quote!(other: &Value), self.order_body(class, HirCmpOp::Gt)?),
+            Dunder::Ge => (
+                quote!(other: &Value),
+                self.order_body(class, HirCmpOp::GtE)?,
+            ),
             _ => self.init_body(class, &sig)?,
         };
         let (object, returns) = (sig.params[0], sig.returns);
@@ -461,7 +468,7 @@ impl<'a> Emitter<'a, '_> {
         Ok(quote!(Value::from(PyTuple::new(vec![#(#values),*])).hash()))
     }
 
-    fn order_body(&mut self, class: &'static Class, op: CmpOp) -> Result<TokenStream> {
+    fn order_body(&mut self, class: &'static Class, op: HirCmpOp) -> Result<TokenStream> {
         for field in self.fields(class.index) {
             self.check_ordered_field(op, field.annotation)?;
         }
@@ -483,7 +490,7 @@ impl<'a> Emitter<'a, '_> {
         let left = self.field_values(class, &quote!(object))?;
         let right = self.field_values(class, &quote!(other))?;
         let ty = RustType::Object(class);
-        let test = if self.python() >= PythonVersion::PY313 {
+        let test = if self.python() >= HirPythonVersion::PY313 {
             quote! {
                 if object.is(&other) {
                     return Ok(Some(true));

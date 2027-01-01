@@ -10,7 +10,7 @@ use std::mem;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_python_ast::{Expr, PythonVersion};
+use ruff_python_ast::Expr;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::operands::Operand;
@@ -21,6 +21,7 @@ use super::{
     expr::{self, Typed, discard},
     functions, iteration,
 };
+use crate::hir::ops::HirPythonVersion;
 use crate::{
     analysis::{
         classes::{Lookup, Role},
@@ -876,7 +877,7 @@ impl Emitter<'_, '_> {
                     let number = scope.converted(called, RustType::Number, range.start())?;
                     return Ok((quote!(#number.integer()?), RustType::Int));
                 }
-                if scope.python() < PythonVersion::PY314
+                if scope.python() < HirPythonVersion::PY314
                     && scope.classes.defined(concrete, Dunder::Trunc).is_some()
                 {
                     let Some(called) =

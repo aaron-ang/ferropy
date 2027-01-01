@@ -7,15 +7,15 @@
 
 use la_arena::{Arena, Idx};
 use ruff_python_ast::{
-    BoolOp, CmpOp, ConversionFlag, Expr, ExprAttribute, ExprAwait, ExprBinOp, ExprBoolOp,
-    ExprBytesLiteral, ExprCall, ExprCompare, ExprDict, ExprDictComp, ExprGenerator, ExprIf,
-    ExprLambda, ExprList, ExprListComp, ExprName, ExprNamed, ExprNumberLiteral, ExprSet,
-    ExprSetComp, ExprStarred, ExprStringLiteral, ExprSubscript, ExprTuple, ExprUnaryOp, ExprYield,
-    ExprYieldFrom, FStringPartRef, InterpolatedStringElement, InterpolatedStringElements, Operator,
-    UnaryOp,
+    ConversionFlag, Expr, ExprAttribute, ExprAwait, ExprBinOp, ExprBoolOp, ExprBytesLiteral,
+    ExprCall, ExprCompare, ExprDict, ExprDictComp, ExprGenerator, ExprIf, ExprLambda, ExprList,
+    ExprListComp, ExprName, ExprNamed, ExprNumberLiteral, ExprSet, ExprSetComp, ExprStarred,
+    ExprStringLiteral, ExprSubscript, ExprTuple, ExprUnaryOp, ExprYield, ExprYieldFrom,
+    FStringPartRef, InterpolatedStringElement, InterpolatedStringElements,
 };
 use ruff_text_size::{Ranged, TextRange};
 
+use super::ops::{HirBoolOp, HirCmpOp, HirOperator, HirUnaryOp};
 use super::resolve::Context;
 use crate::rust_type::RustType;
 
@@ -26,7 +26,6 @@ pub(crate) type ExprId<'a> = Idx<HirExprNode<'a>>;
 #[derive(Clone)]
 pub(crate) struct HirExprNode<'a> {
     pub(crate) range: TextRange,
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) ty: Option<RustType>,
     pub(crate) kind: HirExpr<'a>,
     pub(crate) ast: &'a Expr,
@@ -65,23 +64,23 @@ pub(crate) enum HirExpr<'a> {
     None,
     Ellipsis,
     UnaryOp {
-        op: UnaryOp,
+        op: HirUnaryOp,
         operand: ExprId<'a>,
         raw: &'a ExprUnaryOp,
     },
     BinOp {
         left: ExprId<'a>,
-        op: Operator,
+        op: HirOperator,
         right: ExprId<'a>,
         raw: &'a ExprBinOp,
     },
     BoolOp {
-        op: BoolOp,
+        op: HirBoolOp,
         values: Vec<ExprId<'a>>,
         raw: &'a ExprBoolOp,
     },
     Compare {
-        ops: Vec<CmpOp>,
+        ops: Vec<HirCmpOp>,
         operands: Vec<ExprId<'a>>,
         raw: &'a ExprCompare,
     },
@@ -124,6 +123,7 @@ pub(crate) enum HirExpr<'a> {
     },
     Attribute {
         value: ExprId<'a>,
+        attr: &'a str,
         raw: &'a ExprAttribute,
     },
     Call {
@@ -251,23 +251,23 @@ where
         Expr::NoneLiteral(_) => HirExpr::None,
         Expr::EllipsisLiteral(_) => HirExpr::Ellipsis,
         Expr::UnaryOp(unary) => HirExpr::UnaryOp {
-            op: unary.op,
+            op: unary.op.into(),
             operand: child(arena, &unary.operand),
             raw: unary,
         },
         Expr::BinOp(binary) => HirExpr::BinOp {
             left: child(arena, &binary.left),
-            op: binary.op,
+            op: binary.op.into(),
             right: child(arena, &binary.right),
             raw: binary,
         },
         Expr::BoolOp(boolean) => HirExpr::BoolOp {
-            op: boolean.op,
+            op: boolean.op.into(),
             values: lower_slice(arena, &boolean.values, child),
             raw: boolean,
         },
         Expr::Compare(cmp) => HirExpr::Compare {
-            ops: cmp.ops.to_vec(),
+            ops: cmp.ops.iter().copied().map(HirCmpOp::from).collect(),
             operands: lower_slice(arena, &cmp.operands, child),
             raw: cmp,
         },
@@ -332,6 +332,7 @@ where
         },
         Expr::Attribute(attr) => HirExpr::Attribute {
             value: child(arena, &attr.value),
+            attr: attr.attr.as_str(),
             raw: attr,
         },
         Expr::Call(call) => HirExpr::Call {

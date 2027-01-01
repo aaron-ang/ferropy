@@ -5,7 +5,7 @@ use std::{collections::HashSet, mem, rc::Rc};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprAttribute, ExprAwait, ExprCall, PythonVersion};
+use ruff_python_ast::{Expr, ExprAttribute, ExprAwait, ExprCall};
 use ruff_text_size::Ranged;
 
 use super::{
@@ -14,6 +14,7 @@ use super::{
     projection::Consumption,
     state::{Awaiting, Coroutine, FunctionKey},
 };
+use crate::hir::ops::HirPythonVersion;
 use crate::{
     analysis::asynchronous::{self, Kind},
     rust_type::RustType,
@@ -137,7 +138,7 @@ impl Emitter<'_, '_> {
             }
             (Kind::Throw, [exception]) => {
                 let (setup, exception) = self.thrown(exception)?;
-                let throw = if self.python() < PythonVersion::PY312 {
+                let throw = if self.python() < HirPythonVersion::PY312 {
                     quote!(athrow_replacing_stop)
                 } else {
                     quote!(athrow)
