@@ -44,7 +44,7 @@ use crate::analysis::{
     self,
     aliases::{self, InferredType},
     class_patterns,
-    classes::{Base, Classes, Lookup, MemberKind, Role, Scope, generic_base},
+    classes::{Base, Classes, Descriptor, Lookup, MemberKind, Role, Scope, generic_base},
     decorators,
     dunder::Dunder,
     exceptions::Attribute,
@@ -1727,6 +1727,24 @@ impl Emitter<'_, '_> {
                 let (object, _) = self.this(attr, false)?;
                 self.accessor(attr.start(), sig, &object, class, Vec::new())
             }
+            Lookup::Descriptor(desc) => {
+                if self.class_parameter.is_some() {
+                    self.read_descriptor_class(attr, class, &name, desc, narrowed, consumption)
+                } else {
+                    let (object, _) = self.this(attr, false)?;
+                    let RustType::Object(exact) = self.program.classes.exact(class) else {
+                        unreachable!("a class has objects");
+                    };
+                    self.read_descriptor_instance(
+                        attr,
+                        (&object, exact),
+                        &name,
+                        desc,
+                        narrowed,
+                        consumption,
+                    )
+                }
+            }
             _ => self.undeclared_class(attr, narrowed),
         }
     }
@@ -1953,6 +1971,16 @@ impl Emitter<'_, '_> {
                 };
                 self.accessor(node.start(), sig, receiver, class.index, Vec::new())?
             }
+            Lookup::Descriptor(desc) => {
+                return self.read_descriptor_instance(
+                    node,
+                    (receiver, class),
+                    name,
+                    desc,
+                    narrowed,
+                    consumption,
+                );
+            }
             Lookup::Function { owner, role, .. } if reads_as_value(role) => {
                 let Some(item) = self.method_item(node, owner, class.index, name, role)? else {
                     return self.undeclared_class(node, narrowed);
@@ -2036,6 +2064,9 @@ impl Emitter<'_, '_> {
             Lookup::Value { owner, .. } => {
                 self.read_class_value(owner, name, narrowed, consumption)
             }
+            Lookup::Descriptor(desc) => {
+                self.read_descriptor_class(node, class, name, desc, narrowed, consumption)
+            }
             Lookup::Function { owner, role, .. } if reads_as_value(role) => {
                 let Some(item) = self.method_item(node, owner, class, name, role)? else {
                     return self.undeclared_class(node, narrowed);
@@ -2043,6 +2074,188 @@ impl Emitter<'_, '_> {
                 narrow((item, RustType::Function), narrowed, consumption)
             }
             _ => self.undeclared_class(node, narrowed),
+        }
+    }
+
+    // Read a user-defined descriptor through an instance, respecting Python's
+    // descriptor protocol: data descriptors with `__get__` override instance
+    // storage; non-data descriptors (and data descriptors without `__get__`)
+    // yield to a set instance attribute.
+    fn read_descriptor_instance(
+        &mut self,
+        node: &impl Ranged,
+        (receiver, class): (&TokenStream, &'static Class),
+        name: &str,
+        desc: Descriptor,
+        narrowed: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
+        let desc_ty = self.program.classes.exact(desc.class);
+        let (desc_expr, _) =
+            self.read_class_value(desc.owner, name, desc_ty, Consumption::Typed)?;
+        let fallback = if desc.has_get {
+            self.call_later([class.index], node);
+            let desc_var = quote!(desc);
+            let instance = (
+                quote!(#receiver.clone()),
+                self.program.classes.exact(class.index),
+            );
+            let owner_cls = (class_values::program_class(class.index), RustType::Class);
+            let Some((call, call_ty)) = self.method_call(
+                node.range(),
+                Dunder::Get,
+                desc.class,
+                &desc_var,
+                vec![instance, owner_cls],
+            )?
+            else {
+                return self.undeclared_class(node, narrowed);
+            };
+            (quote!({ let desc = #desc_expr; #call }), call_ty)
+        } else {
+            (desc_expr, desc_ty)
+        };
+        if desc.instance {
+            let (id, storage) = self.attribute_storage(class.index, name, narrowed);
+            let fallback_val = stmt::ungroup(self.converted(fallback, storage, node.start())?);
+            let found = if class.extended {
+                quote!(#receiver.#id().found())
+            } else {
+                quote!(#receiver.#id.found())
+            };
+            let code = quote!(match #found { Some(value) => value, None => #fallback_val });
+            return narrow((code, storage), narrowed, consumption);
+        }
+        narrow(fallback, narrowed, consumption)
+    }
+
+    // Read a user-defined descriptor through a class: call `__get__(None, cls)`
+    // if defined, or return the descriptor object itself otherwise.
+    fn read_descriptor_class(
+        &mut self,
+        node: &impl Ranged,
+        class: usize,
+        name: &str,
+        desc: Descriptor,
+        narrowed: RustType,
+        consumption: Consumption,
+    ) -> Result<Typed> {
+        let desc_ty = self.program.classes.exact(desc.class);
+        let (desc_expr, _) =
+            self.read_class_value(desc.owner, name, desc_ty, Consumption::Typed)?;
+        if !desc.has_get {
+            return narrow((desc_expr, desc_ty), narrowed, consumption);
+        }
+        self.call_later([class], node);
+        let desc_var = quote!(desc);
+        let instance = (quote!(()), RustType::None);
+        let owner_cls = (class_values::program_class(class), RustType::Class);
+        let Some((call, call_ty)) = self.method_call(
+            node.range(),
+            Dunder::Get,
+            desc.class,
+            &desc_var,
+            vec![instance, owner_cls],
+        )?
+        else {
+            return self.undeclared_class(node, narrowed);
+        };
+        narrow(
+            (quote!({ let desc = #desc_expr; #call }), call_ty),
+            narrowed,
+            consumption,
+        )
+    }
+
+    // Write to a user-defined descriptor on an instance of `concrete`.
+    pub(super) fn write_descriptor(
+        &mut self,
+        node: &impl Ranged,
+        object: &TokenStream,
+        concrete: usize,
+        name: &str,
+        desc: Descriptor,
+        value: Typed,
+    ) -> Result<Typed> {
+        if desc.has_set {
+            let desc_ty = self.program.classes.exact(desc.class);
+            let (desc_expr, _) =
+                self.read_class_value(desc.owner, name, desc_ty, Consumption::Typed)?;
+            let desc_var = quote!(desc);
+            let instance = (
+                quote!(#object.clone()),
+                self.program.classes.exact(concrete),
+            );
+            let Some((call, _)) = self.method_call(
+                node.range(),
+                Dunder::Set,
+                desc.class,
+                &desc_var,
+                vec![instance, value],
+            )?
+            else {
+                return self.undeclared_class(node, RustType::None);
+            };
+            Ok((quote!({ let desc = #desc_expr; #call; }), RustType::None))
+        } else if desc.is_data() {
+            let class_name = self.classes.entries[concrete].statement.name.as_str();
+            let message = format!("attribute '{name}' of '{class_name}' objects is not writable");
+            let error = quote!(rt::Exception::raised(
+                rt::ExceptionKind::AttributeError,
+                Some(rt::Value::Str(#message.to_owned())),
+            ));
+            Ok((expr::raised(&error, RustType::None), RustType::None))
+        } else {
+            let (id, storage) = self.attribute_storage(concrete, name, value.1);
+            let value = stmt::ungroup(self.converted(value, storage, node.start())?);
+            Ok((quote!(#object.#id.set(#value)), RustType::None))
+        }
+    }
+
+    // Delete a user-defined descriptor attribute on an instance of `concrete`.
+    pub(super) fn delete_descriptor(
+        &mut self,
+        node: &impl Ranged,
+        object: &TokenStream,
+        concrete: usize,
+        name: &str,
+        desc: Descriptor,
+    ) -> Result<Typed> {
+        if desc.has_delete {
+            let desc_ty = self.program.classes.exact(desc.class);
+            let (desc_expr, _) =
+                self.read_class_value(desc.owner, name, desc_ty, Consumption::Typed)?;
+            let desc_var = quote!(desc);
+            let instance = (
+                quote!(#object.clone()),
+                self.program.classes.exact(concrete),
+            );
+            let Some((call, _)) = self.method_call(
+                node.range(),
+                Dunder::Delete,
+                desc.class,
+                &desc_var,
+                vec![instance],
+            )?
+            else {
+                return self.undeclared_class(node, RustType::None);
+            };
+            Ok((quote!({ let desc = #desc_expr; #call; }), RustType::None))
+        } else if desc.is_data() {
+            let class_name = self.classes.entries[concrete].statement.name.as_str();
+            let message = format!("attribute '{name}' of '{class_name}' objects is not deletable");
+            let error = quote!(rt::Exception::raised(
+                rt::ExceptionKind::AttributeError,
+                Some(rt::Value::Str(#message.to_owned())),
+            ));
+            Ok((expr::raised(&error, RustType::None), RustType::None))
+        } else {
+            let (id, _) = self.attribute_storage(concrete, name, RustType::None);
+            let desc_static = description(concrete);
+            Ok((
+                quote!(#object.#id.delete(&#desc_static, #name)?),
+                RustType::None,
+            ))
         }
     }
 
@@ -2157,6 +2370,22 @@ impl Emitter<'_, '_> {
         value: Typed,
     ) -> Result<()> {
         Self::storable(node, value.1)?;
+        if let Lookup::Descriptor(_) = self.classes.lookup(class.index, name) {
+            let (code, _) = self.dispatch(
+                node.start(),
+                receiver,
+                Receivers::Class(class),
+                |scope, concrete, object| {
+                    let Lookup::Descriptor(desc) = scope.classes.lookup(concrete, name) else {
+                        return scope.undeclared_class(node, RustType::None);
+                    };
+                    scope.write_descriptor(node, &object, concrete, name, desc, value.clone())
+                },
+            )?;
+            let code = stmt::ungroup(code);
+            self.push(quote!(#code;));
+            return Ok(());
+        }
         if let Lookup::Property { .. } = self.classes.lookup(class.index, name) {
             let (code, _) = self.dispatch(
                 node.start(),
@@ -2255,9 +2484,12 @@ impl Emitter<'_, '_> {
         value: Typed,
     ) -> Result<()> {
         Self::storable(node, value.1)?;
-        let Lookup::Value { owner, .. } = self.classes.lookup(class, name) else {
-            self.undeclared_class(node, RustType::None)?;
-            return Ok(());
+        let owner = match self.classes.lookup(class, name) {
+            Lookup::Value { owner, .. } | Lookup::Descriptor(Descriptor { owner, .. }) => owner,
+            _ => {
+                self.undeclared_class(node, RustType::None)?;
+                return Ok(());
+            }
         };
         let (path, storage) = self.class_value(owner, name, value.1);
         let value = stmt::ungroup(self.converted(value, storage, node.start())?);
@@ -2453,6 +2685,22 @@ impl Emitter<'_, '_> {
         class: &'static Class,
         name: &str,
     ) -> Result<()> {
+        if let Lookup::Descriptor(_) = self.classes.lookup(class.index, name) {
+            let (code, _) = self.dispatch(
+                node.start(),
+                receiver,
+                Receivers::Class(class),
+                |scope, concrete, object| {
+                    let Lookup::Descriptor(desc) = scope.classes.lookup(concrete, name) else {
+                        return scope.undeclared_class(node, RustType::None);
+                    };
+                    scope.delete_descriptor(node, &object, concrete, name, desc)
+                },
+            )?;
+            let code = stmt::ungroup(code);
+            self.push(quote!(#code;));
+            return Ok(());
+        }
         if let Lookup::Property { .. } = self.classes.lookup(class.index, name) {
             let (code, _) = self.dispatch(
                 node.start(),

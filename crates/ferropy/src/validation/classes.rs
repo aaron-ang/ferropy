@@ -1714,6 +1714,19 @@ impl<'a, 'db> Validator<'a, 'db> {
             (Lookup::Property { .. }, _) if on_class => {
                 (format!("property `{name}` as a value"), true)
             }
+            (Lookup::Descriptor(_), ExprContext::Store | ExprContext::Del) if on_class => (
+                format!("replacing or deleting descriptor `{name}` on a class"),
+                true,
+            ),
+            (Lookup::Descriptor(desc), ExprContext::Store)
+                if !on_class && !desc.is_data() && !self.classes.has_slot(class, name) =>
+            {
+                (
+                    format!("assigning attribute `{name}`, which `__slots__` leaves out"),
+                    false,
+                )
+            }
+            (Lookup::Descriptor(_), _) => return None,
             (Lookup::Instance, _) if on_class => (
                 format!("attribute `{name}` of a class whose body does not assign it"),
                 true,
@@ -1873,7 +1886,7 @@ impl Validator<'_, '_> {
             Lookup::Value { .. } if !on_class && self.binds_function(class, &name) => {
                 unsupported(bound_function(&name), true)
             }
-            Lookup::Value { .. } | Lookup::Property { .. } => None,
+            Lookup::Value { .. } | Lookup::Property { .. } | Lookup::Descriptor(_) => None,
             Lookup::Instance => unsupported(
                 format!("reading `{name}`, which no base class body binds, through `super()`"),
                 false,

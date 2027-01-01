@@ -169,6 +169,12 @@ pub(crate) enum Dunder {
     InitSubclass,
     #[strum(serialize = "__set_name__")]
     SetName,
+    #[strum(serialize = "__get__")]
+    Get,
+    #[strum(serialize = "__set__")]
+    Set,
+    #[strum(serialize = "__delete__")]
+    Delete,
 }
 
 /// What a method does, which the predicates of [`Dunder`] answer for.
@@ -226,6 +232,9 @@ enum Kind {
     /// new class, and `__set_name__`, which it calls on the values that the body
     /// binds.
     Definition,
+    /// `__get__`, `__set__` and `__delete__`, which the descriptor protocol
+    /// calls on a class attribute.
+    Descriptor,
 }
 
 impl Dunder {
@@ -294,6 +303,7 @@ impl Dunder {
             | Self::ANext
             | Self::Await => Kind::Context,
             Self::InitSubclass | Self::SetName => Kind::Definition,
+            Self::Get | Self::Set | Self::Delete => Kind::Descriptor,
         }
     }
 
@@ -319,7 +329,8 @@ impl Dunder {
             | Kind::Iteration
             | Kind::Call
             | Kind::Context
-            | Kind::Definition => false,
+            | Kind::Definition
+            | Kind::Descriptor => false,
         }
     }
 
@@ -343,7 +354,8 @@ impl Dunder {
             | Kind::Iteration
             | Kind::Call
             | Kind::Context
-            | Kind::Definition => false,
+            | Kind::Definition
+            | Kind::Descriptor => false,
         }
     }
 
@@ -369,7 +381,8 @@ impl Dunder {
             | Kind::Contains
             | Kind::Round
             | Kind::Call
-            | Kind::Definition => false,
+            | Kind::Definition
+            | Kind::Descriptor => false,
         }
     }
 
@@ -406,14 +419,17 @@ impl Dunder {
     /// The number of positional parameters that Python passes to the method,
     /// or `None` when the call site decides.
     pub(crate) fn positional_parameters(self) -> Option<usize> {
-        if matches!(self, Self::SetItem | Self::SetName) {
+        if matches!(self, Self::SetItem | Self::SetName | Self::Set) {
             return Some(3);
+        }
+        if matches!(self, Self::Delete) {
+            return Some(2);
         }
         if self.exits() {
             return Some(4);
         }
         match self.kind() {
-            Kind::Init | Kind::Round | Kind::Call | Kind::Definition => None,
+            Kind::Init | Kind::Round | Kind::Call | Kind::Definition | Kind::Descriptor => None,
             Kind::Del
             | Kind::Text
             | Kind::Hash

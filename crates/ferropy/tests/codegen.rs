@@ -46,6 +46,8 @@ mod dataclasses;
 mod decorators;
 #[path = "codegen/deletion.rs"]
 mod deletion;
+#[path = "codegen/descriptors.rs"]
+mod descriptors;
 #[path = "codegen/differential.rs"]
 mod differential;
 #[path = "codegen/enums.rs"]

@@ -122,6 +122,15 @@ pub(crate) fn attribute_type<'db>(
     };
     match classes.lookup(class, name) {
         Lookup::Value { owner, .. } | Lookup::Property { owner } => body(owner),
+        Lookup::Descriptor(desc) => {
+            if let Some((definer, def)) = classes.defined(desc.class, Dunder::Get) {
+                def.returns
+                    .as_deref()?
+                    .inferred_type(model(classes.entries[definer].module))
+            } else {
+                body(desc.owner)
+            }
+        }
         Lookup::Instance => {
             let mut owners: Vec<_> = classes.sharing(class, name).collect();
             owners.sort_unstable();
@@ -382,7 +391,7 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
                 reading.pop();
                 succeeds
             }
-            Lookup::Function { .. } | Lookup::Other => false,
+            Lookup::Descriptor(_) | Lookup::Function { .. } | Lookup::Other => false,
         }
     }
 

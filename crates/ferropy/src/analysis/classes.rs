@@ -129,6 +129,9 @@ pub(crate) struct Classes<'a, 'db> {
     // For each attribute name, the classes that bind it or whose instances
     // do, each with the class whose storage they share.
     homes: HashMap<String, HashMap<usize, usize>>,
+    // For each `(owner, name)` whose class body binds a descriptor instance,
+    // the descriptor's own class.
+    descriptors: HashMap<(usize, String), usize>,
     // Whether dropping a generator or a coroutine can run code of the program.
     drops_suspended: bool,
 }
@@ -216,6 +219,31 @@ pub(crate) enum MemberKind<'a> {
     Other,
 }
 
+/// A user-defined descriptor bound as a class attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Descriptor {
+    /// The class whose body binds the descriptor.
+    pub(crate) owner: usize,
+    /// The descriptor's own class.
+    pub(crate) class: usize,
+    /// Whether the descriptor class defines `__get__`.
+    pub(crate) has_get: bool,
+    /// Whether the descriptor class defines `__set__`.
+    pub(crate) has_set: bool,
+    /// Whether the descriptor class defines `__delete__`.
+    pub(crate) has_delete: bool,
+    /// Whether an instance can store its own value that shadows a non-data
+    /// descriptor or a data descriptor without `__get__`.
+    pub(crate) instance: bool,
+}
+
+impl Descriptor {
+    /// Report whether this is a data descriptor (`__set__` or `__delete__`).
+    pub(crate) fn is_data(self) -> bool {
+        self.has_set || self.has_delete
+    }
+}
+
 /// What an attribute of a class or its instances names.
 pub(crate) enum Lookup<'a> {
     /// A value that only instances hold.
@@ -223,6 +251,8 @@ pub(crate) enum Lookup<'a> {
     /// A value that the body of the class at `owner` assigns, and that an
     /// instance can hide with its own when `instance` is set.
     Value { owner: usize, instance: bool },
+    /// A user-defined descriptor bound in the body of `owner`.
+    Descriptor(Descriptor),
     /// A function in the body of the class at `owner`, or one without a `def`
     /// that `dataclass` adds to the class.
     Function {
@@ -298,6 +328,7 @@ impl<'a, 'db> Classes<'a, 'db> {
             orders: Vec::new(),
             exceptions: HashMap::new(),
             homes: HashMap::new(),
+            descriptors: HashMap::new(),
             drops_suspended: analysis::drops_suspended(
                 program
                     .modules
@@ -338,6 +369,26 @@ impl<'a, 'db> Classes<'a, 'db> {
         found.orders = (0..found.entries.len())
             .map(|class| found.linearized(class))
             .collect();
+        for owner in 0..found.entries.len() {
+            let module = found.entries[owner].module;
+            let model = &program.modules[module].model;
+            let values: Vec<_> = found.entries[owner]
+                .members
+                .iter()
+                .filter_map(|member| match member.kind {
+                    MemberKind::Value(expr) => Some((member.name.clone(), expr)),
+                    _ => None,
+                })
+                .collect();
+            for (name, expr) in values {
+                if let Some(ty) = expr.inferred_type(model)
+                    && let Some((desc_class, false)) = found.exact(model, ty, Some(owner))
+                    && found.is_descriptor(desc_class)
+                {
+                    found.descriptors.insert((owner, name), desc_class);
+                }
+            }
+        }
         for assigned in assigned {
             let model = &program.modules[assigned.assignment.module].model;
             for (class, on_class) in found.assigned(model, assigned.object, assigned.enclosing) {
@@ -602,10 +653,29 @@ impl<'a, 'db> Classes<'a, 'db> {
                     kind: MemberKind::Value(_),
                     ..
                 },
-            ] => Lookup::Value {
-                owner,
-                instance: self.stored_on_instances(class, name),
-            },
+            ] => {
+                if let Some(&desc_class) = self.descriptors.get(&(owner, name.to_owned())) {
+                    let has_get = self.defined(desc_class, Dunder::Get).is_some();
+                    let has_set = self.defined(desc_class, Dunder::Set).is_some();
+                    let has_delete = self.defined(desc_class, Dunder::Delete).is_some();
+                    let is_data = has_set || has_delete;
+                    let instance =
+                        (!is_data || !has_get) && self.stored_on_instances(class, name);
+                    Lookup::Descriptor(Descriptor {
+                        owner,
+                        class: desc_class,
+                        has_get,
+                        has_set,
+                        has_delete,
+                        instance,
+                    })
+                } else {
+                    Lookup::Value {
+                        owner,
+                        instance: self.stored_on_instances(class, name),
+                    }
+                }
+            }
             _ => Lookup::Other,
         }
     }
@@ -790,6 +860,14 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// in a class body can run the program's code.
     pub(crate) fn names_values(&self) -> bool {
         (0..self.entries.len()).any(|class| self.defined(class, Dunder::SetName).is_some())
+    }
+
+    /// Report whether `class` is a descriptor class (defines `__get__`,
+    /// `__set__`, or `__delete__`).
+    pub(crate) fn is_descriptor(&self, class: usize) -> bool {
+        self.defined(class, Dunder::Get).is_some()
+            || self.defined(class, Dunder::Set).is_some()
+            || self.defined(class, Dunder::Delete).is_some()
     }
 
     /// Report whether objects of the class at `class` have no hash, since the

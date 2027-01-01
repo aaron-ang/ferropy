@@ -2180,3 +2180,24 @@ fn union_protocols_stay_rejected_where_a_member_lacks_them() {
     input.py:25:12: error[unsupported-syntax] slicing an object is not supported
     ");
 }
+
+#[test]
+fn descriptor_mutations_on_classes_are_rejected() {
+    let errors = report(indoc! {"
+        class Desc:
+            def __get__(self, instance: object | None, owner: type) -> int:
+                return 1
+
+
+        class Box:
+            x = Desc()
+
+
+        Box.x = Desc()
+        del Box.x
+    "});
+    insta::assert_snapshot!(errors, @"
+    input.py:10:1: error[unsupported-syntax] replacing or deleting descriptor `x` on a class is not supported yet
+    input.py:11:5: error[unsupported-syntax] replacing or deleting descriptor `x` on a class is not supported yet
+    ");
+}
