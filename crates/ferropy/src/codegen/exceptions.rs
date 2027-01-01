@@ -19,7 +19,6 @@ use super::{
 };
 use crate::analysis::{
     self,
-    aliases::InferredType,
     classes::Lookup,
     deletions,
     dunder::Dunder,
@@ -27,6 +26,7 @@ use crate::analysis::{
     flow::{self, clauses_before_finally},
     managers,
 };
+use crate::hir::resolve::exceptions as resolve_exceptions;
 use crate::rust_type::{Class, RustType};
 
 // The names bound and poisoned around the clauses that handle an exception.
@@ -122,9 +122,11 @@ impl Emitter<'_, '_> {
     }
 
     fn is_class(&self, expr: &Expr) -> Result<bool> {
-        Ok(exceptions::builtin_line(&self.model, expr).is_some()
-            || self.held_class(expr)
-            || matches!(self.class_of(expr)?, Some((_, true))))
+        Ok(
+            resolve_exceptions::builtin_exception_kind(&self.resolve(), expr).is_some()
+                || self.held_class(expr)
+                || matches!(self.class_of(expr)?, Some((_, true))),
+        )
     }
 
     fn cause(&mut self, expr: &Expr) -> Result<TokenStream> {
@@ -146,7 +148,10 @@ impl Emitter<'_, '_> {
             Expr::Call(call) => &call.func,
             _ => expr,
         };
-        Ok(exceptions::builtin_line(&self.model, class).is_some() || self.is_class(expr)?)
+        Ok(
+            resolve_exceptions::builtin_exception_kind(&self.resolve(), class).is_some()
+                || self.is_class(expr)?,
+        )
     }
 
     // Python evaluates the message only when the test fails.
@@ -211,18 +216,7 @@ impl Emitter<'_, '_> {
             // A group that a value names needs a new mark, which
             // `raised_anew` gives it. A non-group class of the program is
             // never a group, and an unknown type may be one.
-            let receivers = self.ty(expr)?.receivers();
-            let anew = match receivers {
-                Some(receivers) => self
-                    .program
-                    .classes
-                    .concrete(receivers)
-                    .into_iter()
-                    .any(|class| self.classes.is_group(class)),
-                None => expr
-                    .inferred_type(&self.model)
-                    .is_none_or(|ty| exceptions::may_be_group(&self.model, ty)),
-            };
+            let anew = resolve_exceptions::raised_anew(&self.resolve(), expr, self.ty(expr)?);
             return Ok((made, anew));
         };
         let ClassGuard::Declared(guard) = self.class_guard(expr, "calling")? else {
@@ -247,8 +241,8 @@ impl Emitter<'_, '_> {
 
     // Report whether `expr` names a built-in class of exception groups.
     pub(super) fn names_group(&self, expr: &Expr) -> bool {
-        exceptions::builtin_line(&self.model, expr)
-            .is_some_and(|line| exceptions::is_group(line[0]))
+        resolve_exceptions::builtin_exception_kind(&self.resolve(), expr)
+            .is_some_and(|(_, is_group)| is_group)
     }
 
     // The exception that calling the built-in class `class` with `args`
@@ -258,10 +252,12 @@ impl Emitter<'_, '_> {
         class: &Expr,
         args: &[Expr],
     ) -> Result<Option<TokenStream>> {
-        let Some(line) = exceptions::builtin_line(&self.model, class) else {
+        let Some((kind_name, is_group)) =
+            resolve_exceptions::builtin_exception_kind(&self.resolve(), class)
+        else {
             return Ok(None);
         };
-        let kind = format_ident!("{}", line[0]);
+        let kind = format_ident!("{kind_name}");
         let arguments = if args.iter().any(Expr::is_starred_expr) {
             self.elements(args)?
         } else {
@@ -270,7 +266,7 @@ impl Emitter<'_, '_> {
             quote!([#(#values),*])
         };
         // Creating a group checks its arguments, which can raise.
-        Ok(Some(if exceptions::is_group(line[0]) {
+        Ok(Some(if is_group {
             quote!(rt::Exception::group(rt::ExceptionKind::#kind, #arguments)?)
         } else {
             quote!(rt::Exception::raised(rt::ExceptionKind::#kind, #arguments))
@@ -347,9 +343,9 @@ impl Emitter<'_, '_> {
         let Expr::Attribute(attr) = call.func.as_ref() else {
             return Ok(None);
         };
-        match exceptions::builtin_line(&self.model, &attr.value) {
-            Some(line) if &attr.attr == "__init__" => {
-                self.initialize_first(call, line[0]).map(Some)
+        match resolve_exceptions::builtin_exception_kind(&self.resolve(), &attr.value) {
+            Some((kind_name, _)) if &attr.attr == "__init__" => {
+                self.initialize_first(call, kind_name).map(Some)
             }
             _ => Ok(None),
         }
@@ -489,15 +485,13 @@ impl Emitter<'_, '_> {
         let mut guards = TokenStream::new();
         let mut tests = Vec::new();
         for name in names {
-            let source = self.program.builtin_source(self.module, name);
-            let line = source.and_then(|(module, class)| {
-                exceptions::builtin_line(&self.program.modules[module].model, class)
-            });
-            if let Some(line) = line {
-                if exceptions::builtin_line(&self.model, name).is_none() {
+            if let Some((kind_name, needs_guard)) =
+                resolve_exceptions::resolve_builtin_exception_alias(&self.resolve(), name)
+            {
+                if needs_guard {
                     guards.extend(self.alias_guard(name)?);
                 }
-                let kind = format_ident!("{}", line[0]);
+                let kind = format_ident!("{kind_name}");
                 tests.push(quote!(#exception.is(rt::ExceptionKind::#kind)));
                 continue;
             }

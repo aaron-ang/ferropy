@@ -2,6 +2,8 @@
 //! types so emitters do not depend directly on `ty_*` internals.
 
 pub(crate) mod builtins;
+pub(crate) mod exceptions;
+pub(crate) mod imports;
 pub(crate) mod iteration;
 pub(crate) mod ordering;
 pub(crate) mod projection;
