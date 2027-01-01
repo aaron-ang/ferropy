@@ -159,27 +159,40 @@ impl Emitter<'_, '_> {
     }
 
     // Report whether variables hold the container and the key of `sub`, because
-    // the container can be an object.
+    // the container can be an object or the key can be either an index or a slice.
     fn holds_target(&self, sub: &ExprSubscript) -> Result<bool> {
         let ty = self.ty(sub.value.as_ref())?;
-        Ok(ty == RustType::Value || ty.receivers().is_some())
+        Ok(ty == RustType::Value
+            || ty.receivers().is_some()
+            || (matches!(
+                ty,
+                RustType::String | RustType::Bytes | RustType::List | RustType::Tuple
+            ) && !sub.slice.is_slice_expr()
+                && self.ty(sub.slice.as_ref())? == RustType::Value))
     }
 
     // Evaluate the container, then the key, as Python does.
     fn place(&mut self, sub: &ExprSubscript) -> Result<Place> {
-        let slice = sub.slice.as_slice_expr();
-        if slice.is_none() && self.holds_target(sub)? {
+        if self.holds_target(sub)? {
             return self.held_place(sub);
         }
         let (container, ty) = self.borrowed(&sub.value)?;
-        let (kind, key) = if let Some(slice) = slice {
+        let (kind, key) = if ty == RustType::Dict {
+            (Kind::Builtin(ty), self.boxed(&sub.slice)?)
+        } else if let Some(slice) = sub.slice.as_slice_expr() {
             (Kind::Slice(ty), self.slice(slice)?)
+        } else if matches!(
+            ty,
+            RustType::String | RustType::Bytes | RustType::List | RustType::Tuple
+        ) && self.ty(sub.slice.as_ref())? == RustType::Slice
+        {
+            let (slice, _) = self.borrowed(&sub.slice)?;
+            (Kind::Slice(ty), quote!(#slice.to_slice()?))
         } else {
             let key = match ty {
                 RustType::String | RustType::Bytes | RustType::List | RustType::Tuple => {
                     self.index(&sub.slice)?
                 }
-                RustType::Dict => self.boxed(&sub.slice)?,
                 _ => bail!(
                     "{}: unsupported subscript of {}",
                     self.location(sub.start()),
@@ -219,7 +232,7 @@ impl Emitter<'_, '_> {
     // Evaluate a container and a key that the code reads, then writes. Returns
     // the place with the key to read, and the key to write.
     fn updated_place(&mut self, sub: &ExprSubscript) -> Result<(Place, Typed)> {
-        if !sub.slice.is_slice_expr() && self.holds_target(sub)? {
+        if self.holds_target(sub)? {
             let mut place = self.held_place(sub)?;
             let (key, ty) = place.key.clone();
             place.key = (quote!(#key.clone()), ty);
@@ -228,18 +241,25 @@ impl Emitter<'_, '_> {
         let mut sequence = Sequence::default();
         let (container, ty) = self.expr(&sub.value)?;
         let container = sequence.bind("target", container);
-        let (kind, read, write) = if let Expr::Slice(slice) = sub.slice.as_ref() {
+        let (kind, read, write) = if ty == RustType::Dict {
+            let key = self.boxed(&sub.slice)?;
+            let key = sequence.bind("key", key);
+            (Kind::Builtin(ty), quote!(#key.clone()), key)
+        } else if let Expr::Slice(slice) = sub.slice.as_ref() {
             self.check_slice_target(sub, ty, "assigning to")?;
             let slice = self.augmented_slice(&mut sequence, slice)?;
             (Kind::Slice(ty), slice.clone(), slice)
+        } else if ty == RustType::List && self.ty(sub.slice.as_ref())? == RustType::Slice {
+            let (slice, _) = self.expr(&sub.slice)?;
+            let slice = sequence.bind("slice", slice);
+            (
+                Kind::Slice(ty),
+                quote!(#slice.to_slice()?),
+                quote!(#slice.to_slice()?),
+            )
         } else {
             let (read, write) = match ty {
                 RustType::List => self.updated_index(&mut sequence, &sub.slice)?,
-                RustType::Dict => {
-                    let key = self.boxed(&sub.slice)?;
-                    let key = sequence.bind("key", key);
-                    (quote!(#key.clone()), key)
-                }
                 _ => bail!(
                     "{}: item assignment needs a list or dict",
                     self.location(sub.start())

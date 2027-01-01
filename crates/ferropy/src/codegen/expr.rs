@@ -87,6 +87,7 @@ pub(super) fn displayed((value, ty): Typed) -> Result<TokenStream> {
             quote!(#value.to_str()?)
         }
         RustType::Bytes => quote!(#value.to_str()),
+        RustType::Slice => quote!(#value.to_str()?),
         RustType::Class => quote!(Value::from(#value).to_str()?),
         RustType::String => value,
         RustType::Callable(_) => bail!("a borrowed function has no text"),
@@ -119,6 +120,7 @@ pub(super) fn unbox(code: TokenStream, ty: RustType) -> Result<Typed> {
             Tuple => ("tuple", ty),
             RustType::Set => ("set", ty),
             RustType::FrozenSet => ("frozenset", ty),
+            RustType::Slice => ("slice", ty),
             RustType::Function => ("function", ty),
             RustType::Class => ("class", ty),
             RustType::None => ("unit", ty),
@@ -239,6 +241,7 @@ impl Emitter<'_, '_> {
                 Tuple => quote!(rt::Class::Tuple),
                 RustType::Set => quote!(rt::Class::Set),
                 RustType::FrozenSet => quote!(rt::Class::FrozenSet),
+                RustType::Slice => quote!(rt::Class::Slice),
                 RustType::None => quote!(rt::Class::NoneType),
                 RustType::Function | RustType::Callable(_) => {
                     // A class, and an object of a class with `__call__`, are callable too.
@@ -755,6 +758,21 @@ impl Emitter<'_, '_> {
                 let elements = self.elements(&tuple.elts)?;
                 quote!(PyTuple::new(#elements))
             }
+            Expr::Slice(slice) => {
+                let lower = match &slice.lower {
+                    Some(expr) => self.boxed(expr)?,
+                    None => quote!(Value::None),
+                };
+                let upper = match &slice.upper {
+                    Some(expr) => self.boxed(expr)?,
+                    None => quote!(Value::None),
+                };
+                let step = match &slice.step {
+                    Some(expr) => self.boxed(expr)?,
+                    None => quote!(Value::None),
+                };
+                return Ok((quote!(PySlice::new(#lower, #upper, #step)), RustType::Slice));
+            }
             Expr::Dict(dict) => self.dict(dict)?,
             Expr::ListComp(comprehension) => self.list_comprehension(comprehension)?,
             Expr::DictComp(comprehension) => self.dict_comprehension(comprehension)?,
@@ -1011,6 +1029,13 @@ impl Emitter<'_, '_> {
         }
         if let Some(read) = self.member(attr, inferred, consumption)? {
             return self.widened(read, inferred, attr.start());
+        }
+        if matches!(attr.attr.as_str(), "start" | "stop" | "step")
+            && self.ty(attr.value.as_ref())? == RustType::Slice
+        {
+            let (value, _) = self.borrowed(&attr.value)?;
+            let part = format_ident!("{}", attr.attr.as_str());
+            return unbox(quote!(#value.#part()), inferred);
         }
         if !matches!(attr.attr.as_str(), "real" | "imag") {
             bail!("{}: unsupported expression", self.location(attr.start()));

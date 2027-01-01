@@ -462,6 +462,10 @@ impl Emitter<'_, '_> {
                     format!("`dict.{name}()` outside a `for` loop iterable"),
                 ));
             }
+            (RustType::Slice, "indices", [length]) => {
+                let length = self.index_operand(length)?;
+                return Ok((quote!(#value.indices(#length)?), Tuple));
+            }
             _ => match self.dict_item_method(receiver, &value, ty, name, args, inferred)? {
                 Some(found) => found,
                 None => {
@@ -716,6 +720,27 @@ impl Emitter<'_, '_> {
                 (quote!(#n.round(#digits)?), RustType::Number)
             }
             ("set" | "frozenset", _) => self.set_constructor(node, name, args)?,
+            ("slice", [upper]) => {
+                let upper = self.boxed_operand(upper)?;
+                (
+                    quote!(PySlice::new(Value::None, #upper, Value::None)),
+                    RustType::Slice,
+                )
+            }
+            ("slice", [lower, upper]) => {
+                let lower = self.boxed_operand(lower)?;
+                let upper = self.boxed_operand(upper)?;
+                (
+                    quote!(PySlice::new(#lower, #upper, Value::None)),
+                    RustType::Slice,
+                )
+            }
+            ("slice", [lower, upper, step]) => {
+                let lower = self.boxed_operand(lower)?;
+                let upper = self.boxed_operand(upper)?;
+                let step = self.boxed_operand(step)?;
+                (quote!(PySlice::new(#lower, #upper, #step)), RustType::Slice)
+            }
             ("list" | "tuple" | "any" | "all" | "sum", _) => {
                 self.iterable_builtin(node, name, args)?
             }

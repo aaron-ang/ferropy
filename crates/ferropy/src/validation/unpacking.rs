@@ -238,6 +238,7 @@ impl<'db> Validator<'_, 'db> {
                         | RustType::None
                         | RustType::String
                         | RustType::Bytes
+                        | RustType::Slice
                         | RustType::Function
                         | RustType::Coroutine
                         | RustType::AsyncGenerator

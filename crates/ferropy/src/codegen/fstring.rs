@@ -112,6 +112,7 @@ impl Emitter<'_, '_> {
             | RustType::Bytes
             | RustType::Set
             | RustType::FrozenSet
+            | RustType::Slice
             | RustType::Object(_)
             | RustType::Function
             | RustType::Class
@@ -205,6 +206,7 @@ impl Emitter<'_, '_> {
             | RustType::Bytes
             | RustType::Set
             | RustType::FrozenSet
+            | RustType::Slice
             | RustType::Object(_)
             | RustType::Function
             | RustType::Class

@@ -1774,17 +1774,16 @@ fn item_methods() {
     insta::assert_snapshot!(errors, @r#"
     input.py:17:9: error[unsupported-syntax] `__delitem__` with parameters other than the 2 that Python passes by position is not supported
     input.py:27:11: error[invalid-argument-type] Method `__getitem__` of type `bound method Plain.__getitem__(key: int) -> int` cannot be called with key of type `slice[Literal[1], Literal[2], None]` on object of type `Plain`
-    input.py:27:11: error[unsupported-syntax] slicing an object is not supported
+    input.py:27:11: error[unsupported-syntax] `[]` that can call `Plain.__getitem__` with a type that it does not accept is not supported
     input.py:27:23: error[invalid-argument-type] Method `__getitem__` of type `bound method Narrow.__getitem__(key: str) -> int` cannot be called with key of type `Literal[1]` on object of type `Narrow`
     input.py:27:23: error[unsupported-syntax] `[]` that can call `Narrow.__getitem__` with a type that it does not accept is not supported
     input.py:27:34: error[unsupported-syntax] attribute `__getitem__` is not supported yet
     input.py:28:5: error[unsupported-syntax] `[]=` that can call `Store.__setitem__` with a type that it does not accept is not supported
     input.py:28:5: error[invalid-assignment] Invalid subscript assignment with key of type `Literal[1]` and value of type `Literal["text"]` on object of type `Store`
-    input.py:29:5: error[unsupported-syntax] assigning to a slice of an object is not supported
+    input.py:29:5: error[unsupported-syntax] `[]=` that can call `Store.__setitem__` with a type that it does not accept is not supported
     input.py:29:5: error[invalid-assignment] Invalid subscript assignment with key of type `slice[Literal[1], Literal[2], None]` and value of type `list[int]` on object of type `Store`
     input.py:30:9: error[invalid-argument-type] Method `__delitem__` of type `bound method Remove.__delitem__(key: int, extra: int) -> None` cannot be called with key of type `Literal[1]` on object of type `Remove`
     input.py:31:9: error[not-subscriptable] Cannot delete subscript on object of type `Plain` with no `__delitem__` method
-    input.py:31:9: error[unsupported-syntax] deleting a slice of an object is not supported
     "#);
 }
 
@@ -2081,10 +2080,10 @@ fn conversion_methods_report_their_types() {
 }
 
 #[test]
-fn slices_of_objects_are_rejected_in_every_target() {
+fn slices_of_objects_with_wrong_key_type_are_rejected_in_every_target() {
     let errors = report(indoc! {"
         class Box:
-            def __setitem__(self, key: object, value: object) -> None:
+            def __setitem__(self, key: int, value: object) -> None:
                 pass
 
 
@@ -2095,9 +2094,12 @@ fn slices_of_objects_are_rejected_in_every_target() {
                 print(a)
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:7:9: error[unsupported-syntax] assigning to a slice of an object is not supported
-    input.py:8:7: error[unsupported-syntax] assigning to a slice of an object is not supported
-    input.py:9:9: error[unsupported-syntax] assigning to a slice of an object is not supported
+    input.py:7:9: error[unsupported-syntax] `[]=` that can call `Box.__setitem__` with a type that it does not accept is not supported
+    input.py:7:9: error[invalid-assignment] Invalid subscript assignment with key of type `slice[Literal[1], Literal[2], None]` and value of type `list[int]` on object of type `Box`
+    input.py:8:7: error[unsupported-syntax] `[]=` that can call `Box.__setitem__` with a type that it does not accept is not supported
+    input.py:8:7: error[invalid-assignment] Invalid subscript assignment with key of type `slice[Literal[2], Literal[3], None]` and value of type `Literal[1]` on object of type `Box`
+    input.py:9:9: error[unsupported-syntax] `[]=` that can call `Box.__setitem__` with a type that it does not accept is not supported
+    input.py:9:9: error[invalid-assignment] Invalid subscript assignment with key of type `slice[Literal[3], Literal[4], None]` and value of type `Literal[1]` on object of type `Box`
     ");
 }
 
@@ -2161,7 +2163,7 @@ fn union_protocols_stay_rejected_where_a_member_lacks_them() {
 
 
         class Keyed:
-            def __getitem__(self, i: object) -> int:
+            def __getitem__(self, i: int) -> int:
                 return 0
 
 
@@ -2175,7 +2177,8 @@ fn union_protocols_stay_rejected_where_a_member_lacks_them() {
     "});
     insta::assert_snapshot!(errors, @"
     input.py:20:17: error[unsupported-syntax] iterating over an object is not supported
-    input.py:25:12: error[unsupported-syntax] slicing an object is not supported
+    input.py:25:12: error[invalid-argument-type] Method `__getitem__` of type `bound method Keyed.__getitem__(i: int) -> int` cannot be called with key of type `slice[Literal[1], Literal[2], None]` on object of type `Keyed`
+    input.py:25:12: error[unsupported-syntax] `[]` that can call `Keyed.__getitem__` with a type that it does not accept is not supported
     ");
 }
 

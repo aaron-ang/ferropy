@@ -484,7 +484,7 @@ fn union_operands_need_narrowing() {
             return len(x)
 
         def show(x: str | list[str]) -> None:
-            print(x[0:1])
+            print(x * 2)
 
         def has(xs: list[str] | str) -> bool:
             return 'a' in xs

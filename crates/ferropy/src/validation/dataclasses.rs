@@ -288,6 +288,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                             | RustType::Bool
                             | RustType::String
                             | RustType::Bytes
+                            | RustType::Slice
                             | RustType::Class
                             | RustType::Function
                             | RustType::Callable(_)

@@ -257,6 +257,7 @@ impl Emitter<'_, '_> {
                     Some("Tuple") => RustType::Tuple,
                     Some("Set") => RustType::Set,
                     Some("FrozenSet") => RustType::FrozenSet,
+                    Some("Slice") => RustType::Slice,
                     _ => RustType::Number,
                 };
                 let receiver = if ty.is_tagged() {

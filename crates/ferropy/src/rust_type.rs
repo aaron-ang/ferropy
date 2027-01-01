@@ -49,6 +49,8 @@ pub enum RustType {
     Set,
     /// An immutable Python `frozenset` of tagged values.
     FrozenSet,
+    /// A Python `slice` object.
+    Slice,
     /// Python `None`.
     None,
     /// `X | None`, stored as an `Option` of the inner representation.
@@ -522,6 +524,7 @@ impl RustType {
             RustType::Tuple => &RustType::Tuple,
             RustType::Set => &RustType::Set,
             RustType::FrozenSet => &RustType::FrozenSet,
+            RustType::Slice => &RustType::Slice,
             RustType::Exception => &RustType::Exception,
             RustType::Object(_) => intern(&OBJECTS, self),
             RustType::Function => &RustType::Function,
@@ -605,6 +608,7 @@ impl fmt::Display for RustType {
             RustType::Tuple => f.write_str("PyTuple"),
             RustType::Set => f.write_str("PySet"),
             RustType::FrozenSet => f.write_str("PyFrozenSet"),
+            RustType::Slice => f.write_str("PySlice"),
             RustType::None => f.write_str("()"),
             RustType::Optional(inner) => write!(f, "Option<{inner}>"),
             RustType::Value | RustType::Union(_) => f.write_str("Value"),
@@ -646,6 +650,7 @@ impl ToTokens for RustType {
             RustType::Tuple => quote!(PyTuple),
             RustType::Set => quote!(PySet),
             RustType::FrozenSet => quote!(PyFrozenSet),
+            RustType::Slice => quote!(PySlice),
             RustType::None => quote!(()),
             RustType::Optional(inner) => quote!(Option<#inner>),
             RustType::Value | RustType::Union(_) => quote!(Value),
@@ -894,6 +899,7 @@ fn known_rust_type<'db>(
         (instance(KnownClass::Dict), RustType::Dict),
         (instance(KnownClass::Set), RustType::Set),
         (instance(KnownClass::FrozenSet), RustType::FrozenSet),
+        (instance(KnownClass::Slice), RustType::Slice),
         (
             Type::homogeneous_tuple(db, environment, instance(KnownClass::Object)),
             RustType::Tuple,
@@ -1055,7 +1061,8 @@ fn impossible<'db>(
                 | RustType::Dict
                 | RustType::Tuple
                 | RustType::Set
-                | RustType::FrozenSet)
+                | RustType::FrozenSet
+                | RustType::Slice)
         )
     });
     program && builtin
@@ -1176,6 +1183,7 @@ const BUILTIN_CLASSES: &[(&str, &str)] = &[
     ("tuple", "builtins"),
     ("set", "builtins"),
     ("frozenset", "builtins"),
+    ("slice", "builtins"),
     ("object", "builtins"),
     ("type", "builtins"),
     ("NoneType", "types"),
@@ -1505,6 +1513,10 @@ fn hashed<'db>(
         _ => {}
     }
     if let Some(items) = ty.known_specialization(db, environment, KnownClass::Tuple) {
+        let items = items.types(db).iter().copied();
+        return Some(items.filter(|item| !matches!(item, Type::Never)).collect());
+    }
+    if let Some(items) = ty.known_specialization(db, environment, KnownClass::Slice) {
         let items = items.types(db).iter().copied();
         return Some(items.filter(|item| !matches!(item, Type::Never)).collect());
     }

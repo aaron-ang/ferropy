@@ -65,7 +65,7 @@ impl<'db> Emitter<'_, 'db> {
     // The element types of a list or tuple, or of each one in a union of them.
     fn sequence_items(&self, ty: Type<'db>) -> Option<Vec<Type<'db>>> {
         let environment = self.model.program_environment();
-        let classes = [KnownClass::List, KnownClass::Tuple];
+        let classes = [KnownClass::List, KnownClass::Tuple, KnownClass::Slice];
         arguments(self.model.db(), &environment, ty, &classes, 0)
     }
 

@@ -483,6 +483,7 @@ fn fixed(ty: RustType) -> bool {
             | RustType::Tuple
             | RustType::Set
             | RustType::FrozenSet
+            | RustType::Slice
             | RustType::None
     ) || ty.is_numeric()
 }

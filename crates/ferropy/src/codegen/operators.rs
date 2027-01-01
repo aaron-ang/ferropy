@@ -501,6 +501,7 @@ fn class_name(ty: RustType) -> Option<&'static str> {
         RustType::Tuple => "tuple",
         RustType::Set => "set",
         RustType::FrozenSet => "frozenset",
+        RustType::Slice => "slice",
         RustType::None => "NoneType",
         _ => return None,
     })
