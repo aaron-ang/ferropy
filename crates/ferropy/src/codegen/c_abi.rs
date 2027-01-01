@@ -4,9 +4,10 @@ mod wrappers;
 use anyhow::{Context, Result};
 use quote::quote;
 
-use super::{Checked, Crate};
+use super::Crate;
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Report};
+use crate::emit::{self, Checked};
 use crate::hir::resolve::Program;
 use crate::hir::resolve::SystemPath;
 use crate::hir::span::SpanExt;
@@ -18,7 +19,7 @@ pub(crate) fn emit(
     path: &SystemPath,
     format: OutputFormat,
 ) -> Result<String> {
-    let (code, hir, mut report) = match super::check(program, db, Crate::CLibrary)? {
+    let (code, hir, mut report) = match emit::check(program, db, Crate::CLibrary)? {
         Checked::Accepted(code, hir) => (
             Some(code),
             Some(hir),
