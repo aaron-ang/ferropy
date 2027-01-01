@@ -837,7 +837,7 @@ impl Emitter<'_, '_> {
         if !represented {
             return Err(Unsupported::planned(
                 arg,
-                "passing an `Iterable`, a `range` or a dict view to a function that a variable or a container holds",
+                "passing an `Iterable` to a function that a variable or a container holds",
             ));
         }
         self.boxed(arg)
