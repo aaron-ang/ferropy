@@ -2,13 +2,21 @@
 
 use std::{
     ffi::OsStr,
-    fs, io,
+    fmt::Write as _,
     path::Path,
     process::{Command, Output},
 };
 
+use indoc::formatdoc;
 use proc_macro2::{Literal, TokenTree};
+use ruff_db::system::SystemPathBuf;
 use syn::{Item, LitStr};
+
+use ferropy::{
+    Release,
+    codegen::{self, Crate},
+    diagnostics::OutputFormat,
+};
 
 use super::native;
 use crate::support::{self, Invocation, Program, RELEASES, SNAPSHOT_RELEASE};
@@ -22,20 +30,14 @@ pub fn ferropy(dir: &Path, command: &str) -> Command {
     ferropy
 }
 
-// Write `program` to `dir` and check its entry file, which writes its Cargo
-// package without compiling it.
-pub fn check(dir: &Path, program: &Program, python: &str) -> Output {
+// Write `program` to `dir` and emit its Rust in-process without writing a Cargo
+// package or spawning `ferropy check`.
+pub fn emit(dir: &Path, program: &Program, python: &str) -> String {
     program.write(dir);
-    ferropy(dir, "check")
-        .args([
-            "--output-format",
-            "concise",
-            "--python-version",
-            python,
-            program.entry(),
-        ])
-        .output()
-        .unwrap()
+    let entry = SystemPathBuf::from_path_buf(dir.join(program.entry())).unwrap();
+    let release: Release = python.parse().unwrap();
+    codegen::emit_rust(&entry, Some(release), OutputFormat::Concise, Crate::Binary)
+        .unwrap_or_else(|error| panic!("{program:?}\n{error}"))
 }
 
 // Run `program` natively and under CPython in `dir`, which the test owns
@@ -53,25 +55,13 @@ pub fn execute_with(
     python: &str,
     invocation: Invocation,
 ) -> (String, Output, Output) {
-    // Each release must write its own Rust, not leave the last release's.
-    let entry = Path::new(program.entry());
-    match fs::remove_dir_all(dir.join(entry.parent().unwrap()).join(".ferropy")) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{error}"),
-        _ => {}
-    }
-    let output = check(dir, program, python);
-    assert!(
-        output.status.success(),
-        "{program:?}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let rust = emit(dir, program, python);
 
     let expected = support::run_with(
         &mut cpython_command(python, dir.join(program.entry())),
         invocation,
     );
 
-    let rust = support::generated_rust(dir, program.entry());
     let native = support::run_with(&mut native::native(dir, &rust, python), invocation);
     (rust, expected, native)
 }
@@ -129,9 +119,7 @@ fn run_native(
     check_output: impl FnOnce(&Output),
 ) {
     let dir = support::test_dir();
-    let checked = check(&dir, program, python);
-    assert!(checked.status.success(), "{checked:?}");
-    let rust = support::generated_rust(&dir, program.entry());
+    let rust = emit(&dir, program, python);
     let output = support::run_with(&mut native::native(&dir, &rust, python), invocation);
     check_output(&output);
 }
@@ -176,6 +164,77 @@ pub fn compare_error_with(program: impl Into<Program>, invocation: Invocation) {
         );
     }
     assert!(raised, "{program:?} raises on no release");
+}
+
+// Run each snippet inside an isolated function in one compiled program,
+// comparing stdout and the raised exception type against CPython on every
+// release, and requiring every snippet to raise on at least one release.
+#[track_caller]
+pub fn compare_errors<S: AsRef<str>>(cases: &[S]) {
+    compare_errors_with_prelude("", cases);
+}
+
+// As `compare_errors`, with shared top-level definitions prepended once.
+#[track_caller]
+pub fn compare_errors_with_prelude<S: AsRef<str>>(prelude: &str, cases: &[S]) {
+    assert!(!cases.is_empty());
+    let mut source = String::new();
+    if !prelude.is_empty() {
+        source.push_str(prelude);
+        if !source.ends_with('\n') {
+            source.push('\n');
+        }
+        source.push('\n');
+    }
+    for (index, case) in cases.iter().enumerate() {
+        writeln!(source, "def _case_{index}() -> None:").unwrap();
+        for line in case.as_ref().lines() {
+            if line.trim().is_empty() {
+                source.push('\n');
+            } else {
+                writeln!(source, "    {line}").unwrap();
+            }
+        }
+        source.push('\n');
+    }
+    for index in 0..cases.len() {
+        source.push_str(&formatdoc! {r#"
+            try:
+                _case_{index}()
+                print("__FERROPY_NO_ERROR_{index}__")
+            except BaseException as _err_{index}:
+                print("__FERROPY_ERROR_{index}__", type(_err_{index}).__name__)
+        "#});
+    }
+    let dir = support::test_dir();
+    let program = Program::from(source.as_str());
+    let mut raised = vec![false; cases.len()];
+    for version in RELEASES {
+        let (_, python, native) = execute(&dir, &program, version);
+        assert!(
+            python.status.success(),
+            "CPython failed on {version}:\n{}",
+            String::from_utf8_lossy(&python.stderr)
+        );
+        assert!(
+            native.status.success(),
+            "native failed on {version}:\n{}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        let expected = String::from_utf8_lossy(&python.stdout);
+        let actual = String::from_utf8_lossy(&native.stdout);
+        assert_eq!(actual, expected, "mismatch on {version}\n{source}");
+        for (index, seen) in raised.iter_mut().enumerate() {
+            *seen |= expected.contains(&format!("__FERROPY_ERROR_{index}__"));
+        }
+    }
+    for (index, seen) in raised.into_iter().enumerate() {
+        assert!(
+            seen,
+            "case {index} raises on no release:\n{}",
+            cases[index].as_ref()
+        );
+    }
 }
 
 // What both runs wrote to stderr, for the message of a failed comparison.

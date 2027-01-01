@@ -106,7 +106,7 @@ fn values() {
 
 #[test]
 fn errors() {
-    for expression in [
+    let cases: Vec<String> = [
         "data[3]",
         "data[-4]",
         "256 in data",
@@ -114,15 +114,19 @@ fn errors() {
         "10**30 in data",
         "data * 10**30",
         "data * (2**62)",
-    ] {
-        differential::compare_error(&formatdoc! {"
+    ]
+    .into_iter()
+    .map(|expression| {
+        formatdoc! {"
             def run(data: bytes) -> None:
                 print({expression})
 
             print('ok')
             run(b'abc')
-        "});
-    }
+        "}
+    })
+    .collect();
+    differential::compare_errors(&cases);
     differential::compare_error(indoc! {"
         def pair(data: bytes) -> int:
             first, second = data

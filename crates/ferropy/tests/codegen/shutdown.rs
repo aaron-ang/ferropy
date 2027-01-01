@@ -24,9 +24,7 @@ fn detached_stdout(python: &str) {
         "print('x' * 200000)\n",
     ] {
         let program = Program::from(source);
-        let checked = differential::check(&dir, &program, python);
-        assert!(checked.status.success(), "{checked:?}");
-        let rust = support::generated_rust(&dir, program.entry());
+        let rust = differential::emit(&dir, &program, python);
         let expected = support::detached_status(
             &differential::cpython_command(python, dir.join(program.entry())),
             python,
@@ -44,9 +42,7 @@ fn stdout_precedes_uncaught_error(python: &str) {
         print('before', end='')
         print(xs[5])
     "});
-    let checked = differential::check(&dir, &program, python);
-    assert!(checked.status.success(), "{checked:?}");
-    let rust = support::generated_rust(&dir, program.entry());
+    let rust = differential::emit(&dir, &program, python);
     let path = dir.join("combined");
     let expected = support::combined_output(
         &mut differential::cpython_command(python, dir.join(program.entry())),
@@ -68,9 +64,7 @@ fn failed_shutdown_flush(python: &str) {
     let dir = support::test_dir();
     for source in buffered_sources(python) {
         let program = Program::from(source.as_str());
-        let checked = differential::check(&dir, &program, python);
-        assert!(checked.status.success(), "{checked:?}");
-        let rust = support::generated_rust(&dir, program.entry());
+        let rust = differential::emit(&dir, &program, python);
         let expected = support::closed_stdout(&mut differential::cpython_command(
             python,
             dir.join(program.entry()),
@@ -161,9 +155,7 @@ fn stdout_reader_closes_after_first_line(python: &str) {
         for i in range(200000):
             print(i)
     "});
-    let checked = differential::check(&dir, &program, python);
-    assert!(checked.status.success(), "{checked:?}");
-    let rust = support::generated_rust(&dir, program.entry());
+    let rust = differential::emit(&dir, &program, python);
     let expected = support::close_stdout_after_line(&mut differential::cpython_command(
         python,
         dir.join(program.entry()),
@@ -186,9 +178,7 @@ fn unbuffered_environment(python: &str) {
     let dir = support::test_dir();
     for source in ["print('hello')\n", "print('hello', end='')\n"] {
         let program = Program::from(source);
-        let checked = differential::check(&dir, &program, python);
-        assert!(checked.status.success(), "{checked:?}");
-        let rust = support::generated_rust(&dir, program.entry());
+        let rust = differential::emit(&dir, &program, python);
         for value in [
             None,
             Some(""),

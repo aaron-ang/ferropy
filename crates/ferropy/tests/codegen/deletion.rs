@@ -277,13 +277,11 @@ fn loops_delete_and_rebind_names() {
 
 #[test]
 fn deletion_errors() {
-    for program in [
+    differential::compare_errors(&[
         "xs = [1, 2]\ndel xs[2]\n",
         "xs = [1, 2]\ndel xs[-3]\n",
         "d = {'a': 1}\ndel d['b']\n",
-    ] {
-        differential::compare_error(program);
-    }
+    ]);
 }
 
 #[test]
@@ -396,18 +394,21 @@ fn changes_while_iterating() {
         .map(|view| (view, "d[k + 100] = k", 3))
         .into_iter()
         .chain([("d", "del d[k]", 1), ("d", "del d[k]", 3)]);
-    for (view, change, step) in views {
-        differential::compare_error(&formatdoc! {"
-            d: dict[int, int] = {{0: 0, 1: 1, 2: 2}}
-            n = 0
-            for item in {view}:
-                print(item)
-                n += 1
-                k = n - 1
-                if n == {step}:
-                    {change}
-        "});
-    }
+    let cases: Vec<String> = views
+        .map(|(view, change, step)| {
+            formatdoc! {"
+                d: dict[int, int] = {{0: 0, 1: 1, 2: 2}}
+                n = 0
+                for item in {view}:
+                    print(item)
+                    n += 1
+                    k = n - 1
+                    if n == {step}:
+                        {change}
+            "}
+        })
+        .collect();
+    differential::compare_errors(&cases);
 }
 
 #[test]
