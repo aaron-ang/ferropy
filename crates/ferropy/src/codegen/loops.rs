@@ -344,7 +344,7 @@ impl Emitter<'_, '_> {
 
     // Evaluate the iterable of `for target in iter` and start its pass.
     pub(super) fn head<'a>(&mut self, iter: &'a Expr, target: &'a Expr) -> Result<Head<'a>> {
-        let Iterated { value, kind } = self.iterated(iter)?;
+        let Iterated { value, kind } = self.iterated(&super::operands::Operand::Expr(iter))?;
         // A number is copied out of the list in place, without boxing a
         // copy of the element first.
         if let Kind::Typed(List, _) = kind

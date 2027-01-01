@@ -214,7 +214,7 @@ impl Emitter<'_, '_> {
             Form::Members(_) | Form::Generator(_) | Form::Value => {}
         }
         let (code, ty) = match self.operand_form(iterable) {
-            Form::Members(class) => (self.enum_members(class)?, RustType::Tuple),
+            Form::Members(class) => (self.enum_members(&Operand::Expr(class))?, RustType::Tuple),
             _ => self.value_operand(iterable)?,
         };
         // `reversed` returns what the object's `__reversed__` returns, so an

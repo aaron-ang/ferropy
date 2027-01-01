@@ -411,7 +411,7 @@ impl Emitter<'_, '_> {
             return Ok(quote!(None));
         }
         let value = if target == RustType::Iterable {
-            self.iterable(expr)?
+            self.iterable(&super::operands::Operand::Expr(expr))?
         } else {
             self.expr(expr)?
         };

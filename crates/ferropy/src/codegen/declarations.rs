@@ -3,11 +3,10 @@
 use std::{collections::HashSet, rc::Rc};
 
 use anyhow::{Result, anyhow, bail};
-use ruff_python_ast::{Stmt, StmtFunctionDef};
-use ruff_text_size::{Ranged, TextSize};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 use strum::IntoEnumIterator;
 
-use super::call_free::{Reads, call_free};
+use super::call_free::{self, Reads, call_free};
 use super::defaults::default_key;
 use super::expr::{Admitted, render_admitted};
 use super::{
@@ -44,7 +43,7 @@ impl Emitter<'_, '_> {
             // Replacing a global can drop a value, which runs code.
             let names = analysis::stored_names(stmt);
             let drops = self.classes.finalizes()
-                && matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_))
+                && call_free::is_assignment(stmt)
                 && names
                     .iter()
                     .any(|name| stored.contains(name) || self.rebound.contains(*name));
@@ -62,9 +61,9 @@ impl Emitter<'_, '_> {
                 && hir_fn.stmt_index == Some(stmt_index)
             {
                 let key = hir_fn.key.clone();
-                let declared = self.declare(hir_fn, key.clone(), None, last_effect);
-                if self.undeclared(hir_fn.def, declared)? {
-                    self.declare_nested(&mut vec![(hir_fn.def, key)], &hir_fn.nested)?;
+                let declared = self.declare(hir_fn, key, None, last_effect);
+                if self.undeclared(hir_fn.def.name.range(), declared)? {
+                    self.declare_nested(&mut vec![hir_fn], &hir_fn.nested)?;
                 }
                 fn_cursor += 1;
             }
@@ -111,7 +110,7 @@ impl Emitter<'_, '_> {
                     }
                     let key = classes::copy_key(method.key.clone(), index, concrete);
                     let declared = scope.declare(method, key, None, last_effect);
-                    scope.undeclared(method.def, declared)?;
+                    scope.undeclared(method.def.name.range(), declared)?;
                 }
                 Ok::<_, anyhow::Error>(())
             })?;
@@ -146,20 +145,20 @@ impl Emitter<'_, '_> {
     }
 
     // Declare the functions defined in the scope of the last function in
-    // `chain`, which holds the functions around them outermost first with
-    // their keys, and the functions nested in those.
+    // `chain`, which holds the functions around them outermost first, and the
+    // functions nested in those.
     fn declare_nested<'a>(
         &mut self,
-        chain: &mut Vec<(&'a StmtFunctionDef, String)>,
-        nested_fns: &[HirFunction<'a>],
+        chain: &mut Vec<&'a HirFunction<'a>>,
+        nested_fns: &'a [HirFunction<'a>],
     ) -> Result<()> {
         for nested in nested_fns {
             let key = nested.key.clone();
-            let declared = self.captures(chain, nested.def).and_then(|captures| {
-                self.declare(nested, key.clone(), Some(captures), TextSize::default())
+            let declared = self.captures(chain, nested).and_then(|captures| {
+                self.declare(nested, key, Some(captures), TextSize::default())
             });
-            if self.undeclared(nested.def, declared)? {
-                chain.push((nested.def, key));
+            if self.undeclared(nested.def.name.range(), declared)? {
+                chain.push(nested);
                 self.declare_nested(chain, &nested.nested)?;
                 chain.pop();
             }
@@ -169,14 +168,14 @@ impl Emitter<'_, '_> {
 
     // Record a def that failed to declare in a rejected program, whose body
     // is then only checked, and report whether it declared.
-    fn undeclared(&mut self, def: &StmtFunctionDef, declared: Result<()>) -> Result<bool> {
+    fn undeclared(&mut self, name_range: TextRange, declared: Result<()>) -> Result<bool> {
         let Err(error) = declared else {
             return Ok(true);
         };
         if !self.shared.rejected() {
             return Err(error);
         }
-        Rc::make_mut(&mut self.shared.undeclared).push((self.module, def.name.range()));
+        Rc::make_mut(&mut self.shared.undeclared).push((self.module, name_range));
         Ok(false)
     }
 

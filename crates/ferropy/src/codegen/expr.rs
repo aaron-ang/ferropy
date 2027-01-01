@@ -968,7 +968,7 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         let value = if target == RustType::Iterable {
-            self.iterable(ctx.ast(id))?
+            self.iterable(&Operand::Expr(ctx.ast(id)))?
         } else {
             self.expr_in(ctx, id)?
         };
@@ -981,7 +981,7 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         let value = if target == RustType::Iterable {
-            self.iterable(expr)?
+            self.iterable(&Operand::Expr(expr))?
         } else {
             self.expr(expr)?
         };

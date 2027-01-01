@@ -21,6 +21,7 @@ use crate::{
         expr::{self, Typed},
         imports,
         invocation::Receiver,
+        operands,
         projection::Consumption,
         sequence::Sequence,
         state::Kind,
@@ -744,7 +745,9 @@ impl Emitter<'_, '_> {
             };
         }
         if self.classes.entries[class].enumeration.is_some() {
-            return self.member_by_value(call, class);
+            let pos = operands::positional_args(&call.arguments.args);
+            let kw = operands::keyword_args(&call.arguments.keywords);
+            return self.member_by_value(call, &pos, &kw, class);
         }
         let (owner, role) = match self.classes.lookup(class, Dunder::Init.into()) {
             Lookup::Function { owner, role, .. } => (owner, role),

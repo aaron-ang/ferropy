@@ -53,7 +53,10 @@ impl Emitter<'_, '_> {
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        if let Some(member) = self.member_by_name(sub)? {
+        if let Some(member) = self.member_by_name(
+            &super::operands::Operand::Expr(&sub.value),
+            &super::operands::Operand::Expr(&sub.slice),
+        )? {
             return Ok(member);
         }
         let place = self.place(sub)?;

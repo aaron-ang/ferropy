@@ -4,24 +4,23 @@
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, ExprSubscript, Stmt};
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextRange};
 
 use super::{
-    Emitter, Shared, Unsupported, classes,
+    Emitter, Shared, Unsupported,
+    arguments::KeywordArg,
+    classes,
     classes::ClassGuard,
     expr::{self, Typed},
+    operands::Operand,
     stmt,
-    unpacking::unpacks,
 };
 use crate::{
     analysis::{
-        aliases::InferredType,
         classes::Classes,
         dunder::Dunder,
         enums::{Enumeration, Given},
     },
-    hir::resolve::classes as resolve_classes,
     rust_type::{Class, RustType},
 };
 
@@ -30,35 +29,24 @@ pub(super) const HELD_CALL: &str =
     "calling a value that can be an enum with anything but one positional argument";
 
 impl Emitter<'_, '_> {
-    // The enumeration that `expr` gives the class of. No class inherits from an
-    // enumeration with members, so a value of the type is that class.
-    fn enumeration_class(&self, expr: &Expr) -> Option<usize> {
-        let ty = expr.inferred_type(&self.model)?;
-        let (class, true) = self.classes.exact(&self.model, ty, self.class)? else {
-            return None;
-        };
-        let enumeration = &self.classes.entries[class].enumeration;
-        enumeration.is_some().then_some(class)
-    }
-
-    // The type of the members of the class that `expr` gives.
-    pub(super) fn member_type(&self, expr: &Expr) -> Option<RustType> {
-        let class = self.enumeration_class(expr)?;
+    // The type of the members of the class that `target` gives.
+    pub(super) fn member_type(&self, target: &Operand) -> Option<RustType> {
+        let class = self.enumeration_class_operand(target)?;
         Some(self.program.classes.exact(class))
     }
 
-    // The code that evaluates `expr`, which gives the class of an enumeration.
-    fn evaluated_class(&mut self, expr: &Expr) -> Result<TokenStream> {
-        if !self.held_class(expr) {
-            return match self.class_guard(expr, "reading")? {
+    // The code that evaluates `target`, which gives the class of an enumeration.
+    fn evaluated_class(&mut self, target: &Operand) -> Result<TokenStream> {
+        if !self.held_class_operand(target) {
+            return match self.class_guard_operand(target, "reading")? {
                 ClassGuard::Declared(guard) => Ok(guard.unwrap_or_default()),
                 ClassGuard::Undeclared => {
-                    self.undeclared_class(expr, RustType::Class)?;
+                    self.undeclared_class_operand(target, RustType::Class)?;
                     Ok(TokenStream::new())
                 }
             };
         }
-        let class = self.inspected(expr)?;
+        let class = self.inspected_operand(target)?;
         Ok(quote!(let _ = #class;))
     }
 
@@ -72,12 +60,12 @@ impl Emitter<'_, '_> {
             .collect()
     }
 
-    // A tuple of the members of the class that `expr` gives.
-    pub(super) fn enum_members(&mut self, expr: &Expr) -> Result<TokenStream> {
+    // A tuple of the members of the class that `target` gives.
+    pub(super) fn enum_members(&mut self, target: &Operand) -> Result<TokenStream> {
         let class = self
-            .enumeration_class(expr)
+            .enumeration_class_operand(target)
             .expect("the caller found the class of an enumeration");
-        let evaluated = self.evaluated_class(expr)?;
+        let evaluated = self.evaluated_class(target)?;
         let members = program_members(self.shared, self.classes.entries[class].module, class);
         Ok(quote!({ #evaluated #members() }))
     }
@@ -98,11 +86,15 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `C["NAME"]`, or return `None` for any other subscript.
-    pub(super) fn member_by_name(&mut self, sub: &ExprSubscript) -> Result<Option<Typed>> {
-        let Some(class) = self.enumeration_class(&sub.value) else {
+    pub(super) fn member_by_name(
+        &mut self,
+        target: &Operand,
+        slice: &Operand,
+    ) -> Result<Option<Typed>> {
+        let Some(class) = self.enumeration_class_operand(target) else {
             return Ok(None);
         };
-        let evaluated = self.evaluated_class(&sub.value)?;
+        let evaluated = self.evaluated_class(target)?;
         let object = self.program.classes.exact(class);
         let enumeration = self.classes.entries[class].enumeration.as_ref();
         let variants = enumeration.map_or(&[][..], |found| &found.variants);
@@ -116,8 +108,8 @@ impl Emitter<'_, '_> {
                 quote!((#name, &#place))
             })
             .collect();
-        let (key, ty) = self.borrowed(&sub.slice)?;
-        let key = self.converted((key, ty), RustType::String, sub.slice.start())?;
+        let (key, ty) = self.borrowed_operand(slice)?;
+        let key = self.converted((key, ty), RustType::String, slice.start())?;
         let found = quote!({
             #evaluated
             rt::enumeration::by_name(&[#(#names),*], &#key)?
@@ -126,23 +118,26 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `C(value)`.
-    pub(super) fn member_by_value(&mut self, call: &ExprCall, class: usize) -> Result<Typed> {
-        let ([value], []) = (
-            call.arguments.args.as_ref(),
-            call.arguments.keywords.as_ref(),
-        ) else {
+    pub(super) fn member_by_value(
+        &mut self,
+        call: &impl Ranged,
+        args: &[Operand],
+        keywords: &[KeywordArg],
+        class: usize,
+    ) -> Result<Typed> {
+        let ([value], []) = (args, keywords) else {
             return Err(Unsupported::planned(
                 call,
                 "calling an enum with anything but one positional argument",
             ));
         };
-        if value.is_starred_expr() {
+        if value.is_starred() {
             return Err(Unsupported::planned(
                 call,
                 "calling an enum with an unpacked argument",
             ));
         }
-        let value = self.boxed(value)?;
+        let value = self.boxed_operand(value)?;
         let found = self.found_by_value(class, &quote!(value));
         let object = self.program.classes.exact(class);
         Ok((quote!({ let value = #value; #found }), object))
@@ -150,9 +145,17 @@ impl Emitter<'_, '_> {
 
     // Reject a call of a value that can be the class of an enumeration, unless it
     // passes what every release takes as the value to look up, or nothing.
-    pub(super) fn check_enum_call(&self, call: &ExprCall) -> Result<()> {
-        let plain = call.arguments.len() <= 1 && call.arguments.keywords.is_empty();
-        if plain && !unpacks(call) || !self.may_hold_enum(&call.func) {
+    pub(super) fn check_enum_call(
+        &self,
+        call: &impl Ranged,
+        func: &Operand,
+        args: &[Operand],
+        keywords: &[KeywordArg],
+    ) -> Result<()> {
+        let plain = args.len() <= 1 && keywords.is_empty();
+        let has_unpack = args.iter().any(Operand::is_starred)
+            || keywords.iter().any(|keyword| keyword.name.is_none());
+        if plain && !has_unpack || !self.may_hold_enum(func) {
             return Ok(());
         }
         Err(Unsupported::planned(call, HELD_CALL))
@@ -163,8 +166,8 @@ impl Emitter<'_, '_> {
     // holds the class converts to any signature. So once code can call an
     // enumeration through a value, only the type of one function, method or other
     // class rules it out.
-    pub(super) fn may_hold_enum(&self, function: &Expr) -> bool {
-        resolve_classes::may_hold_enum(&self.resolve(), &self.shared.constructed, function)
+    pub(super) fn may_hold_enum(&self, function: &Operand) -> bool {
+        self.may_hold_enum_operand(function)
     }
 
     // Find the member of `class` with the value in the variable `value`.
@@ -216,17 +219,19 @@ impl Emitter<'_, '_> {
 
     // Run the statement `stmt` in the body of `class` if it binds a member of an
     // enumeration, and report whether it does.
-    pub(super) fn member_statement(&mut self, class: usize, stmt: &Stmt) -> Result<bool> {
+    pub(super) fn member_statement(
+        &mut self,
+        class: usize,
+        assign_target: Option<TextRange>,
+    ) -> Result<bool> {
         let Some(enumeration) = &self.classes.entries[class].enumeration else {
             return Ok(false);
         };
-        let Stmt::Assign(assign) = stmt else {
+        let Some(target_range) = assign_target else {
             return Ok(false);
         };
         let mut variants = enumeration.variants.iter();
-        let Some(variant) =
-            variants.find(|variant| assign.targets[0].range() == variant.target.range())
-        else {
+        let Some(variant) = variants.find(|variant| target_range == variant.target.range()) else {
             return Ok(true);
         };
         let value = match variant.value {

@@ -4,34 +4,43 @@
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use ruff_python_ast::{Expr, ExprAttribute, ExprSlice, ExprSubscript, Keyword, StmtFunctionDef};
+use ruff_python_ast::{
+    Expr, ExprAttribute, ExprCall, ExprSlice, ExprSubscript, Keyword, StmtFunctionDef,
+};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::arguments::KeywordArg;
+use super::classes::ClassGuard;
 use super::expr::{self, Admitted, Typed};
 use super::functions::Implicit;
 use super::iteration::{Iterated, Kind as IterKind};
+use super::ordering;
 use super::projection::Consumption;
 use super::{Emitter, Unsupported, sequence::Sequence};
 use crate::{
     analysis::{
         self,
+        aliases::InferredType,
         asynchronous::{self, Kind as AsyncKind},
         dunder::Dunder,
         exceptions::Attribute,
         iterables::Form,
     },
-    hir::resolve::{
-        builtins,
-        ordering::OrderItems,
-        projection::{self, ContainerKind},
-        types as resolve_types,
+    hir::{
+        ops::HirCmpOp,
+        resolve::{
+            builtins, classes as resolve_classes, iteration as resolve_iteration,
+            ordering::{self as resolve_ordering, OrderItems},
+            projection::{self, ContainerKind},
+            types as resolve_types,
+        },
     },
     rust_type::{self, Receivers, RustType},
     syntax,
 };
 
 /// An argument of a builtin function or method.
+#[derive(Clone)]
 pub(super) enum Operand<'e> {
     Expr(&'e Expr),
     /// A value that is already evaluated, with where the code passes it.
@@ -130,6 +139,30 @@ pub(super) fn keyword_args(keywords: &[Keyword]) -> Vec<KeywordArg<'_>> {
             value: Operand::Expr(&keyword.value),
         })
         .collect()
+}
+
+impl Ranged for Operand<'_> {
+    fn range(&self) -> TextRange {
+        Operand::range(self)
+    }
+}
+
+/// An opaque call-site handle passed through emitters that do not import `ruff_python_ast`.
+#[derive(Clone, Copy)]
+pub(super) struct CallSite<'e>(pub(super) &'e ExprCall);
+
+impl Ranged for CallSite<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+pub(super) enum IterForm<'e> {
+    Range,
+    Generator,
+    View(Operand<'e>, &'e str),
+    Members(Operand<'e>),
+    Value,
 }
 
 impl<'db> Emitter<'_, 'db> {
@@ -263,7 +296,7 @@ impl<'db> Emitter<'_, 'db> {
 
     pub(super) fn source_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
         match operand {
-            Operand::Expr(expr) => self.direct_source(expr),
+            Operand::Expr(_) => self.direct_source(operand),
             Operand::Read(_, expr) | Operand::Held(_, expr) => {
                 let value = self.value_operand(operand)?;
                 self.source_of(value, expr.range(), Some(self.python_type(*expr)))
@@ -317,8 +350,8 @@ impl<'db> Emitter<'_, 'db> {
         name: &Ident,
         stored: bool,
     ) -> Result<(TokenStream, TokenStream)> {
-        if let Operand::Expr(expr) = operand {
-            return self.iterable_source(expr, name, stored);
+        if matches!(operand, Operand::Expr(_)) {
+            return self.iterable_source(operand, name, stored);
         }
         let value = self.value_operand(operand)?;
         let python = self.operand_python_type(operand);
@@ -376,9 +409,52 @@ impl<'db> Emitter<'_, 'db> {
         Ok((ty == RustType::Int).then_some(value))
     }
 
+    pub(super) fn form<'e>(&self, iterable: &'e Expr) -> Form<'e> {
+        resolve_iteration::form(&self.resolve(), iterable)
+    }
+
+    pub(super) fn iter_form_operand<'e>(&self, operand: &Operand<'e>) -> IterForm<'e> {
+        let Operand::Expr(expr) = operand else {
+            return IterForm::Value;
+        };
+        match self.form(expr) {
+            Form::Range(_) => IterForm::Range,
+            Form::Generator(_) => IterForm::Generator,
+            Form::View(dict, method) => IterForm::View(Operand::Expr(dict), method),
+            Form::Members(class) => IterForm::Members(Operand::Expr(class)),
+            Form::Value => IterForm::Value,
+        }
+    }
+
+    pub(super) fn range_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
+        let Operand::Expr(expr) = operand else {
+            bail!("{}: expected range call", self.location(operand.start()));
+        };
+        let Form::Range(call) = self.form(expr) else {
+            bail!("{}: expected range call", self.location(operand.start()));
+        };
+        self.range(call)
+    }
+
+    pub(super) fn generator_items_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
+        let Operand::Expr(expr) = operand else {
+            bail!(
+                "{}: expected generator expression",
+                self.location(operand.start())
+            );
+        };
+        let Form::Generator(generator) = self.form(expr) else {
+            bail!(
+                "{}: expected generator expression",
+                self.location(operand.start())
+            );
+        };
+        self.generator_items(generator)
+    }
+
     pub(super) fn iterable_operand(&mut self, operand: &Operand) -> Result<Typed> {
-        if let Operand::Expr(expr) = operand {
-            self.iterable(expr)
+        if matches!(operand, Operand::Expr(_)) {
+            self.iterable(operand)
         } else {
             self.value_operand(operand)
         }
@@ -387,7 +463,7 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn item_type_operand(&self, operand: &Operand) -> RustType {
         match operand {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
-                self.item_type(expr)
+                resolve_iteration::item_type(&self.resolve(), expr)
             }
             Operand::Value(..) => RustType::Value,
         }
@@ -401,8 +477,8 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn iterated_operand<'e>(&mut self, operand: &Operand<'e>) -> Result<Iterated<'e>> {
-        if let Operand::Expr(expr) = operand {
-            return self.iterated(expr);
+        if matches!(operand, Operand::Expr(_)) {
+            return self.iterated(operand);
         }
         let (value, ty) = self.value_operand(operand)?;
         Ok(Iterated {
@@ -456,7 +532,61 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn may_hold_enum_operand(&self, operand: &Operand) -> bool {
-        matches!(operand, Operand::Expr(expr) if self.may_hold_enum(expr))
+        matches!(operand, Operand::Expr(expr) if resolve_classes::may_hold_enum(
+            &self.resolve(),
+            &self.shared.constructed,
+            expr,
+        ))
+    }
+
+    pub(super) fn enumeration_class_operand(&self, operand: &Operand) -> Option<usize> {
+        let (Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr)) = operand
+        else {
+            return None;
+        };
+        let ty = expr.inferred_type(&self.model)?;
+        let (class, true) = self.classes.exact(&self.model, ty, self.class)? else {
+            return None;
+        };
+        let enumeration = &self.classes.entries[class].enumeration;
+        enumeration.is_some().then_some(class)
+    }
+
+    pub(super) fn held_class_operand(&self, operand: &Operand) -> bool {
+        matches!(operand, Operand::Expr(expr) if self.held_class(expr))
+    }
+
+    pub(super) fn class_guard_operand(
+        &mut self,
+        operand: &Operand,
+        action: &str,
+    ) -> Result<ClassGuard> {
+        let Operand::Expr(expr) = operand else {
+            return Ok(ClassGuard::Declared(None));
+        };
+        self.class_guard(expr, action)
+    }
+
+    pub(super) fn undeclared_class_operand(
+        &mut self,
+        operand: &Operand,
+        ty: RustType,
+    ) -> Result<()> {
+        let Operand::Expr(expr) = operand else {
+            return Ok(());
+        };
+        self.undeclared_class(expr, ty)?;
+        Ok(())
+    }
+
+    pub(super) fn inspected_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
+        let Operand::Expr(expr) = operand else {
+            bail!(
+                "{}: expected class expression",
+                self.location(operand.start())
+            );
+        };
+        self.inspected(expr)
     }
 
     pub(super) fn builtin_function_operand(&self, operand: &Operand) -> bool {
@@ -478,6 +608,24 @@ impl<'db> Emitter<'_, 'db> {
         }
     }
 
+    // Report a comparison of two lists or tuples that hold objects whose
+    // methods may not accept each other.
+    pub(super) fn check_ordered_pair(&self, op: HirCmpOp, left: &Expr, right: &Expr) -> Result<()> {
+        resolve_ordering::check_ordered_pair(&self.resolve(), op, left, right)
+            .map_err(ordering::reject)
+    }
+
+    // Report the field that `annotation` declares if it holds objects whose
+    // methods may not accept each other.
+    pub(super) fn check_ordered_field(&self, op: HirCmpOp, annotation: &Expr) -> Result<()> {
+        resolve_ordering::check_ordered_field(&self.resolve(), op, annotation)
+            .map_err(ordering::reject)
+    }
+
+    pub(super) fn ordering_function(&self, function: &Expr) -> Option<&'static str> {
+        resolve_ordering::ordering_function(&self.resolve(), function)
+    }
+
     pub(super) fn ordering_function_operand(&self, operand: &Operand) -> Option<&'static str> {
         let Operand::Expr(expr) = operand else {
             return None;
@@ -492,13 +640,119 @@ impl<'db> Emitter<'_, 'db> {
         args: &[TokenStream],
         types: &OrderItems<'db>,
     ) -> Result<Typed> {
-        let Operand::Expr(expr) = operand else {
-            bail!(
-                "{}: expected ordering function",
-                self.location(operand.start())
-            );
+        self.ordering_value(operand, name, args, types)
+    }
+
+    pub(super) fn order_items_from_call_result(&self, call: CallSite<'_>) -> OrderItems<'db> {
+        OrderItems::from_call_result(&self.resolve(), call.0)
+    }
+
+    pub(super) fn order_items_from_list_operand(&self, receiver: &Operand) -> OrderItems<'db> {
+        let Operand::Expr(expr) = receiver else {
+            return OrderItems::from_exprs(&self.resolve(), &[]);
         };
-        self.ordering_value(expr, name, args, types)
+        OrderItems::from_list_expr(&self.resolve(), expr)
+    }
+
+    pub(super) fn order_items_from_iterable_operand(
+        &self,
+        call: CallSite<'_>,
+        iterable: &Operand,
+        name: &str,
+        keyed: bool,
+        kind: IterKind,
+    ) -> OrderItems<'db> {
+        let Operand::Expr(iterable) = iterable else {
+            return OrderItems::from_exprs(&self.resolve(), &[]);
+        };
+        OrderItems::from_iterable(&self.resolve(), call.0, iterable, name, keyed, kind)
+    }
+
+    pub(super) fn check_ordered_items(
+        &self,
+        items: &OrderItems<'db>,
+        call: CallSite<'_>,
+        name: &str,
+        subject: &Operand,
+    ) -> Result<()> {
+        let Operand::Expr(subject) = subject else {
+            return Ok(());
+        };
+        items
+            .check_ordered(&self.resolve(), call.0, name, subject)
+            .map_err(ordering::reject)
+    }
+
+    pub(super) fn key_function_operand(
+        &mut self,
+        key: &Operand,
+        item: RustType,
+    ) -> Result<(TokenStream, TokenStream, RustType)> {
+        let Operand::Expr(key) = key else {
+            bail!("{}: expected key function", self.location(key.start()));
+        };
+        self.key_function(key, item)
+    }
+
+    pub(super) fn is_builtin_key_operand(&self, key: &Operand) -> bool {
+        matches!(
+            key,
+            Operand::Expr(expr) if self.builtin_function(expr) || self.builtin_method_read(expr).is_some()
+        )
+    }
+
+    pub(super) fn orders_builtin_keys_operand(
+        &self,
+        items: &OrderItems<'db>,
+        key: &Operand,
+        returns: RustType,
+    ) -> bool {
+        let Operand::Expr(key) = key else {
+            return true;
+        };
+        items.orders_builtin_keys(&self.resolve(), key, returns)
+    }
+
+    pub(super) fn builtin_key_name(&self, key: &Operand) -> Result<String> {
+        let Operand::Expr(key) = key else {
+            bail!("{}: expected a builtin", self.location(key.start()));
+        };
+        match key {
+            Expr::Attribute(attr) => match attr.value.as_ref() {
+                Expr::Name(class) => Ok(format!("{}.{}", class.id, attr.attr)),
+                _ => Ok(attr.attr.to_string()),
+            },
+            Expr::Name(name) => Ok(name.id.to_string()),
+            _ => bail!("{}: expected a builtin", self.location(key.start())),
+        }
+    }
+
+    pub(super) fn check_key_return_operand(
+        &self,
+        call: CallSite<'_>,
+        key: &Operand,
+        name: &str,
+    ) -> Result<()> {
+        let Operand::Expr(key) = key else {
+            return Ok(());
+        };
+        resolve_ordering::check_key_return(&self.resolve(), call.0, key, name)
+            .map_err(ordering::reject)
+    }
+
+    pub(super) fn check_ordering_value_operand(
+        &self,
+        types: &OrderItems<'db>,
+        function: &Operand,
+        name: &str,
+        single: bool,
+    ) -> Result<()> {
+        let Operand::Expr(function) = function else {
+            return Ok(());
+        };
+        types
+            .check_ordering_value(&self.resolve(), function, name, single)
+            .map_err(ordering::reject)
     }
 
     pub(super) fn order_items_from_operands(&self, iterables: &[Operand]) -> OrderItems<'db> {

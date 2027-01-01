@@ -138,7 +138,14 @@ impl Emitter<'_, '_> {
             return self.dict_from_keys(call, &args);
         }
         if attr.attr.as_str() == "sort" && self.ty(attr.value.as_ref())? == List {
-            return self.sort(call, attr);
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.sort(
+                super::operands::CallSite(call),
+                &Operand::Expr(&attr.value),
+                &pos,
+                &kw,
+            );
         }
         if builtins::bytes_class_method(&self.model, &call.func) {
             let args = super::operands::positional_args(args);
@@ -180,7 +187,15 @@ impl Emitter<'_, '_> {
             return Ok((quote!(#made.shared()), RustType::Exception));
         }
         if matches!(name.id.as_str(), "min" | "max") {
-            return self.extreme(call, name.id.as_str(), inferred);
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.extreme(
+                super::operands::CallSite(call),
+                &pos,
+                &kw,
+                name.id.as_str(),
+                inferred,
+            );
         }
         if name.id.as_str() == "aiter"
             && let [iterable] = args
@@ -188,7 +203,9 @@ impl Emitter<'_, '_> {
             return self.aiter(&Operand::Expr(iterable), inferred);
         }
         if name.id.as_str() == "sorted" {
-            return self.sorted(call);
+            let pos = super::operands::positional_args(args);
+            let kw = super::operands::keyword_args(&call.arguments.keywords);
+            return self.sorted(super::operands::CallSite(call), &pos, &kw);
         }
         if name.id.as_str() == "print" {
             let print = self.print(call)?;
@@ -898,7 +915,7 @@ impl Emitter<'_, '_> {
             )),
             ("iter", [arg]) => {
                 let value = match arg {
-                    Operand::Expr(expr) => self.iterable(expr)?,
+                    Operand::Expr(expr) => self.iterable(&Operand::Expr(expr))?,
                     _ => self.value_operand(arg)?,
                 };
                 let Some(iterable) = expr::convert(value, RustType::Iterable) else {

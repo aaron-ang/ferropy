@@ -914,7 +914,8 @@ impl Emitter<'_, '_> {
                 }
             }
             _ => {
-                let Iterated { value: code, kind } = self.iterated(value)?;
+                let Iterated { value: code, kind } =
+                    self.iterated(&super::operands::Operand::Expr(value))?;
                 let code = match kind {
                     Kind::Typed(RustType::Tuple | RustType::Value | RustType::Union(_), _) => code,
                     Kind::Typed(ty, _)

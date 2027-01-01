@@ -130,7 +130,11 @@ impl Emitter<'_, '_> {
         if self.gated(stmt) || analysis::unreachable(&self.model, stmt.range()) {
             return Ok(None);
         }
-        if self.member_statement(class, stmt)? {
+        let assign_target = match stmt {
+            Stmt::Assign(assign) => Some(assign.targets[0].range()),
+            _ => None,
+        };
+        if self.member_statement(class, assign_target)? {
             return Ok(None);
         }
         let field = self.field_statement(class, stmt)?;

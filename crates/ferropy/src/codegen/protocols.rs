@@ -158,7 +158,7 @@ impl Emitter<'_, '_> {
             }
             // A class without a `__bool__` in its metaclass is true.
             Form::Members(class) => {
-                let members = self.enum_members(class)?;
+                let members = self.enum_members(&Operand::Expr(class))?;
                 Some(quote!({ let _ = #members; true }))
             }
             Form::Generator(_) | Form::Value => None,
@@ -178,7 +178,7 @@ impl Emitter<'_, '_> {
                 return Ok(quote!(#dict.length()));
             }
             Form::Members(class) => {
-                let members = self.enum_members(class)?;
+                let members = self.enum_members(&Operand::Expr(class))?;
                 return Ok(quote!(#members.length()));
             }
             Form::Generator(_) | Form::Value => {}
@@ -335,7 +335,7 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         let form = self.operand_form(haystack);
         if let Form::Members(class) = form
-            && Some(self.operand_type(needle)?) != self.member_type(class)
+            && Some(self.operand_type(needle)?) != self.member_type(&Operand::Expr(class))
         {
             // Python 3.12 and later look for a member with the value too.
             let construct = "`in` on an enum for a value that ty does not type as its member";
@@ -350,7 +350,7 @@ impl Emitter<'_, '_> {
             return Ok(sequence.value(test));
         }
         if let Form::Members(class) = form {
-            let members = self.enum_members(class)?;
+            let members = self.enum_members(&Operand::Expr(class))?;
             return Ok(sequence.value(quote!({ let _ = (&#needle, #members); true })));
         }
         let iterated = self.iterated_operand(haystack)?;

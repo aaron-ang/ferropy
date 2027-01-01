@@ -316,7 +316,10 @@ impl Emitter<'_, '_> {
                 let (setup, function) = self.function_argument(arg, callable)?;
                 (setup, (function, sig.params[index]))
             }
-            RustType::Iterable => (TokenStream::new(), self.iterable(arg)?),
+            RustType::Iterable => (
+                TokenStream::new(),
+                self.iterable(&super::operands::Operand::Expr(arg))?,
+            ),
             RustType::Function if matches!(self.ty(arg), Ok(RustType::Class)) => {
                 let function = self.expected(arg, RustType::Function)?;
                 (TokenStream::new(), (function, RustType::Function))
