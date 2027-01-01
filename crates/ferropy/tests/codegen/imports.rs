@@ -852,3 +852,471 @@ fn rejects_reads_of_a_class_that_several_imports_bind() {
     input.py:10:21: error[unsupported-operation] reading the class `Failure`, which several statements can bind is not supported
     ");
 }
+
+#[test]
+fn lazy_imports_run_on_first_use_only() {
+    differential::compare_since(
+        "3.15",
+        [
+            (
+                "input.py",
+                indoc! {"
+                    lazy import m1
+                    lazy import m2 as alias
+                    lazy from m3 import f, val, Boxed
+                    lazy from m4 import g as h
+                    lazy import unused1
+                    lazy from unused2 import never
+
+
+                    def arg(label: str) -> int:
+                        print('arg', label)
+                        return 10
+
+
+                    def call_in_fn() -> int:
+                        return alias.triple(2) + h()
+
+
+                    print('start')
+                    print(m1.add(arg('m1')))
+                    print(m1.add(arg('m1-again')))
+                    print(f(arg('f')))
+                    print(val)
+                    print(Boxed(3).n)
+                    print(call_in_fn())
+                    print(call_in_fn())
+                "},
+            ),
+            (
+                "m1.py",
+                indoc! {"
+                    print('init m1')
+
+
+                    def add(n: int) -> int:
+                        return n + 1
+                "},
+            ),
+            (
+                "m2.py",
+                indoc! {"
+                    print('init m2')
+
+
+                    def triple(n: int) -> int:
+                        return n * 3
+                "},
+            ),
+            (
+                "m3.py",
+                indoc! {"
+                    print('init m3')
+                    val: int = 42
+
+
+                    def f(n: int) -> int:
+                        return n + 2
+
+
+                    class Boxed:
+                        def __init__(self, n: int) -> None:
+                            self.n = n
+                "},
+            ),
+            (
+                "m4.py",
+                indoc! {"
+                    print('init m4')
+
+
+                    def g() -> int:
+                        return 5
+                "},
+            ),
+            ("unused1.py", "print('init unused1')\n"),
+            ("unused2.py", "print('init unused2')\nnever: int = 0\n"),
+        ],
+    );
+}
+
+#[test]
+fn lazy_from_resolves_each_name_independently_and_eagerly_when_loaded() {
+    differential::compare_since(
+        "3.15",
+        [
+            (
+                "input.py",
+                indoc! {"
+                    lazy from m1 import x, y, bump
+                    lazy from consts import ANSWER
+
+                    print('before')
+                    print(x)
+                    bump()
+                    print(x, y)
+
+                    import m2
+
+                    lazy from m2 import z
+
+                    m2.bump()
+                    print(z, m2.z)
+                    print(ANSWER)
+                "},
+            ),
+            (
+                "m1.py",
+                indoc! {"
+                    print('init m1')
+                    x: int = 1
+                    y: int = 10
+
+
+                    def bump() -> None:
+                        global x, y
+                        x = 2
+                        y = 20
+                "},
+            ),
+            (
+                "m2.py",
+                indoc! {"
+                    print('init m2')
+                    z: int = 100
+
+
+                    def bump() -> None:
+                        global z
+                        z = 200
+                "},
+            ),
+            (
+                "consts.py",
+                indoc! {"
+                    from typing import Final
+
+                    print('init consts')
+                    ANSWER: Final = 77
+                "},
+            ),
+        ],
+    );
+}
+
+#[test]
+fn lazy_imports_rebound_before_use_never_run() {
+    differential::compare_since(
+        "3.15",
+        [
+            (
+                "input.py",
+                indoc! {"
+                    lazy from m1 import x
+                    x = 99
+                    print(x)
+                "},
+            ),
+            ("m1.py", "print('init m1')\nx: int = 1\n"),
+        ],
+    );
+}
+
+#[test]
+fn lazy_import_errors_propagate_and_retry() {
+    differential::compare_since(
+        "3.15",
+        [
+            (
+                "input.py",
+                indoc! {"
+                    lazy import failing
+                    lazy from failing2 import val
+                    lazy import flaky
+
+                    print('after lazy statements')
+                    for i in range(2):
+                        try:
+                            print(failing.f())
+                        except ValueError as e:
+                            print('failing', i, e)
+
+                    for i in range(2):
+                        try:
+                            print(val)
+                        except ValueError as e:
+                            print('failing2', i, e)
+
+                    for i in range(2):
+                        try:
+                            print('flaky', i, flaky.ok())
+                        except RuntimeError as e:
+                            print('flaky err', i, e)
+                "},
+            ),
+            (
+                "failing.py",
+                indoc! {"
+                    print('init failing')
+                    if len('a') == 1:
+                        raise ValueError('boom1')
+
+
+                    def f() -> int:
+                        return 1
+                "},
+            ),
+            (
+                "failing2.py",
+                indoc! {"
+                    print('init failing2')
+                    if len('a') == 1:
+                        raise ValueError('boom2')
+                    val: int = 1
+                "},
+            ),
+            (
+                "state.py",
+                indoc! {"
+                    attempts: int = 0
+
+
+                    def next_attempt() -> int:
+                        global attempts
+                        attempts = attempts + 1
+                        return attempts
+                "},
+            ),
+            (
+                "flaky.py",
+                indoc! {"
+                    import state
+
+                    print('init flaky')
+                    if state.next_attempt() == 1:
+                        raise RuntimeError('first try')
+
+
+                    def ok() -> int:
+                        return 123
+                "},
+            ),
+        ],
+    );
+}
+
+#[test]
+fn lazy_dotted_and_submodule_imports() {
+    differential::compare_since(
+        "3.15",
+        [
+            (
+                "input.py",
+                indoc! {"
+                    lazy import pkg1.sub
+                    lazy import pkg2.sub as s2
+                    lazy from pkg3 import sub1, sub2
+                    lazy from pkg4.sub import val4
+
+                    print('before')
+                    print(pkg1.x)
+                    print('after pkg1.x')
+                    print(pkg1.sub.val)
+                    print(s2.val)
+                    print(sub1.val)
+                    print(val4)
+                "},
+            ),
+            ("pkg1/__init__.py", "print('init pkg1')\nx: int = 10\n"),
+            ("pkg1/sub.py", "print('init pkg1.sub')\nval: int = 11\n"),
+            ("pkg2/__init__.py", "print('init pkg2')\n"),
+            ("pkg2/sub.py", "print('init pkg2.sub')\nval: int = 22\n"),
+            ("pkg3/__init__.py", "print('init pkg3')\n"),
+            ("pkg3/sub1.py", "print('init pkg3.sub1')\nval: int = 31\n"),
+            ("pkg3/sub2.py", "print('init pkg3.sub2')\nval: int = 32\n"),
+            ("pkg4/__init__.py", "print('init pkg4')\n"),
+            ("pkg4/sub.py", "print('init pkg4.sub')\nval4: int = 44\n"),
+        ],
+    );
+}
+
+#[test]
+fn lazy_imports_transitive_and_circular() {
+    differential::compare_since(
+        "3.15",
+        [
+            (
+                "input.py",
+                indoc! {"
+                    import mid1
+                    print('after mid1')
+                    print(mid1.f(), mid1.x)
+
+                    from mid2 import f as f2
+                    print('after mid2')
+                    print(f2())
+
+                    import mid3
+                    print('after mid3')
+                    lazy from mid3 import f as f3
+                    print('after lazy from mid3')
+                    print(f3())
+
+                    import cyc_a
+                    print('after cyc_a')
+                    print(cyc_a.call_b())
+                "},
+            ),
+            (
+                "leaf1.py",
+                indoc! {"
+                    print('init leaf1')
+                    x: int = 7
+
+
+                    def f() -> int:
+                        return 1
+                "},
+            ),
+            (
+                "mid1.py",
+                indoc! {"
+                    lazy from leaf1 import f, x
+                    print('init mid1')
+                "},
+            ),
+            (
+                "leaf2.py",
+                indoc! {"
+                    print('init leaf2')
+
+
+                    def f() -> int:
+                        return 2
+                "},
+            ),
+            (
+                "mid2.py",
+                indoc! {"
+                    lazy from leaf2 import f
+                    print('init mid2')
+                "},
+            ),
+            (
+                "leaf3.py",
+                indoc! {"
+                    print('init leaf3')
+
+
+                    def f() -> int:
+                        return 3
+                "},
+            ),
+            (
+                "mid3.py",
+                indoc! {"
+                    lazy from leaf3 import f
+                    print('init mid3')
+                "},
+            ),
+            (
+                "cyc_a.py",
+                indoc! {"
+                    lazy import cyc_b
+                    print('init cyc_a')
+
+
+                    def fa() -> int:
+                        return 10
+
+
+                    def call_b() -> int:
+                        return cyc_b.fb()
+                "},
+            ),
+            (
+                "cyc_b.py",
+                indoc! {"
+                    lazy import cyc_a
+                    print('init cyc_b')
+
+
+                    def fb() -> int:
+                        return cyc_a.fa() + 5
+                "},
+            ),
+        ],
+    );
+}
+
+#[test]
+fn lazy_imports_stdlib_and_typing() {
+    differential::compare_since(
+        "3.15",
+        indoc! {"
+            lazy import math
+            lazy from math import sqrt, pi
+            lazy from typing import Final, TYPE_CHECKING
+
+            if TYPE_CHECKING:
+                lazy from typing import Literal
+
+            X: Final = 4
+            print(int(math.sqrt(9)), int(sqrt(16)), pi > 3.0, X)
+        "},
+    );
+}
+
+#[test]
+fn lazy_import_in_block_read_by_function() {
+    differential::compare_since(
+        "3.15",
+        [
+            (
+                "input.py",
+                indoc! {"
+                    def read_m() -> int:
+                        return m.f()
+
+
+                    def read_x() -> int:
+                        return x
+
+
+                    if len('a') == 2:
+                        lazy import m
+                        lazy from m import x
+
+                    try:
+                        print(read_m())
+                    except NameError:
+                        print('m unbound')
+
+                    try:
+                        print(read_x())
+                    except NameError:
+                        print('x unbound')
+
+                    if len('a') == 1:
+                        lazy import m
+                        lazy from m import x
+
+                    print('before call')
+                    print(read_m())
+                    print(read_x())
+                "},
+            ),
+            (
+                "m.py",
+                indoc! {"
+                    print('init m')
+                    x: int = 12
+
+
+                    def f() -> int:
+                        return 34
+                "},
+            ),
+        ],
+    );
+}

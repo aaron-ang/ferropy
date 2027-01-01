@@ -195,36 +195,47 @@ fn report_on(program: impl Into<Program>, release: &str) -> String {
 }
 
 #[test]
-fn lazy_imports_are_rejected_without_second_errors() {
-    let errors = report_on(
+fn lazy_imports_check_external_and_version_rules() {
+    let external = report_on(
+        [(
+            "input.py",
+            indoc! {"
+                lazy import json
+                lazy from json import loads
+                print(json.dumps(1))
+                print(loads('1'))
+            "},
+        )],
+        "3.15",
+    );
+    insta::assert_snapshot!(external, @"
+    input.py:1:13: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
+    input.py:2:11: error[unsupported-syntax] importing `json` from outside the source root is not supported yet
+    ");
+
+    let before_315 = report_on(
         [
-            (
-                "input.py",
-                indoc! {"
-                    lazy import util
-                    lazy from util import f
-                    print(util.g())
-                    print(f())
-                "},
-            ),
-            (
-                "util.py",
-                indoc! {"
-                    def f() -> int:
-                        return 1
+            ("input.py", "lazy import util\nprint(util.f())\n"),
+            ("util.py", "def f() -> int:\n    return 1\n"),
+        ],
+        "3.14",
+    );
+    assert!(
+        before_315.contains("invalid-syntax"),
+        "expected syntax error on 3.14, got:\n{before_315}"
+    );
 
-
-                    def g() -> int:
-                        return 2
-                "},
-            ),
+    let in_function = report_on(
+        [
+            ("input.py", "def g() -> None:\n    lazy import util\n"),
+            ("util.py", "def f() -> int:\n    return 1\n"),
         ],
         "3.15",
     );
-    insta::assert_snapshot!(errors, @"
-    input.py:1:1: error[unsupported-syntax] `lazy import` statement is not supported yet
-    input.py:2:1: error[unsupported-syntax] `lazy from` import statement is not supported yet
-    ");
+    assert!(
+        in_function.contains("invalid-syntax"),
+        "expected syntax error for lazy import in function, got:\n{in_function}"
+    );
 }
 
 #[test]

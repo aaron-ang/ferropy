@@ -201,7 +201,12 @@ impl Emitter<'_, '_> {
             return Err(Unsupported::operation(node, construct));
         };
         let mut guard = self.guard_module(&attr.value)?;
-        if self.program.modules[module].cyclic || (sig.block && sig.module == module) {
+        if self.program.modules[module].cyclic
+            || (sig.block && sig.module == module)
+            || self.program.modules[module]
+                .lazy_names
+                .contains(attr.attr.as_str())
+        {
             let (check, _) = self.read_global(
                 module,
                 attr.attr.as_str(),

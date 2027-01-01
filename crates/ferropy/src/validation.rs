@@ -594,7 +594,7 @@ impl<'a> Visitor<'a> for Validator<'a, '_> {
             Stmt::Import(import) => {
                 for alias in &import.names {
                     let rejected = self.import(Some(&alias.name), 0, alias.range());
-                    if rejected || import.is_lazy {
+                    if rejected {
                         let name = alias.asname.as_ref().unwrap_or(&alias.name);
                         self.tainted.insert(name.range());
                     }

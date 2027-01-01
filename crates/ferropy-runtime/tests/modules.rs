@@ -107,3 +107,93 @@ fn only_the_first_thread_enters_a_library() {
         .unwrap();
     assert_eq!(other.unwrap_err().kind(), ExceptionKind::RuntimeError);
 }
+
+#[test]
+fn module_loaded_tracks_running_and_done() {
+    thread_local! {
+        static LOADED: Module = const { Module::new() };
+    }
+    assert!(!Module::loaded(&LOADED));
+    assert!(Module::start(&LOADED));
+    assert!(Module::loaded(&LOADED));
+    Module::finish(&LOADED);
+    assert!(Module::loaded(&LOADED));
+    Module::fail(&LOADED);
+    assert!(!Module::loaded(&LOADED));
+}
+
+#[test]
+fn lazy_global_resolves_once_on_first_read() {
+    thread_local! {
+        static LAZY: Global<i64> = const { Global::new() };
+        static CALLS: RefCell<usize> = const { RefCell::new(0) };
+    }
+    Global::store_lazy(&LAZY, || {
+        CALLS.with_borrow_mut(|count| *count += 1);
+        Ok(42)
+    });
+    assert_eq!(CALLS.with_borrow(|count| *count), 0);
+    assert_eq!(Global::try_bound(&LAZY), None);
+    assert_eq!(CALLS.with_borrow(|count| *count), 0);
+    assert_eq!(Global::name(&LAZY, "x").unwrap(), 42);
+    assert_eq!(CALLS.with_borrow(|count| *count), 1);
+    assert_eq!(Global::try_bound(&LAZY), Some(42));
+    assert_eq!(Global::name(&LAZY, "x").unwrap(), 42);
+    assert_eq!(CALLS.with_borrow(|count| *count), 1);
+}
+
+#[test]
+fn lazy_global_retries_after_resolver_error() {
+    thread_local! {
+        static RETRY: Global<i64> = const { Global::new() };
+        static MISSING: Global<i64> = const { Global::new() };
+        static ATTEMPTS: RefCell<usize> = const { RefCell::new(0) };
+    }
+    Global::store_lazy(&RETRY, || {
+        let attempt = ATTEMPTS.with_borrow_mut(|count| {
+            *count += 1;
+            *count
+        });
+        if attempt == 1 {
+            Global::import(&MISSING, "m", "x")
+        } else {
+            Ok(7)
+        }
+    });
+    assert_eq!(
+        Global::name(&RETRY, "x").unwrap_err().kind(),
+        ExceptionKind::ImportError
+    );
+    assert_eq!(Global::name(&RETRY, "x").unwrap(), 7);
+    assert_eq!(ATTEMPTS.with_borrow(|count| *count), 2);
+}
+
+#[test]
+fn lazy_global_overwritten_or_deleted_never_runs() {
+    thread_local! {
+        static OVERWRITTEN: Global<i64> = const { Global::new() };
+        static DELETED: Global<i64> = const { Global::new() };
+        static RAN: RefCell<bool> = const { RefCell::new(false) };
+    }
+    Global::store_lazy(&OVERWRITTEN, || {
+        RAN.with_borrow_mut(|ran| *ran = true);
+        Ok(1)
+    });
+    Global::store(&OVERWRITTEN, 99);
+    assert_eq!(Global::name(&OVERWRITTEN, "x").unwrap(), 99);
+
+    Global::store_lazy(&DELETED, || {
+        RAN.with_borrow_mut(|ran| *ran = true);
+        Ok(2)
+    });
+    Global::delete(&DELETED, "y").unwrap();
+    assert_eq!(
+        Global::delete(&DELETED, "y").unwrap_err().kind(),
+        ExceptionKind::NameError
+    );
+    assert_eq!(
+        Global::name(&DELETED, "y").unwrap_err().kind(),
+        ExceptionKind::NameError
+    );
+    assert!(!RAN.with_borrow(|ran| *ran));
+}

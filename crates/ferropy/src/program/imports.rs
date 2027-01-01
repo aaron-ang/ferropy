@@ -72,6 +72,8 @@ fn walk_imports(body: &[Stmt], reach: Reach) -> Vec<(&Stmt, bool)> {
     impl<'a> Visitor<'a> for Imports<'a> {
         fn visit_stmt(&mut self, stmt: &'a Stmt) {
             match stmt {
+                Stmt::Import(import) if self.reach == Reach::Eager && import.is_lazy => {}
+                Stmt::ImportFrom(import) if self.reach == Reach::Eager && import.is_lazy => {}
                 Stmt::Import(_) | Stmt::ImportFrom(_) => self.found.push((stmt, self.deferred)),
                 Stmt::ClassDef(_) if self.reach == Reach::Namespace => {}
                 Stmt::FunctionDef(_) if matches!(self.reach, Reach::Namespace | Reach::Eager) => {}

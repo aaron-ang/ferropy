@@ -30,6 +30,31 @@ pub(super) enum Access {
     Import,
 }
 
+// How a `lazy from` reads an already-bound value when the source module is
+// already loaded.
+pub(super) enum BoundGlobal {
+    Constant(Typed),
+    Slot { path: TokenStream, value: Typed },
+}
+
+fn narrow_global(load: TokenStream, storage: RustType, narrowed: RustType) -> Result<Typed> {
+    let value = match storage {
+        RustType::Optional(_) if narrowed == RustType::None => {
+            (expr::discard(&load, quote!(())), RustType::None)
+        }
+        RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
+            (quote!(#load.unwrap()), *inner)
+        }
+        RustType::Value | RustType::Union(_) if narrowed != storage => expr::unbox(load, narrowed)?,
+        // An iterable that holds a generator passes over its items.
+        RustType::Iterable if narrowed == RustType::Generator => {
+            (quote!(#load.iter()), RustType::Generator)
+        }
+        _ => (load, storage),
+    };
+    expr::cast(value, narrowed)
+}
+
 #[derive(Clone)]
 pub(super) struct Local {
     slot: usize,
@@ -566,13 +591,15 @@ impl Emitter<'_, '_> {
         ))
     }
 
-    // Imported modules retain every name. The entry retains globals read by functions.
+    // Imported modules retain every name. The entry retains globals read by
+    // functions or bound by a lazy import.
     pub(super) fn is_global(&self, name: &str) -> bool {
         self.module != 0
             || self
                 .shared
                 .globals
                 .contains_key(&(self.module, name.to_owned()))
+            || self.program.modules[self.module].lazy_names.contains(name)
     }
 
     // Return the path and storage of a module-level name kept as state,
@@ -652,23 +679,28 @@ impl Emitter<'_, '_> {
             Access::Attribute => quote!(rt::Global::attribute(&#path, #owner, #name)?),
             Access::Import => quote!(rt::Global::import(&#path, #owner, #name)?),
         };
-        let value = match storage {
-            RustType::Optional(_) if narrowed == RustType::None => {
-                (expr::discard(&load, quote!(())), RustType::None)
-            }
-            RustType::Optional(inner) if !matches!(narrowed, RustType::Optional(_)) => {
-                (quote!(#load.unwrap()), *inner)
-            }
-            RustType::Value | RustType::Union(_) if narrowed != storage => {
-                expr::unbox(load, narrowed)?
-            }
-            // An iterable that holds a generator passes over its items.
-            RustType::Iterable if narrowed == RustType::Generator => {
-                (quote!(#load.iter()), RustType::Generator)
-            }
-            _ => (load, storage),
+        narrow_global(load, storage, narrowed)
+    }
+
+    // Read an already-bound value from `module`'s state for a `lazy from`
+    // statement when `module` is already loaded.
+    pub(super) fn read_bound_global(
+        &mut self,
+        module: usize,
+        name: &str,
+        narrowed: RustType,
+    ) -> Result<BoundGlobal> {
+        if let Some(constant) = self.read_constant(module, name, narrowed) {
+            return Ok(BoundGlobal::Constant(constant));
+        }
+        let (path, storage) = self.global(module, name, narrowed);
+        let storage = if holds(storage, narrowed) {
+            storage
+        } else {
+            self.widen_global(module, name, narrowed)
         };
-        expr::cast(value, narrowed)
+        let value = narrow_global(quote!(bound), storage, narrowed)?;
+        Ok(BoundGlobal::Slot { path, value })
     }
 
     // Widen a local's storage so it also holds `ty`, and return the storage.
@@ -835,9 +867,10 @@ impl Emitter<'_, '_> {
         if global {
             let (path, _) = self.global(self.module, key, RustType::None);
             if rebound {
-                self.push(quote!(rt::Global::name(&#path, #key)?;));
+                self.push(quote!(rt::Global::delete(&#path, #key)?;));
+            } else {
+                self.push(quote!(rt::Global::clear(&#path);));
             }
-            self.push(quote!(rt::Global::clear(&#path);));
         } else if let Some(local) = self.locals.get(key) {
             let id = local.id();
             if local.cell() {

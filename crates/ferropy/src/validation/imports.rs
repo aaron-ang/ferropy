@@ -34,12 +34,7 @@ impl<'a> Validator<'a, '_> {
 
     pub(super) fn visit_import_from(&mut self, import: &'a StmtImportFrom) {
         let range = import.module.as_ref().map_or(import.range(), Ranged::range);
-        if import.is_lazy {
-            // The gate rejects a lazy import, and the names it binds are
-            // unchecked, as those of a rejected import are.
-            self.import(import.module.as_deref(), import.level, range);
-            self.taint_names(&import.names);
-        } else if !Self::traceback_import(import)
+        if !Self::traceback_import(import)
             && self.import(import.module.as_deref(), import.level, range)
         {
             self.taint_names(&import.names);
