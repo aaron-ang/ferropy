@@ -4,13 +4,19 @@
 //! directly.
 
 use ruff_python_ast::{
-    Expr, ExprAttribute, ExprCall, ExprLambda, ExprName, ExprStarred, Keyword, Parameter,
-    ParameterWithDefault, StmtFunctionDef,
+    Alias, Arguments, AtomicNodeIndex, Comprehension, Decorator, ExceptHandler,
+    ExceptHandlerExceptHandler, Expr, ExprAttribute, ExprCall, ExprDictComp, ExprGenerator,
+    ExprLambda, ExprList, ExprListComp, ExprName, ExprSetComp, ExprStarred, ExprTuple, Keyword,
+    Parameter, ParameterWithDefault, Pattern, PatternMatchAs, PatternMatchClass,
+    PatternMatchMapping, PatternMatchOr, PatternMatchSequence, PatternOrKeyword, Singleton, Stmt,
+    StmtAssert, StmtFor, StmtFunctionDef, StmtImport, StmtImportFrom, StmtRaise, StmtTry, StmtWith,
+    WithItem,
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::types::Type;
 
 use crate::analysis::{Model, aliases::InferredType};
+use crate::program;
 
 /// Opaque handle to a Python expression node.
 #[derive(Clone, Copy)]
@@ -52,6 +58,132 @@ pub(crate) struct ParamWithDefaultNode<'a>(pub(in crate::hir) &'a ParameterWithD
 #[derive(Clone, Copy)]
 pub(crate) struct KeywordNode<'a>(pub(in crate::hir) &'a Keyword);
 
+/// Owned opaque handle to a Python name expression node (for `'static` frame storage).
+#[derive(Clone)]
+pub(crate) struct OwnedNameNode(pub(in crate::hir) ExprName);
+
+/// Opaque handle to a Python comprehension clause node.
+#[derive(Clone, Copy)]
+pub(crate) struct ComprehensionNode<'a>(pub(in crate::hir) &'a Comprehension);
+
+/// Opaque handle to a Python list comprehension node.
+#[derive(Clone, Copy)]
+pub(crate) struct ListCompNode<'a>(pub(in crate::hir) &'a ExprListComp);
+
+/// Opaque handle to a Python set comprehension node.
+#[derive(Clone, Copy)]
+pub(crate) struct SetCompNode<'a>(pub(in crate::hir) &'a ExprSetComp);
+
+/// Opaque handle to a Python dict comprehension node.
+#[derive(Clone, Copy)]
+pub(crate) struct DictCompNode<'a>(pub(in crate::hir) &'a ExprDictComp);
+
+/// Opaque handle to a Python generator expression node.
+#[derive(Clone, Copy)]
+pub(crate) struct GeneratorNode<'a>(pub(in crate::hir) &'a ExprGenerator);
+
+/// Opaque handle to a Python `for` statement node.
+#[derive(Clone, Copy)]
+pub(crate) struct ForNode<'a>(pub(in crate::hir) &'a StmtFor);
+
+/// Opaque handle to a slice of Python statements.
+#[derive(Clone, Copy)]
+pub(crate) struct StmtSliceNode<'a>(pub(in crate::hir) &'a [Stmt]);
+
+/// Owned synthetic `ExprCall` handle (e.g. zero-arg exception instantiation).
+pub(crate) struct OwnedCallNode(pub(in crate::hir) ExprCall);
+
+/// Opaque handle to a Python pattern node.
+#[derive(Clone, Copy)]
+pub(crate) struct PatternNode<'a>(pub(in crate::hir) &'a Pattern);
+
+/// Opaque handle to a Python sequence pattern node.
+#[derive(Clone, Copy)]
+pub(crate) struct MatchSeqNode<'a>(pub(in crate::hir) &'a PatternMatchSequence);
+
+/// Opaque handle to a Python mapping pattern node.
+#[derive(Clone, Copy)]
+pub(crate) struct MatchMapNode<'a>(pub(in crate::hir) &'a PatternMatchMapping);
+
+/// Opaque handle to a Python class pattern node.
+#[derive(Clone, Copy)]
+pub(crate) struct MatchClassNode<'a>(pub(in crate::hir) &'a PatternMatchClass);
+
+/// Opaque handle to a Python OR pattern node.
+#[derive(Clone, Copy)]
+pub(crate) struct MatchOrNode<'a>(pub(in crate::hir) &'a PatternMatchOr);
+
+/// Singleton literal in a `match` pattern.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HirSingleton {
+    None,
+    True,
+    False,
+}
+
+/// View of a `match` pattern without exposing `ruff_python_ast::Pattern`.
+pub(crate) enum HirPattern<'a> {
+    Value(ExprNode<'a>),
+    Singleton(HirSingleton),
+    Sequence(MatchSeqNode<'a>),
+    Mapping(MatchMapNode<'a>),
+    As {
+        pattern: Option<PatternNode<'a>>,
+        name: Option<(&'a str, TextRange)>,
+    },
+    Or(MatchOrNode<'a>),
+    Class(MatchClassNode<'a>),
+    Star,
+}
+
+/// Opaque handle to a Python `from ... import ...` statement node.
+#[derive(Clone, Copy)]
+pub(crate) struct ImportFromNode<'a>(pub(in crate::hir) &'a StmtImportFrom);
+
+/// Opaque handle to a Python import alias node.
+#[derive(Clone, Copy)]
+pub(crate) struct AliasNode<'a>(pub(in crate::hir) &'a Alias);
+
+/// Opaque handle to a Python `raise` statement node.
+#[derive(Clone, Copy)]
+pub(crate) struct RaiseNode<'a>(pub(in crate::hir) &'a StmtRaise);
+
+/// Opaque handle to a Python `assert` statement node.
+#[derive(Clone, Copy)]
+pub(crate) struct AssertNode<'a>(pub(in crate::hir) &'a StmtAssert);
+
+/// Opaque handle to a Python `try` statement node.
+#[derive(Clone, Copy)]
+pub(crate) struct TryNode<'a>(pub(in crate::hir) &'a StmtTry);
+
+/// Opaque handle to a Python `with` statement node.
+#[derive(Clone, Copy)]
+pub(crate) struct WithNode<'a>(pub(in crate::hir) &'a StmtWith);
+
+/// Opaque handle to a Python `with` item node.
+#[derive(Clone, Copy)]
+pub(crate) struct WithItemNode<'a>(pub(in crate::hir) &'a WithItem);
+
+/// Opaque handle to a Python decorator node.
+#[derive(Clone, Copy)]
+pub(crate) struct DecoratorNode<'a>(pub(in crate::hir) &'a Decorator);
+
+/// Opaque handle to a Python `import` statement node.
+#[derive(Clone, Copy)]
+pub(crate) struct ImportNode<'a>(pub(in crate::hir) &'a StmtImport);
+
+/// Opaque handle to a Python `except` handler node.
+#[derive(Clone, Copy)]
+pub(crate) struct ExceptHandlerNode<'a>(pub(in crate::hir) &'a ExceptHandlerExceptHandler);
+
+/// Opaque handle to an import statement (`import` or `from ... import`).
+#[derive(Clone, Copy)]
+pub(crate) enum ImportStmtNode<'a> {
+    Import(ImportNode<'a>),
+    ImportFrom(ImportFromNode<'a>),
+    Other,
+}
+
 impl<'a> ExprNode<'a> {
     pub(crate) fn from_ast(expr: &'a Expr) -> Self {
         Self(expr)
@@ -67,6 +199,19 @@ impl<'a> ExprNode<'a> {
 
     pub(crate) fn is_starred(self) -> bool {
         self.0.is_starred_expr()
+    }
+
+    pub(crate) fn is_generator(self) -> bool {
+        self.0.is_generator_expr()
+    }
+
+    pub(crate) fn sequence_elts(self) -> Option<Vec<ExprNode<'a>>> {
+        match self.0 {
+            Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
+                Some(elts.iter().map(ExprNode).collect())
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn as_name(self) -> Option<NameNode<'a>> {
@@ -96,6 +241,34 @@ impl<'a> ExprNode<'a> {
             _ => None,
         }
     }
+
+    pub(crate) fn as_call(self) -> Option<CallNode<'a>> {
+        match self.0 {
+            Expr::Call(call) => Some(CallNode(call)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn string_literal(self) -> Option<&'a str> {
+        match self.0 {
+            Expr::StringLiteral(literal) => Some(literal.value.to_str()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn subscript_parts(self) -> Option<(ExprNode<'a>, ExprNode<'a>)> {
+        match self.0 {
+            Expr::Subscript(sub) => Some((ExprNode(&sub.value), ExprNode(&sub.slice))),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn binop_parts(self) -> Option<(ExprNode<'a>, ExprNode<'a>)> {
+        match self.0 {
+            Expr::BinOp(bin) => Some((ExprNode(&bin.left), ExprNode(&bin.right))),
+            _ => None,
+        }
+    }
 }
 
 impl<'a> From<&'a Expr> for ExprNode<'a> {
@@ -117,12 +290,26 @@ impl InferredType for ExprNode<'_> {
 }
 
 impl<'a> NameNode<'a> {
+    pub(crate) fn from_ast(name: &'a ExprName) -> Self {
+        Self(name)
+    }
+
     pub(crate) fn as_ast(self) -> &'a ExprName {
         self.0
     }
 
     pub(crate) fn id(self) -> &'a str {
         self.0.id.as_str()
+    }
+
+    pub(crate) fn to_owned(self) -> OwnedNameNode {
+        OwnedNameNode(self.0.clone())
+    }
+}
+
+impl Ranged for OwnedNameNode {
+    fn range(&self) -> TextRange {
+        self.0.range()
     }
 }
 
@@ -173,12 +360,20 @@ impl<'a> CallNode<'a> {
         Self(call)
     }
 
+    pub(crate) fn as_ast(self) -> &'a ExprCall {
+        self.0
+    }
+
     pub(crate) fn func(self) -> ExprNode<'a> {
         ExprNode(&self.0.func)
     }
 
     pub(crate) fn arg_count(self) -> usize {
         self.0.arguments.len()
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.0.arguments.is_empty()
     }
 
     pub(crate) fn args(self) -> impl Iterator<Item = ExprNode<'a>> + 'a {
@@ -234,6 +429,13 @@ impl<'a> LambdaNode<'a> {
         self.0
     }
 
+    pub(crate) fn posonly_count(self) -> usize {
+        self.0
+            .parameters
+            .as_deref()
+            .map_or(0, |parameters| parameters.posonlyargs.len())
+    }
+
     pub(crate) fn non_variadic_params(self) -> Vec<ParamWithDefaultNode<'a>> {
         self.0
             .parameters
@@ -268,12 +470,12 @@ impl<'a> FunctionDefNode<'a> {
         Self(def)
     }
 
-    pub(crate) fn as_ast(self) -> &'a StmtFunctionDef {
-        self.0
-    }
-
     pub(crate) fn name(self) -> &'a str {
         self.0.name.as_str()
+    }
+
+    pub(crate) fn name_range(self) -> TextRange {
+        self.0.name.range()
     }
 
     pub(crate) fn is_async(self) -> bool {
@@ -300,6 +502,25 @@ impl<'a> FunctionDefNode<'a> {
             .parameters
             .iter()
             .map(|param| (ParameterNode(param.as_parameter()), param.is_variadic()))
+    }
+
+    pub(crate) fn signature_annotations(self) -> impl Iterator<Item = ExprNode<'a>> + 'a {
+        let parameters = &self.0.parameters;
+        [&parameters.args, &parameters.posonlyargs]
+            .into_iter()
+            .flatten()
+            .map(|parameter| &parameter.parameter)
+            .chain(parameters.vararg.as_deref())
+            .chain(
+                parameters
+                    .kwonlyargs
+                    .iter()
+                    .map(|parameter| &parameter.parameter),
+            )
+            .chain(parameters.kwarg.as_deref())
+            .filter_map(|parameter| parameter.annotation())
+            .chain(self.0.returns.as_deref())
+            .map(ExprNode)
     }
 }
 
@@ -364,5 +585,504 @@ impl<'a> KeywordNode<'a> {
 impl Ranged for KeywordNode<'_> {
     fn range(&self) -> TextRange {
         self.0.range()
+    }
+}
+
+impl<'a> ComprehensionNode<'a> {
+    pub(crate) fn target(self) -> ExprNode<'a> {
+        ExprNode(&self.0.target)
+    }
+
+    pub(crate) fn iterable(self) -> ExprNode<'a> {
+        ExprNode(&self.0.iter)
+    }
+
+    pub(crate) fn is_async(self) -> bool {
+        self.0.is_async
+    }
+
+    pub(crate) fn ifs(self) -> impl Iterator<Item = ExprNode<'a>> + 'a {
+        self.0.ifs.iter().map(ExprNode)
+    }
+}
+
+impl Ranged for ComprehensionNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> ListCompNode<'a> {
+    pub(crate) fn from_ast(comp: &'a ExprListComp) -> Self {
+        Self(comp)
+    }
+
+    pub(crate) fn elt(self) -> ExprNode<'a> {
+        ExprNode(&self.0.elt)
+    }
+
+    pub(crate) fn generators(self) -> Vec<ComprehensionNode<'a>> {
+        self.0.generators.iter().map(ComprehensionNode).collect()
+    }
+}
+
+impl Ranged for ListCompNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> SetCompNode<'a> {
+    pub(crate) fn from_ast(comp: &'a ExprSetComp) -> Self {
+        Self(comp)
+    }
+
+    pub(crate) fn elt(self) -> ExprNode<'a> {
+        ExprNode(&self.0.elt)
+    }
+
+    pub(crate) fn generators(self) -> Vec<ComprehensionNode<'a>> {
+        self.0.generators.iter().map(ComprehensionNode).collect()
+    }
+}
+
+impl Ranged for SetCompNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> DictCompNode<'a> {
+    pub(crate) fn from_ast(comp: &'a ExprDictComp) -> Self {
+        Self(comp)
+    }
+
+    pub(crate) fn key(self) -> Option<ExprNode<'a>> {
+        self.0.key.as_deref().map(ExprNode)
+    }
+
+    pub(crate) fn value(self) -> ExprNode<'a> {
+        ExprNode(&self.0.value)
+    }
+
+    pub(crate) fn generators(self) -> Vec<ComprehensionNode<'a>> {
+        self.0.generators.iter().map(ComprehensionNode).collect()
+    }
+}
+
+impl Ranged for DictCompNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> GeneratorNode<'a> {
+    pub(crate) fn from_ast(generator: &'a ExprGenerator) -> Self {
+        Self(generator)
+    }
+
+    pub(crate) fn elt(self) -> ExprNode<'a> {
+        ExprNode(&self.0.elt)
+    }
+
+    pub(crate) fn generators(self) -> Vec<ComprehensionNode<'a>> {
+        self.0.generators.iter().map(ComprehensionNode).collect()
+    }
+}
+
+impl Ranged for GeneratorNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> ForNode<'a> {
+    pub(crate) fn from_ast(stmt: &'a StmtFor) -> Self {
+        Self(stmt)
+    }
+
+    pub(crate) fn target(self) -> ExprNode<'a> {
+        ExprNode(&self.0.target)
+    }
+
+    pub(crate) fn body(self) -> StmtSliceNode<'a> {
+        StmtSliceNode(&self.0.body)
+    }
+
+    pub(crate) fn has_orelse(self) -> bool {
+        !self.0.orelse.is_empty()
+    }
+}
+
+impl<'a> StmtSliceNode<'a> {
+    pub(crate) fn as_ast(self) -> &'a [Stmt] {
+        self.0
+    }
+}
+
+impl OwnedCallNode {
+    pub(crate) fn empty(func: ExprNode<'_>) -> Self {
+        Self(ExprCall {
+            node_index: AtomicNodeIndex::NONE,
+            range_start: func.start(),
+            func: Box::new(func.0.clone()),
+            arguments: Arguments {
+                node_index: AtomicNodeIndex::NONE,
+                range: func.range(),
+                args: [].into(),
+                keywords: [].into(),
+            },
+        })
+    }
+
+    pub(crate) fn as_node(&self) -> CallNode<'_> {
+        CallNode(&self.0)
+    }
+}
+
+impl<'a> PatternNode<'a> {
+    pub(crate) fn from_ast(pattern: &'a Pattern) -> Self {
+        Self(pattern)
+    }
+
+    pub(crate) fn is_ignored_wildcard(self) -> bool {
+        self.0.is_wildcard() && self.0.capture_name().is_none()
+    }
+
+    pub(crate) fn is_match_star(self) -> bool {
+        self.0.is_match_star()
+    }
+
+    pub(crate) fn capture_name(self) -> Option<(&'a str, TextRange)> {
+        self.0
+            .capture_name()
+            .map(|name| (name.id.as_str(), name.range()))
+    }
+
+    pub(crate) fn kind(self) -> HirPattern<'a> {
+        match self.0 {
+            Pattern::MatchValue(pattern) => HirPattern::Value(ExprNode(&pattern.value)),
+            Pattern::MatchSingleton(pattern) => HirPattern::Singleton(match pattern.value {
+                Singleton::None => HirSingleton::None,
+                Singleton::True => HirSingleton::True,
+                Singleton::False => HirSingleton::False,
+            }),
+            Pattern::MatchSequence(pattern) => HirPattern::Sequence(MatchSeqNode(pattern)),
+            Pattern::MatchMapping(pattern) => HirPattern::Mapping(MatchMapNode(pattern)),
+            Pattern::MatchAs(PatternMatchAs { pattern, name, .. }) => HirPattern::As {
+                pattern: pattern.as_deref().map(PatternNode),
+                name: name.as_ref().map(|id| (id.id.as_str(), id.range())),
+            },
+            Pattern::MatchOr(pattern) => HirPattern::Or(MatchOrNode(pattern)),
+            Pattern::MatchClass(pattern) => HirPattern::Class(MatchClassNode(pattern)),
+            Pattern::MatchStar(_) => HirPattern::Star,
+        }
+    }
+}
+
+impl Ranged for PatternNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> MatchSeqNode<'a> {
+    pub(crate) fn patterns(self) -> Vec<PatternNode<'a>> {
+        self.0.patterns.iter().map(PatternNode).collect()
+    }
+}
+
+impl<'a> MatchMapNode<'a> {
+    pub(crate) fn key_pattern_pairs(
+        self,
+    ) -> impl Iterator<Item = (ExprNode<'a>, PatternNode<'a>)> + 'a {
+        self.0
+            .key_pattern_pairs()
+            .map(|(key, pattern)| (ExprNode(key), PatternNode(pattern)))
+    }
+
+    pub(crate) fn rest(self) -> Option<(&'a str, TextRange)> {
+        self.0.rest().map(|name| (name.id.as_str(), name.range()))
+    }
+}
+
+impl<'a> MatchClassNode<'a> {
+    pub(crate) fn cls(self) -> ExprNode<'a> {
+        ExprNode(&self.0.cls)
+    }
+
+    pub(crate) fn positionals(self) -> impl Iterator<Item = PatternNode<'a>> + 'a {
+        self.0.arguments.iter_positionals().map(PatternNode)
+    }
+
+    pub(crate) fn all_argument_patterns(self) -> impl Iterator<Item = PatternNode<'a>> + 'a {
+        self.0
+            .arguments
+            .items
+            .iter()
+            .map(PatternOrKeyword::pattern)
+            .map(PatternNode)
+    }
+}
+
+impl<'a> MatchOrNode<'a> {
+    pub(crate) fn patterns(self) -> impl Iterator<Item = PatternNode<'a>> + 'a {
+        self.0.patterns.iter().map(PatternNode)
+    }
+}
+
+impl<'a> ImportFromNode<'a> {
+    pub(crate) fn as_ast(self) -> &'a StmtImportFrom {
+        self.0
+    }
+
+    pub(crate) fn module(self) -> Option<&'a str> {
+        self.0.module.as_deref()
+    }
+
+    pub(crate) fn level(self) -> u32 {
+        self.0.level
+    }
+
+    pub(crate) fn is_lazy(self) -> bool {
+        self.0.is_lazy
+    }
+
+    pub(crate) fn names(self) -> impl Iterator<Item = AliasNode<'a>> + 'a {
+        self.0.names.iter().map(AliasNode)
+    }
+}
+
+impl Ranged for ImportFromNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> AliasNode<'a> {
+    pub(crate) fn as_ast(self) -> &'a Alias {
+        self.0
+    }
+
+    pub(crate) fn name(self) -> &'a str {
+        self.0.name.as_str()
+    }
+
+    pub(crate) fn asname(self) -> Option<&'a str> {
+        self.0.asname.as_deref()
+    }
+
+    pub(crate) fn bound_ident(self) -> (&'a str, TextRange) {
+        let ident = self.0.asname.as_ref().unwrap_or(&self.0.name);
+        (ident.as_str(), ident.range())
+    }
+
+    pub(crate) fn bound_name(self, from: bool) -> &'a str {
+        program::bound_name(self.0, from)
+    }
+}
+
+impl InferredType for AliasNode<'_> {
+    fn inferred_type<'db>(&self, model: &Model<'db>) -> Option<Type<'db>> {
+        self.0.inferred_type(model)
+    }
+}
+
+impl Ranged for AliasNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> RaiseNode<'a> {
+    pub(crate) fn from_ast(raise: &'a StmtRaise) -> Self {
+        Self(raise)
+    }
+
+    pub(crate) fn exc(self) -> Option<ExprNode<'a>> {
+        self.0.exc.as_deref().map(ExprNode)
+    }
+
+    pub(crate) fn cause(self) -> Option<ExprNode<'a>> {
+        self.0.cause.as_deref().map(ExprNode)
+    }
+}
+
+impl Ranged for RaiseNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> AssertNode<'a> {
+    pub(crate) fn from_ast(assert: &'a StmtAssert) -> Self {
+        Self(assert)
+    }
+
+    pub(crate) fn test(self) -> ExprNode<'a> {
+        ExprNode(&self.0.test)
+    }
+
+    pub(crate) fn msg(self) -> Option<ExprNode<'a>> {
+        self.0.msg.as_deref().map(ExprNode)
+    }
+}
+
+impl Ranged for AssertNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> TryNode<'a> {
+    pub(crate) fn from_ast(try_stmt: &'a StmtTry) -> Self {
+        Self(try_stmt)
+    }
+
+    pub(crate) fn is_star(self) -> bool {
+        self.0.is_star
+    }
+
+    pub(crate) fn body(self) -> StmtSliceNode<'a> {
+        StmtSliceNode(&self.0.body)
+    }
+
+    pub(crate) fn has_handlers(self) -> bool {
+        !self.0.handlers.is_empty()
+    }
+
+    pub(crate) fn has_finalbody(self) -> bool {
+        !self.0.finalbody.is_empty()
+    }
+
+    pub(crate) fn handler_names(self) -> impl Iterator<Item = &'a str> + 'a {
+        self.0.handlers.iter().filter_map(|handler| match handler {
+            ExceptHandler::ExceptHandler(handler) => handler.name.as_deref(),
+        })
+    }
+}
+
+impl Ranged for TryNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> WithNode<'a> {
+    pub(crate) fn from_ast(with_stmt: &'a StmtWith) -> Self {
+        Self(with_stmt)
+    }
+
+    pub(crate) fn is_async(self) -> bool {
+        self.0.is_async
+    }
+
+    pub(crate) fn body(self) -> StmtSliceNode<'a> {
+        StmtSliceNode(&self.0.body)
+    }
+
+    pub(crate) fn items(self) -> Vec<WithItemNode<'a>> {
+        self.0.items.iter().map(WithItemNode).collect()
+    }
+}
+
+impl Ranged for WithNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> WithItemNode<'a> {
+    pub(crate) fn context_expr(self) -> ExprNode<'a> {
+        ExprNode(&self.0.context_expr)
+    }
+
+    pub(crate) fn optional_vars(self) -> Option<ExprNode<'a>> {
+        self.0.optional_vars.as_deref().map(ExprNode)
+    }
+}
+
+impl<'a> DecoratorNode<'a> {
+    pub(crate) fn from_slice(decorators: &'a [Decorator]) -> Vec<Self> {
+        decorators.iter().map(Self).collect()
+    }
+
+    pub(crate) fn expression(self) -> ExprNode<'a> {
+        ExprNode(&self.0.expression)
+    }
+}
+
+impl Ranged for DecoratorNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl<'a> ImportNode<'a> {
+    pub(crate) fn is_lazy(self) -> bool {
+        self.0.is_lazy
+    }
+
+    pub(crate) fn names(self) -> impl Iterator<Item = AliasNode<'a>> + 'a {
+        self.0.names.iter().map(AliasNode)
+    }
+}
+
+impl<'a> ImportStmtNode<'a> {
+    pub(crate) fn from_ast(stmt: &'a Stmt) -> Self {
+        match stmt {
+            Stmt::Import(import) => Self::Import(ImportNode(import)),
+            Stmt::ImportFrom(import) => Self::ImportFrom(ImportFromNode(import)),
+            _ => Self::Other,
+        }
+    }
+}
+
+impl<'a> ExceptHandlerNode<'a> {
+    pub(crate) fn from_ast(handler: &'a ExceptHandlerExceptHandler) -> Self {
+        Self(handler)
+    }
+
+    pub(crate) fn type_(self) -> Option<ExprNode<'a>> {
+        self.0.type_.as_deref().map(ExprNode)
+    }
+
+    pub(crate) fn name(self) -> Option<&'a str> {
+        self.0.name.as_deref()
+    }
+
+    pub(crate) fn name_ident(self) -> Option<(&'a str, TextRange)> {
+        self.0
+            .name
+            .as_ref()
+            .map(|ident| (ident.as_str(), ident.range()))
+    }
+
+    pub(crate) fn body(self) -> StmtSliceNode<'a> {
+        StmtSliceNode(&self.0.body)
+    }
+}
+
+impl Ranged for ExceptHandlerNode<'_> {
+    fn range(&self) -> TextRange {
+        self.0.range()
+    }
+}
+
+impl InferredType for ExceptHandlerNode<'_> {
+    fn inferred_type<'db>(&self, model: &Model<'db>) -> Option<Type<'db>> {
+        self.0.inferred_type(model)
+    }
+}
+
+impl OwnedNameNode {
+    pub(crate) fn id(&self) -> &str {
+        self.0.id.as_str()
+    }
+}
+
+impl InferredType for OwnedNameNode {
+    fn inferred_type<'db>(&self, model: &Model<'db>) -> Option<Type<'db>> {
+        self.0.inferred_type(model)
     }
 }

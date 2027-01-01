@@ -55,7 +55,7 @@ impl Emitter<'_, '_> {
             let kw = operands::keyword_args(&call.arguments.keywords);
             let passing = if super::unpacking::unpacks(crate::hir::nodes::CallNode::from_ast(call))
             {
-                Some(self.passing(call)?)
+                Some(self.passing(crate::hir::nodes::CallNode::from_ast(call))?)
             } else {
                 None
             };
@@ -88,7 +88,9 @@ impl Emitter<'_, '_> {
             {
                 return specialized(called, inferred);
             }
-            if let Some(called) = self.call_stored(call, inferred)? {
+            if let Some(called) =
+                self.call_stored(crate::hir::nodes::CallNode::from_ast(call), inferred)?
+            {
                 return Ok(called);
             }
         }
@@ -182,7 +184,14 @@ impl Emitter<'_, '_> {
         inferred: RustType,
     ) -> Result<Typed> {
         let args = call.arguments.args.as_ref();
-        if let Some(made) = self.builtin_exception(&call.func, args)? {
+        let node_args: Vec<_> = args
+            .iter()
+            .map(crate::hir::nodes::ExprNode::from_ast)
+            .collect();
+        if let Some(made) = self.builtin_exception(
+            crate::hir::nodes::ExprNode::from_ast(&call.func),
+            &node_args,
+        )? {
             return Ok((quote!(#made.shared()), RustType::Exception));
         }
         if matches!(name.id.as_str(), "min" | "max") {
@@ -279,7 +288,7 @@ impl Emitter<'_, '_> {
             };
             return Err(Unsupported::operation(node, construct));
         };
-        let mut guard = self.guard_module(&attr.value)?;
+        let mut guard = self.guard_module(crate::hir::nodes::ExprNode::from_ast(&attr.value))?;
         if self.program.modules[module].cyclic
             || (sig.block && sig.module == module)
             || self.program.modules[module]
@@ -325,7 +334,9 @@ impl Emitter<'_, '_> {
                 return Err(unrun(name, verb));
             }
             (sig, None)
-        } else if let Some(found) = self.imported_function(node, name, verb)? {
+        } else if let Some(found) =
+            self.imported_function(node, crate::hir::nodes::NameNode::from_ast(name), verb)?
+        {
             found
         } else {
             self.module_function(node, name, verb)?
@@ -375,7 +386,7 @@ impl Emitter<'_, '_> {
             }
             None
         } else if sig.block || self.program.modules[self.module].cyclic {
-            self.guard(name)?
+            self.guard(crate::hir::nodes::NameNode::from_ast(name))?
         } else {
             if self.returns.is_some() && analysis::module_level(&self.model, name) {
                 self.check_builtin_fallback(name)?;
@@ -421,7 +432,15 @@ impl Emitter<'_, '_> {
             return self.set_method_of(attr, receiver, &python, &attr.attr, &args, inferred);
         }
         if receiver == RustType::Exception && exceptions::is_group_method(&attr.attr) {
-            return self.group_method(attr, args, inferred);
+            let node_args: Vec<_> = args
+                .iter()
+                .map(crate::hir::nodes::ExprNode::from_ast)
+                .collect();
+            return self.group_method(
+                crate::hir::nodes::AttrNode::from_ast(attr),
+                &node_args,
+                inferred,
+            );
         }
         let kind = match receiver {
             RustType::Generator => Some("generator"),

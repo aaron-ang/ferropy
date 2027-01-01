@@ -658,7 +658,7 @@ impl Emitter<'_, '_> {
         if let Expr::Name(name) = expr
             && !matches!(self.dynamic.get(&expr.range()), Some(Some(_)))
         {
-            match self.function_value(expr)? {
+            match self.function_value(crate::hir::nodes::ExprNode::from_ast(expr))? {
                 Some(function) => Ok(function),
                 None => self.read(name, false),
             }
@@ -705,7 +705,7 @@ impl Emitter<'_, '_> {
         if let HirExpr::Name(name) = &node.kind
             && !matches!(self.dynamic.get(&node.range), Some(Some(_)))
         {
-            match self.function_value(node.ast)? {
+            match self.function_value(crate::hir::nodes::ExprNode::from_ast(node.ast))? {
                 Some(function) => Ok(function),
                 None => self.read(name, false),
             }
@@ -810,10 +810,11 @@ impl Emitter<'_, '_> {
         ctx: ExprContext,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let (value, ty) = match self.function_value(node.ast)? {
-            Some(function) => function,
-            None => self.emit_hir_expr(node, ctx, consumption)?,
-        };
+        let (value, ty) =
+            match self.function_value(crate::hir::nodes::ExprNode::from_ast(node.ast))? {
+                Some(function) => function,
+                None => self.emit_hir_expr(node, ctx, consumption)?,
+            };
         let (value, ty) = self.checked_use(node.ast, (value, ty))?;
         let value = if node.kind.is_literal() {
             value
@@ -860,10 +861,18 @@ impl Emitter<'_, '_> {
                 return self.emit_slice(ctx, *lower, *upper, *step);
             }
             HirExpr::Dict { items, .. } => self.dict(ctx, items)?,
-            HirExpr::ListComp { raw, .. } => self.list_comprehension(raw)?,
-            HirExpr::DictComp { raw, .. } => self.dict_comprehension(raw)?,
-            HirExpr::SetComp { raw, .. } => self.set_comprehension(raw)?,
-            HirExpr::GeneratorExp { raw, .. } => self.stored_generator(raw)?,
+            HirExpr::ListComp { raw, .. } => {
+                self.list_comprehension(crate::hir::nodes::ListCompNode::from_ast(raw))?
+            }
+            HirExpr::DictComp { raw, .. } => {
+                self.dict_comprehension(crate::hir::nodes::DictCompNode::from_ast(raw))?
+            }
+            HirExpr::SetComp { raw, .. } => {
+                self.set_comprehension(crate::hir::nodes::SetCompNode::from_ast(raw))?
+            }
+            HirExpr::GeneratorExp { raw, .. } => {
+                self.stored_generator(crate::hir::nodes::GeneratorNode::from_ast(raw))?
+            }
             HirExpr::Set { elts, .. } => self.set_display(ctx, elts)?,
             // Cloning a list or dict handle aliases it, as Python binding does.
             HirExpr::Name(name) => return self.read(name, true),
@@ -1179,7 +1188,7 @@ impl Emitter<'_, '_> {
             );
         }
         if let Some(module) = self.program.module_of(self.module, value_ast) {
-            let guard = self.guard_module(value_ast)?;
+            let guard = self.guard_module(crate::hir::nodes::ExprNode::from_ast(value_ast))?;
             let read = self.read_global(module, name, inferred, Access::Attribute)?;
             return Ok(imports::guarded(guard, read));
         }
@@ -1187,7 +1196,7 @@ impl Emitter<'_, '_> {
             library::module_of(&self.model, value_ast)
                 .and_then(|module| library::item(&module, name))
         {
-            let guard = self.guard_module(value_ast)?;
+            let guard = self.guard_module(crate::hir::nodes::ExprNode::from_ast(value_ast))?;
             return Ok(imports::guarded(guard, stdlib::constant(*ty, path, *call)));
         }
         if let Some(read) = self.member(attr, inferred, consumption)? {

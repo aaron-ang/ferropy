@@ -314,7 +314,7 @@ impl Emitter<'_, '_> {
             return Ok(body);
         }
         if self.calls_as_class(function) {
-            let (setup, value) = self.borrowed_value(function.as_ast(), args, returns)?;
+            let (setup, value) = self.borrowed_value(function, args, returns)?;
             return Ok(Body {
                 setup,
                 bindings: TokenStream::new(),
@@ -341,8 +341,8 @@ impl Emitter<'_, '_> {
                 value,
             });
         }
-        if !self.direct(function.as_ast())? {
-            let (setup, value) = self.borrowed_value(function.as_ast(), args, returns)?;
+        if !self.direct(function)? {
+            let (setup, value) = self.borrowed_value(function, args, returns)?;
             return Ok(Body {
                 setup,
                 bindings: TokenStream::new(),

@@ -9,16 +9,16 @@ use std::{
 use anyhow::Result;
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprCall, ExprLambda, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
 
 use super::expr::{self, Typed};
 use super::functions::{self, boundary};
-use super::operands::{self, Operand};
+use super::operands::{Operand, call_keyword_args, call_positional_args};
 use super::state::{Capture, Fallback, Kind};
 use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
-use crate::analysis::{self, closure, decorators};
+use crate::analysis::{self, decorators};
+use crate::hir::nodes::{AttrNode, CallNode, ExprNode, FunctionDefNode, LambdaNode};
 use crate::hir::resolve::{builtin_methods as resolve_methods, types as resolve_types};
 use crate::program::FunctionRead;
 use crate::rust_type::{Class, Receivers, RustType};
@@ -144,21 +144,23 @@ impl Passing {
 impl Emitter<'_, '_> {
     // Make the function that `expr` names, or that a lambda defines, a value,
     // or return `None` for any other expression.
-    pub(super) fn function_value(&mut self, expr: &Expr) -> Result<Option<Typed>> {
-        let is_function_literal = match expr {
-            Expr::Lambda(lambda) => return self.stored_lambda(lambda).map(Some),
-            Expr::Name(_) | Expr::Attribute(_) => {
-                resolve_types::is_function_literal(&self.resolve(), expr)
-            }
-            _ => return Ok(None),
+    pub(super) fn function_value(&mut self, expr: ExprNode<'_>) -> Result<Option<Typed>> {
+        if let Some(lambda) = expr.as_lambda() {
+            return self.stored_lambda(lambda).map(Some);
+        }
+        let is_function_literal = if expr.as_name().is_some() || expr.as_attr().is_some() {
+            resolve_types::is_function_literal(&self.resolve(), expr.as_ast())
+        } else {
+            return Ok(None);
         };
-        if let Some(attr) = self.builtin_method_read(expr) {
-            let taken = resolve_methods::argument_types(&self.resolve(), attr);
+        if let Some(attr) = self.builtin_method_read(expr.as_ast()) {
+            let attr = AttrNode::from_ast(attr);
+            let taken = resolve_methods::argument_types(&self.resolve(), attr.as_ast());
             return self
-                .stored_builtin_method(attr, &Operand::Expr(&attr.value), &attr.attr, taken)
+                .stored_builtin_method(&attr, &Operand::from_node(attr.value()), attr.attr(), taken)
                 .map(Some);
         }
-        if self.builtin_function(crate::hir::nodes::ExprNode::from_ast(expr)) {
+        if self.builtin_function(expr) {
             return if is_function_literal {
                 // `class_reference` reads a built-in class.
                 self.stored_builtin(expr).map(Some)
@@ -169,24 +171,24 @@ impl Emitter<'_, '_> {
         if !is_function_literal || !self.direct(expr)? {
             return Ok(None);
         }
-        let found = match expr {
-            Expr::Name(name) => {
-                let found = self.named_function(expr, name, "reading")?;
-                if found.is_none() {
-                    return Ok(Some((quote!(unreachable!()), RustType::Function)));
-                }
-                found
+        let found = if let Some(name) = expr.as_name() {
+            let found = self.named_function(expr.as_ast(), name.as_ast(), "reading")?;
+            if found.is_none() {
+                return Ok(Some((quote!(unreachable!()), RustType::Function)));
             }
-            Expr::Attribute(attr) => self.module_attribute_function(expr, attr, "reading")?,
-            _ => None,
+            found
+        } else if let Some(attr) = expr.as_attr() {
+            self.module_attribute_function(expr.as_ast(), attr.as_ast(), "reading")?
+        } else {
+            None
         };
         let Some((sig, guard)) = found else {
             return Ok(None);
         };
-        check_storable(&sig, expr)?;
+        check_storable(&sig, &expr)?;
         if decorators::overloaded(self.program, sig.module, &sig.name) {
             return Err(Unsupported::operation(
-                expr,
+                &expr,
                 "an overloaded function as a value",
             ));
         }
@@ -194,8 +196,8 @@ impl Emitter<'_, '_> {
             self.update_signature(sig.module, &sig.name, |sig| sig.stored = true);
         }
         let nested = expr
-            .as_name_expr()
-            .and_then(|name| self.nested.get(name.id.as_str()))
+            .as_name()
+            .and_then(|name| self.nested.get(name.id()))
             .is_some_and(|key| *key == sig.name);
         let value = if nested {
             self.nested_value(expr, &sig)?
@@ -208,25 +210,25 @@ impl Emitter<'_, '_> {
 
     // Report whether `expr` names its function, so code can use the function
     // without a value for it.
-    pub(super) fn direct(&self, expr: &Expr) -> Result<bool> {
-        match self.program.function_read(self.module, expr) {
+    pub(super) fn direct(&self, expr: ExprNode<'_>) -> Result<bool> {
+        match self.program.function_read(self.module, expr.as_ast()) {
             FunctionRead::Direct => Ok(true),
             FunctionRead::Stored => Ok(false),
             FunctionRead::Mixed => Err(Unsupported::operation(
-                expr,
+                &expr,
                 "a name that a `def` binds on some paths and an assignment on others",
             )),
         }
     }
 
     // Read the value that a nested function's def made.
-    fn nested_value(&mut self, expr: &Expr, sig: &Signature) -> Result<Typed> {
+    fn nested_value(&mut self, expr: ExprNode<'_>, sig: &Signature) -> Result<Typed> {
         let own = expr
-            .as_name_expr()
-            .is_some_and(|name| self.defined.contains(name.id.as_str()));
+            .as_name()
+            .is_some_and(|name| self.defined.contains(name.id()));
         if !own {
             return Err(Unsupported::planned(
-                expr,
+                &expr,
                 "reading a nested function as a value in another nested function",
             ));
         }
@@ -239,17 +241,17 @@ impl Emitter<'_, '_> {
 
     // Make the value of a function whose def runs here, if code reads one.
     // Each run of a def makes another function.
-    pub(super) fn define_value(&mut self, def: &StmtFunctionDef, sig: Signature) -> Result<()> {
+    pub(super) fn define_value(&mut self, def: FunctionDefNode<'_>, sig: Signature) -> Result<()> {
         if !sig.stored {
             return Ok(());
         }
         let key = value_key(&sig.name);
         if self.returns.is_some() {
-            let value = self.stored_function(sig, &def.name)?;
-            return self.bind(&key, def.name.range(), value, RustType::Function);
+            let value = self.stored_function(sig, &def)?;
+            return self.bind(&key, def.name_range(), value, RustType::Function);
         }
         if sig.block {
-            let value = self.stored_function(sig, &def.name)?;
+            let value = self.stored_function(sig, &def)?;
             let (path, _) = self.global(self.module, &key, RustType::Function);
             self.push(quote!(rt::Global::store(&#path, #value);));
         }
@@ -657,22 +659,25 @@ impl Emitter<'_, '_> {
 
     // Make a builtin function a value. Every read of one gives the
     // same function.
-    fn stored_builtin(&mut self, function: &Expr) -> Result<Typed> {
-        if let Some(runtime) = self.program.library_function(self.module, function) {
-            return self.stored_library(&Operand::Expr(function), runtime);
+    fn stored_builtin(&mut self, function: ExprNode<'_>) -> Result<Typed> {
+        if let Some(runtime) = self
+            .program
+            .library_function(self.module, function.as_ast())
+        {
+            return self.stored_library(&Operand::from_node(function), runtime);
         }
         let name = function
-            .as_name_expr()
-            .map(|name| name.id.as_str())
+            .as_name()
+            .map(crate::hir::nodes::NameNode::id)
             .filter(|name| BUILTINS.contains(name));
         let Some(name) = name else {
             return Err(Unsupported::planned(
-                function,
+                &function,
                 "this builtin as a value that a variable or a container holds",
             ));
         };
         let argument = Operand::Value((quote!(arg0), RustType::Value), function.start());
-        let result = expr::boxed(self.builtin(function, name, &[argument], RustType::Value)?);
+        let result = expr::boxed(self.builtin(&function, name, &[argument], RustType::Value)?);
         let code = quote! {
             rt::Function::builtin(#name, |arguments| {
                 let arguments = rt::function::unnamed(#name, arguments)?;
@@ -684,43 +689,30 @@ impl Emitter<'_, '_> {
     }
 
     // Make a lambda a value, which holds the variables that its body reads.
-    fn stored_lambda(&mut self, lambda: &ExprLambda) -> Result<Typed> {
-        let parsed = &self.program.modules[self.module].parsed;
-        if let Some(name) = closure::unfixed(&self.model, parsed, lambda) {
-            return Err(changing(name, &format!("`{}`", name.id)));
+    fn stored_lambda(&mut self, lambda: LambdaNode<'_>) -> Result<Typed> {
+        if let Some(name) = self.resolve().lambda_unfixed(lambda) {
+            return Err(changing(&name, &format!("`{}`", name.id())));
         }
         let mut setup = TokenStream::new();
         let mut parameters = Vec::new();
-        let declared = lambda
-            .parameters
-            .as_deref()
-            .into_iter()
-            .flat_map(|parameters| {
-                let positional = parameters.posonlyargs.len();
-                parameters
-                    .iter_non_variadic_params()
-                    .enumerate()
-                    .map(move |(index, parameter)| {
-                        let kind = if index < positional {
-                            Kind::PositionalOnly
-                        } else {
-                            Kind::Positional
-                        };
-                        (index, parameter, kind)
-                    })
-            });
-        for (index, parameter, kind) in declared {
-            let ty = self.ty(parameter)?;
-            let default = match parameter.default.as_deref() {
+        let positional = lambda.posonly_count();
+        for (index, parameter) in lambda.non_variadic_params().into_iter().enumerate() {
+            let kind = if index < positional {
+                Kind::PositionalOnly
+            } else {
+                Kind::Positional
+            };
+            let ty = self.ty(&parameter)?;
+            let default = match parameter.default() {
                 Some(default) => {
                     let wide = boundary(ty);
-                    let code = self.expected(default, wide)?;
+                    let code = self.expected(default.as_ast(), wide)?;
                     Some((held(&mut setup, index, &code), wide))
                 }
                 None => None,
             };
             parameters.push(Parameter {
-                name: parameter.name().to_string(),
+                name: parameter.name().to_owned(),
                 kind,
                 ty,
                 // A lambda's parameter has no annotation.
@@ -735,10 +727,11 @@ impl Emitter<'_, '_> {
             .map(|(parameter, &(_, ty))| (parameter.name.as_str(), ty))
             .collect::<Vec<_>>();
         self.generating += 1;
-        let emitted = self.lambda_scope(lambda, &params, |emitter| {
-            let result = emitter.expr(&lambda.body)?;
+        let emitted = self.lambda_scope(lambda.as_ast(), &params, |emitter| {
+            let body = lambda.body();
+            let result = emitter.expr(body.as_ast())?;
             if result.1 == RustType::Iterable {
-                return Err(unstorable(lambda.body.as_ref()));
+                return Err(unstorable(&body));
             }
             Ok(expr::boxed(result))
         });
@@ -762,7 +755,11 @@ impl Emitter<'_, '_> {
     }
 
     // Clone the variables that the body of a stored lambda reads.
-    fn lambda_captures(&mut self, lambda: &ExprLambda, body: &TokenStream) -> Result<TokenStream> {
+    fn lambda_captures(
+        &mut self,
+        lambda: LambdaNode<'_>,
+        body: &TokenStream,
+    ) -> Result<TokenStream> {
         let caught = self
             .caught
             .iter()
@@ -779,14 +776,14 @@ impl Emitter<'_, '_> {
         for name in captured {
             let id = Ident::new(&name, Span::call_site());
             if !comprehensions::is_local(&name) {
-                return Err(changing(lambda, "a variable of a comprehension"));
+                return Err(changing(&lambda, "a variable of a comprehension"));
             }
             // The lambda's own locals are gone by now.
             let Some(local) = self.locals.values().find(|local| local.id() == name) else {
                 continue;
             };
             if local.ty == RustType::Iterable {
-                return Err(unstorable(lambda));
+                return Err(unstorable(&lambda));
             }
             let value = self.ownership.read(id.clone(), lambda.range());
             holds.extend(quote!(let #id = #value;));
@@ -798,16 +795,16 @@ impl Emitter<'_, '_> {
     // for a callee that names its function.
     pub(super) fn call_stored(
         &mut self,
-        call: &ExprCall,
+        call: CallNode<'_>,
         inferred: RustType,
     ) -> Result<Option<Typed>> {
-        let function = &call.func;
+        let function = call.func();
         if self.direct(function)? {
             return Ok(None);
         }
-        if matches!(self.ty(function.as_ref()), Ok(RustType::WeakRef)) {
-            let (callee, _) = self.borrowed(function)?;
-            if call.arguments.is_empty() {
+        if matches!(self.ty(&function), Ok(RustType::WeakRef)) {
+            let (callee, _) = self.borrowed(function.as_ast())?;
+            if call.is_empty() {
                 return expr::checked(quote!(#callee.call()), inferred).map(Some);
             }
             let passing = self.passing(call)?;
@@ -817,13 +814,10 @@ impl Emitter<'_, '_> {
         }
         // The caller reports a call of any other value, such as an object. A value
         // that is a function or an object has no type of its own.
-        if !matches!(
-            self.ty(function.as_ref()),
-            Ok(RustType::Function | RustType::Value)
-        ) {
+        if !matches!(self.ty(&function), Ok(RustType::Function | RustType::Value)) {
             return Ok(None);
         }
-        let callee = match self.borrowed(function)? {
+        let callee = match self.borrowed(function.as_ast())? {
             (code, RustType::Value) => {
                 let value = (quote!(#code.clone()), RustType::Value);
                 self.converted(value, RustType::Function, function.start())?
@@ -837,55 +831,54 @@ impl Emitter<'_, '_> {
 
     // The arguments of a call of a function that a variable, a container or a
     // class holds.
-    pub(super) fn passing(&mut self, call: &ExprCall) -> Result<Passing> {
-        let pos = operands::positional_args(&call.arguments.args);
-        let kw = operands::keyword_args(&call.arguments.keywords);
-        self.check_enum_call(call, &Operand::Expr(&call.func), &pos, &kw)?;
-        if unpacks(crate::hir::nodes::CallNode::from_ast(call)) {
+    pub(super) fn passing(&mut self, call: CallNode<'_>) -> Result<Passing> {
+        let pos = call_positional_args(call);
+        let kw = call_keyword_args(call);
+        self.check_enum_call(&call, &Operand::from_node(call.func()), &pos, &kw)?;
+        if unpacks(call) {
             return self.merged(call).map(Passing::Merged);
         }
         let mut values = Vec::new();
-        for arg in &call.arguments.args {
+        for arg in call.args() {
             values.push(self.tagged_value(arg)?);
         }
         let mut names = Vec::new();
-        for keyword in &call.arguments.keywords {
+        for keyword in call.keywords() {
             let name = keyword
-                .arg
-                .as_ref()
+                .arg()
                 .expect("a call without unpacking names its keywords");
-            values.push(self.tagged_value(&keyword.value)?);
-            names.push(name.to_string());
+            values.push(self.tagged_value(keyword.value())?);
+            names.push(name.to_owned());
         }
         Ok(Passing::Values { values, names })
     }
 
     // Evaluate an argument of a function that a variable, a container or a
     // class holds, boxed as a tagged value.
-    fn tagged_value(&mut self, arg: &Expr) -> Result<TokenStream> {
+    fn tagged_value(&mut self, arg: ExprNode<'_>) -> Result<TokenStream> {
         let represented = analysis::unreachable(&self.model, arg.range())
-            || matches!(self.ty(arg), Ok(ty) if ty != RustType::Iterable);
+            || matches!(self.ty(&arg), Ok(ty) if ty != RustType::Iterable);
         if !represented {
             return Err(Unsupported::planned(
-                arg,
+                &arg,
                 "passing an `Iterable` to a function that a variable or a container holds",
             ));
         }
-        self.boxed(arg)
+        self.boxed(arg.as_ast())
     }
 
     // Merge the arguments of a call that unpacks, in source order, into `rest`,
     // which the statements declare before them.
-    fn merged(&mut self, call: &ExprCall) -> Result<Vec<TokenStream>> {
+    fn merged(&mut self, call: CallNode<'_>) -> Result<Vec<TokenStream>> {
         // CPython evaluates the positional and starred arguments first, then
         // the keywords and `**` mappings, each group in source order. It
         // evaluates a run of named keywords before it merges their names, and
         // reads the items of a `delayed` argument last.
-        let delayed = unpacking::delayed(crate::hir::nodes::CallNode::from_ast(call));
+        let delayed = unpacking::delayed(call);
         let mut statements = Vec::new();
-        for arg in &call.arguments.args {
-            statements.push(if let Expr::Starred(starred) = arg {
-                let iterable = self.starred(&Operand::Expr(&starred.value))?;
+        for arg in call.args() {
+            statements.push(if let Some(starred) = arg.as_starred() {
+                let iterable = self.starred(&Operand::from_node(starred.value()))?;
                 if delayed.is_some() {
                     quote!(let starred = #iterable;)
                 } else {
@@ -897,18 +890,15 @@ impl Emitter<'_, '_> {
             });
         }
         let mut names = Vec::new();
-        for (index, keyword) in call.arguments.keywords.iter().enumerate() {
-            if let Some(name) = &keyword.arg {
-                let name = name.as_str();
+        for (index, keyword) in call.keywords().enumerate() {
+            if let Some(name) = keyword.arg() {
                 let id = format_ident!("named{index}");
-                let value = self.tagged_value(&keyword.value)?;
+                let value = self.tagged_value(keyword.value())?;
                 statements.push(quote!(let #id = #value;));
                 names.push(quote!(rest.keyword(#name, #id)?;));
             } else {
                 statements.append(&mut names);
-                statements.push(
-                    self.string_mapping(crate::hir::nodes::ExprNode::from_ast(&keyword.value))?,
-                );
+                statements.push(self.string_mapping(keyword.value())?);
             }
         }
         statements.append(&mut names);
@@ -920,19 +910,24 @@ impl Emitter<'_, '_> {
     // calls it with `args`: the statements that read it, and the call.
     pub(super) fn borrowed_value(
         &mut self,
-        function: &Expr,
+        function: ExprNode<'_>,
         args: Vec<Typed>,
         returns: RustType,
     ) -> Result<(TokenStream, Typed)> {
-        if args.len() > 1 && self.may_hold_enum(&Operand::Expr(function)) {
-            return Err(Unsupported::planned(function, enums::HELD_CALL));
+        if args.len() > 1 && self.may_hold_enum(&Operand::from_node(function)) {
+            return Err(Unsupported::planned(&function, enums::HELD_CALL));
         }
-        let code = match self.expr(function)? {
+        let code = match self.expr(function.as_ast())? {
             (code, RustType::Function | RustType::Class) => code,
             value @ (_, RustType::Value) => {
                 self.converted(value, RustType::Function, function.start())?
             }
-            _ => return Err(Unsupported::planned(function, "a `key` that may be `None`")),
+            _ => {
+                return Err(Unsupported::planned(
+                    &function,
+                    "a `key` that may be `None`",
+                ));
+            }
         };
         let id = format_ident!("h{}", function.start().to_u32());
         let args = args.into_iter().map(expr::boxed);

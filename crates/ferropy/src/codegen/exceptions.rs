@@ -3,10 +3,6 @@ use std::{collections::HashSet, mem};
 use anyhow::{Context, Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{
-    Arguments, AtomicNodeIndex, ExceptHandler, Expr, ExprAttribute, ExprCall, StmtAssert,
-    StmtRaise, StmtTry, StmtWith, WithItem,
-};
 use ruff_text_size::Ranged;
 
 use super::{
@@ -17,17 +13,13 @@ use super::{
     operands::Operand,
     stmt, unwind,
 };
-use crate::analysis::{
-    self,
-    classes::Lookup,
-    deletions,
-    dunder::Dunder,
-    exceptions::{self, Attribute},
-    flow::{self, clauses_before_finally},
-    managers,
-};
+use crate::analysis::{classes::Lookup, dunder::Dunder, exceptions::Attribute};
 use crate::hir::{
     body::{BlockId, HirBody, HirExceptHandler},
+    nodes::{
+        AssertNode, AttrNode, CallNode, ExprNode, OwnedCallNode, RaiseNode, TryNode, WithItemNode,
+        WithNode,
+    },
     resolve::exceptions as resolve_exceptions,
 };
 use crate::rust_type::{Class, RustType};
@@ -47,8 +39,8 @@ struct Handling {
 impl Emitter<'_, '_> {
     // Python evaluates the exception and then its cause, and only then makes
     // an instance of either that is a class.
-    pub(super) fn raise(&mut self, raise: &StmtRaise) -> Result<()> {
-        let Some(raised) = &raise.exc else {
+    pub(super) fn raise(&mut self, raise: RaiseNode<'_>) -> Result<()> {
+        let Some(raised) = raise.exc() else {
             let Some((id, raised)) = self.caught.last_mut() else {
                 bail!("{}: no exception to raise", self.location(raise.start()));
             };
@@ -58,7 +50,7 @@ impl Emitter<'_, '_> {
             self.push(quote!(#code;));
             return Ok(());
         };
-        let Some(cause) = &raise.cause else {
+        let Some(cause) = raise.cause() else {
             let exception = self.exception(raised)?;
             let code = self.raise_expr(&exception);
             self.push(quote!(#code;));
@@ -89,25 +81,25 @@ impl Emitter<'_, '_> {
     }
 
     // Report whether `expr` reads a value that is a class, or that can be one.
-    pub(super) fn reads_class(&self, expr: &Expr) -> bool {
+    pub(super) fn reads_class(&self, expr: ExprNode<'_>) -> bool {
         let mixed = RustType::Optional(&RustType::Class);
-        self.held_class(&Operand::Expr(expr))
-            || matches!(self.ty(expr), Ok(ty) if ty == RustType::Value || ty == mixed)
+        self.held_class(&Operand::Expr(expr.as_ast()))
+            || matches!(self.ty(&expr), Ok(ty) if ty == RustType::Value || ty == mixed)
     }
 
     // Raise `raised` from `cause`, where either reads a value that can be a class.
     // Both values are read before either class is called.
-    fn raise_class(&mut self, raised: &Expr, cause: &Expr) -> Result<()> {
+    fn raise_class(&mut self, raised: ExprNode<'_>, cause: ExprNode<'_>) -> Result<()> {
         let mut reads = TokenStream::new();
         let exception = if self.reads_class(raised) {
-            let value = self.boxed(raised)?;
+            let value = self.boxed(raised.as_ast())?;
             reads.extend(quote!(let raised = #value;));
             quote!(raised.instance()?)
         } else {
             self.exception(raised)?
         };
         let cause = if self.reads_class(cause) {
-            let value = self.boxed(cause)?;
+            let value = self.boxed(cause.as_ast())?;
             reads.extend(quote!(let cause = #value;));
             quote!(cause.optional(Value::instance)?)
         } else {
@@ -128,53 +120,50 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    fn is_class(&self, expr: &Expr) -> Result<bool> {
+    fn is_class(&self, expr: ExprNode<'_>) -> Result<bool> {
         Ok(
-            resolve_exceptions::builtin_exception_kind(&self.resolve(), expr).is_some()
-                || self.held_class(&Operand::Expr(expr))
-                || matches!(self.class_of(expr)?, Some((_, true))),
+            resolve_exceptions::builtin_exception_kind(&self.resolve(), expr.as_ast()).is_some()
+                || self.held_class(&Operand::Expr(expr.as_ast()))
+                || matches!(self.class_of(expr.as_ast())?, Some((_, true))),
         )
     }
 
-    fn cause(&mut self, expr: &Expr) -> Result<TokenStream> {
+    fn cause(&mut self, expr: ExprNode<'_>) -> Result<TokenStream> {
         if self.constructs(expr)? {
             let cause = self.exception(expr)?;
             return Ok(quote!(Some(#cause)));
         }
         if self.reads_class(expr) {
-            let value = self.boxed(expr)?;
+            let value = self.boxed(expr.as_ast())?;
             return Ok(quote!(#value.optional(Value::instance)?));
         }
-        self.expected(expr, RustType::Exception.optional())
+        self.expected(expr.as_ast(), RustType::Exception.optional())
     }
 
     // Report whether `expr` names a class of exceptions or calls a built-in
     // one.
-    fn constructs(&self, expr: &Expr) -> Result<bool> {
-        let class = match expr {
-            Expr::Call(call) => &call.func,
-            _ => expr,
-        };
+    fn constructs(&self, expr: ExprNode<'_>) -> Result<bool> {
+        let class = expr.as_call().map_or(expr, CallNode::func);
         Ok(
-            resolve_exceptions::builtin_exception_kind(&self.resolve(), class).is_some()
+            resolve_exceptions::builtin_exception_kind(&self.resolve(), class.as_ast()).is_some()
                 || self.is_class(expr)?,
         )
     }
 
     // Python evaluates the message only when the test fails.
-    pub(super) fn assert(&mut self, assert: &StmtAssert) -> Result<()> {
+    pub(super) fn assert(&mut self, assert: AssertNode<'_>) -> Result<()> {
         let before = self.bound.clone();
-        let test = self.condition(&assert.test)?;
-        self.bind_named(&before, &assert.test, Some(false));
+        let test = self.condition(assert.test().as_ast())?;
+        self.bind_named(&before, assert.test().as_ast(), Some(false));
         let fails = self.capture(|scope| {
-            let message = match &assert.msg {
-                Some(_) if analysis::passes(&scope.model, assert) => {
+            let message = match assert.msg() {
+                Some(_) if scope.resolve().assert_passes(assert) => {
                     let mismatch = expr::mismatch();
                     scope.push(quote!(#mismatch;));
                     return Ok(());
                 }
                 Some(message) => {
-                    let message = scope.boxed(message)?;
+                    let message = scope.boxed(message.as_ast())?;
                     quote!([#message])
                 }
                 None => quote!([]),
@@ -184,8 +173,8 @@ impl Emitter<'_, '_> {
             });
             Ok(())
         })?;
-        self.bind_named(&before, &assert.test, Some(true));
-        self.push(if flow::is_false(&assert.test) {
+        self.bind_named(&before, assert.test().as_ast(), Some(true));
+        self.push(if self.resolve().expr_is_false(assert.test()) {
             fails
         } else {
             quote!(if !(#test) { #fails })
@@ -194,7 +183,7 @@ impl Emitter<'_, '_> {
     }
 
     // The exception that `raise` makes of `expr`, which can be a class.
-    pub(super) fn exception(&mut self, expr: &Expr) -> Result<TokenStream> {
+    pub(super) fn exception(&mut self, expr: ExprNode<'_>) -> Result<TokenStream> {
         let (made, anew) = self.made(expr)?;
         Ok(if anew {
             quote!(#made.raised_anew())
@@ -205,9 +194,10 @@ impl Emitter<'_, '_> {
 
     // As `exception`, without the new mark that a group which a value names
     // needs, and whether it needs one.
-    fn made(&mut self, expr: &Expr) -> Result<(TokenStream, bool)> {
-        if let Expr::Call(call) = expr
-            && let Some(made) = self.builtin_exception(&call.func, &call.arguments.args)?
+    fn made(&mut self, expr: ExprNode<'_>) -> Result<(TokenStream, bool)> {
+        if let Some(call) = expr.as_call()
+            && let Some(made) =
+                self.builtin_exception(call.func(), &call.args().collect::<Vec<_>>())?
         {
             return Ok((made, false));
         }
@@ -215,40 +205,35 @@ impl Emitter<'_, '_> {
             return Ok((made, false));
         }
         if self.reads_class(expr) {
-            let value = self.boxed(expr)?;
+            let value = self.boxed(expr.as_ast())?;
             return Ok((quote!(#value.instance()?), true));
         }
-        let Some((class, true)) = self.class_of(expr)? else {
-            let made = self.expected(expr, RustType::Exception)?;
+        let Some((class, true)) = self.class_of(expr.as_ast())? else {
+            let made = self.expected(expr.as_ast(), RustType::Exception)?;
             // A group that a value names needs a new mark, which
             // `raised_anew` gives it. A non-group class of the program is
             // never a group, and an unknown type may be one.
-            let anew = resolve_exceptions::raised_anew(&self.resolve(), expr, self.ty(expr)?);
+            let anew =
+                resolve_exceptions::raised_anew(&self.resolve(), expr.as_ast(), self.ty(&expr)?);
             return Ok((made, anew));
         };
-        let ClassGuard::Declared(guard) = self.class_guard(expr, "calling")? else {
+        let ClassGuard::Declared(guard) = self.class_guard(expr.as_ast(), "calling")? else {
             return Ok((quote!(unreachable!()), false));
         };
-        let call = ExprCall {
-            node_index: AtomicNodeIndex::NONE,
-            range_start: expr.start(),
-            func: Box::new(expr.clone()),
-            arguments: Arguments {
-                node_index: AtomicNodeIndex::NONE,
-                range: expr.range(),
-                args: [].into(),
-                keywords: [].into(),
-            },
-        };
-        let object = self.construct(&call, class, self.program.classes.exact(class))?;
+        let call = OwnedCallNode::empty(expr);
+        let object = self.construct(
+            call.as_node().as_ast(),
+            class,
+            self.program.classes.exact(class),
+        )?;
         let object = imports::guarded(guard, object);
         let made = self.converted(object, RustType::Exception, expr.start())?;
         Ok((made, false))
     }
 
     // Report whether `expr` names a built-in class of exception groups.
-    pub(super) fn names_group(&self, expr: &Expr) -> bool {
-        resolve_exceptions::builtin_exception_kind(&self.resolve(), expr)
+    pub(super) fn names_group(&self, expr: ExprNode<'_>) -> bool {
+        resolve_exceptions::builtin_exception_kind(&self.resolve(), expr.as_ast())
             .is_some_and(|(_, is_group)| is_group)
     }
 
@@ -256,20 +241,20 @@ impl Emitter<'_, '_> {
     // makes, or `None` when `class` is not one.
     pub(super) fn builtin_exception(
         &mut self,
-        class: &Expr,
-        args: &[Expr],
+        class: ExprNode<'_>,
+        args: &[ExprNode<'_>],
     ) -> Result<Option<TokenStream>> {
         let Some((kind_name, is_group)) =
-            resolve_exceptions::builtin_exception_kind(&self.resolve(), class)
+            resolve_exceptions::builtin_exception_kind(&self.resolve(), class.as_ast())
         else {
             return Ok(None);
         };
         let kind = format_ident!("{kind_name}");
-        let arguments = if args.iter().any(Expr::is_starred_expr) {
-            let args = super::operands::positional_args(args);
+        let arguments = if args.iter().any(|arg| arg.is_starred()) {
+            let args: Vec<_> = args.iter().map(|arg| Operand::Expr(arg.as_ast())).collect();
             self.elements(&args)?
         } else {
-            let values = args.iter().map(|arg| self.boxed(arg));
+            let values = args.iter().map(|arg| self.boxed(arg.as_ast()));
             let values = values.collect::<Result<Vec<_>>>()?;
             quote!([#(#values),*])
         };
@@ -287,11 +272,11 @@ impl Emitter<'_, '_> {
         &mut self,
         class: usize,
         builtin: &str,
-        args: &[Expr],
+        args: &[ExprNode<'_>],
     ) -> Result<Typed> {
         let (new, ty) = (classes::new(class), self.program.classes.exact(class));
         let object = (quote!(object), ty);
-        let args = super::operands::positional_args(args);
+        let args: Vec<_> = args.iter().map(|arg| Operand::Expr(arg.as_ast())).collect();
         let arguments = self.elements(&args)?;
         let state = state(&object);
         let init = if self.classes.is_group(class) {
@@ -316,10 +301,10 @@ impl Emitter<'_, '_> {
         &mut self,
         object: &Typed,
         builtin: &str,
-        args: &[Expr],
+        args: &[ExprNode<'_>],
     ) -> Result<Typed> {
         let state = state(object);
-        let args = super::operands::positional_args(args);
+        let args: Vec<_> = args.iter().map(|arg| Operand::Expr(arg.as_ast())).collect();
         let arguments = self.elements(&args)?;
         let kind = format_ident!("{builtin}");
         let code = quote!({
@@ -331,16 +316,17 @@ impl Emitter<'_, '_> {
 
     // Run the `__init__` of the built-in class `builtin` on the first argument
     // of `call`.
-    pub(super) fn initialize_first(&mut self, call: &ExprCall, builtin: &str) -> Result<Typed> {
-        let [object, args @ ..] = &*call.arguments.args else {
+    pub(super) fn initialize_first(&mut self, call: CallNode<'_>, builtin: &str) -> Result<Typed> {
+        let all_args: Vec<_> = call.args().collect();
+        let [object, args @ ..] = all_args.as_slice() else {
             bail!(
                 "{}: `__init__` without an object",
                 self.location(call.start())
             );
         };
-        let (value, class) = self.object(object)?;
+        let (value, class) = self.object(object.as_ast())?;
         let ty = RustType::Object(class);
-        if self.stable(object) {
+        if self.stable(object.as_ast()) {
             return self.initialize(&(value, ty), builtin, args);
         }
         let (code, returns) = self.initialize(&(quote!(object), ty), builtin, args)?;
@@ -349,12 +335,12 @@ impl Emitter<'_, '_> {
 
     // Emit `Exception.__init__(object, ...)`, or return `None` for any other
     // call.
-    pub(super) fn initialize_exception(&mut self, call: &ExprCall) -> Result<Option<Typed>> {
-        let Expr::Attribute(attr) = call.func.as_ref() else {
+    pub(super) fn initialize_exception(&mut self, call: CallNode<'_>) -> Result<Option<Typed>> {
+        let Some(attr) = call.func().as_attr() else {
             return Ok(None);
         };
-        match resolve_exceptions::builtin_exception_kind(&self.resolve(), &attr.value) {
-            Some((kind_name, _)) if &attr.attr == "__init__" => {
+        match resolve_exceptions::builtin_exception_kind(&self.resolve(), attr.value().as_ast()) {
+            Some((kind_name, _)) if attr.attr() == "__init__" => {
                 self.initialize_first(call, kind_name).map(Some)
             }
             _ => Ok(None),
@@ -405,29 +391,29 @@ impl Emitter<'_, '_> {
     // when a built-in class defines the attribute.
     pub(super) fn exception_attribute(
         &mut self,
-        attr: &ExprAttribute,
+        attr: AttrNode<'_>,
     ) -> Result<Option<(Typed, Attribute)>> {
-        let Some(attribute) = Attribute::named(&attr.attr) else {
+        let Some(attribute) = Attribute::named(attr.attr()) else {
             return Ok(None);
         };
-        if matches!(self.class_of(&attr.value)?, Some((_, true))) {
+        if matches!(self.class_of(attr.value().as_ast())?, Some((_, true))) {
             return Ok(None);
         }
         let defines = |class: &Class| {
             class.exception
                 && matches!(
-                    self.classes.lookup(class.index, &attr.attr),
+                    self.classes.lookup(class.index, attr.attr()),
                     Lookup::Exception(_)
                 )
         };
-        Ok(match self.ty(attr.value.as_ref()) {
-            Ok(RustType::Exception) => Some((self.borrowed(&attr.value)?, attribute)),
+        Ok(match self.ty(&attr.value()) {
+            Ok(RustType::Exception) => Some((self.borrowed(attr.value().as_ast())?, attribute)),
             Ok(RustType::Object(class)) if defines(class) => {
-                let (object, class) = self.object(&attr.value)?;
+                let (object, class) = self.object(attr.value().as_ast())?;
                 Some(((object, RustType::Object(class)), attribute))
             }
             Ok(RustType::Union(union)) if union.members.iter().all(|&class| defines(class)) => {
-                let (object, _) = self.object_receivers(&attr.value)?;
+                let (object, _) = self.object_receivers(attr.value().as_ast())?;
                 Some((
                     expr::unbox(quote!(#object.clone()), RustType::Exception)?,
                     attribute,
@@ -440,7 +426,7 @@ impl Emitter<'_, '_> {
     // Set an attribute that a built-in class defines.
     pub(super) fn write_exception(
         &mut self,
-        attr: &ExprAttribute,
+        attr: AttrNode<'_>,
         exception: &Typed,
         attribute: Attribute,
         value: Typed,
@@ -464,7 +450,11 @@ impl Emitter<'_, '_> {
     }
 
     // Test whether an `except` clause for `classes` catches `exception`.
-    pub(super) fn catches(&mut self, exception: &Ident, classes: &Expr) -> Result<TokenStream> {
+    pub(super) fn catches(
+        &mut self,
+        exception: &Ident,
+        classes: ExprNode<'_>,
+    ) -> Result<TokenStream> {
         let matched = quote!(rt::Class::matched);
         let (guards, test) = self.exception_test(exception, classes, &matched)?;
         Ok(if guards.is_empty() {
@@ -479,17 +469,17 @@ impl Emitter<'_, '_> {
     fn exception_test(
         &mut self,
         exception: &Ident,
-        classes: &Expr,
+        classes: ExprNode<'_>,
         matched: &TokenStream,
     ) -> Result<(TokenStream, TokenStream)> {
-        let names = exceptions::named(classes);
+        let names = self.resolve().named_exceptions(classes);
         if !names
             .iter()
-            .all(|name| self.names_class_statically(&Operand::Expr(name)))
+            .all(|name| self.names_class_statically(&Operand::Expr(name.as_ast())))
         {
-            self.check_origin(classes)?;
-            self.only_inspects([classes]);
-            let classes = self.tagged(classes)?;
+            self.check_origin(classes.as_ast())?;
+            self.only_inspects([classes.as_ast()]);
+            let classes = self.tagged(classes.as_ast())?;
             return Ok((
                 quote!(let classes = #matched(&#classes)?;),
                 quote!(classes.iter().any(|class| #exception.inherits(class))),
@@ -499,19 +489,19 @@ impl Emitter<'_, '_> {
         let mut tests = Vec::new();
         for name in names {
             if let Some((kind_name, needs_guard)) =
-                resolve_exceptions::resolve_builtin_exception_alias(&self.resolve(), name)
+                resolve_exceptions::resolve_builtin_exception_alias(&self.resolve(), name.as_ast())
             {
                 if needs_guard {
-                    guards.extend(self.alias_guard(&Operand::Expr(name))?);
+                    guards.extend(self.alias_guard(&Operand::Expr(name.as_ast()))?);
                 }
                 let kind = format_ident!("{kind_name}");
                 tests.push(quote!(#exception.is(rt::ExceptionKind::#kind)));
                 continue;
             }
-            let Some((class, true)) = self.class_of(name)? else {
+            let Some((class, true)) = self.class_of(name.as_ast())? else {
                 bail!("{}: not a class of exceptions", self.location(name.start()));
             };
-            if let ClassGuard::Declared(guard) = self.class_guard(name, "reading")? {
+            if let ClassGuard::Declared(guard) = self.class_guard(name.as_ast(), "reading")? {
                 guards.extend(guard);
             }
             let class = classes::description(class);
@@ -528,11 +518,11 @@ impl Emitter<'_, '_> {
     // reads a method of. Python evaluates the receiver before the argument.
     pub(super) fn group_method(
         &mut self,
-        attr: &ExprAttribute,
-        args: &[Expr],
+        attr: AttrNode<'_>,
+        args: &[ExprNode<'_>],
         inferred: RustType,
     ) -> Result<Typed> {
-        let (receiver, ty) = self.borrowed(&attr.value)?;
+        let (receiver, ty) = self.borrowed(attr.value().as_ast())?;
         let receiver = match ty {
             RustType::Exception => quote!(&#receiver),
             RustType::Object(_) => quote!(&rt::Exception::from(#receiver.clone())),
@@ -548,9 +538,9 @@ impl Emitter<'_, '_> {
     // built-in `BaseExceptionGroup` implementation.
     pub(super) fn super_group_method(
         &mut self,
-        attr: &ExprAttribute,
+        attr: AttrNode<'_>,
         object: &TokenStream,
-        args: &[Expr],
+        args: &[ExprNode<'_>],
         inferred: RustType,
     ) -> Result<Typed> {
         let receiver = quote!(&rt::Exception::from(#object));
@@ -559,9 +549,9 @@ impl Emitter<'_, '_> {
 
     fn run_group_method(
         &mut self,
-        attr: &ExprAttribute,
+        attr: AttrNode<'_>,
         receiver: &TokenStream,
-        args: &[Expr],
+        args: &[ExprNode<'_>],
         default_derive: bool,
         inferred: RustType,
     ) -> Result<Typed> {
@@ -569,11 +559,11 @@ impl Emitter<'_, '_> {
             bail!(
                 "{}: `{}` with other than one argument",
                 self.location(attr.start()),
-                attr.attr
+                attr.attr()
             );
         };
-        if attr.attr.as_str() == "derive" {
-            let sequence = self.boxed(arg)?;
+        if attr.attr() == "derive" {
+            let sequence = self.boxed(arg.as_ast())?;
             let method = if default_derive {
                 quote!(derive_default)
             } else {
@@ -592,8 +582,8 @@ impl Emitter<'_, '_> {
             };
         }
         let error = format_ident!("error");
-        let (guards, test) = self.exception_test(&error, arg, &quote!(rt::Class::matched))?;
-        let (method, ty) = if attr.attr.as_str() == "split" {
+        let (guards, test) = self.exception_test(&error, *arg, &quote!(rt::Class::matched))?;
+        let (method, ty) = if attr.attr() == "split" {
             (quote!(split), RustType::Tuple)
         } else {
             (quote!(subgroup), RustType::Exception.optional())
@@ -609,7 +599,7 @@ impl Emitter<'_, '_> {
     pub(super) fn try_statement(
         &mut self,
         hir_body: &HirBody,
-        clauses: &StmtTry,
+        clauses: TryNode<'_>,
         body_id: BlockId,
         handlers: &[HirExceptHandler],
         orelse_id: BlockId,
@@ -623,12 +613,12 @@ impl Emitter<'_, '_> {
             orelse_id,
             final_id,
         };
-        if clauses.finalbody.is_empty() {
-            self.handled(&try_hir)?;
-        } else {
+        if clauses.has_finalbody() {
             self.finished(&try_hir)?;
+        } else {
+            self.handled(&try_hir)?;
         }
-        if flow::clauses_diverge(&self.model, clauses) || hir_body.block(final_id).diverges {
+        if self.resolve().clauses_diverge(clauses) || hir_body.block(final_id).diverges {
             self.push(quote!(unreachable!();));
         }
         Ok(())
@@ -652,7 +642,7 @@ impl Emitter<'_, '_> {
         self.unwind_frames.pop();
         let mut body = body?;
         // Any part of the `try` clause may have run before a handler does.
-        let deleted = deletions::within(&clauses.body);
+        let deleted = self.resolve().stmt_slice_deletions(clauses.body());
         let entry = before
             .iter()
             .filter(|name| !deleted.contains(name.as_str()))
@@ -672,7 +662,7 @@ impl Emitter<'_, '_> {
             poisoned_after: self.poisoned.clone(),
             handled: false,
         };
-        let handlers = if clauses.is_star {
+        let handlers = if clauses.is_star() {
             self.star_clauses(try_hir, number, &mut state)?
         } else {
             self.clauses(try_hir, &id, &mut state)?
@@ -707,7 +697,7 @@ impl Emitter<'_, '_> {
         let mut handlers = TokenStream::new();
         for handler in try_hir.handlers {
             let body = self.clause(try_hir.hir_body, handler, id, state)?;
-            let Some(caught) = &handler.raw.type_ else {
+            let Some(caught) = handler.node().type_() else {
                 handlers.extend(quote!({ #body }));
                 return Ok(handlers);
             };
@@ -733,7 +723,7 @@ impl Emitter<'_, '_> {
         let unbound = state.entry.clone();
         let mut handlers = quote!(let mut #left = rt::Unhandled::new(#exception););
         for hir_handler in try_hir.handlers {
-            let handler = hir_handler.raw;
+            let handler = hir_handler.node();
             let number = self.tries;
             self.tries += 1;
             let attempt = unwind::try_label(number);
@@ -746,17 +736,16 @@ impl Emitter<'_, '_> {
             let body = body?;
             let ends = !try_hir.hir_body.block(hir_handler.body).diverges;
             // An earlier clause can run before a later one does.
-            for name in deletions::within(&handler.body) {
+            for name in self.resolve().stmt_slice_deletions(handler.body()) {
                 state.entry.remove(name);
             }
-            if let Some(name) = &handler.name {
-                state.entry.remove(name.as_str());
+            if let Some(name) = handler.name() {
+                state.entry.remove(name);
             }
             state.poisoned.extend(state.poisoned_after.iter().cloned());
 
             let caught = handler
-                .type_
-                .as_ref()
+                .type_()
                 .context("internal error: an `except*` clause without a class")?;
             let error = format_ident!("error");
             let (guards, test) =
@@ -794,10 +783,10 @@ impl Emitter<'_, '_> {
         id: &Ident,
         state: &mut Handling,
     ) -> Result<TokenStream> {
-        let handler = hir_handler.raw;
+        let handler = hir_handler.node();
         self.bound.clone_from(&state.entry);
         self.poisoned.clone_from(&state.poisoned);
-        let runs = flow::runs(&self.model, &handler.body);
+        let runs = self.resolve().stmt_slice_runs(handler.body());
         let body = if runs {
             self.handler(hir_body, hir_handler, id)?
         } else {
@@ -820,25 +809,25 @@ impl Emitter<'_, '_> {
         hir_handler: &HirExceptHandler,
         exception: &Ident,
     ) -> Result<TokenStream> {
-        let handler = hir_handler.raw;
+        let handler = hir_handler.node();
         self.capture(|scope| {
-            if let Some(name) = &handler.name {
+            if let Some((name, range)) = handler.name_ident() {
                 scope.push(quote!(let #exception = #exception.shared();));
                 let caught = (quote!(#exception.clone()), RustType::Exception);
-                let ty = scope.ty(handler)?;
+                let ty = scope.ty(&handler)?;
                 let (value, ty) = expr::cast(caught, ty)?;
-                scope.bind_caught(name, value, ty)?;
+                scope.bind_caught(name, range, value, ty)?;
             }
             scope.caught.push((exception.clone(), false));
             let body = scope.block(hir_body, hir_handler.body);
             let (_, raised) = scope.caught.pop().expect("the clause caught an exception");
             // Each `raise` raises the same object.
-            if raised && handler.name.is_none() {
+            if raised && handler.name().is_none() {
                 scope.push(quote!(let #exception = #exception.shared();));
             }
             scope.push(body?);
-            if let Some(name) = &handler.name {
-                scope.bound.remove(name.as_str());
+            if let Some(name) = handler.name() {
+                scope.bound.remove(name);
             }
             Ok(())
         })
@@ -872,14 +861,24 @@ impl Emitter<'_, '_> {
     // after it and the body. `__exit__` is emitted twice, like a `finally`
     // clause, so that Rust sees the names that the body binds as assigned where
     // its end is reached.
+    pub(super) fn with_statement(
+        &mut self,
+        hir_body: &HirBody,
+        statement: WithNode<'_>,
+        body_id: BlockId,
+    ) -> Result<()> {
+        let items = statement.items();
+        self.with_items(hir_body, statement, &items, body_id)
+    }
+
     pub(super) fn with_items(
         &mut self,
         hir_body: &HirBody,
-        statement: &StmtWith,
-        items: &[WithItem],
+        statement: WithNode<'_>,
+        items: &[WithItemNode<'_>],
         body_id: BlockId,
     ) -> Result<()> {
-        if let Some((item, rest)) = items.split_first() {
+        if let Some((&item, rest)) = items.split_first() {
             return self.with_item(hir_body, statement, item, rest, body_id);
         }
         let block = self.block(hir_body, body_id)?;
@@ -892,15 +891,16 @@ impl Emitter<'_, '_> {
     fn with_region(
         &mut self,
         hir_body: &HirBody,
-        statement: &StmtWith,
-        target: Option<&Expr>,
+        statement: WithNode<'_>,
+        target: Option<ExprNode<'_>>,
         entered: &Ident,
-        rest: &[WithItem],
+        rest: &[WithItemNode<'_>],
         body_id: BlockId,
     ) -> Result<TokenStream> {
         self.capture(|scope| {
             if let Some(target) = target {
-                let bound = scope.capture(|scope| scope.bind_item(&Operand::Expr(target)))?;
+                let bound =
+                    scope.capture(|scope| scope.bind_item(&Operand::Expr(target.as_ast())))?;
                 scope.push(quote!({ let item = #entered; #bound }));
             }
             scope.with_items(hir_body, statement, rest, body_id)
@@ -910,17 +910,17 @@ impl Emitter<'_, '_> {
     fn with_item(
         &mut self,
         hir_body: &HirBody,
-        statement: &StmtWith,
-        item: &WithItem,
-        rest: &[WithItem],
+        statement: WithNode<'_>,
+        item: WithItemNode<'_>,
+        rest: &[WithItemNode<'_>],
         body_id: BlockId,
     ) -> Result<()> {
-        let body = &statement.body;
-        let (enter, exit_method) = Dunder::managers(statement.is_async);
+        let (enter, exit_method) = Dunder::managers(statement.is_async());
         let number = self.tries;
         self.tries += 1;
-        let range = item.context_expr.range();
-        let (manager, manager_ty) = self.expr(&item.context_expr)?;
+        let context_expr = item.context_expr();
+        let range = context_expr.range();
+        let (manager, manager_ty) = self.expr(context_expr.as_ast())?;
         let Some(_) = manager_ty.receivers() else {
             // The gate rejects this manager, unless the emitter is the first to
             // see it.
@@ -929,7 +929,7 @@ impl Emitter<'_, '_> {
                 return Ok(());
             }
             return Err(Unsupported::operation(
-                &item.context_expr,
+                &context_expr,
                 "a `with` statement over a value that is not an object of the program's classes",
             ));
         };
@@ -937,11 +937,13 @@ impl Emitter<'_, '_> {
         let manager_id = format_ident!("manager{number}");
         let entered_id = format_ident!("entered{number}");
         let object = (quote!(#manager_id), manager_ty);
-        let suppresses = managers::suppresses(&self.model, &item.context_expr, statement.is_async);
+        let suppresses = self
+            .resolve()
+            .manager_suppresses(context_expr, statement.is_async());
         let entered = self.object_enter(range, enter, object.clone())?;
         let entered_code = stmt::ungroup(entered.0);
         // Without a target, the statement drops the result before the body.
-        let entered_code = if item.optional_vars.is_some() {
+        let entered_code = if item.optional_vars().is_some() {
             quote!(let #entered_id = #entered_code;)
         } else {
             quote!(drop(#entered_code);)
@@ -953,16 +955,16 @@ impl Emitter<'_, '_> {
         );
         let before = self.bound.clone();
         let outside = self.exits.enter_finally(&before);
-        let target = item.optional_vars.as_deref();
+        let target = item.optional_vars();
         self.unwind_frames
             .push(unwind::ActiveFrame::Finally(leave.clone()));
         let region = self.with_region(hir_body, statement, target, &entered_id, rest, body_id);
         self.unwind_frames.pop();
         let mut region = region?;
         let inside = self.exits.leave_finally(outside);
-        let completes = !flow::diverges_within(&self.model, statement, rest);
+        let completes = !self.resolve().with_diverges_within(statement, rest);
         let after = mem::replace(&mut self.bound, before);
-        for name in deletions::within(body) {
+        for name in self.resolve().stmt_slice_deletions(statement.body()) {
             self.bound.remove(name);
         }
         self.exits.join(inside, &self.bound);
@@ -1034,29 +1036,25 @@ impl Emitter<'_, '_> {
         self.unwind_frames
             .push(unwind::ActiveFrame::Finally(leave.clone()));
         let region = self.capture(|scope| {
-            if clauses.handlers.is_empty() {
+            if clauses.has_handlers() {
+                scope.handled(try_hir)
+            } else {
                 let body = scope.block(hir_body, try_hir.body_id)?;
                 scope.push(body);
                 Ok(())
-            } else {
-                scope.handled(try_hir)
             }
         });
         self.unwind_frames.pop();
         let mut region = region?;
         let inside = self.exits.leave_finally(outside);
-        let completes = !flow::clauses_diverge(&self.model, clauses);
+        let completes = !self.resolve().clauses_diverge(clauses);
         let after = mem::replace(&mut self.bound, before);
         let poisoned = self.poisoned.clone();
-        for body in clauses_before_finally(clauses) {
-            for name in deletions::within(body) {
-                self.bound.remove(name);
-            }
+        for name in self.resolve().try_pre_finally_deletions(clauses) {
+            self.bound.remove(name);
         }
-        for ExceptHandler::ExceptHandler(handler) in &clauses.handlers {
-            if let Some(name) = &handler.name {
-                self.bound.remove(name.as_str());
-            }
+        for name in clauses.handler_names() {
+            self.bound.remove(name);
         }
         let early = self.block(hir_body, try_hir.final_id)?;
         self.exits.join(inside, &self.bound);
@@ -1100,7 +1098,7 @@ impl Emitter<'_, '_> {
 
 struct TryBlocks<'a> {
     hir_body: &'a HirBody<'a>,
-    clauses: &'a StmtTry,
+    clauses: TryNode<'a>,
     body_id: BlockId<'a>,
     handlers: &'a [HirExceptHandler<'a>],
     orelse_id: BlockId<'a>,

@@ -66,6 +66,14 @@ pub(super) enum Operand<'e> {
     Held(Typed, &'e Expr),
 }
 
+pub(super) fn call_positional_args(call: CallNode<'_>) -> Vec<Operand<'_>> {
+    positional_args(&call.as_ast().arguments.args)
+}
+
+pub(super) fn call_keyword_args(call: CallNode<'_>) -> Vec<KeywordArg<'_>> {
+    keyword_args(&call.as_ast().arguments.keywords)
+}
+
 impl<'e> Operand<'e> {
     pub(super) fn from_node(node: ExprNode<'e>) -> Self {
         Self::Expr(node.as_ast())
@@ -564,7 +572,7 @@ impl<'db> Emitter<'_, 'db> {
                 self.location(operand.start())
             );
         };
-        self.generator_items(generator)
+        self.generator_items(crate::hir::nodes::GeneratorNode::from_ast(generator))
     }
 
     pub(super) fn iterable_operand(&mut self, operand: &Operand) -> Result<Typed> {
@@ -894,7 +902,7 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(expr) = operand else {
             return Ok(None);
         };
-        self.function_value(expr)
+        self.function_value(ExprNode::from_ast(expr))
     }
 
     pub(super) fn stable_operand(&self, operand: &Operand) -> bool {
@@ -939,10 +947,10 @@ impl<'db> Emitter<'_, 'db> {
         }
         match function {
             Expr::Name(name) if !analysis::builtin(&self.model, function, &name.id) => {
-                self.guard(name)
+                self.guard(crate::hir::nodes::NameNode::from_ast(name))
             }
             Expr::Attribute(attr) => {
-                let checks = self.attribute_checks(attr)?;
+                let checks = self.attribute_checks(crate::hir::nodes::AttrNode::from_ast(attr))?;
                 Ok((!checks.is_empty()).then_some(checks))
             }
             _ => Ok(None),
@@ -1007,18 +1015,18 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn reads_class_operand(&self, operand: &Operand) -> bool {
-        matches!(operand, Operand::Expr(expr) if self.reads_class(expr))
+        matches!(operand, Operand::Expr(expr) if self.reads_class(ExprNode::from_ast(expr)))
     }
 
     pub(super) fn exception_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
         let Operand::Expr(expr) = operand else {
             bail!("{}: expected exception", self.location(operand.start()));
         };
-        self.exception(expr)
+        self.exception(ExprNode::from_ast(expr))
     }
 
     pub(super) fn names_group_operand(&self, operand: &Operand) -> bool {
-        matches!(operand, Operand::Expr(expr) if self.names_group(expr))
+        matches!(operand, Operand::Expr(expr) if self.names_group(ExprNode::from_ast(expr)))
     }
 
     pub(super) fn class_of_operand(&self, operand: &Operand) -> Result<Option<(usize, bool)>> {
@@ -1036,7 +1044,7 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(Expr::Attribute(attr)) = operand else {
             return Ok(None);
         };
-        self.exception_attribute(attr)
+        self.exception_attribute(crate::hir::nodes::AttrNode::from_ast(attr))
     }
 
     pub(super) fn admitted_operand(&self, operand: &Operand) -> Option<Admitted> {
@@ -1196,7 +1204,14 @@ impl<'db> Emitter<'_, 'db> {
                 self.location(stmt.0.start())
             );
         };
-        self.for_generator(hir_body, stmt_id, stmt.0, generator, body_id, orelse_id)
+        self.for_generator(
+            hir_body,
+            stmt_id,
+            crate::hir::nodes::ForNode::from_ast(stmt.0),
+            crate::hir::nodes::GeneratorNode::from_ast(generator),
+            body_id,
+            orelse_id,
+        )
     }
 
     pub(super) fn stored_generator_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
@@ -1206,7 +1221,7 @@ impl<'db> Emitter<'_, 'db> {
                 self.location(operand.start())
             );
         };
-        self.stored_generator(generator)
+        self.stored_generator(crate::hir::nodes::GeneratorNode::from_ast(generator))
     }
 
     pub(super) fn condition_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
@@ -1345,8 +1360,10 @@ impl<'db> Emitter<'_, 'db> {
             return Ok(None);
         };
         match expr {
-            Expr::Name(name) => self.guard(name),
-            Expr::Attribute(attr) => self.attribute_checks(attr).map(Some),
+            Expr::Name(name) => self.guard(crate::hir::nodes::NameNode::from_ast(name)),
+            Expr::Attribute(attr) => self
+                .attribute_checks(crate::hir::nodes::AttrNode::from_ast(attr))
+                .map(Some),
             _ => Ok(None),
         }
     }
@@ -1445,7 +1462,7 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn passing_site(&mut self, call: CallSite<'_>) -> Result<Passing> {
-        self.passing(call.0)
+        self.passing(CallNode::from_ast(call.0))
     }
 
     pub(super) fn coroutine_method_target<'e>(

@@ -20,6 +20,10 @@ use super::{
 use crate::analysis::{self, decorators, named, ownership::Operations};
 use crate::hir::{
     body::{BlockId, ExprId, HirBody, HirElifElse, HirExpr, HirExprStmtKind, HirStmt, StmtId},
+    nodes::{
+        AssertNode, DecoratorNode, ExprNode, FunctionDefNode, ImportStmtNode, RaiseNode, TryNode,
+        WithNode,
+    },
     ops::HirOperator,
 };
 use crate::rust_type::RustType;
@@ -239,16 +243,17 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn function_definition(&mut self, def: &StmtFunctionDef) -> Result<()> {
-        self.check_markers(&def.decorator_list)?;
+        let def_node = FunctionDefNode::from_ast(def);
+        self.check_markers(&DecoratorNode::from_slice(&def.decorator_list))?;
         // An overload signature defines nothing: the implementation after it does.
         if decorators::overload(&self.model, def) {
             for parameter in def.parameters.iter_non_variadic_params() {
                 if let Some(default) = &parameter.default {
-                    let checks = self.check_bound(default)?;
+                    let checks = self.check_bound(ExprNode::from_ast(default))?;
                     self.push(checks);
                 }
             }
-            return self.check_signature(def);
+            return self.check_signature(def_node);
         }
         let key = if self.returns.is_none() {
             def.name.to_string()
@@ -270,12 +275,14 @@ impl Emitter<'_, '_> {
                 &key,
                 ty,
                 &decs,
-                |scope| scope.store_defaults(&key, &defaults, |scope| scope.check_signature(def)),
+                |scope| {
+                    scope.store_defaults(&key, &defaults, |scope| scope.check_signature(def_node))
+                },
             );
         }
         let defaults = self.def_default_operands(def);
-        self.store_defaults(&key, &defaults, |scope| scope.check_signature(def))?;
-        self.define(crate::hir::nodes::FunctionDefNode::from_ast(def), &key)
+        self.store_defaults(&key, &defaults, |scope| scope.check_signature(def_node))?;
+        self.define(def_node, &key)
     }
 
     pub(super) fn stmt(&mut self, hir_body: &HirBody, stmt_id: StmtId) -> Result<()> {
@@ -290,7 +297,7 @@ impl Emitter<'_, '_> {
         // assigns the value, and never evaluates that of a local variable.
         match &node.kind {
             HirStmt::AnnAssign { annotation, .. } if self.returns.is_none() => {
-                self.check_annotation(hir_body.expr(*annotation).ast)
+                self.check_annotation(ExprNode::from_ast(hir_body.expr(*annotation).ast))
             }
             _ => Ok(()),
         }
@@ -298,15 +305,15 @@ impl Emitter<'_, '_> {
 
     fn type_name(&mut self, stmt: &Stmt, name: &ExprName, value: Option<&Expr>) -> Result<()> {
         if let Some(value) = value {
-            let checks = self.check_bound(value)?;
+            let checks = self.check_bound(ExprNode::from_ast(value))?;
             self.push(checks);
         } else if let Stmt::Assign(assign) = stmt
             && let Expr::Call(call) = assign.value.as_ref()
         {
             // The call that makes a type variable evaluates its arguments.
-            let mut checks = self.check_bound(&call.func)?;
+            let mut checks = self.check_bound(ExprNode::from_ast(&call.func))?;
             for argument in call.arguments.iter_source_order() {
-                checks.extend(self.check_bound(argument.value())?);
+                checks.extend(self.check_bound(ExprNode::from_ast(argument.value()))?);
             }
             self.push(checks);
         }
@@ -347,7 +354,7 @@ impl Emitter<'_, '_> {
             HirStmt::Pass | HirStmt::Global | HirStmt::Nonlocal => Ok(()),
             HirStmt::FunctionDef { raw: def } => self.function_definition(def),
             HirStmt::ClassDef { raw: class } => self.class_definition(class),
-            HirStmt::Import { raw } => self.import(raw),
+            HirStmt::Import { raw } => self.import(ImportStmtNode::from_ast(raw)),
             HirStmt::For {
                 body,
                 orelse,
@@ -379,21 +386,26 @@ impl Emitter<'_, '_> {
                 ..
             } => self.ann_assign(hir_body, node.range, *target, *annotation, *value),
             HirStmt::Return { value } => self.return_stmt(hir_body, node.range, *value),
-            HirStmt::Raise { raw: raise, .. } => self.raise(raise),
-            HirStmt::Assert { raw: assert, .. } => self.assert(assert),
+            HirStmt::Raise { raw, .. } => self.raise(RaiseNode::from_ast(raw)),
+            HirStmt::Assert { raw, .. } => self.assert(AssertNode::from_ast(raw)),
             HirStmt::Try {
                 body,
                 handlers,
                 orelse,
                 finalbody,
-                raw: clauses,
+                raw,
                 ..
-            } => self.try_statement(hir_body, clauses, *body, handlers, *orelse, *finalbody),
-            HirStmt::With {
-                body,
-                raw: statement,
-                ..
-            } => self.with_items(hir_body, statement, &statement.items, *body),
+            } => self.try_statement(
+                hir_body,
+                TryNode::from_ast(raw),
+                *body,
+                handlers,
+                *orelse,
+                *finalbody,
+            ),
+            HirStmt::With { body, raw, .. } => {
+                self.with_statement(hir_body, WithNode::from_ast(raw), *body)
+            }
             HirStmt::Expr { kind, value } => self.expr_stmt(hir_body, node.range, kind, *value),
             // The emitter resolves the names where it reads and binds them.
             _ => bail!(
@@ -454,10 +466,9 @@ impl Emitter<'_, '_> {
         value: Option<ExprId>,
     ) -> Result<()> {
         let value = match (value, self.returns) {
-            (Some(expr_id), Some(ty)) => self.return_value(
-                crate::hir::nodes::ExprNode::from_ast(hir_body.expr(expr_id).ast),
-                ty,
-            )?,
+            (Some(expr_id), Some(ty)) => {
+                self.return_value(ExprNode::from_ast(hir_body.expr(expr_id).ast), ty)?
+            }
             (None, Some(ty)) => {
                 expr::convert((quote!(()), RustType::None), ty).ok_or_else(|| {
                     anyhow!(

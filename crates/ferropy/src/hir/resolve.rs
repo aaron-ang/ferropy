@@ -24,22 +24,30 @@ use ruff_db::{
     source,
     system::{SystemPath as RuffSystemPath, SystemPathBuf as RuffSystemPathBuf},
 };
-use ruff_python_ast::{Expr, ExprRef, Stmt};
+use ruff_python_ast::{
+    Expr, ExprName, ExprRef, Stmt,
+    visitor::{self, Visitor},
+};
 use ruff_python_stdlib::{builtins as stdlib_builtins, identifiers};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_semantic::types::Type;
 
-use super::nodes::{ExprNode, FunctionDefNode};
+use super::nodes::{
+    AssertNode, ComprehensionNode, DecoratorNode, ExprNode, FunctionDefNode, GeneratorNode,
+    LambdaNode, MatchClassNode, NameNode, OwnedNameNode, PatternNode, StmtSliceNode, TryNode,
+    WithItemNode, WithNode,
+};
 use super::ops::HirPythonVersion;
 
 use crate::analysis::{
     self, Model as AnalysisModel,
     aliases::InferredType,
+    class_patterns,
     classes::{Classes, Role},
     closure, decorators,
     dunder::Dunder,
     enums::Enumeration,
-    flow, managers, rebinding,
+    flow, managers, named, rebinding,
 };
 use crate::diagnostics;
 use crate::program::{self, Module, Program};
@@ -279,5 +287,215 @@ impl<'a, 'db> Context<'a, 'db> {
             .body
             .iter()
             .any(|stmt| analysis::stored_names(stmt).contains(&name))
+    }
+
+    pub(crate) fn lambda_unfixed(&self, lambda: LambdaNode<'a>) -> Option<NameNode<'a>> {
+        let parsed = &self.program.modules[self.module].parsed;
+        closure::unfixed(self.model, parsed, lambda.0).map(NameNode)
+    }
+
+    pub(crate) fn generator_shared_reads(
+        &self,
+        generator: GeneratorNode<'_>,
+    ) -> Vec<OwnedNameNode> {
+        let parsed = &self.program.modules[self.module].parsed;
+        closure::shared(self.model, parsed, generator.0)
+            .into_iter()
+            .map(|shared| OwnedNameNode(shared.reads[0].clone()))
+            .collect()
+    }
+
+    pub(crate) fn awaits_in(
+        &self,
+        generators: &[ComprehensionNode<'_>],
+        elements: &[ExprNode<'_>],
+    ) -> bool {
+        let _ = self;
+        let clauses: Vec<_> = generators.iter().map(|g| g.0.clone()).collect();
+        let elts: Vec<_> = elements.iter().map(|e| e.0).collect();
+        analysis::awaits_in(&clauses, &elts)
+    }
+
+    pub(crate) fn is_steady_binding(&self, bindings: &[OwnedNameNode], name: NameNode<'_>) -> bool {
+        let read = name.inferred_type(self.model);
+        let environment = self.model.program_environment();
+        bindings.iter().all(|binding| {
+            binding
+                .0
+                .inferred_type(self.model)
+                .zip(read)
+                .is_some_and(|(bound, read)| {
+                    bound.is_assignable_to(self.model.db(), &environment, read)
+                })
+        })
+    }
+
+    pub(crate) fn pattern_capture_type(&self, name: &str, range: TextRange) -> RustType {
+        struct Reads<'e> {
+            name: &'e str,
+            found: Vec<&'e ExprName>,
+        }
+        impl<'e> Visitor<'e> for Reads<'e> {
+            fn visit_expr(&mut self, expr: &'e Expr) {
+                if let Expr::Name(name) = expr
+                    && name.ctx.is_load()
+                    && name.id.as_str() == self.name
+                {
+                    self.found.push(name);
+                }
+                visitor::walk_expr(self, expr);
+            }
+        }
+        let db = self.model.db();
+        let parsed = &self.program.modules[self.module].parsed;
+        let mut reads = Reads {
+            name,
+            found: Vec::new(),
+        };
+        reads.visit_body(parsed.suite());
+        reads
+            .found
+            .into_iter()
+            .filter(|read| {
+                self.model
+                    .reaching_definitions(read)
+                    .is_some_and(|reaching| {
+                        reaching.definitions().iter().any(|definition| {
+                            definition.file(db) == self.model.file()
+                                && definition.focus_range(db, parsed).range() == range
+                        })
+                    })
+            })
+            .map(|read| self.ty(read).unwrap_or(RustType::Value))
+            .reduce(RustType::join)
+            .unwrap_or(RustType::Value)
+    }
+
+    pub(crate) fn pattern_captures<'e>(
+        &self,
+        pattern: PatternNode<'e>,
+    ) -> Vec<(&'e str, TextRange)> {
+        let _ = self;
+        named::captures(pattern.0)
+            .into_iter()
+            .map(|id| (id.id.as_str(), id.range()))
+            .collect()
+    }
+
+    pub(crate) fn class_pattern_is_builtin(&self, cls: ExprNode<'_>) -> bool {
+        let builtin = self.program.builtin_source(self.module, cls.0);
+        builtin.is_some_and(|(module, class)| {
+            analysis::builtin_class(&self.program.modules[module].model, class).is_some()
+        })
+    }
+
+    pub(crate) fn class_pattern_attributes<'e>(
+        &self,
+        class: usize,
+        pattern: MatchClassNode<'e>,
+    ) -> Result<Vec<(String, PatternNode<'e>)>> {
+        let attributes = class_patterns::attributes(self.classes, class, pattern.0)
+            .map_err(|unsupported| anyhow!(unsupported.message()))?;
+        Ok(attributes
+            .into_iter()
+            .map(|(name, pat)| (name, PatternNode(pat)))
+            .collect())
+    }
+
+    pub(crate) fn class_pattern_keywords<'e>(
+        &self,
+        pattern: MatchClassNode<'e>,
+    ) -> Vec<(String, PatternNode<'e>)> {
+        let _ = self;
+        class_patterns::keywords(pattern.0)
+            .map(|(name, pat)| (name, PatternNode(pat)))
+            .collect()
+    }
+
+    pub(crate) fn is_marker_decorator(&self, decorator: DecoratorNode<'_>) -> bool {
+        decorators::marks(self.model, decorator.0)
+    }
+
+    pub(crate) fn annotations_evaluated(&self, python: HirPythonVersion) -> bool {
+        let suite = self.program.modules[self.module].parsed.suite();
+        analysis::annotations(suite, python) == analysis::Annotations::Evaluated
+    }
+
+    pub(crate) fn is_module_level(&self, name: NameNode<'_>) -> bool {
+        analysis::module_level(self.model, name.0)
+    }
+
+    pub(crate) fn is_valued_type(&self, name: &str) -> bool {
+        let definitions = analysis::global_definitions(self.model, name);
+        definitions.len() > 1
+            && definitions
+                .iter()
+                .any(|&definition| !self.program.binds_alias(definition))
+    }
+
+    pub(crate) fn package_binds_name(&self, package: usize, name: &str) -> bool {
+        let suite = self.program.modules[package].parsed.suite();
+        suite.iter().any(|stmt| {
+            let (aliases, from) = match stmt {
+                Stmt::Import(import) => (&import.names, false),
+                Stmt::ImportFrom(import) => (&import.names, true),
+                _ => return false,
+            };
+            aliases
+                .iter()
+                .any(|alias| program::bound_name(alias, from) == name)
+        })
+    }
+
+    pub(crate) fn assert_passes(&self, assert: AssertNode<'_>) -> bool {
+        analysis::passes(self.model, assert.0)
+    }
+
+    pub(crate) fn expr_is_false(&self, expr: ExprNode<'_>) -> bool {
+        let _ = self;
+        flow::is_false(expr.0)
+    }
+
+    pub(crate) fn clauses_diverge(&self, clauses: TryNode<'_>) -> bool {
+        flow::clauses_diverge(self.model, clauses.0)
+    }
+
+    pub(crate) fn stmt_slice_runs(&self, stmts: StmtSliceNode<'_>) -> bool {
+        flow::runs(self.model, stmts.0)
+    }
+
+    pub(crate) fn stmt_slice_deletions<'e>(&self, stmts: StmtSliceNode<'e>) -> HashSet<&'e str> {
+        let _ = self;
+        analysis::deletions::within(stmts.0)
+    }
+
+    pub(crate) fn try_pre_finally_deletions<'e>(&self, clauses: TryNode<'e>) -> Vec<&'e str> {
+        let _ = self;
+        let mut names = Vec::new();
+        for body in flow::clauses_before_finally(clauses.0) {
+            names.extend(analysis::deletions::within(body));
+        }
+        names
+    }
+
+    pub(crate) fn with_diverges_within(
+        &self,
+        statement: WithNode<'_>,
+        rest: &[WithItemNode<'_>],
+    ) -> bool {
+        let offset = statement.0.items.len() - rest.len();
+        flow::diverges_within(self.model, statement.0, &statement.0.items[offset..])
+    }
+
+    pub(crate) fn manager_suppresses(&self, expr: ExprNode<'_>, is_async: bool) -> bool {
+        managers::suppresses(self.model, expr.0, is_async)
+    }
+
+    pub(crate) fn named_exceptions<'e>(&self, classes: ExprNode<'e>) -> Vec<ExprNode<'e>> {
+        let _ = self;
+        analysis::exceptions::named(classes.0)
+            .iter()
+            .map(ExprNode)
+            .collect()
     }
 }

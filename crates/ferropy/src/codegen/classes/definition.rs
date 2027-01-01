@@ -26,7 +26,10 @@ use crate::{
         projection::Consumption,
         stored,
     },
-    hir::decl::HirFunction,
+    hir::{
+        decl::HirFunction,
+        nodes::{DecoratorNode, ExprNode, FunctionDefNode},
+    },
     rust_type::RustType,
     syntax,
 };
@@ -79,13 +82,13 @@ impl Emitter<'_, '_> {
     pub(in crate::codegen) fn class_definition(&mut self, class: &StmtClassDef) -> Result<()> {
         let index = self.classes.defined_by(&self.model, class);
         // Record each rejection and go on, so one run reports them all.
-        if let Err(error) = self.check_markers(&class.decorator_list) {
+        if let Err(error) = self.check_markers(&DecoratorNode::from_slice(&class.decorator_list)) {
             self.rejected.push(error.downcast()?);
         }
         self.check_library_names(index)?;
         for base in class.bases() {
             if generic_base(&self.model, base) {
-                let checks = self.check_bound(base)?;
+                let checks = self.check_bound(ExprNode::from_ast(base))?;
                 self.push(checks);
             } else if let Some((_, true)) = self.class_of(base)?
                 && let ClassGuard::Declared(Some(guard)) = self.class_guard(base, "reading")?
@@ -105,7 +108,8 @@ impl Emitter<'_, '_> {
                     }
                     if let Stmt::AnnAssign(assign) = stmt
                         && !scope.gated(stmt)
-                        && let Err(error) = scope.check_annotation(&assign.annotation)
+                        && let Err(error) =
+                            scope.check_annotation(ExprNode::from_ast(&assign.annotation))
                     {
                         scope.rejected.push(error.downcast()?);
                     }
@@ -149,7 +153,7 @@ impl Emitter<'_, '_> {
                 return self.function_definition(def).map(|()| None);
             }
             Stmt::FunctionDef(def) => {
-                self.check_markers(&def.decorator_list)?;
+                self.check_markers(&DecoratorNode::from_slice(&def.decorator_list))?;
                 let (name, role) = self.classes.role_of(class, def);
                 let owner = &self.classes.entries[class].key;
                 let key = method_key(owner, &name, role);
@@ -159,7 +163,8 @@ impl Emitter<'_, '_> {
                         .map(|()| None);
                 }
                 let defaults = self.def_default_operands(def);
-                self.store_defaults(&key, &defaults, |scope| scope.check_signature(def))?;
+                let def_node = FunctionDefNode::from_ast(def);
+                self.store_defaults(&key, &defaults, |scope| scope.check_signature(def_node))?;
                 return self
                     .store_method_value(class, def, &name, role)
                     .map(|()| None);
@@ -226,9 +231,10 @@ impl Emitter<'_, '_> {
             .map(|d| (d.range(), Operand::Expr(&d.expression)))
             .collect();
         let defaults = self.def_default_operands(def);
+        let def_node = FunctionDefNode::from_ast(def);
         let value = self.decorate(
             &decs,
-            |scope| scope.store_defaults(key, &defaults, |scope| scope.check_signature(def)),
+            |scope| scope.store_defaults(key, &defaults, |scope| scope.check_signature(def_node)),
             |scope| scope.stored_method(object, copies, def.name.start()),
         )?;
         let (value, _) = expr::checked(value, RustType::Function)?;

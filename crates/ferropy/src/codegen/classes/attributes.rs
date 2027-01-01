@@ -23,6 +23,7 @@ use crate::{
         projection::Consumption,
         stmt::{self, Source},
     },
+    hir::nodes::AttrNode,
     rust_type::{self, Class, Receivers, RustType, Union},
 };
 
@@ -321,7 +322,7 @@ impl Emitter<'_, '_> {
                 .read_through_class(attr, (&class, &classes), &name, narrowed, consumption)
                 .map(Some);
         }
-        if let Some((exception, attribute)) = self.exception_attribute(attr)? {
+        if let Some((exception, attribute)) = self.exception_attribute(AttrNode::from_ast(attr))? {
             let read = exceptions::read(&exception, attribute);
             return narrow(read, narrowed, consumption).map(Some);
         }
@@ -458,7 +459,12 @@ impl Emitter<'_, '_> {
                         && let Some(attribute) = Attribute::named(name)
                     {
                         let exception = (object, RustType::Object(class));
-                        return scope.write_exception(node, &exception, attribute, written);
+                        return scope.write_exception(
+                            AttrNode::from_ast(node),
+                            &exception,
+                            attribute,
+                            written,
+                        );
                     }
                     scope.write_member(node, (&object, class), name, written)
                 })?;
@@ -506,7 +512,7 @@ impl Emitter<'_, '_> {
         if let Some(classes) = self.held_classes(&receiver) {
             return Ok(Some(Target::Held(self.inspected(&receiver)?, classes)));
         }
-        if let Some((exception, attribute)) = self.exception_attribute(attr)? {
+        if let Some((exception, attribute)) = self.exception_attribute(AttrNode::from_ast(attr))? {
             return Ok(Some(Target::Exception(exception, attribute)));
         }
         if let Some(union) = self.union_of(&attr.value) {
@@ -540,7 +546,7 @@ impl Emitter<'_, '_> {
             Target::Object(object, class) => self.write_member(attr, (object, class), &name, value),
             Target::Union(object, union) => self.write_union(attr, object, union, &name, value),
             Target::Exception(exception, attribute) => {
-                self.write_exception(attr, exception, *attribute, value)
+                self.write_exception(AttrNode::from_ast(attr), exception, *attribute, value)
             }
         }
     }

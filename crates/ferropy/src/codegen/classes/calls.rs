@@ -27,7 +27,7 @@ use crate::{
         state::Kind,
         stored,
     },
-    hir::nodes::{CallNode, ExprNode},
+    hir::nodes::{AttrNode, CallNode, ExprNode},
     rust_type::{Class, Receivers, RustType, Union},
 };
 
@@ -52,7 +52,7 @@ impl Emitter<'_, '_> {
         {
             return self.super_call(call, attr, inferred);
         }
-        if let Some(called) = self.initialize_exception(call)? {
+        if let Some(called) = self.initialize_exception(CallNode::from_ast(call))? {
             return Ok(Some(called));
         }
         if self.union_of(&call.func).is_some() {
@@ -96,8 +96,9 @@ impl Emitter<'_, '_> {
             Lookup::Instance if dunder == Some(Dunder::Init) => None,
             Lookup::Instance | Lookup::Exception(_) if text.is_some() => None,
             Lookup::Exception(_) if !on_class && analysis::exceptions::is_group_method(&name) => {
+                let args: Vec<_> = call.arguments.args.iter().map(ExprNode::from_ast).collect();
                 return self
-                    .group_method(attr, &call.arguments.args, inferred)
+                    .group_method(AttrNode::from_ast(attr), &args, inferred)
                     .map(Some);
             }
             _ if self.held_function(call) => return Ok(None),
@@ -213,8 +214,9 @@ impl Emitter<'_, '_> {
             if analysis::exceptions::is_group_method(&name)
                 && concrete.iter().all(|&class| self.classes.is_group(class))
             {
+                let args: Vec<_> = call.arguments.args.iter().map(ExprNode::from_ast).collect();
                 return self
-                    .group_method(attr, &call.arguments.args, inferred)
+                    .group_method(AttrNode::from_ast(attr), &args, inferred)
                     .map(Some);
             }
             return Ok(None);
@@ -351,7 +353,7 @@ impl Emitter<'_, '_> {
         if let Some(held) = self.read_held(call, &object, selector, name)? {
             statements.bind("held", held);
         }
-        let passing = match self.passing(call)? {
+        let passing = match self.passing(CallNode::from_ast(call))? {
             stored::Passing::Values { values, names } => {
                 let held = values.into_iter().enumerate();
                 let held = held.map(|(i, value)| statements.bind(&format!("a{i}"), value));
@@ -410,7 +412,7 @@ impl Emitter<'_, '_> {
         inferred: RustType,
     ) -> Result<Typed> {
         if self.classes.is_dynamic_method(owner, role, name) {
-            let passing = self.passing(call)?;
+            let passing = self.passing(CallNode::from_ast(call))?;
             let (function, _) = self.class_value(owner, name, RustType::Function);
             let cls = expr::boxed((class_values::program_class(class), RustType::Class));
             let code = passing.bound_in_place(&quote!(rt::Global::get(&#function)), cls, name);
@@ -443,7 +445,7 @@ impl Emitter<'_, '_> {
             Lookup::Function { owner, role, .. }
                 if self.classes.is_dynamic_method(owner, role, name) =>
             {
-                let passing = self.passing(call)?;
+                let passing = self.passing(CallNode::from_ast(call))?;
                 let (function, _) = self.class_value(owner, name, RustType::Function);
                 let code = passing.evaluated(&quote!(rt::Global::get(&#function)));
                 expr::checked(code, inferred)?
@@ -505,7 +507,7 @@ impl Emitter<'_, '_> {
                 self.invoke(CallNode::from_ast(call), sig, &label)?
             }
             Lookup::Exception(builtin) if dunder == Some(Dunder::Init) => {
-                self.initialize_first(call, builtin)?
+                self.initialize_first(CallNode::from_ast(call), builtin)?
             }
             Lookup::Instance if dunder == Some(Dunder::Init) => match call.arguments.args.first() {
                 Some(object) if !object.is_starred_expr() => {
@@ -625,7 +627,7 @@ impl Emitter<'_, '_> {
                 if self.classes.is_dynamic_method(owner, role, &name) =>
             {
                 let object = expr::boxed(self.this(attr, true)?);
-                let passing = self.passing(call)?;
+                let passing = self.passing(CallNode::from_ast(call))?;
                 let (function, _) = self.class_value(owner, &name, RustType::Function);
                 let callee = quote!(rt::Global::get(&#function));
                 let code = passing.bound_in_place(&callee, object, name.as_str());
@@ -653,13 +655,14 @@ impl Emitter<'_, '_> {
             }
             Lookup::Exception(builtin) if dunder == Some(Dunder::Init) => {
                 let object = self.this(attr, false)?;
-                self.initialize(&object, builtin, &call.arguments.args)
+                let args: Vec<_> = call.arguments.args.iter().map(ExprNode::from_ast).collect();
+                self.initialize(&object, builtin, &args)
             }
             Lookup::Instance
                 if self.classes.is_metaclass(class) && dunder == Some(Dunder::Call) =>
             {
                 let (cls, _) = self.this(attr, false)?;
-                let passing = self.passing(call)?;
+                let passing = self.passing(CallNode::from_ast(call))?;
                 expr::checked(passing.evaluated_type(&cls), inferred)
             }
             Lookup::Instance if self.classes.is_metaclass(class) && dunder == Some(Dunder::New) => {
@@ -704,7 +707,8 @@ impl Emitter<'_, '_> {
             }
             Lookup::Exception(_) if analysis::exceptions::is_group_method(&name) => {
                 let (object, _) = self.this(attr, true)?;
-                self.super_group_method(attr, &object, &call.arguments.args, inferred)
+                let args: Vec<_> = call.arguments.args.iter().map(ExprNode::from_ast).collect();
+                self.super_group_method(AttrNode::from_ast(attr), &object, &args, inferred)
             }
             _ if self.held_function(call) => return Ok(None),
             _ => self.undeclared_class(call, inferred),
@@ -792,7 +796,8 @@ impl Emitter<'_, '_> {
                 return Ok(imports::guarded(Some(checks), object));
             }
             Lookup::Exception(builtin) => {
-                return self.instantiate(class, builtin, &call.arguments.args);
+                let args: Vec<_> = call.arguments.args.iter().map(ExprNode::from_ast).collect();
+                return self.instantiate(class, builtin, &args);
             }
             _ => return self.undeclared_class(call, inferred),
         };

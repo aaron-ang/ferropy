@@ -30,7 +30,7 @@ pub(super) fn emit_module<'db>(
     let hir_module = &hir.modules[index];
     let suite = &hir_module.reachable;
     if !hir_module.cyclic {
-        emitter.find_early_bindings(suite);
+        emitter.find_early_bindings(hir_module);
     }
     let mut items = TokenStream::new();
     let mut class_cursor = 0;

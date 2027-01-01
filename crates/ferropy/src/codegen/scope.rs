@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprLambda, ExprName, ExprNamed, Identifier};
+use ruff_python_ast::{Expr, ExprLambda, ExprName, ExprNamed};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::comprehensions::Variable;
@@ -19,7 +19,7 @@ use super::{
     functions, stmt, unwind,
 };
 use crate::analysis::{self, named, ownership::Operations};
-use crate::hir::resolve;
+use crate::hir::{nodes::NameNode, resolve};
 use crate::rust_type::RustType;
 
 // How code reads a module-level name kept as state, which decides the
@@ -487,7 +487,11 @@ impl Emitter<'_, '_> {
             && let Some(variable) = self.comprehension_variable(key)
         {
             return match variable {
-                Variable::Bound(_) if !matches!(self.shared_variable(name), Ok(None)) => None,
+                Variable::Bound(_)
+                    if !matches!(self.shared_variable(NameNode::from_ast(name)), Ok(None)) =>
+                {
+                    None
+                }
                 Variable::Bound(stored) => Some(stored),
                 Variable::Unbound => None,
             };
@@ -564,7 +568,7 @@ impl Emitter<'_, '_> {
                     self.location(name.start())
                 );
             }
-            if let Some(value) = self.shared_variable(name)? {
+            if let Some(value) = self.shared_variable(NameNode::from_ast(name))? {
                 return load(&value, storage, narrowed, owned, |_| value.clone());
             }
             return load(&place, storage, narrowed, owned, |owned| {
@@ -960,12 +964,12 @@ impl Emitter<'_, '_> {
     // other code shares is bound.
     pub(super) fn bind_caught(
         &mut self,
-        name: &Identifier,
+        key: &str,
+        range: TextRange,
         value: TokenStream,
         ty: RustType,
     ) -> Result<()> {
-        let key = name.as_str();
-        self.bind(key, name.range(), value, ty)?;
+        self.bind(key, range, value, ty)?;
         let clear = if self.binds_global(key) {
             let (path, _) = self.global(self.module, key, ty);
             quote!(rt::Global::clear(&#path))

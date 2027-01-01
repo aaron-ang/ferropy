@@ -463,7 +463,7 @@ impl Emitter<'_, '_> {
     pub(super) fn define(&mut self, def: FunctionDefNode<'_>, key: &str) -> Result<()> {
         let name = def.name();
         if let Some(sig) = self.functions.get(key).cloned() {
-            self.define_value(def.as_ast(), sig)?;
+            self.define_value(def, sig)?;
         }
         if self.returns.is_some() {
             self.bound.insert(name.to_owned());

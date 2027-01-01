@@ -42,7 +42,10 @@ use crate::{
         classes::{Lookup, Role, Scope},
         ownership::Operations,
     },
-    hir::resolve::classes as resolve_classes,
+    hir::{
+        nodes::{AttrNode, ExprNode, NameNode},
+        resolve::classes as resolve_classes,
+    },
     rust_type::{self, Class, Receivers, RustType, Union},
 };
 
@@ -139,7 +142,7 @@ impl Emitter<'_, '_> {
     pub(super) fn class_guard(&mut self, expr: &Expr, verb: &str) -> Result<ClassGuard> {
         if let Expr::Subscript(subscript) = expr {
             let guard = self.class_guard(&subscript.value, verb)?;
-            let arguments = self.check_bound(&subscript.slice)?;
+            let arguments = self.check_bound(ExprNode::from_ast(&subscript.slice))?;
             return Ok(match guard {
                 ClassGuard::Declared(guard) if !arguments.is_empty() => {
                     ClassGuard::Declared(Some(quote!(#guard #arguments)))
@@ -192,12 +195,14 @@ impl Emitter<'_, '_> {
                 if self.poisoned.contains(name.id.as_str()) {
                     return Ok(ClassGuard::Undeclared);
                 }
-                return Ok(ClassGuard::Declared(self.guard(name)?));
+                return Ok(ClassGuard::Declared(self.guard(NameNode::from_ast(name))?));
             }
             Expr::Attribute(attr) => {
                 let owner = self.program.module_of(self.module, &attr.value);
                 if owner.is_some_and(|owner| self.program.names_alias(owner, &attr.attr)) {
-                    return Ok(ClassGuard::Declared(Some(self.attribute_checks(attr)?)));
+                    return Ok(ClassGuard::Declared(Some(
+                        self.attribute_checks(AttrNode::from_ast(attr))?,
+                    )));
                 }
             }
             _ => {}

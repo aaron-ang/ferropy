@@ -1,18 +1,11 @@
 //! Emit import statements and check that the names they bind are bound
 //! where code reads them.
 
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use std::rc::Rc;
 
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_python_ast::{
-    Alias, Decorator, Expr, ExprAttribute, ExprList, ExprName, ExprTuple, Stmt, StmtFunctionDef,
-    StmtImportFrom,
-};
 use ruff_text_size::Ranged;
 
 use super::{
@@ -20,30 +13,16 @@ use super::{
     expr::{self, Typed},
     scope::{Access, BoundGlobal},
 };
-use crate::analysis::{self, Annotations, decorators};
-use crate::hir::resolve::{
-    call_free,
-    imports::{self as resolve, ImportRejection},
+use crate::hir::{
+    decl::HirModule,
+    nodes::{
+        AliasNode, AttrNode, DecoratorNode, ExprNode, FunctionDefNode, ImportFromNode,
+        ImportStmtNode, NameNode,
+    },
+    resolve::imports::{self as resolve, ImportRejection},
 };
-use crate::program::{self, Binding, Source, bound_name};
+use crate::program::{self, Binding, Source};
 use crate::rust_type::RustType;
-
-fn bound_names<'s>(stmts: impl IntoIterator<Item = &'s Stmt>) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for stmt in stmts {
-        let (aliases, from) = match stmt {
-            Stmt::Import(import) => (&import.names, false),
-            Stmt::ImportFrom(import) => (&import.names, true),
-            _ => continue,
-        };
-        names.extend(
-            aliases
-                .iter()
-                .map(|alias| bound_name(alias, from).to_owned()),
-        );
-    }
-    names
-}
 
 // Run `guard`, if any, before evaluating `value`.
 pub(super) fn guarded(guard: Option<TokenStream>, (value, ty): Typed) -> Typed {
@@ -62,54 +41,9 @@ impl Emitter<'_, '_> {
     // could call its functions. Its functions read imported ones without a
     // check, and may read any of them where a builtin shares the name. The
     // gate rejects `del`, so no code unbinds them later.
-    pub(super) fn find_early_bindings(&mut self, suite: &[&Stmt]) {
-        let prefix = suite
-            .iter()
-            .copied()
-            .take_while(|&stmt| call_free::inert(self.program, self.module, stmt))
-            .collect::<Vec<_>>();
-        let mut early = bound_names(prefix.iter().copied());
-        for stmt in &prefix {
-            let targets = match stmt {
-                Stmt::ClassDef(class) => {
-                    early.insert(class.name.to_string());
-                    continue;
-                }
-                Stmt::FunctionDef(def) => {
-                    early.insert(def.name.to_string());
-                    continue;
-                }
-                Stmt::Assign(assign) => assign.targets.iter().collect(),
-                Stmt::AnnAssign(assign) if assign.value.is_some() => vec![assign.target.as_ref()],
-                _ => continue,
-            };
-            early.extend(
-                targets
-                    .into_iter()
-                    .filter_map(Expr::as_name_expr)
-                    .map(|name| name.id.to_string()),
-            );
-        }
+    pub(super) fn find_early_bindings(&mut self, hir_module: &HirModule<'_>) {
+        let (early, early_modules) = resolve::early_bindings(self.program, self.module, hir_module);
         self.early = Rc::new(early);
-        let mut early_modules = HashMap::<_, Vec<_>>::new();
-        for stmt in prefix {
-            let (aliases, from) = match stmt {
-                Stmt::Import(import) => (&import.names, false),
-                Stmt::ImportFrom(import) => (&import.names, true),
-                _ => continue,
-            };
-            for alias in aliases {
-                let modules = early_modules
-                    .entry(bound_name(alias, from).to_owned())
-                    .or_default();
-                // Any other import binds the name to something else.
-                if from || alias.asname.is_some() {
-                    modules.clear();
-                } else {
-                    modules.push(alias.name.to_string());
-                }
-            }
-        }
         self.early_modules = Rc::new(early_modules);
     }
 
@@ -125,46 +59,45 @@ impl Emitter<'_, '_> {
         }
     }
 
-    pub(super) fn import(&mut self, stmt: &Stmt) -> Result<()> {
+    pub(super) fn import(&mut self, stmt: ImportStmtNode<'_>) -> Result<()> {
         let import = match stmt {
-            Stmt::ImportFrom(import) => import,
-            Stmt::Import(import) => {
-                for alias in &import.names {
-                    if import.is_lazy {
-                        let modules = if alias.asname.is_none() && alias.name.contains('.') {
-                            self.program.import_top_level(self.module, alias)
+            ImportStmtNode::ImportFrom(import) => import,
+            ImportStmtNode::Import(import) => {
+                for alias in import.names() {
+                    if import.is_lazy() {
+                        let modules = if alias.asname().is_none() && alias.name().contains('.') {
+                            self.program.import_top_level(self.module, alias.as_ast())
                         } else {
-                            self.program.import_alias(self.module, alias)
+                            self.program.import_alias(self.module, alias.as_ast())
                         };
-                        self.bind_lazy_marker(bound_name(alias, false), &modules, None);
+                        self.bind_lazy_marker(alias.bound_name(false), &modules, None);
                     } else {
-                        self.run_imports(self.program.import_alias(self.module, alias));
-                        self.bind_import(bound_name(alias, false));
+                        self.run_imports(self.program.import_alias(self.module, alias.as_ast()));
+                        self.bind_import(alias.bound_name(false));
                     }
                 }
                 return Ok(());
             }
-            _ => return Ok(()),
+            ImportStmtNode::Other => return Ok(()),
         };
         if let Source::Library(module) =
             self.program
-                .source(self.module, import.module.as_deref(), import.level)
+                .source(self.module, import.module(), import.level())
         {
             let aliases: Vec<_> = import
-                .names
-                .iter()
+                .names()
                 .map(|alias| {
-                    let name = alias.asname.as_ref().unwrap_or(&alias.name);
-                    (alias.name.as_str(), name.as_str(), name.range())
+                    let (bound, range) = alias.bound_ident();
+                    (alias.name(), bound, range)
                 })
                 .collect();
             return self.library_import(&aliases, &module);
         }
-        if !import.is_lazy {
-            self.run_imports(self.program.import_from(self.module, import));
+        if !import.is_lazy() {
+            self.run_imports(self.program.import_from(self.module, import.as_ast()));
         }
-        let source = self.program.source_index(self.module, import);
-        for alias in &import.names {
+        let source = self.program.source_index(self.module, import.as_ast());
+        for alias in import.names() {
             self.import_from_alias(import, source, alias)?;
         }
         Ok(())
@@ -172,18 +105,18 @@ impl Emitter<'_, '_> {
 
     fn import_from_alias(
         &mut self,
-        import: &StmtImportFrom,
+        import: ImportFromNode<'_>,
         source: Option<usize>,
-        alias: &Alias,
+        alias: AliasNode<'_>,
     ) -> Result<()> {
-        let name = alias.asname.as_ref().unwrap_or(&alias.name);
+        let (name, name_range) = alias.bound_ident();
         let stores_value = self.returns.is_none() && self.stores_value(name);
         let block_function = source.is_some_and(|source| self.block_function(source, alias));
         let plan = resolve::plan_import_from_alias(
             &self.resolve(),
-            import,
+            import.as_ast(),
             source,
-            alias,
+            alias.as_ast(),
             stores_value,
             block_function,
         )
@@ -191,7 +124,7 @@ impl Emitter<'_, '_> {
         let marker = plan.marker;
         let type_name = plan.type_name;
         let needs_check = plan.needs_check;
-        if import.is_lazy {
+        if import.is_lazy() {
             return self.bind_lazy_from_alias(
                 import,
                 source,
@@ -203,67 +136,64 @@ impl Emitter<'_, '_> {
         }
         match source {
             Some(source) if !marker => {
-                let narrowed = self.ty(alias)?;
+                let narrowed = self.ty(&alias)?;
                 let (value, ty) =
-                    self.read_global(source, alias.name.as_str(), narrowed, Access::Import)?;
-                self.bind(name.as_str(), name.range(), value, ty)?;
+                    self.read_global(source, alias.name(), narrowed, Access::Import)?;
+                self.bind(name, name_range, value, ty)?;
             }
             Some(source) if needs_check => {
                 let (check, _) =
-                    self.read_global(source, alias.name.as_str(), RustType::None, Access::Import)?;
+                    self.read_global(source, alias.name(), RustType::None, Access::Import)?;
                 self.push(quote!(#check;));
                 if type_name {
-                    self.bind_type(name.as_str());
+                    self.bind_type(name);
                 } else {
-                    self.bind_import(name.as_str());
+                    self.bind_import(name);
                 }
             }
-            None if program::imports_type_checking(import, alias) => {
-                self.bind(name.as_str(), name.range(), quote!(false), RustType::Bool)?;
+            None if program::imports_type_checking(import.as_ast(), alias.as_ast()) => {
+                self.bind(name, name_range, quote!(false), RustType::Bool)?;
             }
-            _ => self.bind_import(name.as_str()),
+            _ => self.bind_import(name),
         }
         Ok(())
     }
 
     fn bind_lazy_from_alias(
         &mut self,
-        import: &StmtImportFrom,
+        import: ImportFromNode<'_>,
         source: Option<usize>,
-        alias: &Alias,
+        alias: AliasNode<'_>,
         marker: bool,
         type_name: bool,
         needs_check: bool,
     ) -> Result<()> {
-        let name = alias.asname.as_ref().unwrap_or(&alias.name);
-        let modules = self.program.import_from_alias(self.module, import, alias);
+        let (name, name_range) = alias.bound_ident();
+        let modules = self
+            .program
+            .import_from_alias(self.module, import.as_ast(), alias.as_ast());
         match source {
             Some(source) if !marker => {
-                self.bind_lazy_value(name.as_str(), source, alias, &modules)?;
+                self.bind_lazy_value(name, source, alias, &modules)?;
             }
             Some(source) => {
                 let check = if needs_check {
                     Some(
-                        self.read_global(
-                            source,
-                            alias.name.as_str(),
-                            RustType::None,
-                            Access::Import,
-                        )?
-                        .0,
+                        self.read_global(source, alias.name(), RustType::None, Access::Import)?
+                            .0,
                     )
                 } else {
                     None
                 };
-                self.bind_lazy_marker(name.as_str(), &modules, check);
+                self.bind_lazy_marker(name, &modules, check);
                 if type_name {
-                    self.unbind_valued_type(name.as_str());
+                    self.unbind_valued_type(name);
                 }
             }
-            None if program::imports_type_checking(import, alias) => {
-                self.bind(name.as_str(), name.range(), quote!(false), RustType::Bool)?;
+            None if program::imports_type_checking(import.as_ast(), alias.as_ast()) => {
+                self.bind(name, name_range, quote!(false), RustType::Bool)?;
             }
-            None => self.bind_import(name.as_str()),
+            None => self.bind_import(name),
         }
         Ok(())
     }
@@ -295,16 +225,16 @@ impl Emitter<'_, '_> {
         &mut self,
         key: &str,
         source: usize,
-        alias: &Alias,
+        alias: AliasNode<'_>,
         modules: &[usize],
     ) -> Result<()> {
-        let narrowed = self.ty(alias)?;
+        let narrowed = self.ty(&alias)?;
         let (path, _) = self.global(self.module, key, narrowed);
         let storage = self.widen_global(self.module, key, narrowed);
         self.bound.insert(key.to_owned());
         self.poisoned.remove(key);
         let (resolved, resolved_ty) =
-            self.read_global(source, alias.name.as_str(), narrowed, Access::Import)?;
+            self.read_global(source, alias.name(), narrowed, Access::Import)?;
         let resolved = expr::convert((resolved, resolved_ty), storage)
             .expect("storage holds every assigned type");
         let runs = modules.iter().map(|module| {
@@ -313,7 +243,7 @@ impl Emitter<'_, '_> {
         });
         let lazy = quote!(rt::Global::store_lazy(&#path, || { #(#runs)* Ok(#resolved) }););
         let src_mod = format_ident!("m{source}");
-        match self.read_bound_global(source, alias.name.as_str(), narrowed)? {
+        match self.read_bound_global(source, alias.name(), narrowed)? {
             BoundGlobal::Constant(constant) => {
                 let eager =
                     expr::convert(constant, storage).expect("storage holds every assigned type");
@@ -354,12 +284,12 @@ impl Emitter<'_, '_> {
 
     // Check that the names of the typing decorators in `decorators` are bound.
     // Nothing else about them runs.
-    pub(super) fn check_markers(&mut self, decorators: &[Decorator]) -> Result<()> {
-        for decorator in decorators {
-            if decorators::marks(&self.model, decorator) {
+    pub(super) fn check_markers(&mut self, decorators: &[DecoratorNode<'_>]) -> Result<()> {
+        for &decorator in decorators {
+            if self.resolve().is_marker_decorator(decorator) {
                 // A class body can bind the name too, but only later.
                 let body = self.class_body.take();
-                let checks = self.check_bound(&decorator.expression);
+                let checks = self.check_bound(decorator.expression());
                 self.class_body = body;
                 self.push(checks?);
             }
@@ -369,9 +299,8 @@ impl Emitter<'_, '_> {
 
     // Check that the names in `annotation` are bound, if Python evaluates it
     // when it runs the code around it.
-    pub(super) fn check_annotation(&mut self, annotation: &Expr) -> Result<()> {
-        let suite = self.program.modules[self.module].parsed.suite();
-        if analysis::annotations(suite, self.python()) == Annotations::Evaluated {
+    pub(super) fn check_annotation(&mut self, annotation: ExprNode<'_>) -> Result<()> {
+        if self.resolve().annotations_evaluated(self.python()) {
             let checks = self.check_bound(annotation)?;
             self.push(checks);
         }
@@ -379,23 +308,8 @@ impl Emitter<'_, '_> {
     }
 
     // Check the annotations of `def` in the order that Python evaluates them.
-    pub(super) fn check_signature(&mut self, def: &StmtFunctionDef) -> Result<()> {
-        let parameters = &def.parameters;
-        let annotations = [&parameters.args, &parameters.posonlyargs]
-            .into_iter()
-            .flatten()
-            .map(|parameter| &parameter.parameter)
-            .chain(parameters.vararg.as_deref())
-            .chain(
-                parameters
-                    .kwonlyargs
-                    .iter()
-                    .map(|parameter| &parameter.parameter),
-            )
-            .chain(parameters.kwarg.as_deref())
-            .filter_map(|parameter| parameter.annotation())
-            .chain(def.returns.as_deref());
-        for annotation in annotations {
+    pub(super) fn check_signature(&mut self, def: FunctionDefNode<'_>) -> Result<()> {
+        for annotation in def.signature_annotations() {
             self.check_annotation(annotation)?;
         }
         Ok(())
@@ -403,56 +317,53 @@ impl Emitter<'_, '_> {
 
     // Return the checks that the names in `value`, a type or a default that
     // nothing uses, are bound, which Python makes when it evaluates it.
-    pub(super) fn check_bound(&mut self, value: &Expr) -> Result<TokenStream> {
+    pub(super) fn check_bound(&mut self, value: ExprNode<'_>) -> Result<TokenStream> {
         let mut checks = TokenStream::new();
-        match value {
-            Expr::Name(name) => {
-                if self.class_body.is_some()
-                    && resolve::reads_member(&self.resolve(), name)
-                    && let Some((value, _)) = self.class_name(name)?
+        if let Some(name) = value.as_name() {
+            if self.class_body.is_some()
+                && resolve::reads_member(&self.resolve(), name.as_ast())
+                && let Some((value, _)) = self.class_name(name.as_ast())?
+            {
+                return Ok(quote!(let _ = #value;));
+            }
+            // A type parameter is bound wherever code can name it.
+            let bound = resolve::is_type_parameter(&self.resolve(), name.as_ast());
+            if !bound && !self.poisoned.contains(name.id()) {
+                let guard = self.guard(name)?;
+                checks.extend(quote!(#guard));
+                let key = name.id();
+                // A call may have run a function that deletes the name.
+                if self.rebound.contains(key)
+                    && (self.declared.contains(key) || self.resolve().is_module_level(name))
                 {
-                    return Ok(quote!(let _ = #value;));
-                }
-                // A type parameter is bound wherever code can name it.
-                let bound = resolve::is_type_parameter(&self.resolve(), name);
-                if !bound && !self.poisoned.contains(name.id.as_str()) {
-                    let guard = self.guard(name)?;
-                    checks.extend(quote!(#guard));
-                    let key = name.id.as_str();
-                    // A call may have run a function that deletes the name.
-                    if self.rebound.contains(key)
-                        && (self.declared.contains(key)
-                            || analysis::module_level(&self.model, name))
-                    {
-                        let (path, _) = self.global(self.module, key, RustType::None);
-                        checks.extend(quote!(rt::Global::name(&#path, #key)?;));
-                    }
+                    let (path, _) = self.global(self.module, key, RustType::None);
+                    checks.extend(quote!(rt::Global::name(&#path, #key)?;));
                 }
             }
-            Expr::Attribute(attr) => {
-                checks.extend(
-                    if self.program.module_of(self.module, &attr.value).is_some() {
-                        self.attribute_checks(attr)?
-                    } else {
-                        self.check_bound(&attr.value)?
-                    },
-                );
+        } else if let Some(attr) = value.as_attr() {
+            checks.extend(
+                if self
+                    .program
+                    .module_of(self.module, attr.value().as_ast())
+                    .is_some()
+                {
+                    self.attribute_checks(attr)?
+                } else {
+                    self.check_bound(attr.value())?
+                },
+            );
+        } else if let Some(starred) = value.as_starred() {
+            checks.extend(self.check_bound(starred.value())?);
+        } else if let Some((base, slice)) = value.subscript_parts() {
+            checks.extend(self.check_bound(base)?);
+            checks.extend(self.check_bound(slice)?);
+        } else if let Some((left, right)) = value.binop_parts() {
+            checks.extend(self.check_bound(left)?);
+            checks.extend(self.check_bound(right)?);
+        } else if let Some(elts) = value.sequence_elts() {
+            for element in elts {
+                checks.extend(self.check_bound(element)?);
             }
-            Expr::Starred(starred) => checks.extend(self.check_bound(&starred.value)?),
-            Expr::Subscript(subscript) => {
-                checks.extend(self.check_bound(&subscript.value)?);
-                checks.extend(self.check_bound(&subscript.slice)?);
-            }
-            Expr::BinOp(union) => {
-                checks.extend(self.check_bound(&union.left)?);
-                checks.extend(self.check_bound(&union.right)?);
-            }
-            Expr::Tuple(ExprTuple { elts, .. }) | Expr::List(ExprList { elts, .. }) => {
-                for element in elts {
-                    checks.extend(self.check_bound(element)?);
-                }
-            }
-            _ => {}
         }
         Ok(checks)
     }
@@ -460,11 +371,11 @@ impl Emitter<'_, '_> {
     // Return the checks that a read of the module attribute `attr`, as in
     // `module.NAME`, runs before the read: that its module is bound, and that
     // a module in an import cycle has bound `NAME`.
-    pub(super) fn attribute_checks(&mut self, attr: &ExprAttribute) -> Result<TokenStream> {
-        let guard = self.guard_module(&attr.value)?;
+    pub(super) fn attribute_checks(&mut self, attr: AttrNode<'_>) -> Result<TokenStream> {
+        let guard = self.guard_module(attr.value())?;
         let mut checks = quote!(#guard);
-        if let Some(module) = self.program.module_of(self.module, &attr.value) {
-            let name = attr.attr.as_str();
+        if let Some(module) = self.program.module_of(self.module, attr.value().as_ast()) {
+            let name = attr.attr();
             if self.program.modules[module].cyclic
                 || self.program.modules[module].lazy_names.contains(name)
             {
@@ -474,7 +385,7 @@ impl Emitter<'_, '_> {
             } else if let Binding::Block(owner) = self.program.binding(module, name) {
                 let owner = &self.program.modules[owner].name;
                 return Err(Unsupported::operation(
-                    attr,
+                    &attr,
                     format!("reading `{name}`, which `{owner}` binds in a block"),
                 ));
             }
@@ -491,8 +402,8 @@ impl Emitter<'_, '_> {
 
     // Report whether `module` binds the name that `alias` imports by a def
     // in a block, which may not have run.
-    fn block_function(&self, module: usize, alias: &Alias) -> bool {
-        match self.program.binding(module, &alias.name) {
+    fn block_function(&self, module: usize, alias: AliasNode<'_>) -> bool {
+        match self.program.binding(module, alias.name()) {
             Binding::Function(source, def) => {
                 source == module
                     && self.shared.signatures[source]
@@ -530,41 +441,36 @@ impl Emitter<'_, '_> {
     }
 
     fn unbind_valued_type(&mut self, name: &str) {
-        let definitions = analysis::global_definitions(&self.model, name);
-        let valued = definitions.len() > 1
-            && definitions
-                .iter()
-                .any(|&definition| !self.program.binds_alias(definition));
-        if self.returns.is_none() && valued {
+        if self.returns.is_none() && self.resolve().is_valued_type(name) {
             self.bound.remove(name);
         }
     }
 
     // Check the name at the base of a module expression such as `pkg.core`,
     // and that each submodule it reads through a package was imported.
-    pub(super) fn guard_module(&mut self, expr: &Expr) -> Result<Option<TokenStream>> {
+    pub(super) fn guard_module(&mut self, expr: ExprNode<'_>) -> Result<Option<TokenStream>> {
         let mut steps = Vec::new();
         let mut base = expr;
-        while let Expr::Attribute(attr) = base {
+        while let Some(attr) = base.as_attr() {
             steps.push((base, attr));
-            base = &attr.value;
+            base = attr.value();
         }
-        let Expr::Name(name) = base else {
+        let Some(name) = base.as_name() else {
             return Ok(None);
         };
         let mut guard = self.guard(name)?;
-        let mut dotted = name.id.to_string();
+        let mut dotted = name.id().to_owned();
         for (expr, step) in steps.into_iter().rev() {
-            dotted = format!("{dotted}.{}", step.attr);
+            dotted = format!("{dotted}.{}", step.attr());
             self.check_submodule(name, expr, step, &dotted)?;
-            let Some(parent) = self.program.module_of(self.module, &step.value) else {
+            let Some(parent) = self.program.module_of(self.module, step.value().as_ast()) else {
                 continue;
             };
             let package = &self.program.modules[parent].name;
-            let attr = step.attr.as_str();
+            let attr = step.attr();
             let submodule = self
                 .program
-                .module_of(self.module, expr)
+                .module_of(self.module, expr.as_ast())
                 .filter(|&child| self.program.modules[child].name == format!("{package}.{attr}"));
             if let Some(child) = submodule {
                 if self.program.modules[parent].lazy_names.contains(attr) {
@@ -586,7 +492,7 @@ impl Emitter<'_, '_> {
             } else if self.program.modules[parent].cyclic
                 || self.program.modules[parent].lazy_names.contains(attr)
             {
-                self.check_reexport(parent, attr, step)?;
+                self.check_reexport(parent, attr, &step)?;
                 let (check, _) =
                     self.read_global(parent, attr, RustType::None, Access::Attribute)?;
                 guard = Some(quote! { #guard #check; });
@@ -602,25 +508,28 @@ impl Emitter<'_, '_> {
     // call can.
     fn check_submodule(
         &self,
-        base: &ExprName,
-        expr: &Expr,
-        step: &ExprAttribute,
+        base: NameNode<'_>,
+        expr: ExprNode<'_>,
+        step: AttrNode<'_>,
         dotted: &str,
     ) -> Result<()> {
-        let Some(package) = self.program.module_of(self.module, &step.value) else {
+        let Some(package_index) = self.program.module_of(self.module, step.value().as_ast()) else {
             return Ok(());
         };
-        let package = &self.program.modules[package];
-        if bound_names(package.parsed.suite()).contains(step.attr.as_str()) {
+        let package = &self.program.modules[package_index];
+        if self
+            .resolve()
+            .package_binds_name(package_index, step.attr())
+        {
             return Ok(());
         }
         // Another module that the package imports in a block is bound only
         // on the paths that ran the import.
-        let submodule = format!("{}.{}", package.name, step.attr);
-        let target = self.program.module_of(self.module, expr);
+        let submodule = format!("{}.{}", package.name, step.attr());
+        let target = self.program.module_of(self.module, expr.as_ast());
         if target.is_some_and(|target| self.program.modules[target].name != submodule) {
             return Err(Unsupported::unbound(
-                step,
+                &step,
                 format!(
                     "reading `{dotted}` before every path of `{}` binds it",
                     package.name
@@ -632,19 +541,19 @@ impl Emitter<'_, '_> {
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
         };
         if self.returns.is_some()
-            && analysis::module_level(&self.model, base)
+            && self.resolve().is_module_level(base)
             && self
                 .early_modules
-                .get(base.id.as_str())
+                .get(base.id())
                 .is_some_and(|names| names.iter().any(|name| covers(name)))
         {
             return Ok(());
         }
-        if resolve::submodule_imported_on_all_paths(&self.resolve(), base, dotted) {
+        if resolve::submodule_imported_on_all_paths(&self.resolve(), base.as_ast(), dotted) {
             return Ok(());
         }
         Err(Unsupported::unbound(
-            step,
+            &step,
             format!("reading submodule `{dotted}` before every path imports it"),
         ))
     }
@@ -654,11 +563,11 @@ impl Emitter<'_, '_> {
     pub(super) fn imported_function(
         &mut self,
         call: &impl Ranged,
-        name: &ExprName,
+        name: NameNode<'_>,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {
         let Some((source, defined)) =
-            resolve::resolve_imported_function(&self.resolve(), call.range(), name, verb)
+            resolve::resolve_imported_function(&self.resolve(), call.range(), name.as_ast(), verb)
                 .map_err(reject_import)?
         else {
             return Ok(None);
@@ -674,14 +583,14 @@ impl Emitter<'_, '_> {
     // it, which Python reports as a `NameError`. A function can run before
     // the module's import does, so it checks module state, unless the import
     // runs before any call can. Elsewhere, every path must have bound it.
-    pub(super) fn guard(&mut self, name: &ExprName) -> Result<Option<TokenStream>> {
-        let key = name.id.as_str();
+    pub(super) fn guard(&mut self, name: NameNode<'_>) -> Result<Option<TokenStream>> {
+        let key = name.id();
         let lazy = self.program.modules[self.module].lazy_names.contains(key);
-        if self.returns.is_some() && analysis::module_level(&self.model, name) {
+        if self.returns.is_some() && self.resolve().is_module_level(name) {
             if self.early.contains(key) && !lazy {
                 return Ok(None);
             }
-            self.check_builtin_fallback(name)?;
+            self.check_builtin_fallback(name.as_ast())?;
             let (path, _) = self.global(self.module, key, RustType::None);
             return Ok(Some(quote!(rt::Global::name(&#path, #key)?;)));
         }
@@ -693,7 +602,7 @@ impl Emitter<'_, '_> {
             return Ok(None);
         }
         Err(Unsupported::unbound(
-            name,
+            &name,
             format!("reading `{key}` before every path assigns it"),
         ))
     }

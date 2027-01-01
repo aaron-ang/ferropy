@@ -200,7 +200,7 @@ impl<'a> Emitter<'a, '_> {
         let dataclass = class.dataclass.iter().flat_map(|found| &found.names);
         let enumeration = class.enumeration.iter().flat_map(|found| &found.names);
         for name in dataclass.chain(enumeration) {
-            match self.check_bound(name) {
+            match self.check_bound(crate::hir::nodes::ExprNode::from_ast(name)) {
                 Ok(checks) => self.push(checks),
                 Err(error) => self.rejected.push(error.downcast()?),
             }
@@ -231,7 +231,8 @@ impl<'a> Emitter<'a, '_> {
             Default::Required => Given::Other,
             Default::Factory(factory) => {
                 if self.empty_container(&Operand::Expr(factory)).is_some() {
-                    let checks = self.check_bound(factory)?;
+                    let checks =
+                        self.check_bound(crate::hir::nodes::ExprNode::from_ast(factory))?;
                     self.push(checks);
                 } else {
                     let function = self.expected(factory, RustType::Function)?;
