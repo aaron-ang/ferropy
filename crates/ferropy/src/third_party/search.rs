@@ -309,7 +309,7 @@ impl Search<'_> {
             if let Some(number) = index.find(project) {
                 let metadata = index.metadata(number)?;
                 files.extend(metadata.into_iter().map(|(path, name)| (name, path)));
-            } else {
+            } else if self.reads_metadata() {
                 self.warnings.push(format!(
                     "the program's project `{project}` is not installed, so the binary lacks the \
                      metadata that `importlib.metadata` reads"
@@ -317,6 +317,17 @@ impl Search<'_> {
             }
         }
         Ok(files)
+    }
+
+    // Whether the program or a bundled package imports a module that reads the
+    // metadata of distributions.
+    fn reads_metadata(&self) -> bool {
+        self.seen.keys().any(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "importlib.metadata" | "importlib_metadata" | "pkg_resources"
+            )
+        })
     }
 
     pub(super) fn reach(

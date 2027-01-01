@@ -28,6 +28,7 @@ per_release!(free_threaded:
 
 per_release!(default:
     bundles_the_metadata_of_its_own_project,
+    warns_of_a_missing_project_where_metadata_is_read,
     rejects_packages_left_out,
     builds_past_doctest_imports_left_out,
     rejects_modules_without_source,
@@ -130,6 +131,45 @@ fn builds_past_doctest_imports_left_out(python: &str) {
         print(untyped(1))
     "#};
     build(&dir, [("app.py", program)], python);
+}
+
+// Only a program that can read metadata, itself or through a bundled package,
+// misses that of its project.
+fn warns_of_a_missing_project_where_metadata_is_read(python: &str) {
+    for (program, package, warns) in [
+        ("import reader", "", false),
+        ("import importlib, reader", "import json", false),
+        ("from importlib import metadata", "", true),
+        (
+            "import reader",
+            "def read():\n    import importlib.metadata",
+            true,
+        ),
+        (
+            "import reader",
+            "try:\n    import importlib_metadata\nexcept ImportError:\n    pass",
+            true,
+        ),
+        ("def read():\n    import pkg_resources", "", true),
+    ] {
+        let dir = support::test_dir();
+        let site = venv(&dir, python);
+        fs::write(dir.join("pyproject.toml"), "[project]\nname = \"tool\"\n").unwrap();
+        fs::write(site.join("reader.py"), package).unwrap();
+        let (_, warning) = try_build_with(
+            &dir,
+            [("app.py", program)],
+            python,
+            &["--backend", "source"],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            warning.contains("project `tool` is not installed"),
+            warns,
+            "{program}: {package}: {warning}"
+        );
+    }
 }
 
 // A program reads the metadata of its own project, which an editable install

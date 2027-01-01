@@ -39,8 +39,10 @@ not installed.
 The binary also has the metadata of the program's own project, such as its
 version and entry points, which `importlib.metadata` reads. It comes from the
 installed distribution that `project.name` in the nearest `pyproject.toml`
-names. The build warns if the environment has none, so install the project
-there first, for example with `uv sync` or `pip install --editable .`.
+names. If the environment has none, the build warns where the program or a
+bundled package imports `importlib.metadata`, its backport `importlib_metadata`
+or `pkg_resources`. Install the project there first, for example with `uv sync`
+or `pip install --editable .`.
 
 The metadata of bundled packages omits the directories that they were installed
 from or built in: `direct_url.json`, `.pth` files, `sboms/`, the URLs of local
