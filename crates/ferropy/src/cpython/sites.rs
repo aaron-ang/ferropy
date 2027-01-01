@@ -68,6 +68,9 @@ pub(super) const NEXT: &[&str] = &["FOR_ITER"];
 pub(super) const UNPACK: &[&str] = &["UNPACK_SEQUENCE", "UNPACK_EX"];
 pub(super) const RAISE: &[&str] = &["RAISE_VARARGS"];
 pub(super) const MATCH: &[&str] = &["CHECK_EXC_MATCH", "CHECK_EG_MATCH"];
+pub(super) const ENTER: &[&str] = &["BEFORE_WITH", "LOAD_SPECIAL", "CALL"];
+pub(super) const EXIT_NORMAL: &[&str] = &["CALL"];
+pub(super) const EXIT_ERROR: &[&str] = &["WITH_EXCEPT_START", "CALL"];
 pub(super) const JUMP_BACK: &[&str] = &["JUMP_BACKWARD"];
 
 /// Where the build finds an operation in its function's code: the first of

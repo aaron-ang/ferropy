@@ -14,6 +14,7 @@ per_release!(
     keeps_captured_functions,
     star_imports_the_marker,
     standard_operations,
+    with_statements,
     classes,
     descriptors,
     private_attributes,
@@ -122,6 +123,10 @@ fn extension_command(dir: &Path, python: &str, module: &str, executable: &str) -
 
 fn standard_operations(python: &str) {
     imports_like_source(python, "python_extension_operations", "operations.py");
+}
+
+fn with_statements(python: &str) {
+    imports_like_source(python, "python_extension_with", "managers.py");
 }
 
 fn classes(python: &str) {

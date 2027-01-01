@@ -119,7 +119,7 @@ impl Emitter<'_, '_> {
                     })
                 }
             },
-            Stmt::With(_) => return Err(Self::block(stmt.range(), "a `with` statement")),
+            Stmt::With(stmt) => self.with_stmt(stmt)?,
             Stmt::Match(_) => return Err(Self::block(stmt.range(), "a `match` statement")),
             Stmt::Delete(_) => return Err(Self::block(stmt.range(), "a `del` statement")),
             Stmt::Assert(_) => return Err(Self::block(stmt.range(), "an `assert` statement")),
