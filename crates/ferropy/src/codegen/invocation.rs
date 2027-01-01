@@ -97,14 +97,39 @@ impl Emitter<'_, '_> {
     pub(super) fn invoke_on(
         &mut self,
         call: &ExprCall,
+        sig: Signature,
+        name: &str,
+        receiver: &Receiver,
+    ) -> Result<Typed> {
+        self.invoke_bound(call, sig, name, receiver, false)
+    }
+
+    // Call a method that `super()` found. When `overrides` is set, the method
+    // belongs to another class in a subclass's MRO than the one ty checked the
+    // call against, so unpacked and dynamic arguments are checked at runtime.
+    pub(super) fn invoke_super(
+        &mut self,
+        call: &ExprCall,
+        sig: Signature,
+        name: &str,
+        receiver: &Receiver,
+        overrides: bool,
+    ) -> Result<Typed> {
+        self.invoke_bound(call, sig, name, receiver, overrides)
+    }
+
+    fn invoke_bound(
+        &mut self,
+        call: &ExprCall,
         mut sig: Signature,
         name: &str,
         receiver: &Receiver,
+        overrides: bool,
     ) -> Result<Typed> {
         let captured = sig.captures.len() + receiver.count();
         let binding = self.bind_arguments(call, &sig, name, captured)?;
         if unpacks(call) {
-            return self.invoke_unpacking(call, sig, &binding, receiver, false);
+            return self.invoke_unpacking(call, sig, &binding, receiver, overrides);
         }
         let (bound, given) = binding;
         // Arguments that run out of parameter order go to temporaries first,
@@ -142,7 +167,15 @@ impl Emitter<'_, '_> {
                 arguments[index] = Some((arg.start(), (quote!(unreachable!()), sig.params[index])));
                 continue;
             }
-            let (setup, value) = self.argument(&sig, index, arg)?;
+            let (setup, mut value) = self.argument(&sig, index, arg)?;
+            if overrides && value.1 == RustType::Value && sig.params[index] != RustType::Value {
+                let admitted = sig
+                    .annotated
+                    .get(index)
+                    .and_then(|(_, admitted)| admitted.as_ref());
+                let code = value.0;
+                value = expr::conforming(quote!(#code.clone()), held(sig.params[index]), admitted)?;
+            }
             emitted.push((index, arg, setup, value));
         }
         // A function's setup runs where the code passes it, so the arguments

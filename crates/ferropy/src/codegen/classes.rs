@@ -1733,7 +1733,7 @@ impl Emitter<'_, '_> {
                     Receiver::None
                 };
                 let label = original(&sig.name).to_owned();
-                self.invoke_on(call, sig, &label, &receiver)
+                self.invoke_super(call, sig, &label, &receiver, class != defining)
             }
             Lookup::Exception(builtin) if dunder == Some(Dunder::Init) => {
                 let object = self.this(attr, false)?;
