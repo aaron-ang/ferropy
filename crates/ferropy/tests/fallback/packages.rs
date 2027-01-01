@@ -135,7 +135,8 @@ fn builds_past_doctest_imports_left_out(python: &str) {
 // A program reads the metadata of its own project, which an editable install
 // puts in the environment without its modules, and the build warns while the
 // project is not installed. Older wheels keep the dot of the name, whose first
-// part may be a module of the program.
+// part may be a module of the program. No file in the binary names the directory
+// that the project or a dependency was installed from.
 fn bundles_the_metadata_of_its_own_project(python: &str) {
     let dir = support::test_dir();
     let site = venv(&dir, python);
@@ -153,13 +154,34 @@ fn bundles_the_metadata_of_its_own_project(python: &str) {
             def untyped(x):
                 return x
 
-            import my
+            import dep, my
             [plugin] = importlib.metadata.entry_points(group="tool.plugins")
             print(untyped(importlib.metadata.version("my-tool")), plugin.name)
         "#},
         ),
         ("src/my.py", ""),
     ];
+    let source = "/home/builder/private";
+    let url = format!(r#"{{"url": "file://{source}", "dir_info": {{"editable": true}}}}"#);
+    let dependency = site.join("dep-1.0.dist-info");
+    fs::create_dir(&dependency).unwrap();
+    for (path, text) in [
+        (site.join("dep.py"), String::new()),
+        (
+            dependency.join("METADATA"),
+            format!("Name: dep\nVersion: 1.0\nRequires-Dist: other @ file://{source}/other\n"),
+        ),
+        (dependency.join("direct_url.json"), url.clone()),
+        (
+            dependency.join("RECORD"),
+            format!(
+                "dep.py,,\ndep-1.0.dist-info/METADATA,,\n\
+                 dep-1.0.dist-info/direct_url.json,,\n{source}/bin/dep,,\n"
+            ),
+        ),
+    ] {
+        fs::write(path, text).unwrap();
+    }
     let build = || try_build_with(&dir, program, python, &["--backend", "source"], &[]).unwrap();
     let missing = "warning: the program's project `my-tool` is not installed, so the binary \
                    lacks the metadata that `importlib.metadata` reads\n";
@@ -177,12 +199,14 @@ fn bundles_the_metadata_of_its_own_project(python: &str) {
         (
             "RECORD",
             "my_tool.pth,,\nmy.tool-1.5.dist-info/METADATA,,\n\
+             my.tool-1.5.dist-info/direct_url.json,,\n\
              my.tool-1.5.dist-info/entry_points.txt,,\nmy.tool-1.5.dist-info/RECORD,,\n",
         ),
+        ("direct_url.json", &url),
     ] {
         fs::write(info.join(name), text).unwrap();
     }
-    fs::write(site.join("my_tool.pth"), "").unwrap();
+    fs::write(site.join("my_tool.pth"), source).unwrap();
     // Some system packages leave out `RECORD`.
     for recorded in [true, false] {
         if !recorded {
@@ -190,10 +214,26 @@ fn bundles_the_metadata_of_its_own_project(python: &str) {
         }
         let (binary, warning) = build();
         assert!(!warning.contains("is not installed"), "{warning}");
+        let cache = dir.join(format!("cache-{recorded}"));
         assert_eq!(
-            support::stdout(&mut native(&binary)).trim_end(),
+            support::stdout(native(&binary).env("FERROPY_CACHE_DIR", &cache)).trim_end(),
             "1.5 first"
         );
+        let [(directory, files)] = &unpacked(&cache)[..] else {
+            panic!("{python}: the binary unpacks more than one program");
+        };
+        assert!(
+            files
+                .iter()
+                .any(|file| file.ends_with("dep-1.0.dist-info/METADATA"))
+        );
+        for file in files {
+            let contents = fs::read(directory.join(file)).unwrap();
+            assert!(
+                !String::from_utf8_lossy(&contents).contains(source),
+                "{file}"
+            );
+        }
     }
 }
 

@@ -42,6 +42,10 @@ installed distribution that `project.name` in the nearest `pyproject.toml`
 names. The build warns if the environment has none, so install the project
 there first, for example with `uv sync` or `pip install --editable .`.
 
+The metadata of bundled packages omits the directories that they were installed
+from or built in: `direct_url.json`, `.pth` files, `sboms/`, the URLs of local
+requirements and the `RECORD` rows of files outside `site-packages` stay out.
+
 [How a fallback build differs from CPython](differences.md) lists the
 packages and modules a build rejects or leaves out, and how to bundle modules
 that only `importlib` names.

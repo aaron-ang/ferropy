@@ -43,7 +43,7 @@ use ty_python_semantic::SemanticModel;
 
 use crate::program;
 
-pub(crate) use self::{native::Target, search::installed};
+pub(crate) use self::{native::Target, record::without_local_paths, search::installed};
 pub(crate) use wheel::{check as check_wheel, resources as wheel_resources};
 
 const EMBEDDED: &str = "in a program that runs in the embedded interpreter";
