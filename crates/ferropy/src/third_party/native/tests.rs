@@ -6,6 +6,7 @@ use object::{
 };
 
 use super::*;
+use crate::testing;
 
 fn target(free_threaded: bool) -> Target {
     let tag = if free_threaded { "314t" } else { "314" };
@@ -18,6 +19,7 @@ fn target(free_threaded: bool) -> Target {
         .to_vec(),
         internal: HashSet::new(),
         free_threaded,
+        markers: testing::markers(),
         hooks: &["PyInit_"],
         format: BinaryFormat::Elf,
         architecture: Architecture::X86_64,

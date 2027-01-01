@@ -190,7 +190,7 @@ pub(super) fn compilable(release: Release, modules: &[Module]) -> Result<Vec<boo
 }
 
 /// Describe the interpreter that runs programs on `release`, as its
-/// own `importlib` and `sysconfig` report, downloading its build first if
+/// own `importlib`, `sysconfig` and `platform` report, downloading its build first if
 /// needed. Its `PYTHON.json` can list other extension suffixes than the
 /// interpreter tries.
 ///
@@ -203,17 +203,7 @@ pub(super) fn target(release: Release) -> Result<Target> {
     let metadata = metadata(&python)?;
     let executable = executable(&python, &metadata)?;
     let output = Command::new(&executable)
-        .args([
-            "-I",
-            "-S",
-            "-c",
-            "import importlib.machinery, json, sys, sysconfig\n\
-             finders = importlib.machinery.BuiltinImporter, importlib.machinery.FrozenImporter\n\
-             print(json.dumps([importlib.machinery.EXTENSION_SUFFIXES,\n\
-             [name for name in sys.stdlib_module_names\n\
-              if any(finder.find_spec(name) for finder in finders)],\n\
-             sysconfig.get_config_var('Py_GIL_DISABLED') == 1]))",
-        ])
+        .args(["-I", "-S", "-c", include_str!("fallback/target.py")])
         .output()
         .with_context(|| format!("cannot run {}", executable.display()))?;
     if !output.status.success() {
@@ -223,7 +213,7 @@ pub(super) fn target(release: Release) -> Result<Target> {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let (suffixes, internal, free_threaded) = serde_json::from_slice(&output.stdout)
+    let (suffixes, internal, free_threaded, markers) = serde_json::from_slice(&output.stdout)
         .with_context(|| format!("cannot read what {} reports", executable.display()))?;
     Target::new(
         release.version,
@@ -232,6 +222,7 @@ pub(super) fn target(release: Release) -> Result<Target> {
         suffixes,
         internal,
         free_threaded,
+        markers,
     )
 }
 

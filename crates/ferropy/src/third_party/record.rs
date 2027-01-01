@@ -3,11 +3,15 @@
 
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     path::{Component, Path, PathBuf},
+    str::FromStr as _,
 };
 
 use anyhow::{Context as _, Result};
 use csv::ReaderBuilder;
+use mailparse::MailHeaderMap as _;
+use pep508_rs::{PackageName, Requirement};
 
 use super::disk;
 
@@ -21,6 +25,14 @@ struct Distribution {
     root: PathBuf,
     info: String,
     entries: Vec<String>,
+    recorded: bool,
+}
+
+impl Distribution {
+    fn project(&self) -> &str {
+        let name = self.info.strip_suffix(".dist-info").unwrap_or(&self.info);
+        name.rsplit_once('-').map_or(name, |(project, _)| project)
+    }
 }
 
 impl Index {
@@ -35,11 +47,19 @@ impl Index {
                 if !name.ends_with(".dist-info") || !disk::is_dir(&info)? {
                     continue;
                 }
-                let Some(record) = disk::text(&info.join("RECORD"))? else {
-                    continue;
+                let record = disk::text(&info.join("RECORD"))?;
+                let recorded = record.is_some();
+                // Some system packages leave out `RECORD`, so only their
+                // metadata is known.
+                let entries = match record {
+                    Some(record) => entries(&record).with_context(|| {
+                        format!("cannot read {}", info.join("RECORD").display())
+                    })?,
+                    None => disk::names(&info)?
+                        .iter()
+                        .map(|file| format!("{name}/{file}"))
+                        .collect(),
                 };
-                let entries = entries(&record)
-                    .with_context(|| format!("cannot read {}", info.join("RECORD").display()))?;
                 let number = index.distributions.len();
                 for entry in &entries {
                     index.owners.entry(root.join(entry)).or_insert(number);
@@ -48,6 +68,7 @@ impl Index {
                     root: root.clone(),
                     info: name,
                     entries,
+                    recorded,
                 });
             }
         }
@@ -62,6 +83,48 @@ impl Index {
         self.owners.get(path).copied()
     }
 
+    /// The distribution of `project` that the interpreter finds first.
+    pub(super) fn find(&self, project: &PackageName) -> Option<usize> {
+        self.distributions.iter().position(|distribution| {
+            PackageName::from_str(distribution.project()).is_ok_and(|name| name == *project)
+        })
+    }
+
+    /// The name that distribution `number` installs itself under.
+    pub(super) fn project(&self, number: usize) -> &str {
+        self.distributions[number].project()
+    }
+
+    /// Whether distribution `number` lists its files.
+    pub(super) fn recorded(&self, number: usize) -> bool {
+        self.distributions[number].recorded
+    }
+
+    /// Whether distribution `number` has an extension module.
+    pub(super) fn compiled(&self, number: usize) -> bool {
+        self.distributions[number].entries.iter().any(|entry| {
+            let extension = Path::new(entry).extension().and_then(OsStr::to_str);
+            matches!(extension, Some("so" | "pyd"))
+        })
+    }
+
+    /// What distribution `number` requires, each as its requirement or, if it
+    /// is not valid, its text.
+    pub(super) fn requirements(&self, number: usize) -> Result<Vec<Result<Requirement, String>>> {
+        let distribution = &self.distributions[number];
+        let path = distribution.root.join(&distribution.info).join("METADATA");
+        let Some(metadata) = disk::read(&path)? else {
+            return Ok(Vec::new());
+        };
+        let (headers, _) = mailparse::parse_headers(&metadata)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        Ok(headers
+            .get_all_values("Requires-Dist")
+            .into_iter()
+            .map(|text| Requirement::from_str(&text).map_err(|_| text))
+            .collect())
+    }
+
     /// The files of distribution `number` that the interpreter can use, by
     /// archive name, with copies of its license files under
     /// `ferropy-licenses/<project>/`. Bytecode stays out, as the interpreter
@@ -71,7 +134,7 @@ impl Index {
     pub(super) fn files(&self, number: usize) -> Result<Vec<(PathBuf, String)>> {
         let distribution = &self.distributions[number];
         let info = distribution.info.as_str();
-        let project = info.split('-').next().unwrap_or_default();
+        let project = distribution.project();
         let mut files = Vec::new();
         for entry in &distribution.entries {
             if is_bytecode(entry) || !disk::is_plain(&distribution.root, Path::new(entry))? {

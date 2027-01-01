@@ -20,6 +20,7 @@ use object::{
     Architecture, BinaryFormat, File, FileKind, NameOrOrdinal, Object as _, ObjectSymbol as _,
     read::macho::{FatArch as _, MachOFatFile32, MachOFatFile64},
 };
+use pep508_rs::MarkerEnvironment;
 use ruff_python_ast::PythonVersion;
 
 use super::disk;
@@ -35,6 +36,8 @@ pub(crate) struct Target {
     /// Whether the interpreter is free-threaded, as `Py_GIL_DISABLED`
     /// tells.
     free_threaded: bool,
+    /// The environment that the markers of requirements describe.
+    pub(super) markers: MarkerEnvironment,
     /// The prefixes of the functions that initialize an extension module,
     /// which `CPython` looks up by the module's name, in its order.
     hooks: &'static [&'static str],
@@ -52,7 +55,7 @@ pub(crate) struct Target {
 impl Target {
     /// Describe the interpreter of Python `python` whose executable is
     /// `executable`, which tries the extension `suffixes` and holds the
-    /// modules `internal` itself. `beside` lists the libraries that binaries ship
+    /// modules `internal` itself. `markers` describes it to requirements, and `beside` lists the libraries that binaries ship
     /// beside them, which export the C API on Windows.
     ///
     /// # Errors
@@ -66,6 +69,7 @@ impl Target {
         suffixes: Vec<String>,
         internal: HashSet<String>,
         free_threaded: bool,
+        markers: MarkerEnvironment,
     ) -> Result<Self> {
         let data = read(executable)?;
         let file = parse(executable, &data)?;
@@ -96,6 +100,7 @@ impl Target {
             suffixes,
             internal,
             free_threaded,
+            markers,
             hooks: hooks(python),
             format: file.format(),
             architecture: file.architecture(),

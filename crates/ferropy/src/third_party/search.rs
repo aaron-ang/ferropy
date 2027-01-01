@@ -136,6 +136,7 @@ pub(crate) fn installed(
         syntax: HashSet::new(),
         extensions: Vec::new(),
         imported: 0,
+        required: BTreeSet::new(),
         namespaces: BTreeSet::new(),
         standard_library: BTreeSet::new(),
         rejected: Vec::new(),
@@ -215,6 +216,8 @@ struct Search<'db> {
     // How many of `extensions` the program's imports reach, before the
     // walk of native distributions.
     imported: usize,
+    // The distributions that compiled code may import.
+    required: BTreeSet<usize>,
     namespaces: BTreeSet<String>,
     // The top-level names of the standard library modules reached.
     standard_library: BTreeSet<String>,
@@ -375,6 +378,10 @@ impl Search<'_> {
                 }
             }
         }
+        self.drain()
+    }
+
+    fn drain(&mut self) -> Result<()> {
         while let Some(import) = self.queue.pop_front() {
             self.visit(&import)?;
         }

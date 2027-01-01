@@ -119,6 +119,7 @@ fn distribution_files_preserve_search_path_precedence() {
         ],
         extensions: Vec::new(),
         imported: 0,
+        required: BTreeSet::new(),
         namespaces: BTreeSet::new(),
         standard_library: BTreeSet::new(),
         rejected: Vec::new(),
@@ -144,6 +145,7 @@ fn distribution_files_preserve_search_path_precedence() {
         vec![".abi3.so".into(), ".so".into()],
         HashSet::new(),
         false,
+        testing::markers(),
     )
     .unwrap();
     assert!(search.described.set(native).is_ok());
