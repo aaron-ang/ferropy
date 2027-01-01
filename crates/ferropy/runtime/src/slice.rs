@@ -1,11 +1,177 @@
 //! Python slices of sequences, as `CPython`'s `PySlice_Unpack` and
 //! `PySlice_AdjustIndices` compute them.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
-use num_traits::Signed;
+use num_traits::{Signed, Zero};
 
-use crate::{PyInt, Result, raise};
+use crate::{Order, PyInt, PyTuple, Result, Value, compare, raise, repr, value};
+
+/// A first-class Python `slice` object, holding its `start`, `stop` and `step`
+/// attributes as arbitrary Python values.
+#[derive(Debug, Clone)]
+pub struct PySlice(Rc<[Value; 3]>);
+
+impl PySlice {
+    /// Construct a `slice(start, stop, step)` object.
+    #[must_use]
+    pub fn new(lower: Value, upper: Value, step: Value) -> Self {
+        Self(Rc::new([lower, upper, step]))
+    }
+
+    /// The `start` attribute of the slice.
+    #[must_use]
+    pub fn start(&self) -> Value {
+        self.0[0].clone()
+    }
+
+    /// The `stop` attribute of the slice.
+    #[must_use]
+    pub fn stop(&self) -> Value {
+        self.0[1].clone()
+    }
+
+    /// The `step` attribute of the slice.
+    #[must_use]
+    pub fn step(&self) -> Value {
+        self.0[2].clone()
+    }
+
+    /// The `[start, stop, step]` fields of the slice.
+    #[must_use]
+    pub(crate) fn values(&self) -> &[Value; 3] {
+        &self.0
+    }
+
+    /// Whether two handles point to the same slice object.
+    #[must_use]
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// An address that identifies this slice object for cycle detection.
+    #[must_use]
+    pub(crate) fn id(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
+    }
+
+    /// Move any nested containers out of this slice if this is the last handle.
+    pub(crate) fn take_unique(&mut self, pending: &mut Vec<Value>) {
+        if let Some(values) = Rc::get_mut(&mut self.0) {
+            value::take_containers(values.iter_mut(), pending);
+        }
+    }
+
+    /// Convert the slice's bounds to a clamped [`Slice`] for a built-in
+    /// sequence, converting `step`, `start`, and `stop` in `CPython`'s order.
+    ///
+    /// # Errors
+    /// Raises `TypeError` if a non-`None` bound is not an integer or index,
+    /// and `ValueError` if `step` is zero.
+    pub fn to_slice(&self) -> Result<Slice> {
+        let step = slice_index(&self.0[2])?;
+        let step = stride(step.as_ref().map(clamp))?;
+        let lower = slice_index(&self.0[0])?.map(|n| clamp(&n));
+        let upper = slice_index(&self.0[1])?.map(|n| clamp(&n));
+        Ok(Slice { lower, upper, step })
+    }
+
+    /// Compute `(start, stop, step)` adjusted for a sequence of `length`, as
+    /// `slice.indices(length)` does.
+    ///
+    /// # Errors
+    /// Raises `ValueError` if `length` is negative or `step` is zero, and
+    /// `TypeError` if a non-`None` bound is not an integer or index.
+    pub fn indices(&self, length: &PyInt) -> Result<PyTuple> {
+        let zero = PyInt::from(0);
+        if length < &zero {
+            return Err(raise!(ValueError, "length should not be negative"));
+        }
+        let one = PyInt::from(1);
+        let step = slice_index(&self.0[2])?.unwrap_or_else(|| one.clone());
+        if step.is_zero() {
+            return Err(raise!(ValueError, "slice step cannot be zero"));
+        }
+        let start_bound = slice_index(&self.0[0])?;
+        let stop_bound = slice_index(&self.0[1])?;
+        let neg = step < zero;
+        let lower = if neg { PyInt::from(-1) } else { zero.clone() };
+        let upper = if neg {
+            length.clone() - one
+        } else {
+            length.clone()
+        };
+        let adjust = |bound: Option<PyInt>, omitted: &PyInt| match bound {
+            None => omitted.clone(),
+            Some(mut n) => {
+                if n < zero {
+                    n = n + length.clone();
+                    if n < lower {
+                        n = lower.clone();
+                    }
+                } else if n > upper {
+                    n = upper.clone();
+                }
+                n
+            }
+        };
+        let (begin, end) = if neg {
+            (adjust(start_bound, &upper), adjust(stop_bound, &lower))
+        } else {
+            (adjust(start_bound, &lower), adjust(stop_bound, &upper))
+        };
+        Ok(PyTuple::new(vec![
+            Value::Int(begin),
+            Value::Int(end),
+            Value::Int(step),
+        ]))
+    }
+
+    /// Format the slice as `repr(s)`.
+    ///
+    /// # Errors
+    /// Raises what formatting any bound's `__repr__` raises.
+    pub fn to_str(&self) -> Result<String> {
+        repr::render(&Value::Slice(self.clone()))
+    }
+
+    /// Compare two slices for equality as Python's `==` does.
+    ///
+    /// # Errors
+    /// Raises what comparing any bound raises.
+    pub fn equals(&self, other: &Self) -> Result<bool> {
+        compare::equal(&Value::Slice(self.clone()), &Value::Slice(other.clone()))
+    }
+
+    /// Compare two slices with an ordering operator (`<`, `<=`, `>`, `>=`).
+    ///
+    /// # Errors
+    /// Raises what comparing any bound raises, or `TypeError` for unordered bounds.
+    pub fn compare(&self, other: &Self, op: Order) -> Result<bool> {
+        compare::order(
+            &Value::Slice(self.clone()),
+            &Value::Slice(other.clone()),
+            op,
+        )
+    }
+}
+
+impl Drop for PySlice {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        self.take_unique(&mut pending);
+        if !pending.is_empty() {
+            value::release(pending);
+        }
+    }
+}
+
+fn slice_index(value: &Value) -> Result<Option<PyInt>> {
+    match value {
+        Value::None => Ok(None),
+        other => other.index().map(Some),
+    }
+}
 
 /// The bounds of a slice such as `xs[lower:upper:step]`, with omitted
 /// bounds as `None`.

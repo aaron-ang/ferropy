@@ -5,8 +5,9 @@ use std::{array, mem};
 use crate::object::{class_of, no_index, no_item, no_length, object_items, search};
 use crate::{
     AnyObject, AsyncGenerator, Class, Complex64, Coroutine, Exception, Function, Generator, Handle,
-    Iterable, PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PyTuple, Python,
-    Result, Truth, WeakRef, asyncio::Future, compare, error, format, hash, raise, repr, strings,
+    Iterable, PyBytes, PyDict, PyFrozenSet, PyInt, PyList, PyNumber, PySet, PySlice, PyTuple,
+    Python, Result, Truth, WeakRef, asyncio::Future, compare, error, format, hash, raise, repr,
+    strings,
 };
 
 /// A Python value whose kind is checked when it leaves a container.
@@ -37,6 +38,8 @@ pub enum Value {
     Set(PySet),
     /// An immutable `frozenset`.
     FrozenSet(PyFrozenSet),
+    /// A `slice` object.
+    Slice(PySlice),
     /// An instance of one of the program's classes.
     Object(AnyObject),
     /// A function.
@@ -73,6 +76,7 @@ conversion!(PyBytes, Bytes);
 conversion!(PyList, List);
 conversion!(PyDict, Dict);
 conversion!(PyTuple, Tuple);
+conversion!(PySlice, Slice);
 conversion!(Class, Class);
 conversion!(Coroutine, Coroutine);
 conversion!(AsyncGenerator, AsyncGenerator);
@@ -148,6 +152,7 @@ impl Value {
             Self::Tuple(_) => "tuple",
             Self::Set(_) => "set",
             Self::FrozenSet(_) => "frozenset",
+            Self::Slice(_) => "slice",
             Self::Object(object) => object.class().name,
             Self::Function(function) => function.class_of().name(),
             Self::Class(class) => class.class_of().name(),
@@ -176,6 +181,7 @@ impl Value {
             Self::Tuple(_) => Class::Tuple,
             Self::Set(_) => Class::Set,
             Self::FrozenSet(_) => Class::FrozenSet,
+            Self::Slice(_) => Class::Slice,
             Self::Object(object) => class_of(object),
             Self::Function(function) => function.class_of(),
             Self::Class(class) => class.class_of(),
@@ -207,6 +213,7 @@ impl Value {
             | Self::Tuple(_)
             | Self::Set(_)
             | Self::FrozenSet(_)
+            | Self::Slice(_)
             | Self::Object(_)
             | Self::Function(_)
             | Self::Class(_)
@@ -237,6 +244,7 @@ impl Value {
             | Self::Tuple(_)
             | Self::Set(_)
             | Self::FrozenSet(_)
+            | Self::Slice(_)
             | Self::Object(_)
             | Self::Function(_)
             | Self::Class(_)
@@ -344,6 +352,13 @@ impl Value {
         PyBytes,
         "bytes",
         Bytes
+    );
+    unbox!(
+        /// Unbox a `slice`.
+        slice,
+        PySlice,
+        "slice",
+        Slice
     );
     unbox!(
         /// Unbox a `list` handle.
@@ -642,13 +657,23 @@ impl Value {
     /// Raises an index or key error for an item that does not exist, what the
     /// conversion of an index raises, and a type error for any other kind.
     pub fn item(&self, key: Self) -> Result<Self> {
-        match self {
-            Self::Str(value) => strings::index(value, &key.index()?).map(Self::from),
-            Self::Bytes(value) => value.get(&key.index()?).map(Self::from),
-            Self::List(list) => list.get(&key.index()?),
-            Self::Tuple(tuple) => tuple.get(&key.index()?),
-            Self::Dict(dict) => dict.get(key),
-            other => no_item(other.type_name(), "item access"),
+        match (self, key) {
+            (Self::Str(value), Self::Slice(slice)) => {
+                Ok(Self::from(strings::slice(value, slice.to_slice()?)))
+            }
+            (Self::Bytes(value), Self::Slice(slice)) => {
+                Ok(Self::from(value.slice(slice.to_slice()?)))
+            }
+            (Self::List(list), Self::Slice(slice)) => Ok(Self::from(list.slice(slice.to_slice()?))),
+            (Self::Tuple(tuple), Self::Slice(slice)) => {
+                Ok(Self::from(tuple.slice(slice.to_slice()?)))
+            }
+            (Self::Str(value), key) => strings::index(value, &key.index()?).map(Self::from),
+            (Self::Bytes(value), key) => value.get(&key.index()?).map(Self::from),
+            (Self::List(list), key) => list.get(&key.index()?),
+            (Self::Tuple(tuple), key) => tuple.get(&key.index()?),
+            (Self::Dict(dict), key) => dict.get(key),
+            (other, _) => no_item(other.type_name(), "item access"),
         }
     }
 
@@ -658,10 +683,11 @@ impl Value {
     /// Raises an index error outside a list, what the conversion of an index
     /// raises, and a type error for an unhashable key and for any other kind.
     pub fn set_item(&self, key: Self, value: Self) -> Result<()> {
-        match self {
-            Self::List(list) => list.set(&key.index()?, value),
-            Self::Dict(dict) => dict.set(key, value),
-            other => no_item(other.type_name(), "item assignment"),
+        match (self, key) {
+            (Self::List(list), Self::Slice(slice)) => list.assign_slice(slice.to_slice()?, value),
+            (Self::List(list), key) => list.set(&key.index()?, value),
+            (Self::Dict(dict), key) => dict.set(key, value),
+            (other, _) => no_item(other.type_name(), "item assignment"),
         }
     }
 
@@ -671,10 +697,14 @@ impl Value {
     /// Raises an index or key error for an item that does not exist, and what
     /// [`set_item`](Self::set_item) raises for a key or another kind.
     pub fn delete_item(&self, key: Self) -> Result<()> {
-        match self {
-            Self::List(list) => list.delete(&key.index()?),
-            Self::Dict(dict) => dict.delete(key),
-            other => no_item(other.type_name(), "item deletion"),
+        match (self, key) {
+            (Self::List(list), Self::Slice(slice)) => {
+                list.delete_slice(slice.to_slice()?);
+                Ok(())
+            }
+            (Self::List(list), key) => list.delete(&key.index()?),
+            (Self::Dict(dict), key) => dict.delete(key),
+            (other, _) => no_item(other.type_name(), "item deletion"),
         }
     }
 
@@ -884,6 +914,7 @@ impl Value {
             | Self::Tuple(_)
             | Self::Set(_)
             | Self::FrozenSet(_)
+            | Self::Slice(_)
             | Self::Function(_)
             | Self::Class(_)
             | Self::Coroutine(_)
@@ -968,6 +999,7 @@ pub(crate) fn release(mut pending: Vec<Value>) {
             Value::List(mut list) => list.take_unique(&mut pending),
             Value::Dict(mut dict) => dict.take_unique(&mut pending),
             Value::Tuple(mut tuple) => tuple.take_unique(&mut pending),
+            Value::Slice(mut slice) => slice.take_unique(&mut pending),
             Value::Set(mut set) => set.take_unique(&mut pending),
             Value::FrozenSet(mut set) => set.take_unique(&mut pending),
             Value::Object(object) => object.take_unique(&mut pending),
@@ -986,6 +1018,7 @@ pub(crate) fn take_containers<'a>(
             Value::List(_)
                 | Value::Dict(_)
                 | Value::Tuple(_)
+                | Value::Slice(_)
                 | Value::Set(_)
                 | Value::FrozenSet(_)
                 | Value::Object(_)

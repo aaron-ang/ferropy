@@ -8,7 +8,9 @@
 
 use std::{cell::RefCell, collections::HashSet, fmt::Write as _, result};
 
-use crate::{AnyObject, GroupState, PyDict, PyList, PyTuple, Result, Value, raise, strings};
+use crate::{
+    AnyObject, GroupState, PyDict, PyList, PySlice, PyTuple, Result, Value, raise, strings,
+};
 
 // A shared handle and the position of its next child. A dict alternates
 // between keys and values, so a tuple key can itself suspend the walk. A set
@@ -18,6 +20,7 @@ use crate::{AnyObject, GroupState, PyDict, PyList, PyTuple, Result, Value, raise
 enum Frame {
     List(PyList, usize),
     Tuple(PyTuple, usize),
+    Slice(PySlice, usize),
     Exception(AnyObject, Value, usize),
     // The exceptions of a group, in a list or a tuple as its arguments have.
     // The list is new each time, but the tuple is the one the group stores, so
@@ -63,6 +66,7 @@ impl Frame {
         match self {
             Self::List(list, _) => list.id(),
             Self::Tuple(tuple, _) => tuple.id(),
+            Self::Slice(slice, _) => slice.id(),
             Self::Group {
                 exceptions,
                 list: false,
@@ -78,6 +82,7 @@ impl Frame {
         match self {
             Self::List(..) => ("[", "]"),
             Self::Tuple(..) | Self::Exception(..) => ("(", ")"),
+            Self::Slice(..) => ("slice(", ")"),
             Self::Group { list: false, .. } => ("(", "))"),
             Self::Group { list: true, .. } => ("[", "])"),
             Self::Dict(..) | Self::Set(_, _, Kind::Set, _) => ("{", "}"),
@@ -109,6 +114,7 @@ impl Frame {
             }
             Self::List(list, index) => (index, list.len()),
             Self::Tuple(tuple, index) => (index, tuple.values().len()),
+            Self::Slice(slice, index) => (index, slice.values().len()),
             Self::Exception(.., index) => (index, 1),
             Self::Group {
                 exceptions, index, ..
@@ -130,6 +136,7 @@ impl Frame {
         match self {
             Self::List(list, _) => write(&list.items()[i], out),
             Self::Tuple(tuple, _) => write(&tuple.values()[i], out),
+            Self::Slice(slice, _) => write(&slice.values()[i], out),
             Self::Set(keys, ..) => write(&keys[i], out),
             Self::Exception(_, argument, _) => write(argument, out),
             Self::Group { exceptions, .. } => write(&exceptions.values()[i], out),
@@ -180,6 +187,7 @@ fn write(value: &Value, out: &mut String) -> Step {
         Value::List(list) => return Step::Enter(Frame::List(list.clone(), 0)),
         Value::Dict(dict) => return Step::Enter(Frame::Dict(dict.clone(), Entries::default())),
         Value::Tuple(tuple) => return Step::Enter(Frame::Tuple(tuple.clone(), 0)),
+        Value::Slice(slice) => return Step::Enter(Frame::Slice(slice.clone(), 0)),
         Value::Set(set) if set.len() == 0 => out.push_str("set()"),
         Value::FrozenSet(set) if set.len() == 0 => out.push_str("frozenset()"),
         Value::Set(set) => return Step::Enter(Frame::Set(set.keys(), 0, Kind::Set, set.id())),

@@ -209,7 +209,7 @@ pub(crate) fn sort(values: &mut [Value], reverse: bool) -> Result<()> {
 fn holds_object(values: &[Value]) -> bool {
     fn search(items: &[Value], nested: &mut Vec<Value>) -> bool {
         items.iter().any(|item| {
-            if matches!(item, Value::List(_) | Value::Tuple(_)) {
+            if matches!(item, Value::List(_) | Value::Tuple(_) | Value::Slice(_)) {
                 nested.push(item.clone());
             }
             matches!(item, Value::Object(_))
@@ -220,6 +220,7 @@ fn holds_object(values: &[Value]) -> bool {
         Value::Object(_) => true,
         Value::List(list) => search(&list.items(), &mut nested),
         Value::Tuple(tuple) => search(tuple.values(), &mut nested),
+        Value::Slice(slice) => search(slice.values(), &mut nested),
         _ => false,
     });
     if found {
@@ -230,7 +231,8 @@ fn holds_object(values: &[Value]) -> bool {
         let found = match &value {
             Value::List(list) => seen.insert(list.id()) && search(&list.items(), &mut nested),
             Value::Tuple(tuple) => seen.insert(tuple.id()) && search(tuple.values(), &mut nested),
-            _ => unreachable!("only lists and tuples are nested"),
+            Value::Slice(slice) => seen.insert(slice.id()) && search(slice.values(), &mut nested),
+            _ => unreachable!("only lists, tuples and slices are nested"),
         };
         if found {
             return true;
@@ -357,7 +359,9 @@ fn enter(
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         (Value::Bytes(x), Value::Bytes(y)) => x.cmp(y),
-        (Value::List(_), Value::List(_)) | (Value::Tuple(_), Value::Tuple(_)) => {
+        (Value::List(_), Value::List(_))
+        | (Value::Tuple(_), Value::Tuple(_))
+        | (Value::Slice(_), Value::Slice(_)) => {
             stack.push((a.clone(), b.clone(), 0));
             return None;
         }
@@ -386,6 +390,7 @@ fn element(sequence: &Value, index: usize) -> Option<Value> {
     match sequence {
         Value::List(list) => list.items().get(index).cloned(),
         Value::Tuple(tuple) => tuple.values().get(index).cloned(),
+        Value::Slice(slice) => slice.values().get(index).cloned(),
         _ => unreachable!("only sequences are pushed"),
     }
 }
@@ -394,6 +399,7 @@ fn length(sequence: &Value) -> usize {
     match sequence {
         Value::List(list) => list.len(),
         Value::Tuple(tuple) => tuple.values().len(),
+        Value::Slice(slice) => slice.values().len(),
         _ => unreachable!("only sequences are pushed"),
     }
 }
@@ -402,6 +408,7 @@ fn id(sequence: &Value) -> *const () {
     match sequence {
         Value::List(list) => list.id(),
         Value::Tuple(tuple) => tuple.id(),
+        Value::Slice(slice) => slice.id(),
         _ => unreachable!("only sequences are pushed"),
     }
 }

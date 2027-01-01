@@ -77,7 +77,7 @@ fn by_hash<T: Instance>(
 ) -> Result<Option<Object<T>>> {
     // Only the hash of an object can disagree with its `__eq__`.
     let hash = match value {
-        Value::Object(_) | Value::Tuple(_) => Some(value.hash()?),
+        Value::Object(_) | Value::Tuple(_) | Value::Slice(_) => Some(value.hash()?),
         _ => None,
     };
     for member in members {

@@ -1,8 +1,8 @@
 use std::convert;
 
 use ferropy_runtime::{
-    Complex64, ExceptionKind, Order, PyDict, PyInt, PyList, PyNumber, PyTuple, Python, Slice,
-    Source, Value, View, fresh, order,
+    Class, Complex64, ExceptionKind, Order, PyDict, PyInt, PyList, PyNumber, PySlice, PyTuple,
+    Python, Slice, Source, Value, View, fresh, order,
 };
 
 fn int(n: i64) -> Value {
@@ -852,4 +852,110 @@ fn popitem_empties_a_large_dict() {
         dict.popitem().unwrap();
     }
     assert!(dict.popitem().is_err());
+}
+
+#[test]
+fn py_slice_attributes_indices_repr_and_comparisons() {
+    let s = PySlice::new(int(1), int(5), int(2));
+    assert_eq!(s.start().to_str().unwrap(), "1");
+    assert_eq!(s.stop().to_str().unwrap(), "5");
+    assert_eq!(s.step().to_str().unwrap(), "2");
+    assert_eq!(s.to_str().unwrap(), "slice(1, 5, 2)");
+    assert_eq!(
+        s.indices(&PyInt::from(10)).unwrap().to_str().unwrap(),
+        "(1, 5, 2)"
+    );
+    assert_eq!(
+        s.indices(&PyInt::from(3)).unwrap().to_str().unwrap(),
+        "(1, 3, 2)"
+    );
+    assert_eq!(
+        s.indices(&PyInt::from(-1)).unwrap_err().kind(),
+        ExceptionKind::ValueError
+    );
+
+    let zero = PySlice::new(int(1), int(5), int(0));
+    assert_eq!(
+        zero.indices(&PyInt::from(10)).unwrap_err().kind(),
+        ExceptionKind::ValueError
+    );
+    assert_eq!(
+        zero.to_slice().unwrap_err().kind(),
+        ExceptionKind::ValueError
+    );
+
+    let bad = PySlice::new(Value::Str("a".into()), int(5), int(1));
+    assert_eq!(bad.to_slice().unwrap_err().kind(), ExceptionKind::TypeError);
+    assert_eq!(
+        bad.indices(&PyInt::from(5)).unwrap_err().kind(),
+        ExceptionKind::TypeError
+    );
+
+    // Equality, ordering, and hashing.
+    let s1 = PySlice::new(int(1), int(2), Value::None);
+    let s2 = PySlice::new(int(1), int(2), Value::None);
+    let s3 = PySlice::new(int(1), int(3), Value::None);
+    assert!(s1.equals(&s2).unwrap());
+    assert!(!s1.equals(&s3).unwrap());
+    assert!(s1.compare(&s3, Order::Lt).unwrap());
+    let a = Value::Slice(s1);
+    let b = Value::Slice(s2);
+    let c = Value::Slice(s3);
+    assert!(a.equals(&b).unwrap());
+    assert!(!a.equals(&c).unwrap());
+    assert_eq!(a.hash().unwrap(), b.hash().unwrap());
+
+    let unhashable = Value::Slice(PySlice::new(
+        Value::List(PyList::new(vec![])),
+        int(2),
+        Value::None,
+    ));
+    assert_eq!(
+        unhashable.hash().unwrap_err().kind(),
+        ExceptionKind::TypeError
+    );
+
+    // Class::Slice calls.
+    assert_eq!(
+        Class::Slice.call(&mut []).unwrap_err().kind(),
+        ExceptionKind::TypeError
+    );
+    assert_eq!(
+        Class::Slice.call(&mut [int(3)]).unwrap().repr().unwrap(),
+        "slice(None, 3, None)"
+    );
+    assert_eq!(
+        Class::Slice
+            .call(&mut [int(1), int(3)])
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "slice(1, 3, None)"
+    );
+    assert_eq!(
+        Class::Slice
+            .call(&mut [int(1), int(3), int(2)])
+            .unwrap()
+            .repr()
+            .unwrap(),
+        "slice(1, 3, 2)"
+    );
+    assert_eq!(
+        Class::Slice
+            .call(&mut [int(1), int(2), int(3), int(4)])
+            .unwrap_err()
+            .kind(),
+        ExceptionKind::TypeError
+    );
+
+    // Value::item / set_item / delete_item with Value::Slice.
+    let list = Value::List(PyList::new(vec![int(10), int(20), int(30), int(40)]));
+    let cut = Value::Slice(PySlice::new(int(1), int(3), Value::None));
+    assert_eq!(list.item(cut.clone()).unwrap().repr().unwrap(), "[20, 30]");
+    list.set_item(cut.clone(), Value::List(PyList::new(vec![int(99)])))
+        .unwrap();
+    assert_eq!(list.repr().unwrap(), "[10, 99, 40]");
+    list.delete_item(Value::Slice(PySlice::new(int(0), int(1), Value::None)))
+        .unwrap();
+    assert_eq!(list.repr().unwrap(), "[99, 40]");
 }

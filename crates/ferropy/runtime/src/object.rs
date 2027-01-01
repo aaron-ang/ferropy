@@ -1226,24 +1226,40 @@ pub(crate) fn object_items(object: &AnyObject) -> Result<Generator> {
 }
 
 // Read the items of a sequence from index 0 until `IndexError` or
-// `StopIteration`.
+// `StopIteration`. No borrow is held while `__getitem__` runs, so reentrant
+// calls to `next` work as in `CPython`, and an error other than `IndexError`
+// or `StopIteration` leaves the index unchanged.
 fn sequence_items(object: AnyObject) -> Generator {
-    let mut index = 0;
-    Generator::new(
-        &"iterator",
-        iter::from_fn(move || match object.item(PyInt::from(index)) {
+    let state = RefCell::new(Some((object, 0_i64)));
+    Generator::lazy(&"iterator", move || {
+        let (object, index) = {
+            let guard = state.borrow();
+            let (object, index) = guard.as_ref()?;
+            (object.clone(), *index)
+        };
+        match object.item(PyInt::from(index)) {
             Err(error)
                 if error.is(ExceptionKind::IndexError)
                     || error.is(ExceptionKind::StopIteration) =>
             {
+                let finished = state.borrow_mut().take();
+                drop(finished);
                 None
             }
-            item => {
-                index += 1;
-                item.transpose()
+            Ok(Some(value)) => {
+                if let Some((_, current)) = state.borrow_mut().as_mut() {
+                    *current += 1;
+                }
+                Some(Ok(value))
             }
-        }),
-    )
+            Ok(None) => {
+                let finished = state.borrow_mut().take();
+                drop(finished);
+                None
+            }
+            Err(error) => Some(Err(error)),
+        }
+    })
 }
 
 /// Search the items of `haystack` for `needle`, as `in` does for an object

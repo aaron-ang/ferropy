@@ -78,7 +78,7 @@ pub use object::{AnyObject, Attribute, Description, Extra, Finalizer, Handle, In
 pub use python::Python;
 pub use range::{Range, range, range_contains, range_length, range_truth};
 pub use set::{PyFrozenSet, PySet, SetIter, Source};
-pub use slice::Slice;
+pub use slice::{PySlice, Slice};
 pub use truth::{Truth, TryTruth};
 pub use tuple::{PyTuple, TupleIter};
 pub use value::Value;

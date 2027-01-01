@@ -13,7 +13,7 @@
 use std::{cmp::Ordering, ptr};
 
 use crate::{
-    AnyObject, Exception, ExceptionKind, PyDict, PyList, PyTuple, Result, Value, identity,
+    AnyObject, Exception, ExceptionKind, PyDict, PyList, PySlice, PyTuple, Result, Value, identity,
     key::Key,
     raise,
     set::{self, Found, Search},
@@ -39,6 +39,7 @@ pub(crate) fn same(a: &Value, b: &Value) -> bool {
         (Value::List(x), Value::List(y)) => x.ptr_eq(y),
         (Value::Dict(x), Value::Dict(y)) => x.ptr_eq(y),
         (Value::Tuple(x), Value::Tuple(y)) => x.ptr_eq(y),
+        (Value::Slice(x), Value::Slice(y)) => x.ptr_eq(y),
         (Value::Set(x), Value::Set(y)) => x.ptr_eq(y),
         (Value::FrozenSet(x), Value::FrozenSet(y)) => x.ptr_eq(y),
         (Value::Object(x), Value::Object(y)) => x.id() == y.id(),
@@ -141,7 +142,9 @@ fn sets(a: &Value, b: &Value) -> bool {
 /// which cannot contain themselves.
 pub(crate) fn key_equal(a: &Value, b: &Value) -> Option<bool> {
     match (a, b) {
-        (Value::Tuple(_), Value::Tuple(_)) => set::keys_equal(a, b),
+        (Value::Tuple(_), Value::Tuple(_)) | (Value::Slice(_), Value::Slice(_)) => {
+            set::keys_equal(a, b)
+        }
         _ if sets(a, b) => set::keys_equal(a, b),
         _ => simple_equal(a, b),
     }
@@ -161,6 +164,7 @@ pub(crate) fn simple_equal(a: &Value, b: &Value) -> Option<bool> {
 pub(crate) enum Frame {
     List(PyList, PyList, usize),
     Tuple(PyTuple, PyTuple, usize),
+    Slice(PySlice, PySlice, usize),
     Dict(PyDict, PyDict, usize),
     // Sets with an element that only an `__eq__` can compare.
     Set(Box<Search>),
@@ -201,6 +205,7 @@ fn outer(a: &Value, b: &Value) -> Step {
         (Value::List(x), Value::List(y)) if x.len() != y.len() => Step::Equal(false),
         (Value::List(x), Value::List(y)) => Step::Nested(Frame::List(x.clone(), y.clone(), 0)),
         (Value::Tuple(x), Value::Tuple(y)) => Step::Nested(Frame::Tuple(x.clone(), y.clone(), 0)),
+        (Value::Slice(x), Value::Slice(y)) => Step::Nested(Frame::Slice(x.clone(), y.clone(), 0)),
         (Value::Dict(x), Value::Dict(y)) if x.len() != y.len() => Step::Equal(false),
         (Value::Dict(x), Value::Dict(y)) => Step::Nested(Frame::Dict(x.clone(), y.clone(), 0)),
         // Set elements are hashable, so they cannot contain the set.
@@ -211,11 +216,12 @@ fn outer(a: &Value, b: &Value) -> Step {
 }
 
 impl Frame {
-    // The frame of two lists or two tuples, which order by their elements.
+    // The frame of two lists, two tuples, or two slices, which order by their elements.
     fn sequences(a: &Value, b: &Value) -> Option<Self> {
         match (a, b) {
             (Value::List(x), Value::List(y)) => Some(Self::List(x.clone(), y.clone(), 0)),
             (Value::Tuple(x), Value::Tuple(y)) => Some(Self::Tuple(x.clone(), y.clone(), 0)),
+            (Value::Slice(x), Value::Slice(y)) => Some(Self::Slice(x.clone(), y.clone(), 0)),
             _ => None,
         }
     }
@@ -225,18 +231,20 @@ impl Frame {
         match self {
             Self::List(x, y, _) => Some((x.id(), y.id())),
             Self::Tuple(x, y, _) => Some((x.id(), y.id())),
+            Self::Slice(x, y, _) => Some((x.id(), y.id())),
             Self::Dict(x, y, _) => Some((x.id(), y.id())),
             Self::Set(_) => None,
         }
     }
 
     // The element pair the last step compared, or `None` when one tuple ran
-    // out first. Only lists and tuples step through their elements in turn.
+    // out first. Only lists, tuples and slices step through their elements in turn.
     fn last(&self) -> Option<(Value, Value)> {
         let pair = |x: Option<&Value>, y: Option<&Value>| x.cloned().zip(y.cloned());
         match self {
             Self::List(x, y, index) => pair(x.items().get(index - 1), y.items().get(index - 1)),
             Self::Tuple(x, y, index) => pair(x.values().get(index - 1), y.values().get(index - 1)),
+            Self::Slice(x, y, index) => pair(x.values().get(index - 1), y.values().get(index - 1)),
             Self::Dict(..) | Self::Set(_) => unreachable!("only sequences order"),
         }
     }
@@ -245,6 +253,7 @@ impl Frame {
         match self {
             Self::List(x, y, _) => (x.len(), y.len()),
             Self::Tuple(x, y, _) => (x.values().len(), y.values().len()),
+            Self::Slice(x, y, _) => (x.values().len(), y.values().len()),
             Self::Dict(..) | Self::Set(_) => unreachable!("only sequences order"),
         }
     }
@@ -271,6 +280,14 @@ impl Frame {
                     (Some(a), Some(b)) => Some(step(a, b)),
                     (None, None) => None,
                     _ => Some(Step::Equal(false)),
+                }
+            }
+            Self::Slice(left, right, index) => {
+                let i = *index;
+                *index += 1;
+                match (left.values().get(i), right.values().get(i)) {
+                    (Some(a), Some(b)) => Some(step(a, b)),
+                    _ => None,
                 }
             }
             Self::Dict(left, right, position) => {
@@ -382,7 +399,7 @@ fn walk(first: Step, called: &mut bool) -> Result<Option<Vec<Frame>>> {
                 let resumes = |frame: &Frame| match frame {
                     Frame::Set(_) => true,
                     Frame::List(x, y, index) => *called && x.len() == y.len() && *index > x.len(),
-                    Frame::Tuple(..) | Frame::Dict(..) => false,
+                    Frame::Tuple(..) | Frame::Slice(..) | Frame::Dict(..) => false,
                 };
                 let Some(position) = stack.iter().rposition(resumes) else {
                     return Ok(Some(stack));
