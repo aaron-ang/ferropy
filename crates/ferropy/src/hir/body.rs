@@ -1,11 +1,10 @@
 //! Structured, arena-backed body HIR (`HirBody`, `HirStmt`, `HirExpr`).
 //!
 //! Lowers module and function statement bodies once into explicit control-flow
-//! blocks and typed statement/expression nodes backed by plain `Vec` arenas.
-//! Designed so both Rust emission (`codegen/`) and upcoming Phase 5 passes
-//! (`try`/`finally` exit routing and ownership CFG/liveness) can operate
-//! directly on `HirBody` without re-walking raw AST statements or re-parsing
-//! emitted Rust.
+//! blocks and typed statement/expression nodes backed by `la-arena` arenas.
+//! Designed so Rust emission (`codegen/`) and HIR passes (`hir::unwind`,
+//! `hir::ownership`) operate directly on `HirBody` without re-walking raw AST
+//! statements.
 
 use la_arena::{Arena, Idx};
 use ruff_python_ast::{
@@ -16,7 +15,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 
-use super::resolve::Context;
+use super::{resolve::Context, unwind::HirUnwind};
 use crate::analysis::{
     self,
     aliases::{self, TypeName},
@@ -53,6 +52,7 @@ pub(crate) struct HirBody<'a> {
     stmts: Arena<HirStmtNode<'a>>,
     exprs: Arena<HirExprNode<'a>>,
     has_try: bool,
+    unwind: HirUnwind<'a>,
 }
 
 impl<'a> HirBody<'a> {
@@ -66,13 +66,16 @@ impl<'a> HirBody<'a> {
             has_try: false,
         };
         let entry = builder.lower_block(body);
-        Self {
+        let mut hir = Self {
             entry,
             blocks: builder.blocks,
             stmts: builder.stmts,
             exprs: builder.exprs,
             has_try: builder.has_try,
-        }
+            unwind: HirUnwind::default(),
+        };
+        hir.unwind = HirUnwind::analyze(&hir);
+        hir
     }
 
     pub(crate) fn entry(&self) -> BlockId<'a> {
@@ -91,7 +94,11 @@ impl<'a> HirBody<'a> {
         &self.exprs[id]
     }
 
-    #[allow(dead_code)] // Consumed by Phase 5 (`unwind.rs` / ownership CFG) and unit tests.
+    pub(crate) fn unwind(&self) -> &HirUnwind<'a> {
+        &self.unwind
+    }
+
+    #[allow(dead_code)] // Consumed by unit tests and future HIR passes.
     pub(crate) fn has_try(&self) -> bool {
         self.has_try
     }

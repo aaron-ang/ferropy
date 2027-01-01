@@ -9,17 +9,17 @@ use ruff_text_size::TextRange;
 
 pub(crate) use operations::Operations;
 
-const UNKNOWN_OBJECT: usize = 0;
+pub(crate) const UNKNOWN_OBJECT: usize = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Access {
+pub(crate) enum Access {
     Shared,
     #[cfg_attr(not(test), expect(dead_code, reason = "only loan checks use it"))]
     Exclusive,
 }
 
 #[derive(Clone, Debug)]
-enum Action {
+pub(crate) enum Action {
     Nop,
     Effect,
     Define {
@@ -34,19 +34,19 @@ enum Action {
 }
 
 #[derive(Clone, Debug)]
-struct Event {
-    range: TextRange,
-    action: Action,
+pub(crate) struct Event {
+    pub(crate) range: TextRange,
+    pub(crate) action: Action,
 }
 
 #[derive(Default)]
-struct Body {
-    events: Vec<Event>,
-    bindings: usize,
-    objects: Vec<(usize, usize)>,
-    aliases: Vec<(usize, usize)>,
-    parameters: Vec<usize>,
-    edges: Vec<(usize, usize)>,
+pub(crate) struct Body {
+    pub(crate) events: Vec<Event>,
+    pub(crate) bindings: usize,
+    pub(crate) objects: Vec<(usize, usize)>,
+    pub(crate) aliases: Vec<(usize, usize)>,
+    pub(crate) parameters: Vec<usize>,
+    pub(crate) edges: Vec<(usize, usize)>,
 }
 
 #[cfg(test)]
@@ -102,7 +102,7 @@ impl Body {
     ///
     /// Each binding is followed backwards from its uses, so the cost is the
     /// total length of the live ranges.
-    fn read_later(&self) -> Option<Vec<bool>> {
+    pub(crate) fn read_later(&self) -> Option<Vec<bool>> {
         let mut predecessors = vec![Vec::new(); self.events.len()];
         for &(from, to) in &self.edges {
             predecessors[to].push(from);
@@ -163,6 +163,18 @@ impl Body {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn verify_liveness(body: &Body) {
+    let expected = solve::verify(body, &[], &[], true);
+    let read_later = body.read_later();
+    assert_eq!(read_later.is_some(), expected.violations.is_empty());
+    for (index, read_later) in read_later.into_iter().flatten().enumerate() {
+        if let Action::Use { binding, .. } = body.events[index].action {
+            assert_eq!(read_later, expected.live_after(index, binding), "{index}");
+        }
     }
 }
 
