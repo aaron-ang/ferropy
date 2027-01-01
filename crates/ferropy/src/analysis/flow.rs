@@ -147,24 +147,6 @@ pub(crate) fn breaks(body: &[Stmt]) -> bool {
     exits(body, &Stmt::is_break_stmt)
 }
 
-/// Report whether `body` continues the loop around it, not a nested one.
-pub(crate) fn continues(body: &[Stmt]) -> bool {
-    exits(body, &Stmt::is_continue_stmt)
-}
-
-/// Report whether the `else` clause of a loop in `body` breaks or continues
-/// the loop that `body` runs in.
-pub(crate) fn exits_from_else(body: &[Stmt]) -> bool {
-    body.iter().any(|stmt| match stmt {
-        Stmt::For(StmtFor { orelse, .. }) | Stmt::While(StmtWhile { orelse, .. }) => {
-            exits(orelse, &|stmt| {
-                stmt.is_break_stmt() || stmt.is_continue_stmt()
-            })
-        }
-        _ => blocks(stmt).into_iter().any(exits_from_else),
-    })
-}
-
 // Report whether `body` holds an exit from its own loop, outside the loops
 // nested in it. The `else` clause of a nested loop runs outside that loop.
 fn exits(body: &[Stmt], exit: &dyn Fn(&Stmt) -> bool) -> bool {

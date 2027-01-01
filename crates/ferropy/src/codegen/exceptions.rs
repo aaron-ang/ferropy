@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{
-    Arguments, AtomicNodeIndex, ExceptHandler, Expr, ExprAttribute, ExprCall, Stmt, StmtAssert,
+    Arguments, AtomicNodeIndex, ExceptHandler, Expr, ExprAttribute, ExprCall, StmtAssert,
     StmtRaise, StmtTry, StmtWith, WithItem,
 };
 use ruff_text_size::Ranged;
@@ -13,9 +13,7 @@ use super::{
     Emitter, Unsupported,
     classes::{self, ClassGuard},
     expr::{self, Typed},
-    imports,
-    loops::Exits,
-    stmt, unwind,
+    imports, stmt, unwind,
 };
 use crate::analysis::{
     self,
@@ -53,13 +51,15 @@ impl Emitter<'_, '_> {
                 bail!("{}: no exception to raise", self.location(raise.start()));
             };
             *raised = true;
-            let code = quote!(return Err(#id.clone()););
-            self.push(code);
+            let error = quote!(#id.clone());
+            let code = self.raise_expr(&error);
+            self.push(quote!(#code;));
             return Ok(());
         };
         let Some(cause) = &raise.cause else {
             let exception = self.exception(raised)?;
-            self.push(quote!(return Err(#exception);));
+            let code = self.raise_expr(&exception);
+            self.push(quote!(#code;));
             return Ok(());
         };
         let read = self.is_class(raised)? && self.reads_class(cause);
@@ -70,15 +70,17 @@ impl Emitter<'_, '_> {
         let first = if late { Some(self.cause(cause)?) } else { None };
         let (exception, anew) = self.made(raised)?;
         let code = if let Some(cause) = first {
+            let raised = self.raise_expr(&quote!(#exception.caused_by(cause)));
             quote!({
                 let cause = #cause;
-                return Err(#exception.caused_by(cause));
+                #raised;
             })
         } else {
             let cause = self.cause(cause)?;
             // Making the cause can fail, and then the exception is not raised.
             let mark = anew.then(|| quote!(.raised_anew()));
-            quote!(return Err(#exception.caused_by(#cause)#mark);)
+            let raised = self.raise_expr(&quote!(#exception.caused_by(#cause)#mark));
+            quote!(#raised;)
         };
         self.push(code);
         Ok(())
@@ -631,9 +633,16 @@ impl Emitter<'_, '_> {
         let hir_body = try_hir.hir_body;
         let number = self.tries;
         self.tries += 1;
+        let attempt = unwind::try_label(number);
+        let done = unwind::label("done", number);
+        let otherwise = unwind::label("else", number);
         let before = self.bound.clone();
         let mut poisoned = self.poisoned.clone();
-        let mut body = self.block(hir_body, try_hir.body_id)?;
+        self.unwind_frames
+            .push(unwind::ActiveFrame::Try(attempt.clone()));
+        let body = self.block(hir_body, try_hir.body_id);
+        self.unwind_frames.pop();
+        let mut body = body?;
         // Any part of the `try` clause may have run before a handler does.
         let deleted = deletions::within(&clauses.body);
         let entry = before
@@ -663,9 +672,6 @@ impl Emitter<'_, '_> {
         self.bound = state.after.unwrap_or(before);
         self.poisoned = state.poisoned_after;
 
-        let attempt = unwind::try_label(number);
-        let done = unwind::label("done", number);
-        let otherwise = unwind::label("else", number);
         let next = if orelse.is_empty() { &done } else { &otherwise };
         if completes {
             body.extend(quote!(break #next;));
@@ -700,7 +706,8 @@ impl Emitter<'_, '_> {
             let test = self.catches(id, caught)?;
             handlers.extend(quote!(if #test { #body } else));
         }
-        handlers.extend(quote!({ return Err(#id); }));
+        let reraise = self.raise_expr(&quote!(#id));
+        handlers.extend(quote!({ #reraise; }));
         Ok(handlers)
     }
 
@@ -721,8 +728,14 @@ impl Emitter<'_, '_> {
             let handler = hir_handler.raw;
             let number = self.tries;
             self.tries += 1;
+            let attempt = unwind::try_label(number);
+            let next = unwind::label("next", number);
             let id = format_ident!("error{number}");
-            let body = self.clause(try_hir.hir_body, hir_handler, &id, state)?;
+            self.unwind_frames
+                .push(unwind::ActiveFrame::Try(attempt.clone()));
+            let body = self.clause(try_hir.hir_body, hir_handler, &id, state);
+            self.unwind_frames.pop();
+            let body = body?;
             let ends = !try_hir.hir_body.block(hir_handler.body).diverges;
             // An earlier clause can run before a later one does.
             for name in deletions::within(&handler.body) {
@@ -740,8 +753,6 @@ impl Emitter<'_, '_> {
             let error = format_ident!("error");
             let (guards, test) =
                 self.exception_test(&error, caught, &quote!(rt::Class::matched_in_group))?;
-            let attempt = unwind::try_label(number);
-            let next = unwind::label("next", number);
             let leave = ends.then(|| quote!(break #next;));
             handlers.extend(quote!({
                 #guards
@@ -826,20 +837,24 @@ impl Emitter<'_, '_> {
     }
 
     // The arms of a match on an `rt::Exit` that carry on the returns, breaks and
-    // continues of `bodies`.
-    fn resumed_exits(&self, bodies: &[&[Stmt]]) -> TokenStream {
-        let returned = self
-            .returns
-            .map(|_| quote!(rt::Exit::Return(value) => return Ok(value),));
-        let Exits {
-            next: again,
-            after: end,
-            ..
-        } = &self.exits;
-        let broken = (self.loop_depth > 0 && bodies.iter().any(|body| flow::breaks(body)))
-            .then(|| quote!(rt::Exit::Break => break #end,));
-        let continued = (self.loop_depth > 0 && bodies.iter().any(|body| flow::continues(body)))
-            .then(|| quote!(rt::Exit::Continue => continue #again,));
+    // continues of `blocks`.
+    fn resumed_exits(&self, hir_body: &HirBody, blocks: &[BlockId]) -> TokenStream {
+        let unwind = hir_body.unwind();
+        let returned = self.returns.map(|_| {
+            let action = self.return_expr(&quote!(value));
+            quote!(rt::Exit::Return(value) => #action,)
+        });
+        let broken = (self.loop_depth > 0 && blocks.iter().any(|&id| unwind.block(id).breaks))
+            .then(|| {
+                let action = self.break_expr();
+                quote!(rt::Exit::Break => #action,)
+            });
+        let continued = (self.loop_depth > 0
+            && blocks.iter().any(|&id| unwind.block(id).continues))
+        .then(|| {
+            let action = self.continue_expr();
+            quote!(rt::Exit::Continue => #action,)
+        });
         let other = (returned.is_none() || broken.is_none() || continued.is_none())
             .then(|| quote!(_ => unreachable!(),));
         quote!(#returned #broken #continued #other)
@@ -923,11 +938,19 @@ impl Emitter<'_, '_> {
         } else {
             quote!(drop(#entered_code);)
         };
+        let (leave, next, done) = (
+            unwind::finally_label(number),
+            unwind::label("next", number),
+            unwind::label("done", number),
+        );
         let before = self.bound.clone();
         let outside = self.exits.enter_finally(&before);
         let target = item.optional_vars.as_deref();
-        let mut region =
-            self.with_region(hir_body, statement, target, &entered_id, rest, body_id)?;
+        self.unwind_frames
+            .push(unwind::ActiveFrame::Finally(leave.clone()));
+        let region = self.with_region(hir_body, statement, target, &entered_id, rest, body_id);
+        self.unwind_frames.pop();
+        let mut region = region?;
         let inside = self.exits.leave_finally(outside);
         let completes = !flow::diverges_within(&self.model, statement, rest);
         let after = mem::replace(&mut self.bound, before);
@@ -941,32 +964,25 @@ impl Emitter<'_, '_> {
             self.bound = after;
         }
 
-        let leave = unwind::finally_label(number);
-        let next = unwind::label("next", number);
-        let done = unwind::label("done", number);
         let exit = format_ident!("exit{number}");
         let returns = self.returns.unwrap_or(RustType::None);
         let optional = RustType::Exception.optional();
         let arguments = vec![(quote!(error.clone()), optional); 3];
         let exited = stmt::ungroup(self.object_exit(range, exit_method, object, &arguments)?.0);
-        let normal = completes.then(|| {
-            quote! {
-                let error: #optional = None;
-                let _ = #exited;
-            }
-        });
+        let normal = completes.then(|| quote!(let error: #optional = None; let _ = #exited;));
         if completes {
             region.extend(quote!(break #next;));
         }
+        let reraise = self.raise_expr(&quote!(error));
         let (raised, finished) = if suppresses {
             (
-                quote!(rt::Exit::Raise(error) => if !suppressed { return Err(error) },),
+                quote!(rt::Exit::Raise(error) => if !suppressed { #reraise },),
                 Some(quote!(break #done;)),
             )
         } else {
-            (quote!(rt::Exit::Raise(error) => return Err(error),), None)
+            (quote!(rt::Exit::Raise(error) => #reraise,), None)
         };
-        let arms = self.resumed_exits(&[body]);
+        let arms = self.resumed_exits(hir_body, &[body_id]);
         let exits = quote! {
             #next: {
                 let #exit: rt::Exit<#returns> = #leave: { #region };
@@ -1003,9 +1019,13 @@ impl Emitter<'_, '_> {
         let hir_body = try_hir.hir_body;
         let number = self.tries;
         self.tries += 1;
+        let leave = unwind::finally_label(number);
+        let next = unwind::label("next", number);
         let before = self.bound.clone();
         let outside = self.exits.enter_finally(&before);
-        let mut region = self.capture(|scope| {
+        self.unwind_frames
+            .push(unwind::ActiveFrame::Finally(leave.clone()));
+        let region = self.capture(|scope| {
             if clauses.handlers.is_empty() {
                 let body = scope.block(hir_body, try_hir.body_id)?;
                 scope.push(body);
@@ -1013,7 +1033,9 @@ impl Emitter<'_, '_> {
             } else {
                 scope.handled(try_hir)
             }
-        })?;
+        });
+        self.unwind_frames.pop();
+        let mut region = region?;
         let inside = self.exits.leave_finally(outside);
         let completes = !flow::clauses_diverge(&self.model, clauses);
         let after = mem::replace(&mut self.bound, before);
@@ -1031,18 +1053,19 @@ impl Emitter<'_, '_> {
         let early = self.block(hir_body, try_hir.final_id)?;
         self.exits.join(inside, &self.bound);
 
-        let leave = unwind::finally_label(number);
-        let next = unwind::label("next", number);
         let exit = format_ident!("exit{number}");
         let returns = self.returns.unwrap_or(RustType::None);
-        let arms = self.resumed_exits(&clauses_before_finally(clauses).collect::<Vec<_>>());
+        let mut pre_finally_blocks = vec![try_hir.body_id, try_hir.orelse_id];
+        pre_finally_blocks.extend(try_hir.handlers.iter().map(|handler| handler.body));
+        let arms = self.resumed_exits(hir_body, &pre_finally_blocks);
         if completes {
             region.extend(quote!(break #next;));
         }
+        let reraise = self.raise_expr(&quote!(error));
         let resume = (!hir_body.block(try_hir.final_id).diverges).then(|| {
             quote! {
                 match #exit {
-                    rt::Exit::Raise(error) => return Err(error),
+                    rt::Exit::Raise(error) => #reraise,
                     #arms
                 }
             }
