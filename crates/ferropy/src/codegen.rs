@@ -62,6 +62,7 @@ use std::{
     error::Error,
     fmt,
     path::PathBuf,
+    rc::Rc,
     slice,
 };
 
@@ -897,14 +898,14 @@ fn emit<'db>(
             emitter.find_constants(&suite);
         }
         emitter.declare_all(&suite)?;
-        let functions = emitter.functions;
-        shared.signatures.push(functions);
+        let functions = Rc::unwrap_or_clone(emitter.functions);
+        Rc::make_mut(&mut shared.signatures).push(functions);
     }
     // Re-emit after widening storage or signatures, or demoting constants.
     // Each transition moves up a finite lattice, so retries terminate.
     let emitted = loop {
         shared.retry = false;
-        shared.unshared.clear();
+        shared.unshared = Rc::default();
         let mut emitted = Vec::new();
         for index in 0..program.modules.len() {
             emitted.push(emit_module(program, index, classes, &mut shared)?);

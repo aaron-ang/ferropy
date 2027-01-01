@@ -1,6 +1,6 @@
 //! Emit the calls of `async` functions.
 
-use std::{collections::HashSet, mem};
+use std::{collections::HashSet, mem, rc::Rc};
 
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
@@ -252,7 +252,7 @@ impl Emitter<'_, '_> {
             return false;
         };
         let own = (self.module, function);
-        let awaits = &mut self.shared.awaits;
+        let awaits = &self.shared.awaits;
         let mut seen = HashSet::new();
         let mut pending = vec![&callee];
         while let Some(function) = pending.pop() {
@@ -263,7 +263,12 @@ impl Emitter<'_, '_> {
             }
         }
         let cyclic = seen.contains(&own);
-        *awaits.entry((own, callee)).or_insert(cyclic)
+        let call = (own, callee);
+        if let Some(&boxed) = awaits.get(&call) {
+            return boxed;
+        }
+        Rc::make_mut(&mut self.shared.awaits).insert(call, cyclic);
+        cyclic
     }
 
     /// Emit `send`, `throw` or `close` of the coroutine that `attr` reads the

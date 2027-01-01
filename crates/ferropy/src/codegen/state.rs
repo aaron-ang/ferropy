@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     mem,
+    rc::Rc,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -30,26 +31,28 @@ use crate::diagnostics;
 use crate::program::{Module, Program};
 use crate::rust_type::{self, RustType, UnsupportedType};
 
+// The tables are shared until written, since each probe for diagnostics works on
+// a copy of the state.
 #[derive(Clone)]
 pub(super) struct Shared {
-    pub(super) signatures: Vec<HashMap<String, Signature>>,
-    pub(super) constants: HashMap<(usize, String), finals::Constant>,
-    pub(super) globals: HashMap<(usize, String), (usize, RustType)>,
+    pub(super) signatures: Rc<Vec<HashMap<String, Signature>>>,
+    pub(super) constants: Rc<HashMap<(usize, String), finals::Constant>>,
+    pub(super) globals: Rc<HashMap<(usize, String), (usize, RustType)>>,
     pub(super) slots: HashMap<usize, usize>,
     // The names that the entry's own code keeps in locals, in this pass.
-    pub(super) unshared: HashSet<String>,
+    pub(super) unshared: Rc<HashSet<String>>,
     // Whether a global's storage or a signature widened, which changes code
     // already emitted for other modules.
     pub(super) retry: bool,
-    pub(super) gated: Vec<Vec<TextRange>>,
+    pub(super) gated: Rc<Vec<Vec<TextRange>>>,
     // The names of functions that did not declare in a rejected program,
     // by module. Their bodies are only checked.
-    pub(super) undeclared: Vec<(usize, TextRange)>,
+    pub(super) undeclared: Rc<Vec<(usize, TextRange)>>,
     // The storage of the attributes of each class's instances, by class and
     // name, each with its slot.
-    pub(super) attributes: HashMap<(usize, String), (usize, RustType)>,
+    pub(super) attributes: Rc<HashMap<(usize, String), (usize, RustType)>>,
     // The copies of inherited methods that code calls, by module and key.
-    pub(super) inherited: HashSet<(usize, String)>,
+    pub(super) inherited: Rc<HashSet<(usize, String)>>,
     // The classes that code can call through a class value, which needs the
     // function that builds an object from tagged arguments.
     pub(super) constructed: HashSet<usize>,
@@ -68,7 +71,7 @@ pub(super) struct Shared {
     // The calls that `async` functions await in place, by caller and callee,
     // each with whether it boxes the callee's future. The others form no cycle,
     // so that every future has a size.
-    pub(super) awaits: HashMap<(FunctionKey, FunctionKey), bool>,
+    pub(super) awaits: Rc<HashMap<(FunctionKey, FunctionKey), bool>>,
     pub(super) kind: Crate,
 }
 
@@ -83,16 +86,16 @@ impl Shared {
         kind: Crate,
     ) -> Self {
         Self {
-            signatures: Vec::new(),
-            constants: HashMap::new(),
-            globals: HashMap::new(),
+            signatures: Rc::default(),
+            constants: Rc::default(),
+            globals: Rc::default(),
             slots: HashMap::new(),
-            unshared: HashSet::new(),
+            unshared: Rc::default(),
             retry: false,
-            gated,
-            undeclared: Vec::new(),
-            attributes: HashMap::new(),
-            inherited: HashSet::new(),
+            gated: Rc::new(gated),
+            undeclared: Rc::default(),
+            attributes: Rc::default(),
+            inherited: Rc::default(),
             constructed: HashSet::new(),
             mappings: HashSet::new(),
             called: HashSet::new(),
@@ -101,7 +104,7 @@ impl Shared {
             }),
             next_method: (0..classes.entries.len())
                 .any(|class| classes.defined(class, Dunder::Next).is_some()),
-            awaits: HashMap::new(),
+            awaits: Rc::default(),
             kind,
         }
     }
@@ -337,10 +340,10 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) class_parameter: Option<Identifier>,
     // The expressions whose class value the code around them only compares,
     // tests or names, so that no call reaches the class through it.
-    pub(super) uncalled: HashSet<TextRange>,
+    pub(super) uncalled: Rc<HashSet<TextRange>>,
     // The types that the values of type `Any` must have where code uses them.
-    pub(super) dynamic: Uses<'db>,
-    pub(super) functions: HashMap<String, Signature>,
+    pub(super) dynamic: Rc<Uses<'db>>,
+    pub(super) functions: Rc<HashMap<String, Signature>>,
     // The keys of the functions defined in the function being emitted and
     // in the functions around it, by name, including those that did not
     // declare.
@@ -404,12 +407,12 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) poisoned: HashSet<String>,
     // Names that the module binds before it runs any code that could call
     // its functions.
-    pub(super) early: HashSet<String>,
+    pub(super) early: Rc<HashSet<String>>,
     // Module-level names that a function rebinds.
-    pub(super) rebound: HashSet<String>,
+    pub(super) rebound: Rc<HashSet<String>>,
     // Names that the function being emitted declares `global`.
     pub(super) declared: HashSet<String>,
-    pub(super) early_modules: HashMap<String, Vec<String>>,
+    pub(super) early_modules: Rc<HashMap<String, Vec<String>>>,
 }
 
 impl<'a, 'db> Emitter<'a, 'db> {
@@ -432,9 +435,9 @@ impl<'a, 'db> Emitter<'a, 'db> {
             defining: None,
             class_body: None,
             class_parameter: None,
-            uncalled: HashSet::new(),
-            dynamic: dynamic::uses(program, classes, module),
-            functions,
+            uncalled: Rc::default(),
+            dynamic: Rc::new(dynamic::uses(program, classes, module)),
+            functions: Rc::new(functions),
             nested: HashMap::new(),
             defined: HashSet::new(),
             returns: None,
@@ -462,10 +465,10 @@ impl<'a, 'db> Emitter<'a, 'db> {
             rejected: Vec::new(),
             silenced: Vec::new(),
             poisoned: HashSet::new(),
-            early: HashSet::new(),
-            rebound: rebound.globals().map(str::to_owned).collect(),
+            early: Rc::default(),
+            rebound: Rc::new(rebound.globals().map(str::to_owned).collect()),
             declared: HashSet::new(),
-            early_modules: HashMap::new(),
+            early_modules: Rc::default(),
         }
     }
 }

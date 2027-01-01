@@ -423,9 +423,10 @@ fn functions(program: &Program) -> Result<Functions> {
     let mut blocked = Vec::new();
     for (index, module) in program.modules.iter().enumerate() {
         let mut names: HashMap<String, usize> = HashMap::new();
+        let super_attr = !function::names_super(module.parsed.suite());
         for (def, class) in units::functions(module.parsed.suite()) {
             let earlier = names.entry(function::item_name(def, class)).or_default();
-            let result = function::emit(program, index, def, class, *earlier);
+            let result = function::emit(program, index, def, class, *earlier, super_attr);
             *earlier += 1;
             match result {
                 Ok(code) => emitted.push(((index, def.name.start()), code)),

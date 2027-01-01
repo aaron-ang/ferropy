@@ -51,7 +51,8 @@ pub(super) fn item_name(def: &StmtFunctionDef, class: Option<&StmtClassDef>) -> 
 
 /// Emit `def`, a top-level function of module `module`, or a method of
 /// `class`, whose item name `earlier` functions of the module before it
-/// share.
+/// share. `super_attr` tells whether the module reads attributes of `super()`
+/// with `LOAD_SUPER_ATTR`.
 ///
 /// # Errors
 ///
@@ -63,6 +64,7 @@ pub(super) fn emit(
     def: &StmtFunctionDef,
     class: Option<&StmtClassDef>,
     earlier: usize,
+    super_attr: bool,
 ) -> Result<Code> {
     let model = &program.modules[module].model;
     let implicit = signature(model, def, class)?;
@@ -70,7 +72,6 @@ pub(super) fn emit(
         method(def)?;
     }
     let locals = locals(def)?;
-    let super_attr = !names_super(program.modules[module].parsed.suite());
     let mut emitter = Emitter::new(model, def, class, super_attr);
     let params = emitter.params(def, implicit)?;
     emitter.lists = emitter.native_lists(def);
@@ -331,7 +332,7 @@ fn method(def: &StmtFunctionDef) -> Result<()> {
 /// function's body, or a `global super` statement. A class body, a
 /// comprehension or an annotation counts as the module's scope here, which
 /// may refuse more than `CPython` does but never less.
-fn names_super(suite: &[Stmt]) -> bool {
+pub(super) fn names_super(suite: &[Stmt]) -> bool {
     #[derive(Default)]
     struct Find {
         depth: usize,
