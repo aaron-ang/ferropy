@@ -103,7 +103,10 @@ impl Emitter<'_, '_> {
                     continue;
                 };
                 let optional = matches!(sig.annotated[index].0, RustType::Optional(_));
-                if !takes_given(Some(&Operand::Expr(ExprNode::from_ast(default))), optional) {
+                if !takes_given(
+                    Some(&Operand::Expr(ExprNode::from_ast(self.arena.expr(default)))),
+                    optional,
+                ) {
                     continue;
                 }
                 let at = default.range().start();

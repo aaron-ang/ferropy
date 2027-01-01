@@ -20,6 +20,7 @@ impl<'db> Emitter<'_, 'db> {
             model: resolve::module_model(self.program, self.module),
             shared,
             classes: self.classes,
+            arena: self.arena,
             class: self.class,
             defining: self.defining,
             class_body: self.class_body,

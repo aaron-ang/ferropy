@@ -10,7 +10,7 @@ use crate::hir::span::SpanExt;
 #[test]
 fn arena_deduplicates_identical_ast_pointers() {
     let parsed = parse_module("x = 1 + 2\n").unwrap();
-    let arena = NodeArena::default();
+    let mut arena = NodeArena::default();
     let stmt = &parsed.syntax().body[0];
     let h1 = arena.intern_stmt(stmt);
     let h2 = arena.intern_stmt(stmt);
@@ -26,7 +26,7 @@ fn arena_deduplicates_identical_ast_pointers() {
 fn arena_distinguishes_slices_by_pointer_and_length() {
     let parsed = parse_module("x = 1\ny = 2\n").unwrap();
     let body = &parsed.syntax().body;
-    let arena = NodeArena::default();
+    let mut arena = NodeArena::default();
 
     let full = arena.intern_stmt_slice(body);
     let prefix = arena.intern_stmt_slice(&body[..1]);

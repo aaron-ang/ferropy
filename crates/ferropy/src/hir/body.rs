@@ -1,27 +1,23 @@
-//! Structured, arena-backed body HIR (`HirBody`, `HirStmt`, `HirExpr`).
-//!
-//! Lowers module and function statement bodies once into explicit control-flow
-//! blocks and typed statement/expression nodes backed by `la-arena` arenas.
-//! Designed so Rust emission (`codegen/`) and HIR passes (`hir::unwind`,
-//! `hir::ownership`) operate directly on `HirBody` without re-walking raw AST
-//! statements.
+//! Structured, arena-backed body HIR lowering into [`ferropy_hir::body`].
 
-use la_arena::{Arena, Idx};
+use la_arena::Arena;
 use ruff_python_ast::{
-    ExceptHandler, ExceptHandlerExceptHandler, Expr, ExprName, ExprYield, ExprYieldFrom, Pattern,
-    Stmt, StmtAnnAssign, StmtAssert, StmtAssign, StmtAugAssign, StmtClassDef, StmtFor,
-    StmtFunctionDef, StmtIf, StmtMatch, StmtRaise, StmtTry, StmtWhile, StmtWith,
+    ExceptHandler, Expr, Pattern, Stmt, StmtIf, StmtMatch, StmtTry, StmtWith,
+    visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
 
-pub(crate) use super::expr::{ExprId, HirExpr, HirExprNode};
+#[allow(unused_imports)]
+pub(crate) use ferropy_hir::body::{
+    BlockId, ExprId, HirBlock, HirBody, HirElifElse, HirExceptHandler, HirExpr, HirExprNode,
+    HirExprStmtKind, HirMatchCase, HirStmt, HirStmtNode, HirWithItem, StmtId,
+};
+
 use super::{
-    expr,
-    nodes::ExceptHandlerNode,
-    ops::{self, HirOperator},
+    arena::NodeArena,
+    expr, ops,
     resolve::Context,
     span::{Span, SpanExt},
-    unwind::HirUnwind,
 };
 use crate::analysis::{
     self,
@@ -30,276 +26,53 @@ use crate::analysis::{
 };
 use crate::syntax;
 
-/// Typed index into [`HirBody::stmts`].
-pub(crate) type StmtId<'a> = Idx<HirStmtNode<'a>>;
-
-/// Typed index into [`HirBody::blocks`].
-pub(crate) type BlockId<'a> = Idx<HirBlock<'a>>;
-
-/// A lowered sequence of reachable statements with precomputed control-flow facts.
-#[derive(Clone, Debug)]
-pub(crate) struct HirBlock<'a> {
-    pub(crate) stmts: Vec<StmtId<'a>>,
-    /// Whether the original Python block always diverges (returns, raises, breaks, etc.).
-    pub(crate) diverges: bool,
-    /// Whether unreachable statements were pruned in a way that requires an
-    /// explicit trailing divergence marker in Rust.
-    pub(crate) skipped_unreachable: bool,
-}
-
-/// Arena-backed body HIR for a module or function.
-#[derive(Clone)]
-pub(crate) struct HirBody<'a> {
-    entry: BlockId<'a>,
-    blocks: Arena<HirBlock<'a>>,
-    stmts: Arena<HirStmtNode<'a>>,
-    exprs: Arena<HirExprNode<'a>>,
-    has_try: bool,
-    unwind: HirUnwind<'a>,
-}
-
-impl<'a> HirBody<'a> {
-    /// Lower a Python statement slice into a structured [`HirBody`].
-    pub(crate) fn lower(ctx: &Context<'_, '_>, body: &'a [Stmt]) -> Self {
-        let mut builder = Builder {
-            ctx,
-            blocks: Arena::new(),
-            stmts: Arena::new(),
-            exprs: Arena::new(),
-            has_try: false,
-        };
-        let entry = builder.lower_block(body);
-        let mut hir = Self {
-            entry,
-            blocks: builder.blocks,
-            stmts: builder.stmts,
-            exprs: builder.exprs,
-            has_try: builder.has_try,
-            unwind: HirUnwind::default(),
-        };
-        hir.unwind = HirUnwind::analyze(&hir);
-        hir
-    }
-
-    pub(crate) fn entry(&self) -> BlockId<'a> {
-        self.entry
-    }
-
-    pub(crate) fn block(&self, id: BlockId<'a>) -> &HirBlock<'a> {
-        &self.blocks[id]
-    }
-
-    pub(crate) fn stmt(&self, id: StmtId<'a>) -> &HirStmtNode<'a> {
-        &self.stmts[id]
-    }
-
-    pub(crate) fn expr(&self, id: ExprId<'a>) -> &HirExprNode<'a> {
-        &self.exprs[id]
-    }
-
-    pub(crate) fn unwind(&self) -> &HirUnwind<'a> {
-        &self.unwind
-    }
-
-    #[allow(dead_code)] // Consumed by unit tests and HIR passes.
-    pub(crate) fn has_try(&self) -> bool {
-        self.has_try
-    }
-}
-
-/// A lowered statement node in [`HirBody`].
-#[derive(Clone)]
-pub(crate) struct HirStmtNode<'a> {
-    pub(crate) range: Span,
-    pub(crate) kind: HirStmt<'a>,
-    /// Original AST statement, kept for gated-range / diagnostic checks.
-    pub(crate) ast: &'a Stmt,
-}
-
-/// An `elif` or `else` branch of a [`HirStmt::If`].
-#[derive(Clone, Debug)]
-pub(crate) struct HirElifElse<'a> {
-    pub(crate) test: Option<ExprId<'a>>,
-    pub(crate) body: BlockId<'a>,
-}
-
-impl<'a> HirExceptHandler<'a> {
-    pub(crate) fn node(&self) -> ExceptHandlerNode<'a> {
-        ExceptHandlerNode::from_ast(self.raw)
-    }
-}
-
-/// An `except` or `except*` handler of a [`HirStmt::Try`].
-#[derive(Clone)]
-pub(crate) struct HirExceptHandler<'a> {
-    #[allow(dead_code)] // Lowered handler metadata for HIR passes.
-    pub(crate) type_: Option<ExprId<'a>>,
-    #[allow(dead_code)] // Lowered handler metadata for HIR passes.
-    pub(crate) name: Option<String>,
-    pub(crate) body: BlockId<'a>,
-    pub(crate) raw: &'a ExceptHandlerExceptHandler,
-}
-
-/// One context-manager item in a [`HirStmt::With`].
-#[derive(Clone, Debug)]
-#[allow(dead_code)] // Lowered context-manager metadata for HIR passes.
-pub(crate) struct HirWithItem<'a> {
-    pub(crate) context_expr: ExprId<'a>,
-    pub(crate) optional_vars: Option<ExprId<'a>>,
-}
-
-/// One `case` arm of a [`HirStmt::Match`].
-#[derive(Clone)]
-pub(crate) struct HirMatchCase<'a> {
-    pub(crate) pattern: &'a Pattern,
-    pub(crate) guard: Option<ExprId<'a>>,
-    pub(crate) body: BlockId<'a>,
-}
-
-/// Classification of a standalone expression statement (`Stmt::Expr`).
-#[derive(Clone)]
-pub(crate) enum HirExprStmtKind<'a> {
-    /// Docstring, literal string, or `...` — emits no runtime code.
-    Inert,
-    /// Call or `await` expression statement.
-    CallOrAwait,
-    /// Walrus (`:=`) expression statement.
-    Named {
-        target: ExprId<'a>,
-        value: ExprId<'a>,
-    },
-    /// `yield` statement.
-    Yield(&'a ExprYield),
-    /// `yield from` statement.
-    YieldFrom(&'a ExprYieldFrom),
-    /// Any other expression statement (unsupported).
-    Other,
-}
-
-/// Explicit control-flow and statement kinds in [`HirBody`].
-#[derive(Clone)]
-#[allow(dead_code)] // Some fields are consumed only by HIR analysis passes.
-pub(crate) enum HirStmt<'a> {
-    Assign {
-        targets: Vec<ExprId<'a>>,
-        value: ExprId<'a>,
-        raw: &'a StmtAssign,
-    },
-    AnnAssign {
-        target: ExprId<'a>,
-        annotation: ExprId<'a>,
-        value: Option<ExprId<'a>>,
-        raw: &'a StmtAnnAssign,
-    },
-    AugAssign {
-        target: ExprId<'a>,
-        op: HirOperator,
-        value: ExprId<'a>,
-        raw: &'a StmtAugAssign,
-    },
-    Delete {
-        targets: Vec<ExprId<'a>>,
-    },
-    If {
-        test: ExprId<'a>,
-        body: BlockId<'a>,
-        elif_else: Vec<HirElifElse<'a>>,
-        raw: &'a StmtIf,
-    },
-    While {
-        test: ExprId<'a>,
-        body: BlockId<'a>,
-        orelse: BlockId<'a>,
-        raw: &'a StmtWhile,
-    },
-    For {
-        is_async: bool,
-        target: ExprId<'a>,
-        iter: ExprId<'a>,
-        body: BlockId<'a>,
-        orelse: BlockId<'a>,
-        raw: &'a StmtFor,
-    },
-    Try {
-        is_star: bool,
-        body: BlockId<'a>,
-        handlers: Vec<HirExceptHandler<'a>>,
-        orelse: BlockId<'a>,
-        finalbody: BlockId<'a>,
-        raw: &'a StmtTry,
-    },
-    With {
-        is_async: bool,
-        items: Vec<HirWithItem<'a>>,
-        body: BlockId<'a>,
-        raw: &'a StmtWith,
-    },
-    Match {
-        subject: ExprId<'a>,
-        cases: Vec<HirMatchCase<'a>>,
-        exhaustive: bool,
-        raw: &'a StmtMatch,
-    },
-    Return {
-        value: Option<ExprId<'a>>,
-    },
-    Raise {
-        exc: Option<ExprId<'a>>,
-        cause: Option<ExprId<'a>>,
-        raw: &'a StmtRaise,
-    },
-    Assert {
-        test: ExprId<'a>,
-        msg: Option<ExprId<'a>>,
-        raw: &'a StmtAssert,
-    },
-    Break,
-    Continue,
-    Pass,
-    Global,
-    Nonlocal,
-    Import {
-        raw: &'a Stmt,
-    },
-    FunctionDef {
-        raw: &'a StmtFunctionDef,
-    },
-    ClassDef {
-        raw: &'a StmtClassDef,
-    },
-    TypeAlias {
-        name: &'a ExprName,
-        value: Option<ExprId<'a>>,
-    },
-    Expr {
-        kind: HirExprStmtKind<'a>,
-        value: ExprId<'a>,
-    },
-    Unsupported,
+/// Lower a Python statement slice into a structured [`HirBody`].
+pub(crate) fn lower<'a>(
+    ctx: &Context<'_, '_>,
+    nodes_arena: &mut NodeArena<'a>,
+    body: &'a [Stmt],
+) -> HirBody {
+    let mut builder = Builder {
+        ctx,
+        nodes_arena,
+        blocks: Arena::new(),
+        stmts: Arena::new(),
+        exprs: Arena::new(),
+        has_try: false,
+    };
+    let entry = builder.lower_block(body);
+    HirBody::from_parts(
+        entry,
+        builder.blocks,
+        builder.stmts,
+        builder.exprs,
+        builder.has_try,
+    )
 }
 
 struct Builder<'a, 'b, 'db> {
     ctx: &'b Context<'b, 'db>,
-    blocks: Arena<HirBlock<'a>>,
-    stmts: Arena<HirStmtNode<'a>>,
-    exprs: Arena<HirExprNode<'a>>,
+    nodes_arena: &'b mut NodeArena<'a>,
+    blocks: Arena<HirBlock>,
+    stmts: Arena<HirStmtNode>,
+    exprs: Arena<HirExprNode>,
     has_try: bool,
 }
 
 impl<'a> Builder<'a, '_, '_> {
-    fn alloc_expr(&mut self, expr: &'a Expr) -> ExprId<'a> {
-        expr::lower_expr(self.ctx, &mut self.exprs, expr)
+    fn alloc_expr(&mut self, expr: &'a Expr) -> ExprId {
+        expr::lower_expr(self.ctx, self.nodes_arena, &mut self.exprs, expr)
     }
 
-    fn alloc_stmt(&mut self, stmt: &'a Stmt, kind: HirStmt<'a>) -> StmtId<'a> {
+    fn alloc_stmt(&mut self, stmt: &'a Stmt, kind: HirStmt) -> StmtId {
         self.stmts.alloc(HirStmtNode {
             range: Span::from_text_range(stmt.range()),
             kind,
-            ast: stmt,
+            ast: self.nodes_arena.intern_stmt(stmt),
         })
     }
 
-    fn lower_block(&mut self, body: &'a [Stmt]) -> BlockId<'a> {
+    fn lower_block(&mut self, body: &'a [Stmt]) -> BlockId {
         let reachable = analysis::reachable(self.ctx.model, body);
         let diverges = flow::diverges(self.ctx.model, body);
         let skipped_unreachable = reachable.is_empty() && !body.is_empty()
@@ -315,9 +88,10 @@ impl<'a> Builder<'a, '_, '_> {
         })
     }
 
-    fn lower_stmt(&mut self, stmt: &'a Stmt) -> StmtId<'a> {
+    fn lower_stmt(&mut self, stmt: &'a Stmt) -> StmtId {
         if let Some(TypeName { name, value }) = aliases::type_name(self.ctx.model, stmt) {
             let value = value.map(|expr| self.alloc_expr(expr));
+            let name = self.nodes_arena.intern_name(name);
             return self.alloc_stmt(stmt, HirStmt::TypeAlias { name, value });
         }
         let kind = match stmt {
@@ -331,7 +105,7 @@ impl<'a> Builder<'a, '_, '_> {
                 HirStmt::Assign {
                     targets,
                     value,
-                    raw: assign,
+                    raw: self.nodes_arena.intern_assign(assign),
                 }
             }
             Stmt::AnnAssign(assign) => {
@@ -342,7 +116,7 @@ impl<'a> Builder<'a, '_, '_> {
                     target,
                     annotation,
                     value,
-                    raw: assign,
+                    raw: self.nodes_arena.intern_ann_assign(assign),
                 }
             }
             Stmt::AugAssign(assign) => {
@@ -352,7 +126,7 @@ impl<'a> Builder<'a, '_, '_> {
                     target,
                     op: ops::from_operator(assign.op),
                     value,
-                    raw: assign,
+                    raw: self.nodes_arena.intern_aug_assign(assign),
                 }
             }
             Stmt::Delete(delete) => {
@@ -368,7 +142,7 @@ impl<'a> Builder<'a, '_, '_> {
                 test: self.alloc_expr(&loop_stmt.test),
                 body: self.lower_block(&loop_stmt.body),
                 orelse: self.lower_block(&loop_stmt.orelse),
-                raw: loop_stmt,
+                raw: self.nodes_arena.intern_while(loop_stmt),
             },
             Stmt::For(loop_stmt) => HirStmt::For {
                 is_async: loop_stmt.is_async,
@@ -376,7 +150,7 @@ impl<'a> Builder<'a, '_, '_> {
                 iter: self.alloc_expr(&loop_stmt.iter),
                 body: self.lower_block(&loop_stmt.body),
                 orelse: self.lower_block(&loop_stmt.orelse),
-                raw: loop_stmt,
+                raw: self.nodes_arena.intern_for(loop_stmt),
             },
             Stmt::Try(clauses) => self.lower_try(clauses),
             Stmt::With(with_stmt) => self.lower_with(with_stmt),
@@ -387,28 +161,36 @@ impl<'a> Builder<'a, '_, '_> {
             Stmt::Raise(raise) => HirStmt::Raise {
                 exc: raise.exc.as_deref().map(|expr| self.alloc_expr(expr)),
                 cause: raise.cause.as_deref().map(|expr| self.alloc_expr(expr)),
-                raw: raise,
+                raw: self.nodes_arena.intern_raise(raise),
             },
             Stmt::Assert(assert) => HirStmt::Assert {
                 test: self.alloc_expr(&assert.test),
                 msg: assert.msg.as_deref().map(|expr| self.alloc_expr(expr)),
-                raw: assert,
+                raw: self.nodes_arena.intern_assert(assert),
             },
             Stmt::Break(_) => HirStmt::Break,
             Stmt::Continue(_) => HirStmt::Continue,
             Stmt::Pass(_) => HirStmt::Pass,
             Stmt::Global(_) => HirStmt::Global,
             Stmt::Nonlocal(_) => HirStmt::Nonlocal,
-            Stmt::Import(_) | Stmt::ImportFrom(_) => HirStmt::Import { raw: stmt },
-            Stmt::FunctionDef(def) => HirStmt::FunctionDef { raw: def },
-            Stmt::ClassDef(class) => HirStmt::ClassDef { raw: class },
+            Stmt::Import(_) | Stmt::ImportFrom(_) => HirStmt::Import {
+                raw: self.nodes_arena.intern_stmt(stmt),
+            },
+            Stmt::FunctionDef(def) => HirStmt::FunctionDef {
+                name: def.name.to_string(),
+                raw: self.nodes_arena.intern_function_def(def),
+            },
+            Stmt::ClassDef(class) => HirStmt::ClassDef {
+                name: class.name.to_string(),
+                raw: self.nodes_arena.intern_class_def(class),
+            },
             Stmt::Expr(expr_stmt) => self.lower_expr_stmt(&expr_stmt.value),
             _ => HirStmt::Unsupported,
         };
         self.alloc_stmt(stmt, kind)
     }
 
-    fn lower_if(&mut self, branch: &'a StmtIf) -> HirStmt<'a> {
+    fn lower_if(&mut self, branch: &'a StmtIf) -> HirStmt {
         let test = self.alloc_expr(&branch.test);
         let body = self.lower_block(&branch.body);
         let elif_else = branch
@@ -423,11 +205,11 @@ impl<'a> Builder<'a, '_, '_> {
             test,
             body,
             elif_else,
-            raw: branch,
+            raw: self.nodes_arena.intern_if(branch),
         }
     }
 
-    fn lower_try(&mut self, clauses: &'a StmtTry) -> HirStmt<'a> {
+    fn lower_try(&mut self, clauses: &'a StmtTry) -> HirStmt {
         self.has_try = true;
         let body = self.lower_block(&clauses.body);
         let handlers = clauses
@@ -437,22 +219,23 @@ impl<'a> Builder<'a, '_, '_> {
                 type_: handler.type_.as_deref().map(|expr| self.alloc_expr(expr)),
                 name: handler.name.as_ref().map(ToString::to_string),
                 body: self.lower_block(&handler.body),
-                raw: handler,
+                raw: self.nodes_arena.intern_except_handler(handler),
             })
             .collect();
         let orelse = self.lower_block(&clauses.orelse);
         let finalbody = self.lower_block(&clauses.finalbody);
         HirStmt::Try {
             is_star: clauses.is_star,
+            has_finally: !clauses.finalbody.is_empty(),
             body,
             handlers,
             orelse,
             finalbody,
-            raw: clauses,
+            raw: self.nodes_arena.intern_try(clauses),
         }
     }
 
-    fn lower_with(&mut self, with_stmt: &'a StmtWith) -> HirStmt<'a> {
+    fn lower_with(&mut self, with_stmt: &'a StmtWith) -> HirStmt {
         let items = with_stmt
             .items
             .iter()
@@ -469,17 +252,18 @@ impl<'a> Builder<'a, '_, '_> {
             is_async: with_stmt.is_async,
             items,
             body,
-            raw: with_stmt,
+            raw: self.nodes_arena.intern_with(with_stmt),
         }
     }
 
-    fn lower_match(&mut self, match_stmt: &'a StmtMatch) -> HirStmt<'a> {
+    fn lower_match(&mut self, match_stmt: &'a StmtMatch) -> HirStmt {
         let subject = self.alloc_expr(&match_stmt.subject);
         let cases = match_stmt
             .cases
             .iter()
             .map(|case| HirMatchCase {
-                pattern: &case.pattern,
+                pattern: self.nodes_arena.intern_pattern(&case.pattern),
+                bound_names: pattern_bound_names(&case.pattern),
                 guard: case.guard.as_deref().map(|expr| self.alloc_expr(expr)),
                 body: self.lower_block(&case.body),
             })
@@ -488,11 +272,11 @@ impl<'a> Builder<'a, '_, '_> {
             subject,
             cases,
             exhaustive: flow::exhaustive(match_stmt),
-            raw: match_stmt,
+            raw: self.nodes_arena.intern_match(match_stmt),
         }
     }
 
-    fn lower_expr_stmt(&mut self, expr: &'a Expr) -> HirStmt<'a> {
+    fn lower_expr_stmt(&mut self, expr: &'a Expr) -> HirStmt {
         let value = self.alloc_expr(expr);
         let kind = if syntax::inert(expr) {
             HirExprStmtKind::Inert
@@ -501,14 +285,46 @@ impl<'a> Builder<'a, '_, '_> {
         } else if let HirExpr::Named { target, value, .. } = self.exprs[value].kind {
             HirExprStmtKind::Named { target, value }
         } else if let Expr::Yield(item) = expr {
-            HirExprStmtKind::Yield(item)
+            HirExprStmtKind::Yield(self.nodes_arena.intern_yield(item))
         } else if let Expr::YieldFrom(delegation) = expr {
-            HirExprStmtKind::YieldFrom(delegation)
+            HirExprStmtKind::YieldFrom(self.nodes_arena.intern_yield_from(delegation))
         } else {
             HirExprStmtKind::Other
         };
         HirStmt::Expr { kind, value }
     }
+}
+
+fn pattern_bound_names(pattern: &Pattern) -> Vec<String> {
+    struct Collector(Vec<String>);
+
+    impl<'p> Visitor<'p> for Collector {
+        fn visit_pattern(&mut self, pattern: &'p Pattern) {
+            visitor::walk_pattern(self, pattern);
+            match pattern {
+                Pattern::MatchAs(pat) => {
+                    if let Some(name) = &pat.name {
+                        self.0.push(name.to_string());
+                    }
+                }
+                Pattern::MatchStar(pat) => {
+                    if let Some(name) = &pat.name {
+                        self.0.push(name.to_string());
+                    }
+                }
+                Pattern::MatchMapping(pat) => {
+                    if let Some(rest) = pat.rest() {
+                        self.0.push(rest.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut collector = Collector(Vec::new());
+    collector.visit_pattern(pattern);
+    collector.0
 }
 
 #[cfg(test)]

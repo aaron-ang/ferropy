@@ -42,7 +42,7 @@ impl Emitter<'_, '_> {
         let inert_end = hir_module
             .reachable
             .iter()
-            .take_while(|&&stmt| call_free::inert(self.program, self.module, stmt))
+            .take_while(|&&stmt| call_free::inert(self.program, self.module, self.arena.stmt(stmt)))
             .count();
         let mut slot = 0;
         for global in &hir_module.globals {

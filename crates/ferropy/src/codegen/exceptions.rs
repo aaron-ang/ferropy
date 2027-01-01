@@ -17,8 +17,8 @@ use crate::hir::span::Spanned;
 use crate::hir::{
     body::{BlockId, HirBody, HirExceptHandler},
     nodes::{
-        AssertNode, AttrNode, CallNode, ExprNode, OwnedCallNode, RaiseNode, TryNode, WithItemNode,
-        WithNode,
+        AssertNode, AttrNode, CallNode, ExceptHandlerNode, ExprNode, OwnedCallNode, RaiseNode,
+        TryNode, WithItemNode, WithNode,
     },
     resolve::{ExceptionAttribute as Attribute, Lookup, exceptions as resolve_exceptions},
 };
@@ -693,7 +693,9 @@ impl Emitter<'_, '_> {
         let mut handlers = TokenStream::new();
         for handler in try_hir.handlers {
             let body = self.clause(try_hir.hir_body, handler, id, state)?;
-            let Some(caught) = handler.node().type_() else {
+            let Some(caught) =
+                ExceptHandlerNode::from_ast(self.arena.except_handler(handler.raw)).type_()
+            else {
                 handlers.extend(quote!({ #body }));
                 return Ok(handlers);
             };
@@ -719,7 +721,7 @@ impl Emitter<'_, '_> {
         let unbound = state.entry.clone();
         let mut handlers = quote!(let mut #left = rt::Unhandled::new(#exception););
         for hir_handler in try_hir.handlers {
-            let handler = hir_handler.node();
+            let handler = ExceptHandlerNode::from_ast(self.arena.except_handler(hir_handler.raw));
             let number = self.tries;
             self.tries += 1;
             let attempt = unwind::try_label(number);
@@ -779,7 +781,7 @@ impl Emitter<'_, '_> {
         id: &Ident,
         state: &mut Handling,
     ) -> Result<TokenStream> {
-        let handler = hir_handler.node();
+        let handler = ExceptHandlerNode::from_ast(self.arena.except_handler(hir_handler.raw));
         self.bound.clone_from(&state.entry);
         self.poisoned.clone_from(&state.poisoned);
         let runs = self.resolve().stmt_slice_runs(handler.body());
@@ -805,7 +807,7 @@ impl Emitter<'_, '_> {
         hir_handler: &HirExceptHandler,
         exception: &Ident,
     ) -> Result<TokenStream> {
-        let handler = hir_handler.node();
+        let handler = ExceptHandlerNode::from_ast(self.arena.except_handler(hir_handler.raw));
         self.capture(|scope| {
             if let Some((name, range)) = handler.name_ident() {
                 scope.push(quote!(let #exception = #exception.shared();));
@@ -1092,12 +1094,12 @@ impl Emitter<'_, '_> {
 }
 
 struct TryBlocks<'a> {
-    hir_body: &'a HirBody<'a>,
+    hir_body: &'a HirBody,
     clauses: TryNode<'a>,
-    body_id: BlockId<'a>,
-    handlers: &'a [HirExceptHandler<'a>],
-    orelse_id: BlockId<'a>,
-    final_id: BlockId<'a>,
+    body_id: BlockId,
+    handlers: &'a [HirExceptHandler],
+    orelse_id: BlockId,
+    final_id: BlockId,
 }
 
 // What an exception holds besides the attributes of its class.

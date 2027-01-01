@@ -13,14 +13,14 @@ macro_rules! define_handle {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub struct $name {
             id: u32,
-            range: Span,
+            span: Span,
         }
 
         impl $name {
             /// Construct a handle from its frontend arena index and source span.
             #[must_use]
-            pub const fn from_raw(id: u32, range: Span) -> Self {
-                Self { id, range }
+            pub const fn from_raw(id: u32, span: Span) -> Self {
+                Self { id, span }
             }
 
             /// Return the underlying frontend arena index.
@@ -32,7 +32,7 @@ macro_rules! define_handle {
 
         impl Spanned for $name {
             fn span(&self) -> Span {
-                self.range
+                self.span
             }
         }
     };
@@ -193,6 +193,18 @@ define_handle!(
 define_handle!(
     /// Opaque handle to an augmented assignment statement node.
     AugAssignHandle
+);
+define_handle!(
+    /// Opaque handle to an annotated assignment statement node.
+    AnnAssignHandle
+);
+define_handle!(
+    /// Opaque handle to an `if` statement node.
+    IfHandle
+);
+define_handle!(
+    /// Opaque handle to a `match` statement node.
+    MatchHandle
 );
 define_handle!(
     /// Opaque handle to a Python statement node.

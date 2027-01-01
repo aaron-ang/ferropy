@@ -70,6 +70,7 @@ pub(crate) use crate::emit::{Request, explain, free_threaded, sources};
 use self::module::{declare_globals, emit_module, identifiers, reads_functions, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
 use crate::analysis::ownership::Operations;
+use crate::hir::arena::NodeArena;
 use crate::hir::decl::HirProgram;
 use crate::hir::dunder::Dunder;
 use crate::hir::ops::HirPythonVersion;
@@ -166,13 +167,14 @@ pub(crate) fn emit<'db>(
     program: &Program<'db>,
     classes: &Classes<'_, 'db>,
     hir: &HirProgram,
+    arena: &NodeArena<'_>,
     python_version: HirPythonVersion,
     gated: Vec<Vec<Span>>,
     kind: Crate,
 ) -> Result<Emission> {
     let mut shared = Shared::new(program, classes, gated, kind);
     for index in 0..hir.modules.len() {
-        let mut emitter = Emitter::new(program, index, classes, &mut shared, HashMap::new());
+        let mut emitter = Emitter::new(program, index, classes, arena, &mut shared, HashMap::new());
         let hir_module = &hir.modules[index];
         if !hir_module.cyclic {
             emitter.find_constants(hir_module);
@@ -188,7 +190,14 @@ pub(crate) fn emit<'db>(
         shared.unshared = Rc::default();
         let mut emitted = Vec::new();
         for index in 0..hir.modules.len() {
-            emitted.push(emit_module(program, index, classes, hir, &mut shared)?);
+            emitted.push(emit_module(
+                program,
+                index,
+                classes,
+                hir,
+                arena,
+                &mut shared,
+            )?);
         }
         // A function that code reads from a value can stand for an object.
         if shared.called.is_empty() && emitted.iter().any(|module| reads_functions(&module.items)) {

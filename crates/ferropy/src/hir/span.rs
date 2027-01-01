@@ -6,6 +6,18 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
+use ferropy_hir::handles::{
+    AliasHandle, AnnAssignHandle, AssertHandle, AssignHandle, AttrHandle, AugAssignHandle,
+    AwaitHandle, BinOpHandle, BoolOpHandle, BytesHandle, CallHandle, ClassDefHandle, CompareHandle,
+    ComprehensionHandle, DecoratorHandle, DictCompHandle, DictHandle, ExceptHandlerHandle,
+    ExprHandle, ForHandle, FunctionDefHandle, GeneratorHandle, IfExpHandle, IfHandle,
+    ImportFromHandle, ImportHandle, KeywordHandle, LambdaHandle, ListCompHandle, ListHandle,
+    MatchClassHandle, MatchHandle, MatchMapHandle, MatchOrHandle, MatchSeqHandle, NameHandle,
+    NamedExprHandle, ParamWithDefaultHandle, ParameterHandle, PatternHandle, RaiseHandle,
+    SetCompHandle, SetHandle, StarredHandle, StmtHandle, StmtSliceHandle, StringHandle,
+    SubscriptHandle, TryHandle, TupleHandle, UnaryOpHandle, WhileHandle, WithHandle,
+    WithItemHandle, YieldFromHandle, YieldHandle,
+};
 pub(crate) use ferropy_hir::span::{Offset, Span};
 
 use super::nodes::{
@@ -135,4 +147,75 @@ impl_spanned_ranged!(
     AugAssignNode<'_>,
     WhileNode<'_>,
     StmtNode<'_>,
+);
+
+macro_rules! impl_spanned_handle {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl Spanned for $ty {
+                fn span(&self) -> Span {
+                    ferropy_hir::span::Spanned::span(self)
+                }
+            }
+        )*
+    };
+}
+
+impl_spanned_handle!(
+    ExprHandle,
+    NameHandle,
+    AttrHandle,
+    CallHandle,
+    StarredHandle,
+    LambdaHandle,
+    FunctionDefHandle,
+    ParameterHandle,
+    ParamWithDefaultHandle,
+    KeywordHandle,
+    ComprehensionHandle,
+    ListCompHandle,
+    SetCompHandle,
+    DictCompHandle,
+    GeneratorHandle,
+    ForHandle,
+    WhileHandle,
+    StmtSliceHandle,
+    PatternHandle,
+    MatchSeqHandle,
+    MatchMapHandle,
+    MatchClassHandle,
+    MatchOrHandle,
+    ImportFromHandle,
+    AliasHandle,
+    RaiseHandle,
+    AssertHandle,
+    TryHandle,
+    WithHandle,
+    WithItemHandle,
+    DecoratorHandle,
+    ImportHandle,
+    ExceptHandlerHandle,
+    ClassDefHandle,
+    NamedExprHandle,
+    BoolOpHandle,
+    SubscriptHandle,
+    AssignHandle,
+    AugAssignHandle,
+    AnnAssignHandle,
+    IfHandle,
+    MatchHandle,
+    StmtHandle,
+    UnaryOpHandle,
+    BinOpHandle,
+    CompareHandle,
+    IfExpHandle,
+    ListHandle,
+    TupleHandle,
+    SetHandle,
+    DictHandle,
+    AwaitHandle,
+    YieldHandle,
+    YieldFromHandle,
+    StringHandle,
+    BytesHandle,
 );

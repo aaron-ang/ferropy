@@ -382,6 +382,7 @@ impl Emitter<'_, '_> {
                     self.function = None;
                     self.finish_scope(0);
                     let class = &self.classes.entries[concrete].statement.name;
+                    let def = self.arena.function_def(def);
                     self.rejected.push(Unsupported {
                         range: def.name.range(),
                         code: "unsupported-operation",

@@ -1,9 +1,7 @@
 use crate::hir::span::{Offset, Span, SpanExt, Spanned};
 
-use crate::codegen::{defaults::takes_given, operands::Operand};
 use crate::diagnostics::Report;
 use crate::hir::decl::{HirExport, HirProgram};
-use crate::hir::nodes::ExprNode;
 pub(super) use crate::hir::resolve::c_abi::{AbiType as Type, Scalar};
 use crate::hir::resolve::{File, Program};
 use crate::syntax;
@@ -11,7 +9,7 @@ use crate::syntax;
 const UNSUPPORTED_ANNOTATION: &str = "a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None`";
 
 pub(super) struct Function<'a> {
-    pub(super) export: &'a HirExport<'a>,
+    pub(super) export: &'a HirExport,
     pub(super) parameters: Vec<Type>,
     /// Whether each parameter has a flag that says if the caller gives it.
     pub(super) given: Vec<bool>,
@@ -20,7 +18,7 @@ pub(super) struct Function<'a> {
 
 pub(super) fn check<'a>(
     program: &'a Program,
-    hir: Option<&'a HirProgram<'a>>,
+    hir: Option<&'a HirProgram>,
     report: &mut Report,
 ) -> Vec<Function<'a>> {
     let module = &program.modules[0];
@@ -63,7 +61,7 @@ pub(super) fn check<'a>(
                 reject(
                     report,
                     file,
-                    export.def.name.range(),
+                    export.name_range,
                     "a C ABI export named `take_string` in a module that exports a `str` result",
                 );
             }
@@ -73,7 +71,7 @@ pub(super) fn check<'a>(
 }
 
 fn check_export<'a>(
-    export: &'a HirExport<'a>,
+    export: &'a HirExport,
     file: File,
     report: &mut Report,
 ) -> Option<Function<'a>> {
@@ -81,7 +79,7 @@ fn check_export<'a>(
         reject(
             report,
             file,
-            export.def.name.range(),
+            export.name_range,
             "a C ABI export name that is not a portable C identifier",
         );
     }
@@ -89,7 +87,7 @@ fn check_export<'a>(
         reject(
             report,
             file,
-            export.def.name.range(),
+            export.name_range,
             "a C ABI export with a `*args` or `**kwargs` parameter",
         );
     }
@@ -117,13 +115,7 @@ fn check_export<'a>(
         .non_variadic_params()
         .zip(&parameters)
         .map(|(parameter, ty)| {
-            takes_given(
-                parameter
-                    .default
-                    .map(|expr| Operand::Expr(ExprNode::from_ast(expr)))
-                    .as_ref(),
-                ty.optional,
-            )
+            parameter.default.is_some() && !(ty.optional && parameter.default_is_none_literal)
         })
         .collect();
     Some(Function {

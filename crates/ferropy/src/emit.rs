@@ -16,7 +16,7 @@ use crate::analysis::classes::Classes;
 use crate::codegen::{self, Emission, Unsupported};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
-use crate::hir::decl::HirProgram;
+use crate::hir::decl::{self, HirProgram};
 use crate::hir::ops;
 use crate::hir::resolve::{
     self, File, Module, ModuleName, Program, PythonVersion, Root, SystemPath, SystemPathBuf,
@@ -170,27 +170,19 @@ pub fn count_units(path: &SystemPath, python: Option<PythonVersion>) -> Result<u
     Ok(units::count(&program))
 }
 
-pub(crate) enum Checked<'a> {
+pub(crate) enum Checked {
     /// The code of a program both accept.
-    Accepted(TokenStream, Box<HirProgram<'a>>),
+    Accepted(TokenStream, Box<HirProgram>),
     /// A rejected program's errors, with the ranges where the emitter failed
     /// without one. The ranges are `None` when a module does not parse,
     /// because parser recovery nodes have no meaning to emit.
-    Rejected(
-        Report,
-        Option<Vec<(usize, Span)>>,
-        Option<Box<HirProgram<'a>>>,
-    ),
+    Rejected(Report, Option<Vec<(usize, Span)>>, Option<Box<HirProgram>>),
     /// The errors of a program whose types nothing can read, because following
     /// one of its type aliases never ends.
     Endless(Report),
 }
 
-pub(crate) fn check<'a>(
-    program: &'a Program<'_>,
-    db: &TranspilerDb,
-    kind: Crate,
-) -> Result<Checked<'a>> {
+pub(crate) fn check(program: &Program<'_>, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
     let add = |report: &mut Report, rejected: Vec<(usize, Unsupported)>| {
         for (module, rejection) in rejected {
             report.add(
@@ -209,11 +201,11 @@ pub(crate) fn check<'a>(
         // Emitter rejections report like the gate's. Any other emitter error
         // means the gate missed a construct. ty's warnings show with them.
         let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
-        let hir = HirProgram::lower(program, &classes, kind.is_library());
+        let (hir, arena) = decl::lower(program, &classes, kind.is_library());
         let gated = vec![Vec::new(); program.modules.len()];
         let python_version = ops::from_python_version(db.program().python_version(db));
         let Emission { code, rejected, .. } =
-            codegen::emit(program, &classes, &hir, python_version, gated, kind).context(
+            codegen::emit(program, &classes, &hir, &arena, python_version, gated, kind).context(
                 "internal error: the strict gate accepted a program that the emitter rejects",
             )?;
         if rejected.is_empty() {
@@ -234,7 +226,7 @@ pub(crate) fn check<'a>(
     {
         return Ok(Checked::Rejected(report, None, None));
     }
-    let hir = HirProgram::lower(program, &classes, kind.is_library());
+    let (hir, arena) = decl::lower(program, &classes, kind.is_library());
     let gated = program
         .modules
         .iter()
@@ -248,7 +240,7 @@ pub(crate) fn check<'a>(
     let python_version = ops::from_python_version(db.program().python_version(db));
     let Emission {
         rejected, silenced, ..
-    } = codegen::emit(program, &classes, &hir, python_version, gated, kind)
+    } = codegen::emit(program, &classes, &hir, &arena, python_version, gated, kind)
         .context("internal error: the emitter failed outside the code the gate rejected")?;
     add(&mut report, rejected);
     Ok(Checked::Rejected(

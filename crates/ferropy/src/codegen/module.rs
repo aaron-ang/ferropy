@@ -5,6 +5,7 @@ use proc_macro2::{Ident, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 
 use super::{Crate, Emitter, Shared, Unsupported, declarations};
+use crate::hir::arena::NodeArena;
 use crate::hir::decl::{HirClass, HirFunction, HirProgram};
 use crate::hir::resolve::{Classes, Program};
 use crate::hir::span::{Span, Spanned};
@@ -20,12 +21,13 @@ pub(super) fn emit_module<'db>(
     index: usize,
     classes: &Classes<'_, 'db>,
     hir: &HirProgram,
+    arena: &NodeArena<'_>,
     shared: &mut Shared,
 ) -> Result<Emitted> {
     let functions = shared.signatures[index].clone();
     let root = index == 0 && shared.kind == Crate::Binary;
     let library = index == 0 && !root;
-    let mut emitter = Emitter::new(program, index, classes, shared, functions);
+    let mut emitter = Emitter::new(program, index, classes, arena, shared, functions);
     let hir_module = &hir.modules[index];
     let suite = &hir_module.reachable;
     if !hir_module.cyclic {
@@ -184,7 +186,7 @@ pub(super) fn emit_functions(
 // Emit a function and any wide copy of it, or only check the body of one
 // that did not declare.
 fn emit_function(emitter: &mut Emitter, hir_fn: &HirFunction, key: &str) -> Result<TokenStream> {
-    let def = hir_fn.def;
+    let def = emitter.arena.function_def(hir_fn.def);
     let range = (emitter.module, def.name.range());
     if !emitter.functions.contains_key(key) || emitter.shared.undeclared.contains(&range) {
         emitter.scope(|scope| scope.check_body(hir_fn))?;

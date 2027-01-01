@@ -1,14 +1,16 @@
 use indoc::indoc;
 use ruff_db::system::SystemPath;
-use ruff_python_ast::Expr;
-use ruff_text_size::Ranged;
 
 use super::*;
-use crate::analysis::{self, Purpose, classes::Classes, ownership};
+use crate::analysis::{
+    self, Purpose,
+    classes::Classes,
+    ownership::{self, Action},
+};
 use crate::hir::{
     body::HirStmt,
-    decl::HirProgram,
-    span::{Span, SpanExt},
+    decl,
+    span::{Span, Spanned},
 };
 use crate::program::Program;
 use crate::testing;
@@ -21,7 +23,7 @@ fn analyze_first_function(source: &str, params: &[&str]) -> (Vec<Span>, Vec<bool
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let lowered = HirProgram::lower(&program, &classes, false);
+    let (lowered, _) = decl::lower(&program, &classes, false);
     let hir = &lowered.modules[0].functions[0].body;
     let result = HirOwnership::analyze(hir, params);
 
@@ -87,7 +89,7 @@ fn verifies_hir_try_except_finally_liveness_with_polonius() {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let lowered = HirProgram::lower(&program, &classes, false);
+    let (lowered, _) = decl::lower(&program, &classes, false);
     let hir = &lowered.modules[0].functions[0].body;
     let result = HirOwnership::analyze(hir, &["xs"]);
 
@@ -102,15 +104,12 @@ fn verifies_hir_try_except_finally_liveness_with_polonius() {
     let HirStmt::Assign { value, .. } = &hir.stmt(assign_stmt).kind else {
         panic!("expected assign");
     };
-    let Expr::Name(xs_read) = hir.expr(*value).ast else {
-        panic!("expected name");
-    };
-    assert!(!result.can_move(Span::from_text_range(xs_read.range())));
+    assert!(!result.can_move(hir.expr(*value).ast.range()));
 
     // The final `return xs` IS a last use.
     let return_stmt = hir.block(hir.entry()).stmts[1];
     let HirStmt::Return { value: Some(ret) } = &hir.stmt(return_stmt).kind else {
         panic!("expected return");
     };
-    assert!(result.can_move(Span::from_text_range(hir.expr(*ret).ast.range())));
+    assert!(result.can_move(hir.expr(*ret).ast.range()));
 }
