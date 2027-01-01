@@ -15,6 +15,7 @@ use crate::{
         Shared, class_values, containers, enums,
         module::{identifiers, runtime_imports},
     },
+    hir::decl::HirProgram,
     program::Program,
     rust_type::{Class, RustType},
 };
@@ -23,6 +24,7 @@ use crate::{
 pub(in crate::codegen) fn define(
     program: &Program,
     classes: &Classes,
+    hir: &HirProgram,
     shared: &Shared,
 ) -> Result<TokenStream> {
     if classes.entries.is_empty() {
@@ -30,6 +32,7 @@ pub(in crate::codegen) fn define(
     }
     let mut items = TokenStream::new();
     for (index, class) in classes.entries.iter().enumerate() {
+        let hir_class = &hir.classes[index];
         let mut attributes: Vec<_> = shared
             .attributes
             .iter()
@@ -42,7 +45,7 @@ pub(in crate::codegen) fn define(
             quote!(#[doc = #name] pub(crate) #id: rt::Attribute<#ty>)
         });
         let extra = classes.holds_undeclared(index);
-        let raises = !classes.exceptions(index).is_empty();
+        let raises = !hir_class.exception_bases.is_empty();
         let grouped = classes.is_group(index);
         let release = release(&attributes, extra, raises, grouped);
         let extra = extra.then(|| quote!(pub(crate) extra: rt::Extra,));

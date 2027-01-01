@@ -2,16 +2,14 @@ use std::rc::Rc;
 
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, ExprName, Number, Stmt};
+use ruff_python_ast::{Expr, ExprName, Stmt};
 
 use super::{Emitter, Shared, call_free, expr::Typed};
+use crate::analysis::{aliases, decorators};
+use crate::hir::decl::{HirLiteral, HirModule};
+use crate::program::Program;
 use crate::rust_type::RustType;
-use crate::{
-    analysis::{self, aliases, decorators},
-    hir::resolve::builtins,
-    program::Program,
-    syntax,
-};
+use crate::syntax;
 
 #[derive(Clone)]
 pub(super) struct Constant {
@@ -28,25 +26,14 @@ impl Constant {
     }
 }
 
-// Return the Rust type and value of a literal a constant can hold.
-fn literal(expr: &Expr) -> Option<(TokenStream, TokenStream, RustType)> {
-    if let Some(value) = builtins::signed_literal(expr) {
-        return Some((quote!(i64), quote!(#value), RustType::Int));
+// Return the Rust type and value of a lowered constant literal.
+fn render_literal(literal: &HirLiteral) -> (TokenStream, TokenStream, RustType) {
+    match literal {
+        HirLiteral::Int(value) => (quote!(i64), quote!(#value), RustType::Int),
+        HirLiteral::Float(value) => (quote!(f64), super::expr::float(*value), RustType::F64),
+        HirLiteral::Bool(value) => (quote!(bool), quote!(#value), RustType::Bool),
+        HirLiteral::String(value) => (quote!(&str), quote!(#value), RustType::String),
     }
-    Some(match expr {
-        Expr::NumberLiteral(n) if let Number::Float(f) = n.value => {
-            (quote!(f64), super::expr::float(f), RustType::F64)
-        }
-        Expr::BooleanLiteral(b) => {
-            let value = b.value;
-            (quote!(bool), quote!(#value), RustType::Bool)
-        }
-        Expr::StringLiteral(s) => {
-            let value = s.value.to_str();
-            (quote!(&str), quote!(#value), RustType::String)
-        }
-        _ => return None,
-    })
 }
 
 // Report whether a top-level statement runs no code that can read the
@@ -75,32 +62,33 @@ pub(super) fn inert(program: &Program, module: usize, stmt: &Stmt) -> bool {
 
 impl Emitter<'_, '_> {
     // A Final literal can be constant only if no code can read it before binding.
-    pub(super) fn find_constants(&mut self, suite: &[&Stmt]) {
+    pub(super) fn find_constants(&mut self, hir_module: &HirModule) {
+        let inert_end = hir_module
+            .reachable
+            .iter()
+            .take_while(|&&stmt| inert(self.program, self.module, stmt))
+            .count();
         let mut slot = 0;
-        for &stmt in suite {
-            if !inert(self.program, self.module, stmt) {
+        for global in &hir_module.globals {
+            if global.stmt_index >= inert_end {
                 break;
             }
-            let Stmt::AnnAssign(assign) = stmt else {
+            if !global.is_final {
                 continue;
-            };
-            let (Expr::Name(name), Some(value)) = (assign.target.as_ref(), &assign.value) else {
-                continue;
-            };
-            let Some((item, value, ty)) = literal(value) else {
-                continue;
-            };
-            if analysis::is_final(&self.model, name) {
-                let constant = Constant {
-                    slot,
-                    item,
-                    value,
-                    ty,
-                };
-                let key = (self.module, name.id.to_string());
-                Rc::make_mut(&mut self.shared.constants).insert(key, constant);
-                slot += 1;
             }
+            let Some(literal) = &global.literal else {
+                continue;
+            };
+            let (item, value, ty) = render_literal(literal);
+            let constant = Constant {
+                slot,
+                item,
+                value,
+                ty,
+            };
+            let key = (self.module, global.name.clone());
+            Rc::make_mut(&mut self.shared.constants).insert(key, constant);
+            slot += 1;
         }
     }
 

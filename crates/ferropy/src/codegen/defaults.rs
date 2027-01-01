@@ -16,8 +16,7 @@ use super::{
 };
 
 use super::functions::{Implicit, boundary};
-use crate::exports;
-use crate::program::Program;
+use crate::hir::decl::HirProgram;
 use crate::rust_type::RustType;
 use crate::syntax;
 
@@ -93,14 +92,15 @@ impl Emitter<'_, '_> {
     // The functions that C ABI wrappers call for an argument they are not
     // given. Each runs the module's code first, as the root wrapper does, and
     // returns the value in the type the root wrapper takes.
-    pub(super) fn c_abi_defaults(&mut self, program: &Program) -> Result<TokenStream> {
+    pub(super) fn c_abi_defaults(&mut self, hir: &HirProgram) -> Result<TokenStream> {
         let mut items = TokenStream::new();
-        for (position, def) in exports::functions(program).enumerate() {
-            let Some(sig) = self.functions.get(def.name.as_str()).cloned() else {
+        for export in &hir.exports {
+            let Some(sig) = self.functions.get(export.name.as_str()).cloned() else {
                 continue;
             };
-            for (index, param) in def.parameters.iter_non_variadic_params().enumerate() {
-                let Some(default) = param.default.as_deref() else {
+            let position = export.position;
+            for (index, param) in export.non_variadic_params().enumerate() {
+                let Some(default) = param.default else {
                     continue;
                 };
                 let optional = matches!(sig.annotated[index].0, RustType::Optional(_));

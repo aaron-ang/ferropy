@@ -83,6 +83,7 @@ use self::state::{Emitter, Shared, Signature};
 use crate::analysis::{classes::Classes, dunder::Dunder, ownership::Operations};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
+use crate::hir::decl::HirProgram;
 use crate::hir::resolve::ModuleName;
 use crate::program::{self, Module, Program, Root};
 use crate::python_version::Environment;
@@ -182,10 +183,10 @@ pub(crate) fn emit_program(
 ) -> Result<String> {
     let file = program.modules[0].model.file();
     match check(program, db, kind)? {
-        Checked::Accepted(code) => {
+        Checked::Accepted(code, _) => {
             pretty(code).context("internal error: the emitter produced invalid Rust")
         }
-        Checked::Rejected(mut report, silenced) => {
+        Checked::Rejected(mut report, silenced, _) => {
             if let Some(silenced) = silenced {
                 match kind {
                     Crate::Binary => {
@@ -257,19 +258,23 @@ pub fn count_units(path: &SystemPath, python: Option<PythonVersion>) -> Result<u
     Ok(units::count(&program))
 }
 
-enum Checked {
+enum Checked<'a> {
     /// The code of a program both accept.
-    Accepted(TokenStream),
+    Accepted(TokenStream, Box<HirProgram<'a>>),
     /// A rejected program's errors, with the ranges where the emitter failed
     /// without one. The ranges are `None` when a module does not parse,
     /// because parser recovery nodes have no meaning to emit.
-    Rejected(Report, Option<Vec<(usize, TextRange)>>),
+    Rejected(
+        Report,
+        Option<Vec<(usize, TextRange)>>,
+        Option<Box<HirProgram<'a>>>,
+    ),
     /// The errors of a program whose types nothing can read, because following
     /// one of its type aliases never ends.
     Endless(Report),
 }
 
-fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
+fn check<'a>(program: &'a Program<'_>, db: &TranspilerDb, kind: Crate) -> Result<Checked<'a>> {
     let add = |report: &mut Report, rejected: Vec<(usize, Unsupported)>| {
         for (module, rejection) in rejected {
             report.add(
@@ -288,15 +293,21 @@ fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
         // Emitter rejections report like the gate's. Any other emitter error
         // means the gate missed a construct. ty's warnings show with them.
         let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
+        let hir = HirProgram::lower(program, &classes, kind.is_library());
         let gated = vec![Vec::new(); program.modules.len()];
-        let Emission { code, rejected, .. } = emit(program, &classes, db, gated, kind).context(
-            "internal error: the strict gate accepted a program that the emitter rejects",
-        )?;
+        let Emission { code, rejected, .. } = emit(program, &classes, &hir, db, gated, kind)
+            .context(
+                "internal error: the strict gate accepted a program that the emitter rejects",
+            )?;
         if rejected.is_empty() {
-            return Ok(Checked::Accepted(code));
+            return Ok(Checked::Accepted(code, Box::new(hir)));
         }
         add(&mut report, rejected);
-        return Ok(Checked::Rejected(report, Some(Vec::new())));
+        return Ok(Checked::Rejected(
+            report,
+            Some(Vec::new()),
+            Some(Box::new(hir)),
+        ));
     };
     // Emission skips the statements ty or the gate already rejected.
     if program
@@ -304,8 +315,9 @@ fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
         .iter()
         .any(|module| !module.parsed.has_valid_syntax())
     {
-        return Ok(Checked::Rejected(report, None));
+        return Ok(Checked::Rejected(report, None, None));
     }
+    let hir = HirProgram::lower(program, &classes, kind.is_library());
     let gated = program
         .modules
         .iter()
@@ -313,10 +325,14 @@ fn check(program: &Program, db: &TranspilerDb, kind: Crate) -> Result<Checked> {
         .collect();
     let Emission {
         rejected, silenced, ..
-    } = emit(program, &classes, db, gated, kind)
+    } = emit(program, &classes, &hir, db, gated, kind)
         .context("internal error: the emitter failed outside the code the gate rejected")?;
     add(&mut report, rejected);
-    Ok(Checked::Rejected(report, Some(silenced)))
+    Ok(Checked::Rejected(
+        report,
+        Some(silenced),
+        Some(Box::new(hir)),
+    ))
 }
 
 /// The Python files a program runs and the release it targets, for a
@@ -407,12 +423,12 @@ pub(crate) fn sources(request: &Request, native: Option<&Compiles>) -> Result<So
 pub(crate) fn explain(request: &Request, compiles: &Compiles) -> Result<Rejection> {
     load(request, |db, program, sources| {
         let report = match check(program, db, Crate::Binary)? {
-            Checked::Accepted(_) => {
+            Checked::Accepted(..) => {
                 bail!(
                     "internal error: the strict gate accepts the program with its included modules"
                 )
             }
-            Checked::Rejected(mut report, silenced) => {
+            Checked::Rejected(mut report, silenced, _) => {
                 if silenced.is_some() {
                     let (plan, _) =
                         plan(program, &report, &sources.root, sources.python, compiles)?;
@@ -599,8 +615,8 @@ fn mixed(
             fail(db, program, request, endless(program, sources.python))?;
             return Ok(None);
         }
-        Checked::Accepted(_) | Checked::Rejected(_, None) => return Ok(None),
-        Checked::Rejected(report, Some(_)) => report,
+        Checked::Accepted(..) | Checked::Rejected(_, None, _) => return Ok(None),
+        Checked::Rejected(report, Some(_), _) => report,
     };
     let (plan, mixed) = plan(program, &report, &sources.root, sources.python, compiles)?;
     fail(db, program, request, plan.unmet())?;
@@ -626,7 +642,7 @@ pub(crate) fn placement(
     release: Release,
     compiles: &Compiles,
 ) -> Result<Option<cpython::Mixed>> {
-    let Checked::Rejected(report, Some(_)) = check(program, db, Crate::Binary)? else {
+    let Checked::Rejected(report, Some(_), _) = check(program, db, Crate::Binary)? else {
         return Ok(None);
     };
     Ok(plan(program, &report, root, release, compiles)?.1)
@@ -908,18 +924,19 @@ fn release(db: &TranspilerDb) -> TokenStream {
 fn emit<'db>(
     program: &Program<'db>,
     classes: &Classes<'_, 'db>,
+    hir: &HirProgram,
     db: &TranspilerDb,
     gated: Vec<Vec<TextRange>>,
     kind: Crate,
 ) -> Result<Emission> {
     let mut shared = Shared::new(program, classes, gated, kind);
-    for index in 0..program.modules.len() {
+    for index in 0..hir.modules.len() {
         let mut emitter = Emitter::new(program, index, classes, &mut shared, HashMap::new());
-        let suite = analysis::reachable(&emitter.model, program.modules[index].parsed.suite());
-        if !program.modules[index].cyclic {
-            emitter.find_constants(&suite);
+        let hir_module = &hir.modules[index];
+        if !hir_module.cyclic {
+            emitter.find_constants(hir_module);
         }
-        emitter.declare_all(&suite)?;
+        emitter.declare_all(hir, index)?;
         let functions = Rc::unwrap_or_clone(emitter.functions);
         Rc::make_mut(&mut shared.signatures).push(functions);
     }
@@ -929,8 +946,8 @@ fn emit<'db>(
         shared.retry = false;
         shared.unshared = Rc::default();
         let mut emitted = Vec::new();
-        for index in 0..program.modules.len() {
-            emitted.push(emit_module(program, index, classes, &mut shared)?);
+        for index in 0..hir.modules.len() {
+            emitted.push(emit_module(program, index, classes, hir, &mut shared)?);
         }
         // A function that code reads from a value can stand for an object.
         if shared.called.is_empty() && emitted.iter().any(|module| reads_functions(&module.items)) {
@@ -968,9 +985,9 @@ fn emit<'db>(
     // A library's root holds only public items, so its entry module keeps it.
     let python = uses_python.then(|| release(db));
     let library = kind.is_library();
-    let mut code = classes::define(program, classes, &shared)?;
+    let mut code = classes::define(program, classes, hir, &shared)?;
     if library {
-        code.extend(library::root(program, db, &shared.signatures[0]));
+        code.extend(library::root(program, db, hir, &shared.signatures[0]));
     }
     for (index, (body, used)) in bodies.into_iter().enumerate() {
         let imports = runtime_imports(&used);

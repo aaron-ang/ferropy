@@ -5,15 +5,16 @@ use std::{rc::Rc, str::FromStr};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Expr, Parameter, Parameters, StmtFunctionDef};
+use ruff_python_ast::{Expr, Parameter, StmtFunctionDef};
 use ruff_text_size::Ranged;
 
 use super::captures::inherited_key;
-use super::{
-    Emitter, Signature, class_values::program_class, classes, expr, scope::Storage, state::Kind,
-};
+use super::{Emitter, Signature, class_values::program_class, classes, expr, scope::Storage};
 use crate::analysis::{self, classes::Role, closure, decorators, dunder::Dunder, flow, rebinding};
-use crate::hir::resolve::{iteration, types as resolve_types};
+use crate::hir::{
+    decl,
+    resolve::{iteration, types as resolve_types},
+};
 use crate::rust_type::RustType;
 
 // The type that holds any argument an annotation admits, such as a `bool`
@@ -25,10 +26,7 @@ pub(super) fn boundary(ty: RustType) -> RustType {
 // The type of a parameter that keeps the function it receives, instead of
 // borrowing it for the call.
 pub(super) fn held(ty: RustType) -> RustType {
-    match ty {
-        RustType::Callable(_) => RustType::Function,
-        other => other,
-    }
+    decl::held_type(ty)
 }
 
 // What the class around a function passes as its first parameter.
@@ -491,20 +489,9 @@ impl Emitter<'_, '_> {
     }
 }
 
-/// The kind of the parameter at `index` among those that are not variadic.
-pub(super) fn kind(parameters: &Parameters, index: usize) -> Kind {
-    if index < parameters.posonlyargs.len() {
-        Kind::PositionalOnly
-    } else if index < parameters.posonlyargs.len() + parameters.args.len() {
-        Kind::Positional
-    } else {
-        Kind::KeywordOnly
-    }
-}
-
 // The parameters of `def` in the order of its signature: those that take
 // one argument each, then `*args` and `**kwargs`.
-pub(super) fn parameters(def: &StmtFunctionDef) -> impl Iterator<Item = &Parameter> {
+fn parameters(def: &StmtFunctionDef) -> impl Iterator<Item = &Parameter> {
     let parameters = &def.parameters;
     parameters
         .iter_non_variadic_params()

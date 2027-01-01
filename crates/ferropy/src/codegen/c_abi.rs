@@ -17,16 +17,17 @@ pub(crate) fn emit(
     path: &SystemPath,
     format: OutputFormat,
 ) -> Result<String> {
-    let (code, mut report) = match super::check(program, db, Crate::CLibrary)? {
-        Checked::Accepted(code) => (
+    let (code, hir, mut report) = match super::check(program, db, Crate::CLibrary)? {
+        Checked::Accepted(code, hir) => (
             Some(code),
+            Some(hir),
             Report::from_ty_all(program.modules.iter().map(|module| &module.model)),
         ),
-        Checked::Rejected(mut report, silenced) => {
+        Checked::Rejected(mut report, silenced, hir) => {
             if let Some(silenced) = silenced {
                 units::report_strict(program, &mut report, &silenced);
             }
-            (None, report)
+            (None, hir, report)
         }
         // The signatures can name the alias.
         Checked::Endless(report) => {
@@ -34,7 +35,7 @@ pub(crate) fn emit(
             return Err(report.render(db, file, path, format).into());
         }
     };
-    let functions = signatures::check(program, &mut report);
+    let functions = signatures::check(program, hir.as_deref(), &mut report);
     if let Err(report) = report.check() {
         return Err(report
             .render(db, program.modules[0].model.file(), path, format)

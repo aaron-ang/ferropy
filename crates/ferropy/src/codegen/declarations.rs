@@ -1,31 +1,33 @@
 //! Collect signatures before bodies so recursive calls resolve.
 
-use std::{collections::HashSet, ptr, rc::Rc, slice};
+use std::{collections::HashSet, rc::Rc};
 
 use anyhow::{Result, anyhow, bail};
-
-use ruff_python_ast::{Stmt, StmtClassDef, StmtFunctionDef};
+use ruff_python_ast::{Stmt, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextSize};
 use strum::IntoEnumIterator;
 
 use super::call_free::{Reads, call_free};
 use super::defaults::default_key;
-use super::functions::{held, kind};
+use super::expr::{Admitted, render_admitted};
 use super::{
     Emitter, Signature, classes,
-    state::{Capture, Coroutine, Kind},
+    functions::held,
+    state::{Capture, Coroutine},
 };
 use crate::analysis::{
     self,
-    classes::{Lookup, Role, Scope},
+    classes::{Lookup, Role},
     decorators,
     dunder::Dunder,
 };
-use crate::exports;
+pub(super) use crate::hir::decl::nested_key;
+use crate::hir::decl::{HirClass, HirClassRole, HirFunction, HirParameter, HirProgram};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
-    pub(super) fn declare_all(&mut self, suite: &[&Stmt]) -> Result<()> {
+    pub(super) fn declare_all(&mut self, hir: &HirProgram, module_index: usize) -> Result<()> {
+        let hir_module = &hir.modules[module_index];
         let mut last_effect = TextSize::default();
         // A display hashes the value that a name holds, which runs the
         // `__hash__` and `__eq__` of the program's classes.
@@ -35,7 +37,9 @@ impl Emitter<'_, '_> {
             Reads::Names
         };
         let mut stored = HashSet::new();
-        for &stmt in suite {
+        let mut class_cursor = 0;
+        let mut fn_cursor = 0;
+        for (stmt_index, &stmt) in hir_module.reachable.iter().enumerate() {
             // Replacing a global can drop a value, which runs code.
             let names = analysis::stored_names(stmt);
             let drops = self.classes.finalizes()
@@ -47,43 +51,34 @@ impl Emitter<'_, '_> {
             if drops || !call_free(self.program, self.classes, self.module, stmt, false, reads) {
                 last_effect = stmt.end();
             }
-            if let Stmt::ClassDef(class) = stmt {
-                self.declare_class(class, last_effect)?;
+            while let Some(&class_index) = hir_module.classes.get(class_cursor)
+                && hir.classes[class_index].stmt_index == Some(stmt_index)
+            {
+                self.declare_class(&hir.classes[class_index], last_effect)?;
+                class_cursor += 1;
             }
-            let body = slice::from_ref(stmt);
-            for def in analysis::scope_functions(&self.model, body) {
-                let key = def.name.to_string();
-                let declared = self.declare(
-                    def,
-                    key.clone(),
-                    None,
-                    !direct(body, def),
-                    last_effect,
-                    None,
-                );
-                if self.undeclared(def, declared)? {
-                    self.declare_nested(&mut vec![(def, key)])?;
+            while let Some(hir_fn) = hir_module.functions.get(fn_cursor)
+                && hir_fn.stmt_index == Some(stmt_index)
+            {
+                let key = hir_fn.key.clone();
+                let declared = self.declare(hir_fn, key.clone(), None, last_effect);
+                if self.undeclared(hir_fn.def, declared)? {
+                    self.declare_nested(&mut vec![(hir_fn.def, key)], &hir_fn.nested)?;
                 }
+                fn_cursor += 1;
             }
         }
-        let local_classes: Vec<&StmtClassDef> = self
-            .classes
-            .entries
-            .iter()
-            .filter(|entry| entry.module == self.module && matches!(entry.scope, Scope::Function))
-            .map(|entry| entry.statement)
-            .collect();
-        for class in local_classes {
-            self.declare_class(class, TextSize::default())?;
+        for &class_index in &hir_module.local_classes {
+            self.declare_class(&hir.classes[class_index], TextSize::default())?;
         }
         Ok(())
     }
 
     // Declare a class, whose signature only says when its name is bound, and
     // the functions in its body.
-    fn declare_class(&mut self, class: &StmtClassDef, last_effect: TextSize) -> Result<()> {
-        let index = self.classes.defined_by(&self.model, class);
-        let class_key = self.classes.entries[index].key.clone();
+    fn declare_class(&mut self, hir_class: &HirClass, last_effect: TextSize) -> Result<()> {
+        let index = hir_class.index;
+        let class_key = hir_class.key.clone();
         let signature = Signature {
             module: self.module,
             name: class_key.clone(),
@@ -108,14 +103,14 @@ impl Emitter<'_, '_> {
         // the family via `&E{index}`.
         for concrete in self.program.classes.family(index).collect::<Vec<_>>() {
             self.in_class(index, concrete, |scope| {
-                for (def, key, role) in scope.methods(index, class) {
-                    let (name, _) = scope.classes.role_of(index, def);
+                for method in &hir_class.methods {
+                    let (name, role) = scope.classes.role_of(index, method.def);
                     if concrete != index && scope.is_shared_method(index, &name, role) {
                         continue;
                     }
-                    let key = classes::copy_key(key, index, concrete);
-                    let declared = scope.declare(def, key, None, false, last_effect, Some(role));
-                    scope.undeclared(def, declared)?;
+                    let key = classes::copy_key(method.key.clone(), index, concrete);
+                    let declared = scope.declare(method, key, None, last_effect);
+                    scope.undeclared(method.def, declared)?;
                 }
                 Ok::<_, anyhow::Error>(())
             })?;
@@ -145,33 +140,26 @@ impl Emitter<'_, '_> {
             let key = classes::copy_key(key, owner, index);
             Rc::make_mut(&mut self.shared.inherited).insert((owner_class.module, key));
         }
+        let _ = matches!(hir_class.role, HirClassRole::Metaclass);
         Ok(())
     }
 
     // Declare the functions defined in the scope of the last function in
     // `chain`, which holds the functions around them outermost first with
     // their keys, and the functions nested in those.
-    fn declare_nested(&mut self, chain: &mut Vec<(&StmtFunctionDef, String)>) -> Result<()> {
-        let (outer, outer_key) = chain
-            .last()
-            .cloned()
-            .expect("a function encloses nested ones");
-        for nested in self.nested_functions(outer) {
-            let key = nested_key(&outer_key, &nested.name);
-            let block = !direct(&outer.body, nested);
-            let declared = self.captures(chain, nested).and_then(|captures| {
-                self.declare(
-                    nested,
-                    key.clone(),
-                    Some(captures),
-                    block,
-                    TextSize::default(),
-                    None,
-                )
+    fn declare_nested<'a>(
+        &mut self,
+        chain: &mut Vec<(&'a StmtFunctionDef, String)>,
+        nested_fns: &[HirFunction<'a>],
+    ) -> Result<()> {
+        for nested in nested_fns {
+            let key = nested.key.clone();
+            let declared = self.captures(chain, nested.def).and_then(|captures| {
+                self.declare(nested, key.clone(), Some(captures), TextSize::default())
             });
-            if self.undeclared(nested, declared)? {
-                chain.push((nested, key));
-                self.declare_nested(chain)?;
+            if self.undeclared(nested.def, declared)? {
+                chain.push((nested.def, key));
+                self.declare_nested(chain, &nested.nested)?;
                 chain.pop();
             }
         }
@@ -191,20 +179,16 @@ impl Emitter<'_, '_> {
         Ok(false)
     }
 
-    // Report whether the emitter supports the kind of function `def` is. A
+    // Report whether the emitter supports the kind of function `hir_fn` is. A
     // decorated module-level function must be `top`, which the gate ensures.
-    fn translates(
-        &self,
-        def: &StmtFunctionDef,
-        role: Option<Role>,
-        top: bool,
-        nested: bool,
-    ) -> bool {
-        let args = &def.parameters;
-        match role {
-            None => top || nested || !decorators::decorated(self.program, self.module, def),
+    fn translates(&self, hir_fn: &HirFunction, top: bool, nested: bool) -> bool {
+        let args = &hir_fn.def.parameters;
+        match hir_fn.role {
+            None => top || nested || !hir_fn.decorated,
             Some(Role::Static) => true,
-            Some(Role::Decorated) if decorators::descriptor(&self.model, def).is_some() => false,
+            Some(Role::Decorated) if decorators::descriptor(&self.model, hir_fn.def).is_some() => {
+                false
+            }
             Some(_) => !args.posonlyargs.is_empty() || !args.args.is_empty(),
         }
     }
@@ -228,40 +212,69 @@ impl Emitter<'_, '_> {
         }
     }
 
+    fn resolve_parameter(
+        &self,
+        hir_fn: &HirFunction,
+        param: &HirParameter,
+        same_class: bool,
+    ) -> Result<(RustType, Option<Admitted>)> {
+        let annotation = param.annotation.ok_or_else(|| {
+            anyhow!(
+                "{}: unannotated parameter",
+                self.location(hir_fn.def.start())
+            )
+        })?;
+        if same_class && let Some(lowered_ty) = param.ty {
+            return Ok((lowered_ty, param.admitted.clone().map(render_admitted)));
+        }
+        let mut ty = self.annotation(annotation)?;
+        // A default, a generator and a coroutine outlive the call.
+        if hir_fn.kind.yields() || hir_fn.kind.is_async() || param.default.is_some() {
+            ty = held(ty);
+        }
+        Ok((ty, self.admitted(annotation)))
+    }
+
     // Declare a function under `key`. A nested function has captures, and
     // keeps the defaults its def evaluates in locals that it captures too. A
     // function in a class body has a role, which says what its first
     // parameter takes.
     fn declare(
         &mut self,
-        def: &StmtFunctionDef,
+        hir_fn: &HirFunction,
         key: String,
         captures: Option<Vec<(Capture, RustType)>>,
-        block: bool,
         last_effect: TextSize,
-        role: Option<Role>,
     ) -> Result<()> {
-        let args = &def.parameters;
-        let implicit = role.is_some_and(|role| role != Role::Static);
+        let def = hir_fn.def;
+        let role = hir_fn.role;
         let nested = captures.is_some();
-        let top = !nested && !block;
-        if !self.translates(def, role, top, nested) {
+        let top = !nested && !hir_fn.block;
+        if !self.translates(hir_fn, top, nested) {
             bail!(
                 "{}: unsupported function signature",
                 self.location(def.start())
             );
         }
-        let yields = analysis::yields(def);
+        let yields = hir_fn.kind.yields();
+        let same_class = self.class == self.defining;
         let mut captures = captures.unwrap_or_default();
         let mut params = Vec::new();
         let mut annotated = Vec::new();
         let mut names = Vec::new();
         let mut defaults = Vec::new();
         let mut class_parameter = None;
-        for (index, param) in args.iter_non_variadic_params().enumerate() {
-            let kind = kind(args, index);
-            if implicit && index == 0 {
-                let name = Some((param.name().to_string(), kind));
+        for param in &hir_fn.params {
+            if param.kind.is_variadic() {
+                let ty = param.ty.expect("variadic parameter has a fixed type");
+                params.push(ty);
+                annotated.push((ty, None));
+                names.push(Some((param.name.clone(), param.kind)));
+                defaults.push(None);
+                continue;
+            }
+            if param.is_implicit {
+                let name = Some((param.name.clone(), param.kind));
                 // `cls` has no value: code in the class names it directly.
                 if role == Some(Role::Class) {
                     class_parameter = name;
@@ -275,39 +288,21 @@ impl Emitter<'_, '_> {
                 }
                 continue;
             }
-            let annotation = param.parameter.annotation.as_deref().ok_or_else(|| {
-                anyhow!("{}: unannotated parameter", self.location(param.start()))
-            })?;
             // Start with the annotation's representation. Only an `int`
             // (possibly optional) can widen when a caller supplies a `bool`.
-            let mut ty = self.annotation(annotation)?;
-            // A default, a generator and a coroutine outlive the call.
-            if yields || def.is_async || param.default.is_some() {
-                ty = held(ty);
-            }
-            annotated.push((ty, self.admitted(annotation)));
-            let default = match param.default.as_deref() {
+            let (mut ty, admitted) = self.resolve_parameter(hir_fn, param, same_class)?;
+            annotated.push((ty, admitted));
+            let default = match param.default {
                 Some(default) => {
                     let captures = nested.then_some(&mut captures);
-                    let local = default_key(classes::original(&key), param.name());
+                    let local = default_key(classes::original(&key), &param.name);
                     Some(self.declare_default(default, &mut ty, local, captures)?)
                 }
                 None => None,
             };
             params.push(ty);
-            names.push(Some((param.name().to_string(), kind)));
+            names.push(Some((param.name.clone(), param.kind)));
             defaults.push(default);
-        }
-        for (param, kind, ty) in [
-            (&args.vararg, Kind::Variadic, RustType::Tuple),
-            (&args.kwarg, Kind::Keywords, RustType::Dict),
-        ] {
-            if let Some(param) = param {
-                params.push(ty);
-                annotated.push((ty, None));
-                names.push(Some((param.name.to_string(), kind)));
-                defaults.push(None);
-            }
         }
         let count = captures.len();
         let (captures, types): (Vec<Capture>, Vec<RustType>) = captures.into_iter().unzip();
@@ -315,20 +310,32 @@ impl Emitter<'_, '_> {
         params.splice(0..0, types);
         names.splice(0..0, vec![None; count]);
         defaults.splice(0..0, vec![None; count]);
-        let annotation = def
+        let annotation = hir_fn
             .returns
-            .as_deref()
+            .annotation
             .ok_or_else(|| anyhow!("{}: unannotated return", self.location(def.start())))?;
         // The first definition keeps its signature, which its body emits with.
         if self.functions.contains_key(&key) {
             bail!("{}: duplicate function", self.location(def.start()));
         }
+        let returns = if same_class && let Some(lowered_returns) = hir_fn.returns.ty {
+            lowered_returns
+        } else {
+            self.declared_result(def, annotation, role)?
+        };
+        let coroutine = hir_fn
+            .kind
+            .coroutine_resists_exit()
+            .map(|resists_exit| Coroutine {
+                name: classes::original(&key).to_owned(),
+                resists_exit,
+            });
         let signature = Signature {
             module: self.module,
             name: key.clone(),
             last_effect,
             index: self.functions.len(),
-            block,
+            block: hir_fn.block,
             borrowed: borrows(&params, captures.len(), yields),
             captures,
             params,
@@ -336,24 +343,13 @@ impl Emitter<'_, '_> {
             names,
             class_parameter,
             defaults,
-            returns: self.declared_result(def, annotation, role)?,
-            needs_wide: self.shared.kind.is_library()
-                && self.module == 0
-                && top
-                && exports::selected(self.program, def),
+            returns,
+            needs_wide: hir_fn.exported && !nested,
             stored: false,
-            coroutine: Coroutine::of(def, &key),
+            coroutine,
         };
         Rc::make_mut(&mut self.functions).insert(key, signature);
         Ok(())
-    }
-
-    // The functions defined in the scope of `def`.
-    pub(super) fn nested_functions<'a>(
-        &self,
-        def: &'a StmtFunctionDef,
-    ) -> Vec<&'a StmtFunctionDef> {
-        analysis::scope_functions(&self.model, &def.body)
     }
 }
 
@@ -364,18 +360,4 @@ fn borrows(params: &[RustType], captured: usize, yields: bool) -> Vec<bool> {
     parameters
         .map(|(index, ty)| index >= captured && !ty.is_copy() && !yields)
         .collect()
-}
-
-// The key of a function defined in the function with key `outer`, which no
-// Python name can spell.
-pub(super) fn nested_key(outer: &str, name: &str) -> String {
-    format!("{outer}.<locals>.{name}")
-}
-
-// Report whether `def` is a statement of `body` rather than of a block in it.
-fn direct(body: &[Stmt], def: &StmtFunctionDef) -> bool {
-    body.iter().any(|stmt| {
-        stmt.as_function_def_stmt()
-            .is_some_and(|found| ptr::eq(found, def))
-    })
 }

@@ -1,19 +1,14 @@
-use std::{
-    collections::{HashMap, HashSet},
-    slice,
-};
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_python_ast::{Stmt, StmtClassDef, StmtFunctionDef};
+use ruff_python_ast::StmtFunctionDef;
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{Crate, Emitter, Shared, Unsupported, declarations};
-use crate::analysis::{
-    self,
-    classes::{Classes, Scope},
-};
+use crate::analysis::classes::Classes;
+use crate::hir::decl::{HirClass, HirFunction, HirProgram};
 use crate::program::Program;
 
 pub(super) struct Emitted {
@@ -26,40 +21,46 @@ pub(super) fn emit_module<'db>(
     program: &Program<'db>,
     index: usize,
     classes: &Classes<'_, 'db>,
+    hir: &HirProgram,
     shared: &mut Shared,
 ) -> Result<Emitted> {
     let functions = shared.signatures[index].clone();
     let root = index == 0 && shared.kind == Crate::Binary;
     let library = index == 0 && !root;
     let mut emitter = Emitter::new(program, index, classes, shared, functions);
-    let suite = analysis::reachable(&emitter.model, program.modules[index].parsed.suite());
-    let cyclic = program.modules[index].cyclic;
-    if !cyclic {
-        emitter.find_early_bindings(&suite);
+    let hir_module = &hir.modules[index];
+    let suite = &hir_module.reachable;
+    if !hir_module.cyclic {
+        emitter.find_early_bindings(suite);
     }
     let mut items = TokenStream::new();
-    for &stmt in &suite {
-        if let Stmt::ClassDef(class) = stmt {
-            let owner = classes.defined_by(&emitter.model, class);
-            items.extend(emit_class(&mut emitter, owner, class)?);
+    let mut class_cursor = 0;
+    let mut fn_cursor = 0;
+    for stmt_index in 0..suite.len() {
+        while let Some(&class_index) = hir_module.classes.get(class_cursor)
+            && hir.classes[class_index].stmt_index == Some(stmt_index)
+        {
+            items.extend(emit_class(&mut emitter, &hir.classes[class_index])?);
+            class_cursor += 1;
         }
-        for def in analysis::scope_functions(&emitter.model, slice::from_ref(stmt)) {
+        while let Some(hir_fn) = hir_module.functions.get(fn_cursor)
+            && hir_fn.stmt_index == Some(stmt_index)
+        {
             items.extend(emit_functions(
                 &mut emitter,
-                def,
-                def.name.as_str(),
+                hir_fn,
+                &hir_fn.key,
                 &HashMap::new(),
             )?);
+            fn_cursor += 1;
         }
     }
-    for (owner, entry) in classes.entries.iter().enumerate() {
-        if entry.module == index && matches!(entry.scope, Scope::Function) {
-            items.extend(emit_class(&mut emitter, owner, entry.statement)?);
-        }
+    for &class_index in &hir_module.local_classes {
+        items.extend(emit_class(&mut emitter, &hir.classes[class_index])?);
     }
     items.extend(emitter.scope(|scope| {
         let body = scope.capture(|scope| {
-            for &stmt in &suite {
+            for &stmt in suite {
                 scope.checked(stmt)?;
             }
             Ok(())
@@ -106,7 +107,7 @@ pub(super) fn emit_module<'db>(
         });
         // A redefined function shares a signature that need not match its defaults.
         if emitter.shared.kind == Crate::CLibrary && !emitter.shared.rejected() {
-            items.extend(emitter.c_abi_defaults(program)?);
+            items.extend(emitter.c_abi_defaults(hir)?);
         }
     }
     if root {
@@ -127,13 +128,14 @@ pub(super) fn emit_module<'db>(
 }
 
 // Emit the methods, generated hooks and runtime helpers of one class.
-fn emit_class(emitter: &mut Emitter, owner: usize, class: &StmtClassDef) -> Result<TokenStream> {
+fn emit_class(emitter: &mut Emitter, hir_class: &HirClass) -> Result<TokenStream> {
+    let owner = hir_class.index;
     let mut items = TokenStream::new();
-    for (def, key, _) in emitter.methods(owner, class) {
+    for method in &hir_class.methods {
         items.extend(emitter.in_class(owner, owner, |emitter| {
-            emit_functions(emitter, def, &key, &HashMap::new())
+            emit_functions(emitter, method, &method.key, &HashMap::new())
         })?);
-        items.extend(emitter.inherited(owner, def, &key)?);
+        items.extend(emitter.inherited(owner, method, &method.key)?);
     }
     items.extend(emitter.generated(owner)?);
     items.extend(emitter.scope(|scope| Ok(scope.members_function(owner)))?);
@@ -151,27 +153,27 @@ fn emit_class(emitter: &mut Emitter, owner: usize, class: &StmtClassDef) -> Resu
 // `visible` holds by name.
 pub(super) fn emit_functions(
     emitter: &mut Emitter,
-    def: &StmtFunctionDef,
+    hir_fn: &HirFunction,
     key: &str,
     visible: &HashMap<String, String>,
 ) -> Result<TokenStream> {
-    let nested = emitter
-        .nested_functions(def)
-        .into_iter()
+    let nested = hir_fn
+        .nested
+        .iter()
         .map(|nested| (nested, declarations::nested_key(key, &nested.name)))
         .collect::<Vec<_>>();
     let mut inner = visible.clone();
     inner.extend(
         nested
             .iter()
-            .map(|(nested, key)| (nested.name.to_string(), key.clone())),
+            .map(|(nested, key)| (nested.name.clone(), key.clone())),
     );
     emitter.nested.clone_from(&inner);
     emitter.defined = nested
         .iter()
-        .map(|(nested, _)| nested.name.to_string())
+        .map(|(nested, _)| nested.name.clone())
         .collect();
-    let mut items = emit_function(emitter, def, key)?;
+    let mut items = emit_function(emitter, hir_fn.def, key)?;
     emitter.nested.clear();
     emitter.defined.clear();
     for (nested, key) in &nested {

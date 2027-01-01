@@ -5,11 +5,10 @@ use quote::{format_ident, quote};
 use syn::ext::IdentExt;
 
 use super::signatures::{Function, Scalar, Type};
-use crate::codegen::library;
 
 pub(super) fn function(function: &Function, strings: bool) -> TokenStream {
-    let name = Ident::new(&function.symbol, Span::call_site());
-    let inner = Ident::new_raw(&function.definition.name, Span::call_site());
+    let name = Ident::new(&function.export.symbol, Span::call_site());
+    let inner = Ident::new_raw(&function.export.name, Span::call_site());
     let mut signature = TokenStream::new();
     let mut conversions = TokenStream::new();
     let mut values = Vec::new();
@@ -49,12 +48,13 @@ pub(super) fn function(function: &Function, strings: bool) -> TokenStream {
     let discard = strings.then(|| quote!(self::discard();));
     let doc = format!(
         " Call the selected Python function `{}`.",
-        function.definition.name
+        function.export.name
     );
-    let documentation = library::documentation(function.definition);
     let doc = format!(
         "{doc} {}",
-        documentation
+        function
+            .export
+            .doc
             .lines()
             .take_while(|line| !line.trim().is_empty())
             .flat_map(str::split_whitespace)
@@ -283,13 +283,12 @@ fn parameters(function: &Function) -> Vec<Parameter> {
     }
     // Values take their names first, so a flag never displaces a parameter's own name.
     let values: Vec<_> = function
-        .definition
-        .parameters
-        .iter_non_variadic_params()
+        .export
+        .non_variadic_params()
         .zip(&function.parameters)
         .enumerate()
         .map(|(index, (parameter, &ty))| {
-            let python = parameter.name().as_str().to_owned();
+            let python = parameter.name.clone();
             let base = c_base(&python, index);
             let name = unique(&mut taken, &base);
             match ty.scalar {
@@ -307,7 +306,7 @@ fn parameters(function: &Function) -> Vec<Parameter> {
         .map(|(index, (python, name, length, ty))| {
             let given = function.given[index].then(|| Given {
                 flag: unique(&mut taken, &format!("given_{}", name.unraw())),
-                default: format_ident!("default_{}_{index}", function.position),
+                default: format_ident!("default_{}_{index}", function.export.position),
             });
             let flag = ty
                 .optional
