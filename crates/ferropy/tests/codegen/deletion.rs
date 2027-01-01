@@ -287,11 +287,17 @@ fn deletion_errors() {
 }
 
 #[test]
-fn rejects_slice_deletion_from_dicts() {
-    insta::assert_snapshot!(differential::rejected(indoc! {"
-        d: dict[slice, int] = {}
-        del d[1:2]
-    "}), @"input.py:2:5: error[unsupported-operation] deleting a slice of `dict[slice[Any, Any, Any], int]` is not supported");
+fn slice_deletion_from_dicts() {
+    // Slices became hashable in Python 3.12.
+    differential::compare_since(
+        "3.12",
+        indoc! {"
+            d: dict[slice, int] = {}
+            d[1:2] = 3
+            del d[1:2]
+            print(len(d))
+        "},
+    );
 }
 
 #[test]
