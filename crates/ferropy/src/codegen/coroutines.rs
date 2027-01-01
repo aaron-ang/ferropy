@@ -2,10 +2,10 @@
 
 use std::{collections::HashSet, mem, rc::Rc};
 
+use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::{
     Emitter, Signature, Unsupported,
@@ -283,7 +283,7 @@ impl Emitter<'_, '_> {
 }
 
 /// Reject a call of a method of a generator or a coroutine.
-pub(super) fn unknown_method(node: &impl Ranged, name: &str, kind: &str) -> anyhow::Error {
+pub(super) fn unknown_method(node: &impl Spanned, name: &str, kind: &str) -> anyhow::Error {
     Unsupported::operation(node, format!("this call of method `{name}` of a {kind}"))
 }
 

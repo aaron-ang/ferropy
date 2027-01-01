@@ -1,9 +1,9 @@
 //! Emit the calls of `asyncio` and of the methods of its futures.
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::Ranged;
 
 use super::{
     Emitter, Unsupported,
@@ -19,7 +19,7 @@ impl Emitter<'_, '_> {
     /// once.
     pub(super) fn asyncio_call(
         &mut self,
-        node: &(impl Ranged + InferredType),
+        node: &(impl Spanned + InferredType),
         args: &[Operand],
         keywords: &[KeywordArg<'_>],
         operation: Operation,
@@ -48,7 +48,7 @@ impl Emitter<'_, '_> {
     // The coroutine that is the only argument of a call of `name`.
     fn scheduled(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         args: &[Operand],
         keywords: &[KeywordArg<'_>],
         name: &str,
@@ -73,7 +73,7 @@ impl Emitter<'_, '_> {
     // The future of a call of `asyncio.gather`.
     fn gathered(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         args: &[Operand],
         keywords: &[KeywordArg<'_>],
     ) -> Result<TokenStream> {
@@ -96,7 +96,7 @@ impl Emitter<'_, '_> {
     // delay and the result.
     fn sleep(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         args: &[Operand],
         keywords: &[KeywordArg<'_>],
     ) -> Result<(TokenStream, TokenStream, TokenStream)> {
@@ -125,7 +125,7 @@ impl Emitter<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn asyncio_awaited(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         operation: Operation,
         guard: Option<&TokenStream>,
         args: &[Operand],
@@ -153,8 +153,8 @@ impl Emitter<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn future_method(
         &mut self,
-        call_node: &(impl Ranged + InferredType),
-        attr_node: &impl Ranged,
+        call_node: &(impl Spanned + InferredType),
+        attr_node: &impl Spanned,
         receiver: &Operand,
         name: &str,
         args: &[Operand],

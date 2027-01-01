@@ -1,4 +1,4 @@
-use ruff_text_size::{Ranged, TextRange, TextSize};
+use crate::hir::span::{Offset, Span, Spanned};
 
 use crate::codegen::{defaults::takes_given, operands::Operand};
 use crate::diagnostics::Report;
@@ -36,7 +36,7 @@ pub(super) fn check<'a>(
         reject(
             report,
             file,
-            TextRange::empty(TextSize::ZERO),
+            Span::empty(Offset::ZERO),
             "a C ABI module name that is not a portable C identifier",
         );
     }
@@ -54,7 +54,7 @@ pub(super) fn check<'a>(
         reject(
             report,
             file,
-            TextRange::empty(TextSize::ZERO),
+            Span::empty(Offset::ZERO),
             "a C ABI module without exported functions",
         );
     }
@@ -135,10 +135,10 @@ fn check_export<'a>(
     })
 }
 
-fn reject(report: &mut Report, file: File, range: TextRange, construct: &str) {
+fn reject(report: &mut Report, file: File, range: Span, construct: &str) {
     report.add(
         file,
-        range,
+        range.into_text_range(),
         "unsupported-syntax",
         syntax::Unsupported::new(construct.to_owned(), false).message(),
     );

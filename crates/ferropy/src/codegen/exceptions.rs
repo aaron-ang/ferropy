@@ -1,9 +1,9 @@
 use std::{collections::HashSet, mem};
 
+use crate::hir::span::Spanned;
 use anyhow::{Context, Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::{
     Emitter, Unsupported,

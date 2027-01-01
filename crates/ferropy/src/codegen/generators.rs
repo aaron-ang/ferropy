@@ -1,9 +1,9 @@
 //! Emit what a generator's body and the code that drives it hand to each other.
 
+use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::Ranged;
 
 use super::{
     Emitter, coroutines, exceptions,
@@ -104,7 +104,7 @@ impl Emitter<'_, '_> {
     // Emit `send`, `throw` or `close` of the generator or coroutine.
     pub(super) fn generator_method(
         &mut self,
-        attr_node: &impl Ranged,
+        attr_node: &impl Spanned,
         receiver: &Operand,
         method: &str,
         args: &[Operand],
@@ -122,7 +122,7 @@ impl Emitter<'_, '_> {
     // a rejection.
     pub(super) fn resumption(
         &mut self,
-        attr_node: &impl Ranged,
+        attr_node: &impl Spanned,
         receiver: &Operand,
         method: &str,
         args: &[Operand],

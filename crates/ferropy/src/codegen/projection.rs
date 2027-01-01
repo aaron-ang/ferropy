@@ -1,6 +1,6 @@
+use crate::hir::span::Spanned;
 use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
-use ruff_text_size::Ranged;
 
 use super::{
     Emitter, Unsupported,
@@ -20,7 +20,7 @@ impl Consumption {
     // can hold a value of type `available`.
     pub(super) fn held(
         self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         inferred: RustType,
         available: RustType,
     ) -> Result<RustType> {
@@ -38,7 +38,7 @@ impl Consumption {
         }
     }
 
-    fn unproven(node: &impl Ranged) -> anyhow::Error {
+    fn unproven(node: &impl Spanned) -> anyhow::Error {
         Unsupported::operation(
             node,
             "narrowing a mutable container item without proving its current kind",
@@ -47,7 +47,7 @@ impl Consumption {
 
     pub(super) fn project(
         self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         code: TokenStream,
         inferred: RustType,
         available: RustType,

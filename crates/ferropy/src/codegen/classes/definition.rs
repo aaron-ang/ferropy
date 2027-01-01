@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::Ranged;
 
 use super::{CALL, ClassGuard, copy_key, method_key};
 use crate::{
@@ -27,6 +26,7 @@ use crate::{
     hir::{
         decl::HirFunction,
         nodes::{ClassDefNode, FunctionDefNode, NameNode, StmtNode},
+        span::Ranged,
     },
     rust_type::RustType,
     syntax,

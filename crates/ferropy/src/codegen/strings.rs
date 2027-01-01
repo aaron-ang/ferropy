@@ -1,10 +1,10 @@
 //! `str`: the methods of text, which are free functions of `rt::strings` over
 //! a `&str`.
 
+use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::arguments::{Arguments, KeywordArg};
 use super::expr::{self, Typed};
@@ -69,7 +69,7 @@ impl Emitter<'_, '_> {
     // Emit `str.maketrans` with one dict, or with two or three strings.
     pub(super) fn str_maketrans(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         operands: &[Operand],
     ) -> Result<Typed> {
         let code = match operands {
@@ -106,8 +106,8 @@ impl Emitter<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn str_method(
         &mut self,
-        call_node: &impl Ranged,
-        attr_node: &impl Ranged,
+        call_node: &impl Spanned,
+        attr_node: &impl Spanned,
         receiver: &Operand,
         name: &str,
         args: Vec<Operand>,
@@ -133,7 +133,7 @@ impl Emitter<'_, '_> {
     // Emit method `name` of a `str` receiver whose Python type is `python`.
     pub(super) fn str_method_of(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         (mut value, _): Typed,
         python: &str,
         name: &str,

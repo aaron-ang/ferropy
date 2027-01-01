@@ -2,10 +2,10 @@
 //! An object converts with its own methods, as [`protocols`](super::protocols)
 //! does.
 
+use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::Ranged;
 
 use super::{Emitter, Unsupported, expr::Typed, operands::Operand};
 use crate::rust_type::RustType;
@@ -13,7 +13,11 @@ use crate::rust_type::RustType;
 impl Emitter<'_, '_> {
     // Emit `int()`, `int(value)` or `int(text, base)` as a `PyInt`. Only `str`
     // and `bytes` take a base.
-    pub(super) fn int_call(&mut self, node: &impl Ranged, args: &[Operand]) -> Result<TokenStream> {
+    pub(super) fn int_call(
+        &mut self,
+        node: &impl Spanned,
+        args: &[Operand],
+    ) -> Result<TokenStream> {
         let (value, base) = match args {
             [] => return Ok(quote!(PyInt::from(0))),
             [arg] => (self.borrowed_operand(arg)?, None),
@@ -29,7 +33,7 @@ impl Emitter<'_, '_> {
     // Emit `float()` or `float(value)` as an `f64`.
     pub(super) fn float_call(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         args: &[Operand],
     ) -> Result<TokenStream> {
         let value = match args {
@@ -44,7 +48,7 @@ impl Emitter<'_, '_> {
 // Emit the conversion of `value` to a `PyInt`, with `base` as the radix when
 // given.
 fn int_of(
-    node: &impl Ranged,
+    node: &impl Spanned,
     (value, ty): Typed,
     base: Option<TokenStream>,
 ) -> Result<TokenStream> {
@@ -73,7 +77,7 @@ fn int_of(
 }
 
 // Emit the conversion of `value` to an `f64`.
-fn float_of(node: &impl Ranged, (value, ty): Typed) -> Result<TokenStream> {
+fn float_of(node: &impl Spanned, (value, ty): Typed) -> Result<TokenStream> {
     Ok(match ty {
         RustType::Bool => quote!(f64::from(u8::from(#value))),
         RustType::Int => quote!(PyNumber::from(#value.clone()).float()?),
@@ -90,6 +94,6 @@ fn float_of(node: &impl Ranged, (value, ty): Typed) -> Result<TokenStream> {
     })
 }
 
-fn unsupported(node: &impl Ranged, construct: &str) -> anyhow::Error {
+fn unsupported(node: &impl Spanned, construct: &str) -> anyhow::Error {
     Unsupported::operation(node, construct)
 }

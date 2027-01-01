@@ -66,10 +66,10 @@ use std::{
     slice,
 };
 
+use crate::hir::span::{Span, Spanned};
 use anyhow::{Context, Result, anyhow, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange};
 
 use self::module::{declare_globals, emit_module, identifiers, reads_functions, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
@@ -201,6 +201,10 @@ pub(crate) fn emit_program(
                         }
                     }
                     Crate::Library | Crate::CLibrary => {
+                        let silenced: Vec<_> = silenced
+                            .into_iter()
+                            .map(|(module, range)| (module, range.into_text_range()))
+                            .collect();
                         units::report_strict(program, &mut report, &silenced);
                     }
                 }
@@ -259,7 +263,7 @@ enum Checked<'a> {
     /// because parser recovery nodes have no meaning to emit.
     Rejected(
         Report,
-        Option<Vec<(usize, TextRange)>>,
+        Option<Vec<(usize, Span)>>,
         Option<Box<HirProgram<'a>>>,
     ),
     /// The errors of a program whose types nothing can read, because following
@@ -272,7 +276,7 @@ fn check<'a>(program: &'a Program<'_>, db: &TranspilerDb, kind: Crate) -> Result
         for (module, rejection) in rejected {
             report.add(
                 program.modules[module].model.file(),
-                rejection.range,
+                rejection.range.into_text_range(),
                 rejection.code,
                 rejection.construct.message(),
             );
@@ -314,7 +318,12 @@ fn check<'a>(program: &'a Program<'_>, db: &TranspilerDb, kind: Crate) -> Result
     let gated = program
         .modules
         .iter()
-        .map(|module| report.ranges(module.model.file()).collect())
+        .map(|module| {
+            report
+                .ranges(module.model.file())
+                .map(Span::from_text_range)
+                .collect()
+        })
         .collect();
     let Emission {
         rejected, silenced, ..
@@ -554,7 +563,7 @@ fn report_missing(module: &Module, missing: &[&str], report: &mut Report) {
                 format!("importing `{package}` in a program that runs in the embedded interpreter");
             report.add(
                 module.model.file(),
-                range,
+                range.into_text_range(),
                 "unsupported-syntax",
                 syntax::Unsupported::new(construct, false).message(),
             );
@@ -818,28 +827,28 @@ pub(crate) fn free_threaded(
 // cannot see: the types of its operands or the names bound before it.
 #[derive(Debug)]
 struct Unsupported {
-    range: TextRange,
+    range: Span,
     code: &'static str,
     construct: syntax::Unsupported,
 }
 
 impl Unsupported {
     // Recorded by `checked`, with a message in the strict gate's form.
-    fn operation(node: &impl Ranged, construct: impl Into<String>) -> anyhow::Error {
+    fn operation(node: &impl Spanned, construct: impl Into<String>) -> anyhow::Error {
         Self::error(node, "unsupported-operation", construct, false)
     }
 
-    fn planned(node: &impl Ranged, construct: impl Into<String>) -> anyhow::Error {
+    fn planned(node: &impl Spanned, construct: impl Into<String>) -> anyhow::Error {
         Self::error(node, "unsupported-operation", construct, true)
     }
 
     // Reading a name that some path does not bind.
-    fn unbound(node: &impl Ranged, construct: impl Into<String>) -> anyhow::Error {
+    fn unbound(node: &impl Spanned, construct: impl Into<String>) -> anyhow::Error {
         Self::error(node, "possibly-unbound", construct, false)
     }
 
     fn error(
-        node: &impl Ranged,
+        node: &impl Spanned,
         code: &'static str,
         construct: impl Into<String>,
         planned: bool,
@@ -882,7 +891,7 @@ impl Error for Mismatch {}
 struct Emission {
     code: TokenStream,
     rejected: Vec<(usize, Unsupported)>,
-    silenced: Vec<(usize, TextRange)>,
+    silenced: Vec<(usize, Span)>,
 }
 
 fn pretty(code: TokenStream) -> Result<String> {
@@ -903,7 +912,7 @@ fn emit<'db>(
     classes: &Classes<'_, 'db>,
     hir: &HirProgram,
     db: &TranspilerDb,
-    gated: Vec<Vec<TextRange>>,
+    gated: Vec<Vec<Span>>,
     kind: Crate,
 ) -> Result<Emission> {
     let mut shared = Shared::new(program, classes, gated, kind);

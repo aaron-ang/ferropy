@@ -6,10 +6,10 @@ use std::{
     iter,
 };
 
+use crate::hir::span::{Offset, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextSize};
 
 use super::expr::{self, Typed};
 use super::functions::{self, boundary};
@@ -17,7 +17,7 @@ use super::operands::{Operand, call_keyword_args, call_positional_args};
 use super::state::{Capture, Fallback, Kind};
 use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
-use crate::analysis::{self, decorators};
+use crate::analysis::decorators;
 use crate::hir::nodes::{CallNode, ExprNode, FunctionDefNode, LambdaNode, NameNode};
 use crate::hir::resolve::{builtin_methods as resolve_methods, types as resolve_types};
 use crate::program::FunctionRead;
@@ -259,7 +259,7 @@ impl Emitter<'_, '_> {
 
     // The item that returns the value of a module-level function. The value
     // of a def that runs once is made where code first reads it.
-    pub(super) fn value_item(&mut self, sig: Signature, at: &impl Ranged) -> Result<TokenStream> {
+    pub(super) fn value_item(&mut self, sig: Signature, at: &impl Spanned) -> Result<TokenStream> {
         let id = value_id(&sig);
         let (path, _) = self.global(self.module, &value_key(&sig.name), RustType::Function);
         let value = if sig.block {
@@ -278,7 +278,7 @@ impl Emitter<'_, '_> {
     pub(super) fn stored_function(
         &mut self,
         sig: Signature,
-        at: &impl Ranged,
+        at: &impl Spanned,
     ) -> Result<TokenStream> {
         self.stored_with(sig, at, &quote!(rt::Function::new))
     }
@@ -288,7 +288,7 @@ impl Emitter<'_, '_> {
     pub(super) fn stored_class_method(
         &mut self,
         sig: Signature,
-        at: &impl Ranged,
+        at: &impl Spanned,
     ) -> Result<TokenStream> {
         self.stored_with(sig, at, &quote!(rt::Function::class_method))
     }
@@ -298,7 +298,7 @@ impl Emitter<'_, '_> {
     fn stored_with(
         &mut self,
         mut sig: Signature,
-        at: &impl Ranged,
+        at: &impl Spanned,
         constructor: &TokenStream,
     ) -> Result<TokenStream> {
         self.hold_functions(&mut sig);
@@ -352,7 +352,7 @@ impl Emitter<'_, '_> {
         &mut self,
         sig: &Signature,
         setup: &mut TokenStream,
-        at: TextSize,
+        at: Offset,
     ) -> Result<Vec<Parameter>> {
         let mut parameters = Vec::new();
         for index in sig.captures.len()..sig.params.len() {
@@ -384,7 +384,7 @@ impl Emitter<'_, '_> {
         &mut self,
         class: &'static Class,
         mut copies: Vec<(usize, Signature)>,
-        at: TextSize,
+        at: Offset,
     ) -> Result<TokenStream> {
         for (_, sig) in &mut copies {
             self.hold_functions(sig);
@@ -464,7 +464,7 @@ impl Emitter<'_, '_> {
         mut sig: Signature,
         label: &str,
         class: usize,
-        at: TextSize,
+        at: Offset,
     ) -> Result<(TokenStream, TokenStream)> {
         self.hold_functions(&mut sig);
         let mut setup = TokenStream::new();
@@ -483,7 +483,7 @@ impl Emitter<'_, '_> {
         mut sig: Signature,
         label: &str,
         class: usize,
-        at: TextSize,
+        at: Offset,
     ) -> Result<(TokenStream, TokenStream)> {
         self.hold_functions(&mut sig);
         let mut setup = TokenStream::new();
@@ -508,7 +508,7 @@ impl Emitter<'_, '_> {
         object: TokenStream,
         class: usize,
         values: Vec<Typed>,
-        at: TextSize,
+        at: Offset,
     ) -> Result<Typed> {
         let object_ty = if self.classes.is_metaclass(class) {
             RustType::Class
@@ -536,7 +536,7 @@ impl Emitter<'_, '_> {
         mut sig: Signature,
         object: Option<(TokenStream, usize)>,
         passing: &Passing,
-        at: TextSize,
+        at: Offset,
     ) -> Result<Typed> {
         self.hold_functions(&mut sig);
         let name = classes::original(&sig.name).to_owned();
@@ -600,7 +600,7 @@ impl Emitter<'_, '_> {
         function: &str,
         receiver: Option<&(String, Kind)>,
         parameters: &[Parameter],
-        at: TextSize,
+        at: Offset,
     ) -> Result<(TokenStream, Vec<Typed>)> {
         // Only a positional-only parameter cannot be passed by name.
         let exact = parameters
@@ -784,7 +784,9 @@ impl Emitter<'_, '_> {
             if local.ty == RustType::Iterable {
                 return Err(unstorable(&lambda));
             }
-            let value = self.ownership.read(id.clone(), lambda.range());
+            let value = self
+                .ownership
+                .read(id.clone(), lambda.range().into_text_range());
             holds.extend(quote!(let #id = #value;));
         }
         Ok(holds)
@@ -855,7 +857,7 @@ impl Emitter<'_, '_> {
     // Evaluate an argument of a function that a variable, a container or a
     // class holds, boxed as a tagged value.
     fn tagged_value(&mut self, arg: ExprNode<'_>) -> Result<TokenStream> {
-        let represented = analysis::unreachable(&self.model, arg.range())
+        let represented = self.resolve().is_unreachable(arg.range())
             || matches!(self.ty(&arg), Ok(ty) if ty != RustType::Iterable);
         if !represented {
             return Err(Unsupported::planned(
@@ -949,7 +951,7 @@ fn held(setup: &mut TokenStream, index: usize, code: &TokenStream) -> TokenStrea
     quote!(#id.clone())
 }
 
-pub(super) fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
+pub(super) fn check_storable(sig: &Signature, at: &impl Spanned) -> Result<()> {
     let first = sig.captures.len();
     let iterable =
         sig.returns == RustType::Iterable || sig.params[..first].contains(&RustType::Iterable);
@@ -960,14 +962,14 @@ pub(super) fn check_storable(sig: &Signature, at: &impl Ranged) -> Result<()> {
     }
 }
 
-fn unstorable(at: &impl Ranged) -> anyhow::Error {
+fn unstorable(at: &impl Spanned) -> anyhow::Error {
     Unsupported::planned(
         at,
         "a function that reads or returns an `Iterable` as a value that a variable or a container holds",
     )
 }
 
-fn changing(at: &impl Ranged, name: &str) -> anyhow::Error {
+fn changing(at: &impl Spanned, name: &str) -> anyhow::Error {
     Unsupported::planned(
         at,
         format!(

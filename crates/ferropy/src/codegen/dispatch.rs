@@ -1,9 +1,9 @@
 //! Call the method that the class of an object selects.
 
+use crate::hir::span::{Offset, Spanned};
 use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::{Ranged, TextSize};
 
 use super::invocation::{Binding, Bound, Receiver, collect, keyword_item};
 use super::sequence::Sequence;
@@ -14,7 +14,6 @@ use super::{
     state::Kind,
     stmt,
 };
-use crate::analysis;
 use crate::hir::nodes::{CallNode, ExprNode, KeywordNode};
 use crate::rust_type::{Receivers, RustType};
 
@@ -23,7 +22,7 @@ impl Emitter<'_, '_> {
     // object or a class, given the class and the handle of the object.
     pub(super) fn select(
         &mut self,
-        at: TextSize,
+        at: Offset,
         value: &TokenStream,
         selector: Selector,
         mut emit: impl FnMut(&mut Self, usize, TokenStream) -> Result<Typed>,
@@ -196,7 +195,7 @@ impl Emitter<'_, '_> {
         // Each argument with its parameter in the general method, and its value.
         let mut values = Vec::new();
         for (position, &(index, arg)) in general_bound.iter().enumerate().skip(given) {
-            if analysis::unreachable(&self.model, arg.range()) {
+            if self.resolve().is_unreachable(arg.range()) {
                 values.push((index, arg, false, (quote!(unreachable!()), RustType::None)));
                 continue;
             }
@@ -431,7 +430,7 @@ pub(super) fn override_argument(
     index: usize,
     value: Typed,
     general: RustType,
-    at: &impl Ranged,
+    at: &impl Spanned,
 ) -> Result<Typed> {
     let target = sig.params[index];
     if general != RustType::Value && expr::casts(value.1, target) {

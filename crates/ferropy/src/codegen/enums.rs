@@ -1,10 +1,10 @@
 //! Emit the members of the classes that inherit from `enum.Enum`, and what
 //! such a class does as a container of them.
 
+use crate::hir::span::{Span, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange};
 
 use super::{
     Emitter, Shared, Unsupported,
@@ -120,7 +120,7 @@ impl Emitter<'_, '_> {
     // Emit `C(value)`.
     pub(super) fn member_by_value(
         &mut self,
-        call: &impl Ranged,
+        call: &impl Spanned,
         args: &[Operand],
         keywords: &[KeywordArg],
         class: usize,
@@ -147,7 +147,7 @@ impl Emitter<'_, '_> {
     // passes what every release takes as the value to look up, or nothing.
     pub(super) fn check_enum_call(
         &self,
-        call: &impl Ranged,
+        call: &impl Spanned,
         func: &Operand,
         args: &[Operand],
         keywords: &[KeywordArg],
@@ -222,7 +222,7 @@ impl Emitter<'_, '_> {
     pub(super) fn member_statement(
         &mut self,
         class: usize,
-        assign_target: Option<TextRange>,
+        assign_target: Option<Span>,
     ) -> Result<bool> {
         let Some(enumeration) = &self.classes.entries[class].enumeration else {
             return Ok(false);

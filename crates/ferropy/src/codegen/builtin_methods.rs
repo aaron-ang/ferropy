@@ -2,10 +2,10 @@
 //! them with evaluated arguments, and the functions that variables and
 //! containers hold.
 
+use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::expr::{self, Typed};
 use super::operands::Operand;
@@ -22,7 +22,7 @@ impl Emitter<'_, '_> {
     /// with arguments that are already evaluated, as a call of it does.
     pub(super) fn builtin_method(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         receiver: Typed,
         python: &str,
         name: &str,
@@ -59,7 +59,7 @@ impl Emitter<'_, '_> {
     /// the object that the read found: the statement and the receiver.
     pub(super) fn held_receiver(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         receiver: &Operand,
     ) -> Result<(TokenStream, Typed)> {
         let (value, ty) = self.value_operand(receiver)?;
@@ -77,7 +77,7 @@ impl Emitter<'_, '_> {
     /// takes tagged arguments.
     pub(super) fn stored_builtin_method(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         receiver_operand: &Operand,
         name: &str,
         taken: Option<Taken>,

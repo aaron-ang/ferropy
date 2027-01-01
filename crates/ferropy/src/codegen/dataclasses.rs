@@ -3,10 +3,10 @@
 
 use std::rc::Rc;
 
+use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::{
     Emitter, Signature, Unsupported,
@@ -54,7 +54,7 @@ pub(super) enum Given<'a> {
 
 impl<'a> Emitter<'a, '_> {
     // Declare the methods that the class at `index` generates.
-    pub(super) fn declare_generated(&mut self, index: usize, last_effect: TextSize) -> Result<()> {
+    pub(super) fn declare_generated(&mut self, index: usize, last_effect: Offset) -> Result<()> {
         for name in METHODS {
             if !self.classes.generates(index, name.into()) {
                 continue;
@@ -75,7 +75,7 @@ impl<'a> Emitter<'a, '_> {
         &mut self,
         index: usize,
         name: Dunder,
-        last_effect: TextSize,
+        last_effect: Offset,
     ) -> Result<Signature> {
         let object = self.program.classes.exact(index);
         let key = method_key(&self.classes.entries[index].key, name.into(), Role::Method);
@@ -218,7 +218,7 @@ impl<'a> Emitter<'a, '_> {
     pub(super) fn field_statement(
         &mut self,
         index: usize,
-        ann_assign_target: Option<TextRange>,
+        ann_assign_target: Option<Span>,
     ) -> Result<Option<Given<'a>>> {
         let Some(dataclass) = &self.classes.entries[index].dataclass else {
             return Ok(None);

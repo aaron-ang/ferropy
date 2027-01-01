@@ -1,10 +1,10 @@
 //! The arguments of builtin methods, matched to their parameters in the order
 //! Python evaluates them.
 
+use crate::hir::span::Offset;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::TextSize;
 
 use super::{Emitter, operands::Operand, sequence::Sequence};
 use crate::hir::resolve::builtins;
@@ -13,7 +13,7 @@ use crate::rust_type::RustType;
 /// A lowered keyword argument passed to a builtin function or method.
 pub(super) struct KeywordArg<'e> {
     pub(super) name: Option<&'e str>,
-    pub(super) start: TextSize,
+    pub(super) start: Offset,
     pub(super) value: Operand<'e>,
 }
 

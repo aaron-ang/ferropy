@@ -7,10 +7,10 @@
 //! the runtime a value that starts its own pass, because it reads some
 //! containers in another way than item by item.
 
+use crate::hir::span::Span;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use ruff_text_size::TextRange;
 
 use super::expr::{self, Typed};
 use super::operands::{IterForm, Operand};
@@ -181,7 +181,7 @@ impl Emitter<'_, '_> {
                 }
                 _ => range,
             },
-            _ => TextRange::default(),
+            _ => Span::default(),
         };
         let Some(pass) = self.pass(kind, place)? else {
             return Err(Unsupported::operation(
@@ -200,7 +200,7 @@ impl Emitter<'_, '_> {
     pub(super) fn source_of(
         &mut self,
         (value, ty): Typed,
-        range: TextRange,
+        range: Span,
         python: Option<String>,
     ) -> Result<TokenStream> {
         self.source(Kind::Typed(ty, range), value, python)

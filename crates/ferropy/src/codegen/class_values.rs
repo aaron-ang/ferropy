@@ -2,10 +2,10 @@
 //! object for a call of one, and the calls of a class that a variable, a
 //! container or a call result holds.
 
+use crate::hir::span::Spanned;
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::classes::{self, ClassGuard};
 use super::dispatch::{Callee, Passed, Selector};
@@ -114,7 +114,7 @@ impl Emitter<'_, '_> {
     // Read the attribute `name` of the class at `class`, one of `classes`.
     pub(super) fn read_through_class(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         (class, classes): (&TokenStream, &[usize]),
         name: &str,
         narrowed: RustType,
@@ -134,7 +134,7 @@ impl Emitter<'_, '_> {
     // Set the attribute `name` of the class at `class`, one of `classes`.
     pub(super) fn write_through_class(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         (class, classes): (&TokenStream, &[usize]),
         name: &str,
         (value, ty): Typed,
@@ -214,7 +214,7 @@ impl Emitter<'_, '_> {
     pub(super) fn call_later(
         &mut self,
         classes: impl IntoIterator<Item = usize>,
-        at: &impl Ranged,
+        at: &impl Spanned,
     ) {
         if self.uncalled.contains(&at.range()) {
             return;
@@ -226,7 +226,7 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn note_builtin_class(&mut self, kind: BuiltinClassAction, at: &impl Ranged) {
+    fn note_builtin_class(&mut self, kind: BuiltinClassAction, at: &impl Spanned) {
         match kind {
             BuiltinClassAction::Type => self.type_called_later(at),
             BuiltinClassAction::Dict => self.dict_called_later(at),
@@ -234,13 +234,13 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn type_called_later(&mut self, at: &impl Ranged) {
+    fn type_called_later(&mut self, at: &impl Spanned) {
         self.dict_called_later(at);
         self.call_later(0..self.classes.entries.len(), at);
     }
 
     // Emit a call of `type` with one argument, whose class code can call.
-    pub(super) fn class_of_value(&mut self, call: &impl Ranged, arg: &Operand) -> Result<Typed> {
+    pub(super) fn class_of_value(&mut self, call: &impl Spanned, arg: &Operand) -> Result<Typed> {
         self.check_origin_operand(arg)?;
         let ty = self.operand_type(arg)?;
         let held = if let RustType::Optional(held) = ty {

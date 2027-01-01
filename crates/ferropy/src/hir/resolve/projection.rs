@@ -2,11 +2,12 @@
 //! checks, quarantining the `TypeDisplayDetails` return-type workaround.
 
 use ruff_python_ast::{Expr, ExprAttribute, ExprSubscript};
-use ruff_text_size::{Ranged, TextRange, TextSize};
+use ruff_text_size::Ranged;
 use ty_python_semantic::types::{KnownClass, Type, TypeDetail, TypeDisplayDetails, UnionType};
 
 use super::Context;
 use crate::analysis::{self, aliases::InferredType, narrowing};
+use crate::hir::span::{Offset, Span};
 use crate::rust_type::{self, RustType};
 
 /// A built-in generic container kind whose type argument codegen queries.
@@ -31,8 +32,8 @@ impl ContainerKind {
 
 /// Failure when resolving a container item or attribute projection.
 pub(crate) enum ProjectionError {
-    MissingType(TextSize),
-    Unsupported { range: TextRange, construct: String },
+    MissingType(Offset),
+    Unsupported { range: Span, construct: String },
 }
 
 pub(crate) fn storage(ty: RustType) -> RustType {
@@ -62,7 +63,7 @@ pub(crate) fn check_attribute(
         return Ok(());
     }
     Err(ProjectionError::Unsupported {
-        range: attr.range(),
+        range: Span::from_text_range(attr.range()),
         construct: format!(
             "narrowing the attribute `{}`, which other code can change, without first \
              storing it in a local variable",
@@ -93,7 +94,7 @@ pub(crate) fn check_item(
         return Ok(());
     }
     Err(ProjectionError::Unsupported {
-        range: item.range(),
+        range: Span::from_text_range(item.range()),
         construct: "narrowing a mutable container item without proving its current kind".to_owned(),
     })
 }
@@ -149,7 +150,7 @@ pub(crate) fn type_argument(
     let env = ctx.model.program_environment();
     let ty = receiver
         .inferred_type(ctx.model)
-        .ok_or_else(|| ProjectionError::MissingType(receiver.start()))?;
+        .ok_or_else(|| ProjectionError::MissingType(Offset::from_text_size(receiver.start())))?;
     // `P.kwargs` has the bound `dict[str, Any]`, but its values are tagged.
     if position == 1 && rust_type::is_param_spec_attribute(db, ty) {
         return Ok(RustType::Value);
@@ -161,7 +162,7 @@ pub(crate) fn type_argument(
     let item = specialization.types(db)[position];
     ctx.rust_type(item)
         .map_err(|error| ProjectionError::Unsupported {
-            range: receiver.range(),
+            range: Span::from_text_range(receiver.range()),
             construct: format!("reading a mutable container item with {error}"),
         })
 }
@@ -252,7 +253,7 @@ fn held_items<'db>(
     let env = ctx.model.program_environment();
     let ty = container
         .inferred_type(ctx.model)
-        .ok_or_else(|| ProjectionError::MissingType(container.start()))?;
+        .ok_or_else(|| ProjectionError::MissingType(Offset::from_text_size(container.start())))?;
     let mut items = Vec::new();
     for member in rust_type::elements(db, ty) {
         let returned = ctx

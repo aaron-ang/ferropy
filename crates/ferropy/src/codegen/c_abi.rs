@@ -25,6 +25,10 @@ pub(crate) fn emit(
         ),
         Checked::Rejected(mut report, silenced, hir) => {
             if let Some(silenced) = silenced {
+                let silenced: Vec<_> = silenced
+                    .into_iter()
+                    .map(|(module, range)| (module, range.into_text_range()))
+                    .collect();
                 units::report_strict(program, &mut report, &silenced);
             }
             (None, hir, report)

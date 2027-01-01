@@ -1,10 +1,10 @@
 //! Functions that `Callable` parameters borrow, and the lambdas and functions
 //! that calls pass to those parameters.
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::classes;
 use super::dispatch;
@@ -523,7 +523,7 @@ impl Emitter<'_, '_> {
     // representation it takes. As in a call, an argument outside the
     // annotation's exact representation, such as a `bool` for `int`, takes
     // the wider one that keeps its kind.
-    fn fit(&self, value: Typed, target: RustType, at: &impl Ranged) -> Result<Typed> {
+    fn fit(&self, value: Typed, target: RustType, at: &impl Spanned) -> Result<Typed> {
         let (code, ty) = received(value, target)?;
         let fitted = if target.join(ty) == target {
             target

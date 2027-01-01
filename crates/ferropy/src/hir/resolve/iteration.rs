@@ -1,7 +1,6 @@
 //! Semantic queries for the iteration protocol and element type resolution.
 
 use ruff_python_ast::Expr;
-use ruff_text_size::TextRange;
 use ty_python_semantic::types::{KnownClass, Type};
 
 use super::{Context, ordering};
@@ -11,6 +10,7 @@ use crate::analysis::{
     enums::Enumeration,
     iterables::{self, Form},
 };
+use crate::hir::span::Span;
 use crate::rust_type::RustType;
 
 /// How an evaluated iterable starts a pass.
@@ -21,7 +21,7 @@ pub(crate) enum IterKind<'e> {
     View(&'e str),
     /// The items of a generator expression that its consumer iterates.
     Items,
-    Typed(RustType, TextRange),
+    Typed(RustType, Span),
 }
 
 /// The type that holds any argument an annotation admits, such as a `bool`

@@ -3,10 +3,10 @@
 
 use std::{collections::HashSet, mem};
 
+use crate::hir::span::{Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange};
 
 use super::{
     Emitter, exceptions,
@@ -30,7 +30,7 @@ struct Tested {
 }
 
 struct Capture<'e> {
-    name: (&'e str, TextRange),
+    name: (&'e str, Span),
     value: Typed,
 }
 
@@ -446,7 +446,7 @@ impl Emitter<'_, '_> {
         tested: &Tested,
         test: &mut Test<'e>,
     ) -> Result<()> {
-        let mut names: Vec<(&'e str, TextRange)> = Vec::new();
+        let mut names: Vec<(&'e str, Span)> = Vec::new();
         let mut branches = TokenStream::new();
         let mut conditions = Vec::new();
         for pattern in pattern.patterns() {

@@ -3,10 +3,10 @@
 
 use std::{collections::HashSet, rc::Rc};
 
+use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::arguments::KeywordArg;
 use super::class_values::BuiltinClassAction;
@@ -55,7 +55,7 @@ use crate::{
 pub(super) enum Operand<'e> {
     Expr(ExprNode<'e>),
     /// A value that is already evaluated, with where the code passes it.
-    Value(Typed, TextSize),
+    Value(Typed, Offset),
     /// A value that is already evaluated from an expression.
     Read(Typed, ExprNode<'e>),
     /// A value from an expression that a temporary holds, so that the code
@@ -89,17 +89,17 @@ impl<'e> Operand<'e> {
         }
     }
 
-    pub(super) fn start(&self) -> TextSize {
+    pub(super) fn start(&self) -> Offset {
         match self {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => expr.start(),
             Operand::Value(_, at) => *at,
         }
     }
 
-    pub(super) fn range(&self) -> TextRange {
+    pub(super) fn range(&self) -> Span {
         match self {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => expr.range(),
-            Operand::Value(_, at) => TextRange::empty(*at),
+            Operand::Value(_, at) => Span::empty(*at),
         }
     }
 
@@ -152,7 +152,7 @@ impl<'e> Operand<'e> {
         matches!(self, Operand::Expr(expr) if expr.is_sequence_target())
     }
 
-    pub(super) fn source_range(&self) -> Option<TextRange> {
+    pub(super) fn source_range(&self) -> Option<Span> {
         match self {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
                 Some(expr.range())
@@ -166,8 +166,8 @@ pub(super) fn positional_arg_nodes<'e>(args: &[ExprNode<'e>]) -> Vec<Operand<'e>
     args.iter().copied().map(Operand::Expr).collect()
 }
 
-impl Ranged for Operand<'_> {
-    fn range(&self) -> TextRange {
+impl Spanned for Operand<'_> {
+    fn span(&self) -> Span {
         Operand::range(self)
     }
 }
@@ -186,9 +186,9 @@ impl<'e> CallSite<'e> {
     }
 }
 
-impl Ranged for CallSite<'_> {
-    fn range(&self) -> TextRange {
-        self.0.range()
+impl Spanned for CallSite<'_> {
+    fn span(&self) -> Span {
+        self.0.span()
     }
 }
 
@@ -216,9 +216,9 @@ impl<'e> SubscriptSite<'e> {
     }
 }
 
-impl Ranged for SubscriptSite<'_> {
-    fn range(&self) -> TextRange {
-        self.0.range()
+impl Spanned for SubscriptSite<'_> {
+    fn span(&self) -> Span {
+        self.0.span()
     }
 }
 
@@ -232,9 +232,9 @@ impl<'e> StmtSite<'e> {
     }
 }
 
-impl Ranged for StmtSite<'_> {
-    fn range(&self) -> TextRange {
-        self.0.range()
+impl Spanned for StmtSite<'_> {
+    fn span(&self) -> Span {
+        self.0.span()
     }
 }
 
@@ -435,7 +435,7 @@ impl<'db> Emitter<'_, 'db> {
                 let value = self.value_operand(operand)?;
                 self.source_of(value, expr.range(), Some(self.python_type(*expr)))
             }
-            Operand::Value(value, at) => self.source_of(value.clone(), TextRange::empty(*at), None),
+            Operand::Value(value, at) => self.source_of(value.clone(), Span::empty(*at), None),
         }
     }
 
@@ -665,7 +665,7 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn builtin_method_target<'e>(
         &self,
         operand: &Operand<'e>,
-    ) -> Option<(TextRange, Operand<'e>, &'e str)> {
+    ) -> Option<(Span, Operand<'e>, &'e str)> {
         let Operand::Expr(expr) = operand else {
             return None;
         };
@@ -1097,7 +1097,7 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn async_operation_operand<'e>(
         &self,
         operand: &Operand<'e>,
-    ) -> Option<(TextRange, bool, AsyncKind, Operand<'e>, Vec<Operand<'e>>)> {
+    ) -> Option<(Span, bool, AsyncKind, Operand<'e>, Vec<Operand<'e>>)> {
         let Operand::Expr(expr) = operand else {
             return None;
         };
@@ -1516,7 +1516,7 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn coroutine_method_target<'e>(
         &self,
         operand: &Operand<'e>,
-    ) -> Option<(TextRange, Operand<'e>, &'e str)> {
+    ) -> Option<(Span, Operand<'e>, &'e str)> {
         let Operand::Expr(expr) = operand else {
             return None;
         };

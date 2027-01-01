@@ -6,10 +6,10 @@
 
 mod builtin;
 
+use crate::hir::span::Span;
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::TextRange;
 
 use super::{
     Emitter, Unsupported,
@@ -38,7 +38,7 @@ pub(super) struct Operand {
     pub(super) name: String,
     // The Python type of the source expression, when it has one.
     pub(super) described: Option<String>,
-    pub(super) range: Option<TextRange>,
+    pub(super) range: Option<Span>,
     pub(super) signed_literal: Option<i64>,
 }
 
@@ -61,7 +61,7 @@ impl Operand {
 // The operation of an expression or of an augmented assignment.
 #[derive(Clone, Copy)]
 pub(super) struct Operation {
-    pub(super) range: TextRange,
+    pub(super) range: Span,
     pub(super) kind: operators::Operation,
 }
 
@@ -81,7 +81,7 @@ impl Emitter<'_, '_> {
     pub(super) fn binary(
         &mut self,
         ctx: ExprContext,
-        range: TextRange,
+        range: Span,
         op: HirOperator,
         left_id: ExprId,
         right_id: ExprId,
@@ -247,7 +247,7 @@ impl Emitter<'_, '_> {
     // operand is an object. Its result is a `bool`.
     pub(super) fn object_ordering(
         &mut self,
-        range: TextRange,
+        range: Span,
         op: HirCmpOp,
         left: Operand,
         right: Operand,
@@ -264,7 +264,7 @@ impl Emitter<'_, '_> {
     // operator in the `TypeError` for a class that lacks the method.
     pub(super) fn object_unary(
         &mut self,
-        range: TextRange,
+        range: Span,
         dunder: Dunder,
         label: &str,
         (code, ty): Typed,

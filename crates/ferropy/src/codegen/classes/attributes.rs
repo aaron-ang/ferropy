@@ -4,7 +4,6 @@
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use ruff_text_size::Ranged;
 
 use super::{ClassGuard, description, narrow, reads_as_value};
 use crate::{
@@ -22,7 +21,10 @@ use crate::{
         projection::Consumption,
         stmt::{self, Source},
     },
-    hir::nodes::{AttrNode, AugAssignNode, ExprNode},
+    hir::{
+        nodes::{AttrNode, AugAssignNode, ExprNode},
+        span::Ranged,
+    },
     rust_type::{self, Class, Receivers, RustType, Union},
 };
 

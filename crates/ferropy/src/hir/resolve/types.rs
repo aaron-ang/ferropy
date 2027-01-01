@@ -4,13 +4,13 @@ use std::collections::HashSet;
 
 use anyhow::{Result, bail};
 use ruff_python_ast::{Expr, ExprCall, StmtFunctionDef};
-use ruff_text_size::TextRange;
 use ty_python_semantic::types::Type;
 
 use super::Context;
 use crate::analysis::{
     aliases::InferredType, class_patterns, dunder::Dunder, dynamic::Uses, exceptions,
 };
+use crate::hir::span::Span;
 use crate::rust_type::{self, Receivers, RustType, Union};
 
 /// What an annotation admits when its native representation holds other values too.
@@ -58,9 +58,9 @@ pub(crate) fn admitted_excluding_none(
 pub(crate) fn dynamic_target<'db>(
     ctx: &Context<'_, 'db>,
     uses: &Uses<'db>,
-    range: TextRange,
+    range: Span,
 ) -> Result<Option<(RustType, Option<Admitted>)>> {
-    let Some(&Some(target)) = uses.get(&range) else {
+    let Some(&Some(target)) = uses.get(&range.into_text_range()) else {
         return Ok(None);
     };
     let admitted = admitted_type(ctx, target);

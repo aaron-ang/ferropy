@@ -3,7 +3,6 @@
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::Ranged;
 
 use super::{description, narrow};
 use crate::{
@@ -14,6 +13,7 @@ use crate::{
         projection::Consumption,
         stmt,
     },
+    hir::span::Ranged,
     rust_type::{Class, RustType},
 };
 

@@ -5,7 +5,6 @@ use std::iter;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::quote;
-use ruff_text_size::{Ranged, TextSize};
 
 use super::{CALL, ClassGuard, new, original};
 use crate::{
@@ -26,7 +25,10 @@ use crate::{
         state::Kind,
         stored,
     },
-    hir::nodes::{AttrNode, CallNode, ExprNode},
+    hir::{
+        nodes::{AttrNode, CallNode, ExprNode},
+        span::{Ranged, TextSize},
+    },
     rust_type::{Class, Receivers, RustType, Union},
 };
 

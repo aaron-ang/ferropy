@@ -4,10 +4,10 @@ use std::{
     rc::Rc,
 };
 
+use crate::hir::span::{Offset, Span, Spanned};
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::comprehensions::Frame;
 use super::expr::{Admitted, Typed};
@@ -41,10 +41,10 @@ pub(super) struct Shared {
     // Whether a global's storage or a signature widened, which changes code
     // already emitted for other modules.
     pub(super) retry: bool,
-    pub(super) gated: Rc<Vec<Vec<TextRange>>>,
+    pub(super) gated: Rc<Vec<Vec<Span>>>,
     // The names of functions that did not declare in a rejected program,
     // by module. Their bodies are only checked.
-    pub(super) undeclared: Rc<Vec<(usize, TextRange)>>,
+    pub(super) undeclared: Rc<Vec<(usize, Span)>>,
     // The storage of the attributes of each class's instances, by class and
     // name, each with its slot.
     pub(super) attributes: Rc<HashMap<(usize, String), (usize, RustType)>>,
@@ -82,7 +82,7 @@ impl Shared {
     pub(super) fn new(
         program: &Program,
         classes: &Classes,
-        gated: Vec<Vec<TextRange>>,
+        gated: Vec<Vec<Span>>,
         kind: Crate,
     ) -> Self {
         Self {
@@ -136,7 +136,7 @@ pub(super) struct Signature {
     pub(super) module: usize,
     pub(super) name: String,
     // End of the last statement before this def that could call a function.
-    pub(super) last_effect: TextSize,
+    pub(super) last_effect: Offset,
     pub(super) index: usize,
     // Whether the def is in a block, which binds the name only on the paths
     // that run it.
@@ -305,7 +305,7 @@ impl Signature {
 #[derive(Clone)]
 pub(super) struct ClassParameter {
     pub(super) name: String,
-    pub(super) range: TextRange,
+    pub(super) range: Span,
 }
 
 impl ClassParameter {
@@ -332,7 +332,7 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) class_parameter: Option<ClassParameter>,
     // The expressions whose class value the code around them only compares,
     // tests or names, so that no call reaches the class through it.
-    pub(super) uncalled: Rc<HashSet<TextRange>>,
+    pub(super) uncalled: Rc<HashSet<Span>>,
     // The types that the values of type `Any` must have where code uses them.
     pub(super) dynamic: Rc<Uses<'db>>,
     pub(super) functions: Rc<HashMap<String, Signature>>,
@@ -391,14 +391,14 @@ pub(super) struct Emitter<'a, 'db> {
     // The comprehension variables that a stored generator reads after their
     // comprehension goes on, each by where the comprehension first binds it,
     // with the type that its cell holds.
-    pub(super) shared_targets: HashMap<TextRange, RustType>,
+    pub(super) shared_targets: HashMap<Span, RustType>,
     // The number of comprehensions around the innermost stored generator, whose
     // variables may change before the generator reads them.
     pub(super) stored_depth: usize,
     pub(super) rejected: Vec<Unsupported>,
     // Statements in a rejected program that the emitter failed on without a
     // rejection, so their units fall back.
-    pub(super) silenced: Vec<TextRange>,
+    pub(super) silenced: Vec<Span>,
     // Names that rejected statements assign, until another assignment
     // binds them. Operations of them take ty's type and emit a placeholder.
     pub(super) poisoned: HashSet<String>,
@@ -484,7 +484,7 @@ impl<'db> Emitter<'_, 'db> {
         }
     }
 
-    pub(super) fn location(&self, offset: TextSize) -> String {
+    pub(super) fn location(&self, offset: Offset) -> String {
         self.resolve().location(offset)
     }
 
@@ -510,7 +510,7 @@ impl<'db> Emitter<'_, 'db> {
         result.map(|()| block)
     }
 
-    pub(super) fn ty(&self, node: &(impl InferredType + Ranged)) -> Result<RustType> {
+    pub(super) fn ty(&self, node: &(impl InferredType + Spanned)) -> Result<RustType> {
         self.resolve().ty(node)
     }
 

@@ -3,10 +3,10 @@
 
 use std::rc::Rc;
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::{
     Emitter, Signature, Unsupported,
@@ -278,7 +278,7 @@ impl Emitter<'_, '_> {
     // Reject a read at `node` of a module that `module` binds as `name` more
     // than once in an import cycle, where the read can run between them. Uses
     // of a module resolve to the last one.
-    fn check_reexport(&self, module: usize, name: &str, node: &impl Ranged) -> Result<()> {
+    fn check_reexport(&self, module: usize, name: &str, node: &impl Spanned) -> Result<()> {
         resolve::check_reexport(&self.resolve(), module, name, node.range()).map_err(reject_import)
     }
 
@@ -562,7 +562,7 @@ impl Emitter<'_, '_> {
     // `verb` names what the code does with the function in a rejection.
     pub(super) fn imported_function(
         &mut self,
-        call: &impl Ranged,
+        call: &impl Spanned,
         name: NameNode<'_>,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {

@@ -6,9 +6,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::{Result, bail};
-use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use proc_macro2::{Ident, TokenStream, TokenTree};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange};
 use syn::Lifetime;
 
 use super::loops::Head;
@@ -26,6 +25,7 @@ use crate::hir::{
         OwnedNameNode, SetCompNode,
     },
     ops::HirPythonVersion,
+    span::{Span, Spanned},
 };
 use crate::rust_type::RustType;
 
@@ -46,8 +46,8 @@ struct Target {
 
 impl Target {
     // Where the comprehension first binds the name, which identifies it.
-    fn key(&self) -> Option<TextRange> {
-        self.bindings.first().map(Ranged::range)
+    fn key(&self) -> Option<Span> {
+        self.bindings.first().map(Spanned::range)
     }
 }
 
@@ -480,7 +480,7 @@ impl Emitter<'_, '_> {
         body: &TokenStream,
         depth: usize,
         outer: &HashSet<String>,
-        range: TextRange,
+        range: Span,
     ) -> Result<TokenStream> {
         let mut captured = BTreeSet::new();
         captures(
@@ -493,9 +493,9 @@ impl Emitter<'_, '_> {
         captured
             .retain(|name| !is_local(name) || self.locals.values().any(|local| local.id() == name));
         let clones = captured.iter().map(|name| {
-            let id = Ident::new(name, Span::call_site());
+            let id = Ident::new(name, proc_macro2::Span::call_site());
             let value = if is_local(name) {
-                self.ownership.read(id.clone(), range)
+                self.ownership.read(id.clone(), range.into_text_range())
             } else {
                 quote!(#id.clone())
             };

@@ -1,9 +1,9 @@
 use std::iter;
 
+use crate::hir::span::Spanned;
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::Ranged;
 
 use super::attributes;
 use super::expr::{self, Typed};
@@ -267,7 +267,7 @@ impl Emitter<'_, '_> {
     // rejection.
     pub(super) fn module_attribute_function(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         attr: AttrNode<'_>,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {
@@ -311,7 +311,7 @@ impl Emitter<'_, '_> {
     // rejected.
     pub(super) fn named_function(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: NameNode<'_>,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {
@@ -352,7 +352,7 @@ impl Emitter<'_, '_> {
     // that its def has run.
     fn module_function(
         &mut self,
-        call: &impl Ranged,
+        call: &impl Spanned,
         name: NameNode<'_>,
         verb: &str,
     ) -> Result<(Signature, Option<TokenStream>)> {
@@ -472,7 +472,7 @@ impl Emitter<'_, '_> {
     )]
     pub(super) fn method_of(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         receiver: &Operand,
         python: &str,
         name: &str,
@@ -612,7 +612,7 @@ impl Emitter<'_, '_> {
     // any other call.
     fn object_builtin(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: &str,
         args: &[Operand],
         inferred: RustType,
@@ -699,7 +699,7 @@ impl Emitter<'_, '_> {
     }
 
     // Emit `divmod(a, b)`.
-    fn divmod_call(&mut self, node: &impl Ranged, a: &Operand, b: &Operand) -> Result<Typed> {
+    fn divmod_call(&mut self, node: &impl Spanned, a: &Operand, b: &Operand) -> Result<Typed> {
         if self.object_operand(a) || self.object_operand(b) {
             return Err(Unsupported::planned(node, "`divmod` on an object"));
         }
@@ -722,7 +722,7 @@ impl Emitter<'_, '_> {
     // Emit `pow(base, exp)` or `pow(base, exp, mod)`.
     fn pow_call(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         base: &Operand,
         exp: &Operand,
         modulus: Option<&Operand>,
@@ -857,7 +857,7 @@ impl Emitter<'_, '_> {
     // Emit `complex(value)` or `complex(real, imaginary)`.
     fn complex_call(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         value: &Operand,
         imaginary: Option<&Operand>,
     ) -> Result<TokenStream> {
@@ -893,7 +893,7 @@ impl Emitter<'_, '_> {
     // object's methods serve in `object_builtin`.
     fn iteration(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: &str,
         args: &[Operand],
         inferred: RustType,
@@ -952,7 +952,7 @@ impl Emitter<'_, '_> {
     // method of an object gives it.
     pub(super) fn builtin(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: &str,
         args: &[Operand],
         inferred: RustType,
@@ -1196,7 +1196,7 @@ impl Emitter<'_, '_> {
 
     fn number_or_char_builtin(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         name: &str,
         args: &[Operand],
         inferred: RustType,

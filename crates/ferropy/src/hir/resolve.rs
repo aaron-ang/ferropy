@@ -29,7 +29,7 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_python_stdlib::{builtins as stdlib_builtins, identifiers};
-use ruff_text_size::{Ranged, TextRange, TextSize};
+use ruff_text_size::TextRange;
 use ty_python_semantic::types::Type;
 
 use super::nodes::{
@@ -38,6 +38,7 @@ use super::nodes::{
     StmtSliceNode, TryNode, WithItemNode, WithNode,
 };
 use super::ops::HirPythonVersion;
+use super::span::{Offset, Span, Spanned};
 
 use crate::analysis::{
     self, Model as AnalysisModel,
@@ -87,7 +88,7 @@ pub(crate) fn is_identifier(name: &str) -> bool {
 }
 
 /// Return the `(module_name, range)` pairs for runtime imports in `module`.
-pub(crate) fn runtime_import_names<'a>(module: &'a Module<'_>) -> Vec<(&'a str, TextRange)> {
+pub(crate) fn runtime_import_names<'a>(module: &'a Module<'_>) -> Vec<(&'a str, Span)> {
     let mut found = Vec::new();
     for (stmt, _) in program::runtime_imports(module.parsed.suite(), &module.dead) {
         match stmt {
@@ -96,7 +97,7 @@ pub(crate) fn runtime_import_names<'a>(module: &'a Module<'_>) -> Vec<(&'a str, 
                     import
                         .names
                         .iter()
-                        .map(|alias| (alias.name.as_str(), alias.range())),
+                        .map(|alias| (alias.name.as_str(), alias.span())),
                 );
             }
             Stmt::ImportFrom(import) if import.level == 0 => {
@@ -104,7 +105,7 @@ pub(crate) fn runtime_import_names<'a>(module: &'a Module<'_>) -> Vec<(&'a str, 
                     import
                         .module
                         .iter()
-                        .map(|name| (name.as_str(), name.range())),
+                        .map(|name| (name.as_str(), name.span())),
                 );
             }
             _ => {}
@@ -130,8 +131,9 @@ pub(crate) struct Context<'a, 'db> {
 }
 
 impl<'a, 'db> Context<'a, 'db> {
-    pub(crate) fn location(&self, offset: TextSize) -> String {
-        let position = diagnostics::position(self.model.db(), self.model.file(), offset);
+    pub(crate) fn location(&self, offset: Offset) -> String {
+        let position =
+            diagnostics::position(self.model.db(), self.model.file(), offset.into_text_size());
         format!("{}:{position}", self.program.modules[self.module].path)
     }
 
@@ -160,11 +162,13 @@ impl<'a, 'db> Context<'a, 'db> {
         rust_type::to_rust_type(self.model.db(), &environment, classes, ty)
     }
 
-    pub(crate) fn ty(&self, node: &(impl InferredType + Ranged)) -> Result<RustType> {
+    pub(crate) fn ty(&self, node: &(impl InferredType + Spanned)) -> Result<RustType> {
         let ty = node
             .inferred_type(self.model)
             .ok_or_else(|| anyhow!("{}: missing type", self.location(node.start())))?;
-        if managers::opaque_type(self.model, ty) && self.exit_parameter(node.range()) {
+        if managers::opaque_type(self.model, ty)
+            && self.exit_parameter(node.span().into_text_range())
+        {
             return Ok(RustType::Exception.optional());
         }
         self.rust_type(ty)
@@ -194,7 +198,7 @@ impl<'a, 'db> Context<'a, 'db> {
             statement
                 .as_function_def_stmt()
                 .filter(|def| def.name.parse::<Dunder>().is_ok_and(Dunder::exits))
-                .filter(|def| def.range().contains_range(range))
+                .filter(|def| def.span().into_text_range().contains_range(range))
         });
         let Some(exit) = exit else {
             return false;
@@ -205,7 +209,7 @@ impl<'a, 'db> Context<'a, 'db> {
             .filter_map(|param| Some((param.name(), param.annotation()?)))
             .filter(|(_, annotation)| managers::opaque_annotation(self.model, annotation))
             .any(|(name, annotation)| {
-                annotation.range() == range || name.as_str() == &source[range]
+                annotation.span().into_text_range() == range || name.as_str() == &source[range]
             })
     }
 
@@ -330,7 +334,7 @@ impl<'a, 'db> Context<'a, 'db> {
         })
     }
 
-    pub(crate) fn pattern_capture_type(&self, name: &str, range: TextRange) -> RustType {
+    pub(crate) fn pattern_capture_type(&self, name: &str, range: Span) -> RustType {
         struct Reads<'e> {
             name: &'e str,
             found: Vec<&'e ExprName>,
@@ -346,6 +350,7 @@ impl<'a, 'db> Context<'a, 'db> {
                 visitor::walk_expr(self, expr);
             }
         }
+        let range = range.into_text_range();
         let db = self.model.db();
         let parsed = &self.program.modules[self.module].parsed;
         let mut reads = Reads {
@@ -362,7 +367,8 @@ impl<'a, 'db> Context<'a, 'db> {
                     .is_some_and(|reaching| {
                         reaching.definitions().iter().any(|definition| {
                             definition.file(db) == self.model.file()
-                                && definition.focus_range(db, parsed).range() == range
+                                && definition.focus_range(db, parsed).span().into_text_range()
+                                    == range
                         })
                     })
             })
@@ -371,14 +377,11 @@ impl<'a, 'db> Context<'a, 'db> {
             .unwrap_or(RustType::Value)
     }
 
-    pub(crate) fn pattern_captures<'e>(
-        &self,
-        pattern: PatternNode<'e>,
-    ) -> Vec<(&'e str, TextRange)> {
+    pub(crate) fn pattern_captures<'e>(&self, pattern: PatternNode<'e>) -> Vec<(&'e str, Span)> {
         let _ = self;
         named::captures(pattern.0)
             .into_iter()
-            .map(|id| (id.id.as_str(), id.range()))
+            .map(|id| (id.id.as_str(), id.span()))
             .collect()
     }
 
@@ -529,8 +532,8 @@ impl<'a, 'db> Context<'a, 'db> {
         analysis::classes::generic_base(self.model, expr.0)
     }
 
-    pub(crate) fn is_unreachable(&self, range: TextRange) -> bool {
-        analysis::unreachable(self.model, range)
+    pub(crate) fn is_unreachable(&self, range: Span) -> bool {
+        analysis::unreachable(self.model, range.into_text_range())
     }
 
     pub(crate) fn reads_alias_name(&self, name: NameNode<'_>) -> bool {
@@ -558,23 +561,23 @@ impl<'a, 'db> Context<'a, 'db> {
         rust_type::holds_only_objects(self.model.db(), &environment, classes, ty)
     }
 
-    pub(crate) fn names_class_parameter(&self, name: NameNode<'_>, range: TextRange) -> bool {
+    pub(crate) fn names_class_parameter(&self, name: NameNode<'_>, range: Span) -> bool {
         let parsed = &self.program.modules[self.module].parsed;
-        analysis::names_parameter(self.model, parsed, name.0, range)
+        analysis::names_parameter(self.model, parsed, name.0, range.into_text_range())
     }
 
     pub(crate) fn can_read_class_parameter(
         &self,
         name: NameNode<'_>,
         param_name: &str,
-        range: TextRange,
+        range: Span,
     ) -> bool {
         let parsed = &self.program.modules[self.module].parsed;
         analysis::can_read_parameter(
             self.model,
             parsed,
             name.0,
-            &ruff_python_ast::Identifier::new(param_name.to_owned(), range),
+            &ruff_python_ast::Identifier::new(param_name.to_owned(), range.into_text_range()),
         )
     }
 
@@ -625,17 +628,17 @@ impl<'a, 'db> Context<'a, 'db> {
         analysis::stored_names(stmt.0)
     }
 
-    pub(crate) fn stmt_is_gated(&self, stmt: StmtNode<'_>, gated: &[TextRange]) -> bool {
-        struct Nested(Vec<TextRange>);
+    pub(crate) fn stmt_is_gated(&self, stmt: StmtNode<'_>, gated: &[Span]) -> bool {
+        struct Nested(Vec<Span>);
         impl<'e> Visitor<'e> for Nested {
             fn visit_stmt(&mut self, stmt: &'e Stmt) {
-                self.0.push(stmt.range());
+                self.0.push(stmt.span());
             }
         }
         let _ = self;
         let mut nested = Nested(Vec::new());
         visitor::walk_stmt(&mut nested, stmt.0);
-        let outer = stmt.range();
+        let outer = stmt.span();
         gated.iter().any(|&range| {
             range.contains_range(outer)
                 || (outer.contains_range(range)

@@ -1,9 +1,9 @@
 //! Emit the names of the standard library modules that the runtime provides.
 
+use crate::hir::span::{Span, Spanned};
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextRange};
 
 use super::{
     Emitter, Unsupported,
@@ -91,7 +91,7 @@ fn is_prod(function: &Function) -> bool {
 }
 
 // Reject `callee`, which reads a function that is not a value.
-fn unread(callee: &impl Ranged, function: &Function) -> anyhow::Error {
+fn unread(callee: &impl Spanned, function: &Function) -> anyhow::Error {
     Unsupported::operation(callee, format!("`{}` as a value", function.name))
 }
 
@@ -112,7 +112,7 @@ impl Emitter<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn library_function_call(
         &mut self,
-        node: &(impl Ranged + InferredType),
+        node: &(impl Spanned + InferredType),
         target: &Operand,
         args: Vec<Operand<'_>>,
         keywords: Vec<KeywordArg<'_>>,
@@ -146,7 +146,7 @@ impl Emitter<'_, '_> {
     // Reject a function value that multiplies its items, in a program that
     // defines multiplication. The items have no known type, and the runtime
     // cannot call the operator methods of an object.
-    fn check_multiplies(&self, function: &Function, range: TextRange) -> Result<()> {
+    fn check_multiplies(&self, function: &Function, range: Span) -> Result<()> {
         let multiplies = function.module == "math" && matches!(function.name, "prod" | "sumprod");
         if multiplies && (self.defines(Dunder::Mul) || self.defines(Dunder::RMul)) {
             return Err(Unsupported::operation(
@@ -164,7 +164,7 @@ impl Emitter<'_, '_> {
     // order the call writes them.
     fn matched<'e>(
         &self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         args: Vec<Operand<'e>>,
         keywords: Vec<KeywordArg<'e>>,
         function: &Function,
@@ -203,7 +203,7 @@ impl Emitter<'_, '_> {
     // are already evaluated. Each argument is converted by its parameter.
     pub(super) fn library_call(
         &mut self,
-        callee: &impl Ranged,
+        callee: &impl Spanned,
         function: &Function,
         args: Vec<Operand>,
     ) -> Result<Typed> {
@@ -385,7 +385,7 @@ impl Emitter<'_, '_> {
     // calls reach it by path. A name the runtime lacks is rejected already.
     pub(super) fn library_import(
         &mut self,
-        aliases: &[(&str, &str, TextRange)],
+        aliases: &[(&str, &str, Span)],
         module: &str,
     ) -> Result<()> {
         for &(original, bound, range) in aliases {

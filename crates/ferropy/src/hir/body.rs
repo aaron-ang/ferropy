@@ -12,10 +12,10 @@ use ruff_python_ast::{
     Stmt, StmtAnnAssign, StmtAssert, StmtAssign, StmtAugAssign, StmtClassDef, StmtFor,
     StmtFunctionDef, StmtIf, StmtMatch, StmtRaise, StmtTry, StmtWhile, StmtWith,
 };
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::Ranged;
 
 pub(crate) use super::expr::{ExprId, HirExpr, HirExprNode};
-use super::{expr, ops::HirOperator, resolve::Context, unwind::HirUnwind};
+use super::{expr, ops::HirOperator, resolve::Context, span::Span, unwind::HirUnwind};
 use crate::analysis::{
     self,
     aliases::{self, TypeName},
@@ -103,7 +103,7 @@ impl<'a> HirBody<'a> {
 /// A lowered statement node in [`HirBody`].
 #[derive(Clone)]
 pub(crate) struct HirStmtNode<'a> {
-    pub(crate) range: TextRange,
+    pub(crate) range: Span,
     pub(crate) kind: HirStmt<'a>,
     /// Original AST statement, kept for gated-range / diagnostic checks.
     pub(crate) ast: &'a Stmt,
@@ -286,7 +286,7 @@ impl<'a> Builder<'a, '_, '_> {
 
     fn alloc_stmt(&mut self, stmt: &'a Stmt, kind: HirStmt<'a>) -> StmtId<'a> {
         self.stmts.alloc(HirStmtNode {
-            range: stmt.range(),
+            range: Span::from_text_range(stmt.range()),
             kind,
             ast: stmt,
         })

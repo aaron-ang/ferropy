@@ -22,7 +22,6 @@ use std::rc::Rc;
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use ruff_text_size::{Ranged, TextSize};
 
 pub(super) use structs::define;
 
@@ -43,6 +42,7 @@ use crate::{
     hir::{
         nodes::{ExprNode, NameNode},
         resolve::classes as resolve_classes,
+        span::{Ranged, TextSize},
     },
     rust_type::{Class, Receivers, RustType, Union},
 };
