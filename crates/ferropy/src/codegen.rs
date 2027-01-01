@@ -63,6 +63,7 @@ use std::{
     error::Error,
     fmt,
     path::PathBuf,
+    rc::Rc,
     slice,
 };
 
@@ -76,7 +77,7 @@ use ruff_db::{
 use ruff_python_ast::{PythonVersion, Stmt};
 use ruff_python_stdlib::identifiers;
 use ruff_text_size::{Ranged, TextRange};
-use ty_module_resolver::{ImportingFile, ModuleName};
+use ty_module_resolver::ModuleName;
 
 pub(crate) use self::expr::signed_literal;
 use self::module::{declare_globals, emit_module, identifiers, reads_functions, runtime_imports};
@@ -706,7 +707,7 @@ fn programs<'db>(
             for (stmt, _) in
                 program::doctests::imports(module.parsed.suite(), &module.dead, version)
             {
-                for name in doctest_names(db, importing, &stmt) {
+                for name in program::imported_names(db, importing, &stmt) {
                     if let Some(local) = third_party::local(db, root, importing, &name)
                         .and_then(|module| module.file(db))
                         && loaded.insert(local)
@@ -765,44 +766,6 @@ fn runs_doctests(programs: &[Program]) -> bool {
         .iter()
         .flat_map(|program| &program.modules)
         .any(|module| program::doctests::runs(module.parsed.suite(), &module.dead))
-}
-
-// The modules an import statement in `file` names, packages first.
-fn doctest_names(db: &TranspilerDb, file: File, stmt: &Stmt) -> Vec<ModuleName> {
-    let names: Vec<ModuleName> = match stmt {
-        Stmt::Import(import) => import
-            .names
-            .iter()
-            .filter_map(|alias| ModuleName::new(alias.name.as_str()))
-            .collect(),
-        Stmt::ImportFrom(import) => {
-            let importing = ImportingFile::File(file, db.program().resolver_environment(db));
-            let Ok(base) = ModuleName::from_import_statement(db, importing, import) else {
-                return Vec::new();
-            };
-            let mut names = vec![base.clone()];
-            names.extend(
-                import
-                    .names
-                    .iter()
-                    .filter_map(|alias| ModuleName::new(alias.name.as_str()))
-                    .map(|name| base.join(&name)),
-            );
-            names
-        }
-        _ => Vec::new(),
-    };
-    let mut ordered = Vec::new();
-    for name in names {
-        let mut chain: Vec<ModuleName> = name.ancestors().collect();
-        chain.reverse();
-        for ancestor in chain {
-            if !ordered.contains(&ancestor) {
-                ordered.push(ancestor);
-            }
-        }
-    }
-    ordered
 }
 
 // Whether the program runs on the free-threaded build of `version`. A release
@@ -936,14 +899,14 @@ fn emit<'db>(
             emitter.find_constants(&suite);
         }
         emitter.declare_all(&suite)?;
-        let functions = emitter.functions;
-        shared.signatures.push(functions);
+        let functions = Rc::unwrap_or_clone(emitter.functions);
+        Rc::make_mut(&mut shared.signatures).push(functions);
     }
     // Re-emit after widening storage or signatures, or demoting constants.
     // Each transition moves up a finite lattice, so retries terminate.
     let emitted = loop {
         shared.retry = false;
-        shared.unshared.clear();
+        shared.unshared = Rc::default();
         let mut emitted = Vec::new();
         for index in 0..program.modules.len() {
             emitted.push(emit_module(program, index, classes, &mut shared)?);

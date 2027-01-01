@@ -1,13 +1,16 @@
 use std::{borrow::Cow, mem};
 
+use ruff_db::files::File;
 use ruff_python_ast::{
     Alias, Expr, PythonVersion, Stmt, StmtImportFrom,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
 
+use ty_module_resolver::{ImportingFile, ModuleName};
+
 use super::doctests;
-use crate::analysis::dead::Dead;
+use crate::{analysis::dead::Dead, db::TranspilerDb};
 
 /// Which nested import statements [`import_statements`] returns.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,6 +121,45 @@ pub(crate) fn bound_name(alias: &Alias, from: bool) -> &str {
         None if from => alias.name.as_str(),
         None => alias.name.split('.').next().unwrap_or_default(),
     }
+}
+
+/// Return the modules that an import statement in `file` can name, each package
+/// before its submodules.
+pub(crate) fn imported_names(db: &TranspilerDb, file: File, stmt: &Stmt) -> Vec<ModuleName> {
+    let names: Vec<ModuleName> = match stmt {
+        Stmt::Import(import) => import
+            .names
+            .iter()
+            .filter_map(|alias| ModuleName::new(alias.name.as_str()))
+            .collect(),
+        Stmt::ImportFrom(import) => {
+            let importing = ImportingFile::File(file, db.program().resolver_environment(db));
+            let Ok(base) = ModuleName::from_import_statement(db, importing, import) else {
+                return Vec::new();
+            };
+            let mut names = vec![base.clone()];
+            names.extend(
+                import
+                    .names
+                    .iter()
+                    .filter_map(|alias| ModuleName::new(alias.name.as_str()))
+                    .map(|name| base.join(&name)),
+            );
+            names
+        }
+        _ => Vec::new(),
+    };
+    let mut ordered = Vec::new();
+    for name in names {
+        let mut chain: Vec<ModuleName> = name.ancestors().collect();
+        chain.reverse();
+        for ancestor in chain {
+            if !ordered.contains(&ancestor) {
+                ordered.push(ancestor);
+            }
+        }
+    }
+    ordered
 }
 
 #[cfg(test)]

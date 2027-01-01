@@ -2,6 +2,8 @@
 //! object for a call of one, and the calls of a class that a variable, a
 //! container or a call result holds.
 
+use std::rc::Rc;
+
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -302,7 +304,7 @@ impl Emitter<'_, '_> {
     // through the items of those that are displays.
     pub(super) fn only_inspects<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) {
         for expr in exprs {
-            self.uncalled.insert(expr.range());
+            Rc::make_mut(&mut self.uncalled).insert(expr.range());
             if let Expr::Tuple(_) | Expr::List(_) | Expr::Set(_) = expr {
                 let items = match expr {
                     Expr::Tuple(tuple) => &tuple.elts,

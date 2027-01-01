@@ -10,7 +10,7 @@
 //! under names that no Python name can spell. Methods are functions like
 //! any other, which take the instance first.
 
-use std::{collections::HashMap, iter};
+use std::{collections::HashMap, iter, rc::Rc};
 
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, TokenStream};
@@ -938,7 +938,9 @@ impl Emitter<'_, '_> {
             self.shared.signatures[class.module].get(&key).cloned()
         }?;
         // A copy that no code has called yet is not emitted.
-        if owner != concrete && self.shared.inherited.insert((class.module, key)) {
+        let copy = (class.module, key);
+        if owner != concrete && !self.shared.inherited.contains(&copy) {
+            Rc::make_mut(&mut self.shared.inherited).insert(copy);
             self.shared.retry = true;
         }
         Some(sig)
@@ -1792,16 +1794,15 @@ impl Emitter<'_, '_> {
         let home = self.classes.home(class, name);
         let shared = &mut *self.shared;
         let count = shared.attributes.len();
-        let entry = shared
-            .attributes
-            .entry((home, name.to_owned()))
-            .or_insert((count, ty));
-        let joined = entry.1.join(ty);
-        if joined != entry.1 {
-            entry.1 = joined;
-            shared.retry = true;
+        let key = (home, name.to_owned());
+        let stored = shared.attributes.get(&key).copied();
+        let (slot, storage) = stored.unwrap_or((count, ty));
+        let joined = storage.join(ty);
+        if stored != Some((slot, joined)) {
+            shared.retry |= stored.is_some();
+            Rc::make_mut(&mut shared.attributes).insert(key, (slot, joined));
         }
-        (format_ident!("a{}", entry.0), joined)
+        (format_ident!("a{slot}"), joined)
     }
 
     // The path and storage of the value that the body of `class` gives
@@ -1859,7 +1860,7 @@ impl Emitter<'_, '_> {
                 rt::ExceptionKind::AttributeError,
                 None
             ));
-            return Ok((quote!(return Err(#missing)), RustType::Value));
+            return Ok((expr::raised(&missing, RustType::Value), RustType::Value));
         };
         let scope = self.program.classes.scope(Some(class.index));
         let environment = self.model.program_environment();

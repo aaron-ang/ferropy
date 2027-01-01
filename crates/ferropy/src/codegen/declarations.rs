@@ -1,6 +1,6 @@
 //! Collect signatures before bodies so recursive calls resolve.
 
-use std::{collections::HashSet, ptr, slice};
+use std::{collections::HashSet, ptr, rc::Rc, slice};
 
 use anyhow::{Result, anyhow, bail};
 
@@ -87,7 +87,7 @@ impl Emitter<'_, '_> {
             stored: false,
             coroutine: None,
         };
-        self.functions.insert(class.name.to_string(), signature);
+        Rc::make_mut(&mut self.functions).insert(class.name.to_string(), signature);
         // Each class that inherits a method has its own copy, whose `self` has
         // the type of that class's objects.
         for concrete in self.program.classes.family(index).collect::<Vec<_>>() {
@@ -110,7 +110,7 @@ impl Emitter<'_, '_> {
                 let key =
                     classes::method_key(&owner_class.statement.name, name.into(), Role::Method);
                 let key = classes::copy_key(key, owner, index);
-                self.shared.inherited.insert((owner_class.module, key));
+                Rc::make_mut(&mut self.shared.inherited).insert((owner_class.module, key));
             }
         }
         Ok(())
@@ -155,7 +155,7 @@ impl Emitter<'_, '_> {
         if !self.shared.rejected() {
             return Err(error);
         }
-        self.shared.undeclared.push((self.module, def.name.range()));
+        Rc::make_mut(&mut self.shared.undeclared).push((self.module, def.name.range()));
         Ok(false)
     }
 
@@ -287,7 +287,7 @@ impl Emitter<'_, '_> {
             stored: false,
             coroutine: Coroutine::of(def, &key),
         };
-        self.functions.insert(key, signature);
+        Rc::make_mut(&mut self.functions).insert(key, signature);
         Ok(())
     }
 }

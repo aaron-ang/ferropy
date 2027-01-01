@@ -1,6 +1,6 @@
 //! Assign stable slots and emit declarations for Python function locals.
 
-use std::{collections::HashSet, mem};
+use std::{collections::HashSet, mem, rc::Rc};
 
 use anyhow::{Result, bail};
 use proc_macro2::{Ident, TokenStream};
@@ -579,20 +579,20 @@ impl Emitter<'_, '_> {
     // creating it with storage for `ty` on first use.
     pub(super) fn global(&mut self, module: usize, name: &str, ty: RustType) -> Typed {
         let shared = &mut *self.shared;
-        let (slot, storage) = *shared
-            .globals
-            .entry((module, name.to_owned()))
-            .or_insert_with(|| {
-                // A module binds a name without a value only once a slot
-                // exists, so emit an earlier module again.
-                shared.retry |= module < self.module && ty == RustType::None;
-                // The entry kept the name in a local, so nothing stores it
-                // here. Emit the entry again to store it.
-                shared.retry |= module == 0 && shared.unshared.contains(name);
-                let slots = shared.slots.entry(module).or_default();
-                *slots += 1;
-                (*slots - 1, ty)
-            });
+        let key = (module, name.to_owned());
+        let (slot, storage) = shared.globals.get(&key).copied().unwrap_or_else(|| {
+            // A module binds a name without a value only once a slot
+            // exists, so emit an earlier module again.
+            shared.retry |= module < self.module && ty == RustType::None;
+            // The entry kept the name in a local, so nothing stores it
+            // here. Emit the entry again to store it.
+            shared.retry |= module == 0 && shared.unshared.contains(name);
+            let slots = shared.slots.entry(module).or_default();
+            *slots += 1;
+            let global = (*slots - 1, ty);
+            Rc::make_mut(&mut shared.globals).insert(key, global);
+            global
+        });
         let id = format_ident!("G{slot}");
         let path = if module == self.module {
             quote!(#id)
@@ -605,20 +605,17 @@ impl Emitter<'_, '_> {
     // Widen a global's storage so it also holds `ty`, and return the storage.
     // Other modules may have read it already, so the program emits again.
     pub(super) fn widen_global(&mut self, module: usize, name: &str, ty: RustType) -> RustType {
-        let entry = self
-            .shared
-            .globals
-            .get_mut(&(module, name.to_owned()))
-            .expect("global exists");
+        let key = (module, name.to_owned());
+        let (slot, stored) = self.shared.globals[&key];
         // A `del` or a check that a name is bound creates storage before any
         // value is known. The strict gate rejects a name that holds both
         // `None` and an iterable.
-        let joined = match (entry.1, ty) {
+        let joined = match (stored, ty) {
             (RustType::None, RustType::Iterable) => ty,
             (storage, _) => storage.join(ty),
         };
-        if joined != entry.1 {
-            entry.1 = joined;
+        if joined != stored {
+            Rc::make_mut(&mut self.shared.globals).insert(key, (slot, joined));
             self.shared.retry = true;
         }
         joined
@@ -742,8 +739,8 @@ impl Emitter<'_, '_> {
         }
         let reassigned = self.locals.contains_key(key);
         let repeated = self.loop_depth > 0 || !self.comprehensions.is_empty();
-        if self.returns.is_none() {
-            self.shared.unshared.insert(key.to_owned());
+        if self.returns.is_none() && !self.shared.unshared.contains(key) {
+            Rc::make_mut(&mut self.shared.unshared).insert(key.to_owned());
         }
         if !reassigned {
             self.add_local(key, ty);

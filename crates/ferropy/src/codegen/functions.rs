@@ -1,6 +1,6 @@
 //! Emit functions.
 
-use std::str::FromStr;
+use std::{rc::Rc, str::FromStr};
 
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
@@ -495,10 +495,11 @@ impl Emitter<'_, '_> {
         update: impl Fn(&mut Signature),
     ) {
         if module == self.module {
-            update(self.functions.get_mut(name).expect("declared function"));
+            let functions = Rc::make_mut(&mut self.functions);
+            update(functions.get_mut(name).expect("declared function"));
         }
         update(
-            self.shared.signatures[module]
+            Rc::make_mut(&mut self.shared.signatures)[module]
                 .get_mut(name)
                 .expect("declared function"),
         );

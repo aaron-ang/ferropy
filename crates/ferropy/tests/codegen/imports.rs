@@ -728,7 +728,7 @@ fn rejects_first_party_stubs() {
         // A package's stub is reached through its submodule.
         ("typed/__init__.py", ""),
         ("typed/__init__.pyi", ""),
-        // The package's stub hides its submodules, so ferropy does not load them.
+        // The package's stub hides its submodules from ty, but the program runs them.
         ("typed/mod.py", indoc! {"
             from . import missing
 
@@ -738,6 +738,57 @@ fn rejects_first_party_stubs() {
     input.py:1:8: error[unsupported-syntax] importing `util` from a stub file is not supported
     input.py:2:17: error[unsupported-syntax] importing `pkg.core` from a stub file is not supported
     input.py:3:8: error[unsupported-syntax] importing `typed` from a stub file is not supported
+    typed/mod.py:1:1: error[unsupported-syntax] importing `typed` from a stub file is not supported
+    typed/mod.py:1:15: error[missing-module-member] Module `typed` has no member `missing`
+    ");
+}
+
+// Each read names one definition, so the report holds only what the gate
+// rejects there.
+#[test]
+fn follows_aliases_to_rejected_definitions() {
+    insta::assert_snapshot!(differential::rejected([
+        (
+            "input.py",
+            indoc! {"
+                import relay
+                from relay import again
+
+                alias = again
+
+
+                def call() -> int:
+                    return again() + relay.origin.main()
+
+
+                print(call(), alias(), relay.Base().method(), relay.again())
+            "},
+        ),
+        (
+            "relay.py",
+            indoc! {"
+                import origin
+                from origin import Base, main as again
+            "},
+        ),
+        (
+            "origin.py",
+            indoc! {"
+                from collections.abc import Sequence
+
+
+                def main(argv: Sequence[str] | None = None) -> int:
+                    return 1
+
+
+                class Base:
+                    def method(self, argv: Sequence[str] | None = None) -> int:
+                        return 1
+            "},
+        ),
+    ]), @"
+    origin.py:4:16: error[unsupported-type] `Sequence[str] | None` has type Sequence[str] | None
+    origin.py:9:28: error[unsupported-type] `Sequence[str] | None` has type Sequence[str] | None
     ");
 }
 

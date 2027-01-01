@@ -1,5 +1,6 @@
 mod lower;
 mod operations;
+#[cfg(test)]
 mod solve;
 
 use std::collections::{HashMap, HashSet};
@@ -13,6 +14,7 @@ const UNKNOWN_OBJECT: usize = 0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Access {
     Shared,
+    #[cfg_attr(not(test), expect(dead_code, reason = "only loan checks use it"))]
     Exclusive,
 }
 
@@ -25,6 +27,7 @@ enum Action {
     },
     Use {
         binding: usize,
+        #[cfg_attr(not(test), expect(dead_code, reason = "only loan checks use it"))]
         access: Option<Access>,
         movable: bool,
     },
@@ -46,6 +49,7 @@ struct Body {
     edges: Vec<(usize, usize)>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 struct Loan {
     binding: usize,
@@ -54,6 +58,7 @@ struct Loan {
     end: usize,
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 enum Violation {
     InvalidLoan { loan: usize },
@@ -69,49 +74,19 @@ struct Analysis {
 
 impl Analysis {
     fn body(body: &Body) -> Self {
-        if !body
-            .events
-            .iter()
-            .any(|event| matches!(event.action, Action::Use { movable: true, .. }))
-        {
+        let Some(read_later) = body.read_later() else {
             return Self::default();
-        }
-        // Native accessors retain no storage loans between operations.
-        let baseline = solve::verify(body, &[], &[], true);
-        if !baseline.violations.is_empty() {
-            return Self::default();
-        }
-        let mut candidates = HashMap::<_, Vec<_>>::new();
-        for (index, event) in body.events.iter().enumerate() {
+        };
+        let mut moves = HashMap::new();
+        for (event, read_later) in body.events.iter().zip(read_later) {
             if let Action::Use { movable: true, .. } = event.action {
-                candidates.entry(event.range).or_default().push(index);
+                *moves.entry(event.range).or_insert(true) &= !read_later;
             }
-        }
-        let moves: Vec<_> = candidates
-            .into_values()
-            .filter(|uses| {
-                uses.iter().all(|&index| {
-                    let Action::Use { binding, .. } = body.events[index].action else {
-                        unreachable!()
-                    };
-                    !baseline.live_after(index, binding)
-                })
-            })
-            .flatten()
-            .collect();
-        if moves.is_empty() {
-            return Self::default();
-        }
-        if !solve::verify(body, &[], &moves, false)
-            .violations
-            .is_empty()
-        {
-            return Self::default();
         }
         Self {
             moves: moves
                 .into_iter()
-                .map(|index| body.events[index].range)
+                .filter_map(|(range, last)| last.then_some(range))
                 .collect(),
         }
     }
@@ -122,6 +97,50 @@ impl Analysis {
 }
 
 impl Body {
+    /// For each event, whether the binding it uses may be used again before a
+    /// definition, or `None` if a binding may be used before its first one.
+    ///
+    /// Each binding is followed backwards from its uses, so the cost is the
+    /// total length of the live ranges.
+    fn read_later(&self) -> Option<Vec<bool>> {
+        let mut predecessors = vec![Vec::new(); self.events.len()];
+        for &(from, to) in &self.edges {
+            predecessors[to].push(from);
+        }
+        let mut uses = vec![Vec::new(); self.bindings];
+        for (index, event) in self.events.iter().enumerate() {
+            if let Action::Use { binding, .. } = event.action {
+                uses[binding].push(index);
+            }
+        }
+        let mut read_later = vec![false; self.events.len()];
+        let mut live = vec![None; self.events.len()];
+        for (current, mut pending) in uses.into_iter().enumerate() {
+            for &index in &pending {
+                live[index] = Some(current);
+            }
+            while let Some(index) = pending.pop() {
+                if index == 0 && !self.parameters.contains(&current) {
+                    return None;
+                }
+                for &before in &predecessors[index] {
+                    match self.events[before].action {
+                        Action::Define { binding } if binding == current => continue,
+                        Action::Use { binding, .. } if binding == current => {
+                            read_later[before] = true;
+                        }
+                        _ => {}
+                    }
+                    if live[before] != Some(current) {
+                        live[before] = Some(current);
+                        pending.push(before);
+                    }
+                }
+            }
+        }
+        Some(read_later)
+    }
+
     #[cfg(test)]
     fn loans(&self) -> Vec<Loan> {
         self.events

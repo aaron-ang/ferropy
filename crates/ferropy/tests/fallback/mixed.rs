@@ -43,6 +43,7 @@ per_release!(stale_attributes_like_cpython);
 per_release!(dynamic_attributes_like_cpython);
 per_release!(reflected_list_updates_like_cpython);
 per_release!(math_functions_like_cpython);
+per_release!(rejected_definitions_like_cpython);
 per_release!(type_variable_tests_like_cpython);
 per_release!(["3.12" python_3_12, "3.13" python_3_13, "3.14" python_3_14, "3.15" python_3_15]: generics_like_cpython);
 per_release!(["3.14t" python_3_14t]: runs_free_threaded_from_source);
@@ -897,6 +898,7 @@ fn dynamic_attributes_like_cpython(python: &str) {
         import any_values
         import get_attributes
         import set_attributes
+        import workers
 
 
         def untyped(value):
@@ -916,6 +918,25 @@ fn dynamic_attributes_like_cpython(python: &str) {
             "set_attributes.py",
             include_str!("../fixtures/set_attributes.py"),
         ),
+        // The `try` takes the error for an attribute that only the class from
+        // outside the program defines.
+        (
+            "workers.py",
+            indoc! {"
+                import threading
+
+
+                class Worker(threading.Thread):
+                    def stop(self) -> None:
+                        try:
+                            self.join()
+                        except RuntimeError:
+                            print('not started')
+
+
+                Worker().stop()
+            "},
+        ),
     ]);
     let (binary, _) = build(&dir, &program, python);
     same_output(&dir, &binary, &program, python);
@@ -926,6 +947,15 @@ fn dynamic_attributes_like_cpython(python: &str) {
 fn reflected_list_updates_like_cpython(python: &str) {
     let dir = support::test_dir();
     let program = Program::from(include_str!("../fixtures/list_reflected_add_rejected.py"));
+    let (binary, _) = build(&dir, &program, python);
+    same_output(&dir, &binary, &program, python);
+}
+
+// Code that reaches a rejected definition through an alias, a re-export or a
+// module follows the definition.
+fn rejected_definitions_like_cpython(python: &str) {
+    let dir = support::test_dir();
+    let program = Program::fixture("rejected_aliases", "program.py");
     let (binary, _) = build(&dir, &program, python);
     same_output(&dir, &binary, &program, python);
 }

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use ruff_python_ast::{Expr, ExprName, Number, Stmt};
@@ -95,7 +97,7 @@ impl Emitter<'_, '_> {
                     ty,
                 };
                 let key = (self.module, name.id.to_string());
-                self.shared.constants.insert(key, constant);
+                Rc::make_mut(&mut self.shared.constants).insert(key, constant);
                 slot += 1;
             }
         }
@@ -129,7 +131,7 @@ impl Emitter<'_, '_> {
         if let Some(value) = super::expr::convert((value, constant.ty), narrowed) {
             return Some((value, narrowed));
         }
-        self.shared.constants.remove(&key);
+        Rc::make_mut(&mut self.shared.constants).remove(&key);
         self.shared.retry = true;
         None
     }

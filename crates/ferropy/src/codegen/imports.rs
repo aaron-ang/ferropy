@@ -1,7 +1,10 @@
 //! Emit import statements and check that the names they bind are bound
 //! where code reads them.
 
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use anyhow::{Result, bail};
 use proc_macro2::TokenStream;
@@ -59,29 +62,30 @@ impl Emitter<'_, '_> {
             .copied()
             .take_while(|&stmt| finals::inert(self.program, self.module, stmt))
             .collect::<Vec<_>>();
-        self.early = bound_names(prefix.iter().copied());
+        let mut early = bound_names(prefix.iter().copied());
         for stmt in &prefix {
             let targets = match stmt {
                 Stmt::ClassDef(class) => {
-                    self.early.insert(class.name.to_string());
+                    early.insert(class.name.to_string());
                     continue;
                 }
                 Stmt::FunctionDef(def) => {
-                    self.early.insert(def.name.to_string());
+                    early.insert(def.name.to_string());
                     continue;
                 }
                 Stmt::Assign(assign) => assign.targets.iter().collect(),
                 Stmt::AnnAssign(assign) if assign.value.is_some() => vec![assign.target.as_ref()],
                 _ => continue,
             };
-            self.early.extend(
+            early.extend(
                 targets
                     .into_iter()
                     .filter_map(Expr::as_name_expr)
                     .map(|name| name.id.to_string()),
             );
         }
-        self.early_modules.clear();
+        self.early = Rc::new(early);
+        let mut early_modules = HashMap::<_, Vec<_>>::new();
         for stmt in prefix {
             let (aliases, from) = match stmt {
                 Stmt::Import(import) => (&import.names, false),
@@ -89,8 +93,7 @@ impl Emitter<'_, '_> {
                 _ => continue,
             };
             for alias in aliases {
-                let modules = self
-                    .early_modules
+                let modules = early_modules
                     .entry(bound_name(alias, from).to_owned())
                     .or_default();
                 // Any other import binds the name to something else.
@@ -101,6 +104,7 @@ impl Emitter<'_, '_> {
                 }
             }
         }
+        self.early_modules = Rc::new(early_modules);
     }
 
     // Run the initializers of the modules an import names, in order, then

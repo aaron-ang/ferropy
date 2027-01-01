@@ -124,7 +124,7 @@ impl Emitter<'_, '_> {
                     return Err(special(node, name));
                 }
                 let name = literal.map_or_else(|| quote!(&name), |name| quote!(#name));
-                result = Some(quote!(return Err(target.fixed(#name))));
+                result = Some(expr::raised(&quote!(target.fixed(#name)), access.result()));
                 return Ok(());
             };
             let (code, _) = scope.dispatch(
@@ -220,7 +220,7 @@ impl Emitter<'_, '_> {
             };
             let code = if unsupported {
                 let description = classes::description(concrete);
-                quote!(return Err(#description.unsupported(#name)))
+                expr::raised(&quote!(#description.unsupported(#name)), access.result())
             } else {
                 stmt::ungroup(self.access_named(node, access, (concrete, object), &name)?)
             };
@@ -264,7 +264,7 @@ impl Emitter<'_, '_> {
             return Ok(expr::boxed(read));
         }
         let description = classes::description(concrete);
-        let missing = quote!(return Err(#description.missing(#name)));
+        let missing = expr::raised(&quote!(#description.missing(#name)), access.result());
         Ok(match (self.classes.lookup(concrete, name), access) {
             (Lookup::Property { owner }, _) => {
                 return self.reflect_property(node, access, (concrete, object), owner, name);
@@ -340,7 +340,10 @@ impl Emitter<'_, '_> {
         });
         let Some(def) = def else {
             let description = classes::description(concrete);
-            return Ok(quote!(return Err(#description.missing(#name))));
+            return Ok(expr::raised(
+                &quote!(#description.missing(#name)),
+                access.result(),
+            ));
         };
         let Some(sig) = self.method_signature(owner, concrete, name, role) else {
             return Ok(self.undeclared_class(node, access.result())?.0);
@@ -398,7 +401,10 @@ impl Emitter<'_, '_> {
                 "`setattr` of an object whose class is not known",
             ));
         }
-        Ok(quote!(return Err(#description.missing(#name))))
+        Ok(expr::raised(
+            &quote!(#description.missing(#name)),
+            access.result(),
+        ))
     }
 
     // Read the attribute `name`, which the program does not declare, of an
@@ -412,7 +418,8 @@ impl Emitter<'_, '_> {
         let code = if self.classes.holds_undeclared(class.index) {
             quote!(#receiver.extra.get(&#description, #name)?)
         } else {
-            quote!(return Err({ let _ = &#receiver; #description.missing(#name) }))
+            let missing = quote!({ let _ = &#receiver; #description.missing(#name) });
+            expr::raised(&missing, RustType::Value)
         };
         (code, RustType::Value)
     }

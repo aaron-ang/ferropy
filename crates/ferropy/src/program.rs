@@ -19,8 +19,8 @@ use ty_python_semantic::{Db as _, SemanticModel};
 
 pub(crate) use bindings::{Binding, FunctionRead};
 pub(crate) use imports::{
-    Reach, bound_name, import_statements, imports_type_checking, imports_with_doctests,
-    is_type_checking, runtime_imports,
+    Reach, bound_name, import_statements, imported_names, imports_type_checking,
+    imports_with_doctests, is_type_checking, runtime_imports,
 };
 pub(crate) use resolution::{Source, stub, stubbed, submodule};
 
@@ -174,6 +174,14 @@ impl<'db> Program<'db> {
                     {
                         modules.extend(third_party::local(db, root, file, module.name(db)));
                     }
+                }
+                // The interpreter runs the source beside a stub. The build adds
+                // that of the native marker itself.
+                if modules
+                    .iter()
+                    .any(|&module| stub(db, module) && module.file(db) != Some(self.marker_stub))
+                {
+                    modules.extend(resolution::beside_stubs(db, root, model, stmt));
                 }
             }
             for module in modules {

@@ -76,11 +76,12 @@ Function and module bodies share this pipeline. Runtime globals and constants
 keep their existing storage access rules.
 
 A private adapter uses `syn` to read the emitted tree's lexical scopes and
-control flow. Polonius checks initialization, liveness and proposed moves across
-branches, short-circuit paths and loops. Unknown syntax or missing ownership
-contracts retain clones. Repeated occurrences of one operation must all permit
-the same rewrite. Receiver and argument uses stay live until their enclosing
-operation finishes.
+control flow. A backward walk from the uses of each local finds the reads after
+which its value is dead, across branches, short-circuit paths and loops, and
+checks that no local is read before it has a value. Unknown syntax or missing
+ownership contracts retain clones. Repeated occurrences of one operation must
+all permit the same rewrite. Receiver and argument uses stay live until their
+enclosing operation finishes.
 
 The emitter can move native non-`Copy` values at proven last uses, including
 optional and tagged values. Native non-`Copy` parameters use shared references
@@ -92,6 +93,7 @@ operands. Tagged values and native values use the same truth rules.
 
 These are handle and value rewrites. They do not establish unique container
 contents, emit long-lived `Ref` or `RefMut` values, or change mixed-runtime
-lifetimes. Datafrog supplies alias propagation for loan checks; longer borrow
-intervals remain verifier tests. The standalone Polonius engine is experimental
-and does not replace rustc or differential comparison with CPython.
+lifetimes. The unit tests compare the walk with Polonius and also check longer
+borrow intervals with it. The standalone Polonius engine is experimental, its
+relations grow with the product of locals and program points, and it does not
+replace rustc or differential comparison with CPython.

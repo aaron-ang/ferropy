@@ -1,6 +1,8 @@
 //! Emit the methods that `dataclass` or `Enum` adds to a class: the functions that code
 //! and the runtime call as if the class's body defined them.
 
+use std::rc::Rc;
+
 use anyhow::Result;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -58,7 +60,7 @@ impl<'a> Emitter<'a, '_> {
             }
             match self.generated_signature(index, name, last_effect) {
                 Ok(signature) => {
-                    self.functions.insert(signature.name.clone(), signature);
+                    Rc::make_mut(&mut self.functions).insert(signature.name.clone(), signature);
                 }
                 // The gate reports what the class holds.
                 Err(_) if self.shared.rejected() => {}
