@@ -44,14 +44,15 @@ use ty_python_core::{
     semantic_index,
     symbol::Symbol,
 };
+use ty_python_semantic::TypeQualifiers;
 use ty_python_semantic::types::{SpecialFormType, Type, ide_support, list_members};
-use ty_python_semantic::{SemanticModel, TypeQualifiers};
 
 use crate::db::TranspilerDb;
 use crate::python_version;
 use crate::rust_type;
 
 use self::aliases::InferredType;
+pub(crate) use self::aliases::Model;
 
 /// How the loaded file will be used.
 #[derive(Clone, Copy)]
@@ -101,7 +102,7 @@ pub(crate) fn absolute(path: &SystemPath) -> Result<SystemPathBuf> {
         .map_err(|path| anyhow!("Path is not valid UTF-8: {}", path.display()))
 }
 
-pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> bool {
+pub(crate) fn builtin(model: &Model, expr: &Expr, expected: &str) -> bool {
     let Expr::Name(name) = expr else {
         return false;
     };
@@ -110,7 +111,7 @@ pub(crate) fn builtin(model: &SemanticModel, expr: &Expr, expected: &str) -> boo
 
 /// Report whether `expr` is `object.__setattr__`, which sets an attribute of
 /// an object whatever `__setattr__` its class has.
-pub(crate) fn object_setattr(model: &SemanticModel, expr: &Expr) -> bool {
+pub(crate) fn object_setattr(model: &Model, expr: &Expr) -> bool {
     matches!(expr, Expr::Attribute(attr)
         if &attr.attr == "__setattr__" && builtin(model, &attr.value, "object"))
 }
@@ -144,7 +145,7 @@ pub(crate) fn annotations(suite: &[Stmt], version: PythonVersion) -> Annotations
 
 /// Report whether `expr` names one of the functions that the standard `typing`
 /// or `typing_extensions` module defines under one of `names`.
-pub(crate) fn typing_function(model: &SemanticModel, expr: &Expr, names: &[&str]) -> bool {
+pub(crate) fn typing_function(model: &Model, expr: &Expr, names: &[&str]) -> bool {
     standard_function(model, expr, &["typing", "typing_extensions"], names)
 }
 
@@ -153,7 +154,7 @@ pub(crate) fn typing_function(model: &SemanticModel, expr: &Expr, names: &[&str]
 /// under another name counts too. Any other expression can run code before it
 /// returns the function, so it does not count.
 pub(crate) fn standard_function(
-    model: &SemanticModel,
+    model: &Model,
     expr: &Expr,
     modules: &[&str],
     names: &[&str],
@@ -167,7 +168,7 @@ pub(crate) fn standard_function(
 /// Report whether `ty` is a function or a class that one of the standard
 /// `modules` defines under one of `names`, or an instance of such a class.
 pub(crate) fn standard_definition(
-    model: &SemanticModel,
+    model: &Model,
     ty: Type,
     modules: &[&str],
     names: &[&str],
@@ -189,13 +190,13 @@ pub(crate) fn standard_definition(
 }
 
 /// Report whether `expr` calls the builtin `super`.
-pub(crate) fn is_super(model: &SemanticModel, expr: &Expr) -> bool {
+pub(crate) fn is_super(model: &Model, expr: &Expr) -> bool {
     matches!(expr, Expr::Call(call) if builtin(model, &call.func, "super"))
 }
 
 // Report whether no binding in the program supplies `name`, so it names a
 // builtin or a module attribute that Python sets, such as `__name__`.
-fn unbound(model: &SemanticModel, name: &ExprName) -> bool {
+fn unbound(model: &Model, name: &ExprName) -> bool {
     model
         .reaching_definitions(name)
         .is_some_and(|defs| defs.definitions().is_empty() && !defs.identifies_all_bindings())
@@ -203,7 +204,7 @@ fn unbound(model: &SemanticModel, name: &ExprName) -> bool {
 
 // Report whether `name` reads a module attribute that Python sets before
 // the module's code runs, such as `__name__`.
-pub(crate) fn implicit(model: &SemanticModel, name: &ExprName) -> bool {
+pub(crate) fn implicit(model: &Model, name: &ExprName) -> bool {
     helpers::is_dunder(&name.id) && unbound(model, name)
 }
 
@@ -223,7 +224,7 @@ const CLASSES: [(&str, &str); 13] = [
     ("range", "Range"),
 ];
 
-pub(crate) fn builtin_class(model: &SemanticModel, expr: &Expr) -> Option<&'static str> {
+pub(crate) fn builtin_class(model: &Model, expr: &Expr) -> Option<&'static str> {
     CLASSES
         .iter()
         .find(|(python, _)| builtin(model, expr, python))
@@ -231,7 +232,7 @@ pub(crate) fn builtin_class(model: &SemanticModel, expr: &Expr) -> Option<&'stat
 }
 
 /// Report whether `expr` names a built-in class that the runtime can hold.
-pub(crate) fn names_builtin_class(model: &SemanticModel, expr: &Expr) -> bool {
+pub(crate) fn names_builtin_class(model: &Model, expr: &Expr) -> bool {
     builtin_class(model, expr).is_some()
         || builtin(model, expr, "object")
         || builtin(model, expr, "type")
@@ -240,7 +241,7 @@ pub(crate) fn names_builtin_class(model: &SemanticModel, expr: &Expr) -> bool {
 
 // Report whether ty declares `name` with the `Final` qualifier, which it
 // enforces by rejecting every other binding of the name.
-pub(crate) fn is_final(model: &SemanticModel, name: &ExprName) -> bool {
+pub(crate) fn is_final(model: &Model, name: &ExprName) -> bool {
     model
         .type_qualifiers(ExprRef::Name(name))
         .contains(TypeQualifiers::FINAL)
@@ -248,10 +249,10 @@ pub(crate) fn is_final(model: &SemanticModel, name: &ExprName) -> bool {
 
 /// The type of the values that `attribute` can hold, before any narrowing.
 pub(crate) fn attribute_type<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     attribute: &ExprAttribute,
 ) -> Option<Type<'db>> {
-    let ty = ide_support::static_member_type_for_attribute(model, attribute)?;
+    let ty = model.static_member_type_for_attribute(attribute)?;
     if !matches!(ty, Type::SlotDescriptor(_)) {
         return Some(aliases::expand(model.db(), ty));
     }
@@ -265,11 +266,11 @@ pub(crate) fn attribute_type<'db>(
 /// The types that a read of `attribute` has before any narrowing, one for each
 /// member of the union that the object's type is.
 pub(crate) fn attribute_types<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     attribute: &ExprAttribute,
 ) -> Vec<Type<'db>> {
     let read = attribute.inferred_type(model);
-    if read.is_some() && ide_support::static_member_type_for_attribute(model, attribute) == read {
+    if read.is_some() && model.static_member_type_for_attribute(attribute) == read {
         return Vec::from_iter(read);
     }
     let (db, environment) = (model.db(), model.program_environment());
@@ -285,7 +286,7 @@ pub(crate) fn attribute_types<'db>(
 
 // Report whether ty types `expr` as `Never`, as it does a `NoReturn`
 // annotation and a call of a function with that annotation.
-pub(crate) fn never(model: &SemanticModel, expr: &Expr) -> bool {
+pub(crate) fn never(model: &Model, expr: &Expr) -> bool {
     matches!(expr.inferred_type(model), Some(Type::Never))
 }
 
@@ -294,7 +295,7 @@ pub(crate) fn never(model: &SemanticModel, expr: &Expr) -> bool {
 // Native code skips it: the strict gate rejects reads of `TYPE_CHECKING` whose
 // value matters, and native functions enforce their annotations. CPython may
 // still run it, so what the interpreter does depends on [`dead::Dead`] instead.
-pub(crate) fn unreachable(model: &SemanticModel, range: TextRange) -> bool {
+pub(crate) fn unreachable(model: &Model, range: TextRange) -> bool {
     ide_support::unreachable_ranges(model.db(), model.program_file())
         .iter()
         .any(|unreachable| unreachable.range.contains_range(range))
@@ -302,11 +303,11 @@ pub(crate) fn unreachable(model: &SemanticModel, range: TextRange) -> bool {
 
 /// Report whether ty proves that an assertion passes: that its test is
 /// `True`, or that no value of a variable its message reads fails it.
-pub(crate) fn passes(model: &SemanticModel, assert: &StmtAssert) -> bool {
+pub(crate) fn passes(model: &Model, assert: &StmtAssert) -> bool {
     // Finds the names an expression always reads. ty can also rule out the
     // operands that it may skip.
     struct Reads<'m, 'db> {
-        model: &'m SemanticModel<'db>,
+        model: &'m Model<'db>,
         never: bool,
     }
     impl<'e> Visitor<'e> for Reads<'_, '_> {
@@ -340,14 +341,14 @@ pub(crate) fn passes(model: &SemanticModel, assert: &StmtAssert) -> bool {
 }
 
 /// Report whether ty proves that some code within `range` never runs.
-pub(crate) fn prunes(model: &SemanticModel, range: TextRange) -> bool {
+pub(crate) fn prunes(model: &Model, range: TextRange) -> bool {
     ide_support::unreachable_ranges(model.db(), model.program_file())
         .iter()
         .any(|unreachable| range.contains_range(unreachable.range))
 }
 
 // Skip statements that ty proves never run, which it types as `Never`.
-pub(crate) fn reachable<'s>(model: &SemanticModel, body: &'s [Stmt]) -> Vec<&'s Stmt> {
+pub(crate) fn reachable<'s>(model: &Model, body: &'s [Stmt]) -> Vec<&'s Stmt> {
     body.iter()
         .filter(|stmt| !unreachable(model, stmt.range()))
         .collect()
@@ -355,12 +356,9 @@ pub(crate) fn reachable<'s>(model: &SemanticModel, body: &'s [Stmt]) -> Vec<&'s 
 
 /// The functions that the reachable def statements in `body` define in its
 /// scope, in source order, including those in blocks such as an `if`.
-pub(crate) fn scope_functions<'s>(
-    model: &SemanticModel,
-    body: &'s [Stmt],
-) -> Vec<&'s StmtFunctionDef> {
+pub(crate) fn scope_functions<'s>(model: &Model, body: &'s [Stmt]) -> Vec<&'s StmtFunctionDef> {
     struct Defs<'m, 'db, 's> {
-        model: &'m SemanticModel<'db>,
+        model: &'m Model<'db>,
         found: Vec<&'s StmtFunctionDef>,
     }
     impl<'s> Visitor<'s> for Defs<'_, '_, 's> {
@@ -391,10 +389,7 @@ pub(crate) fn scope_functions<'s>(
 
 /// The definitions of `name` that bind the module's own variable: those in its
 /// scope and those in a scope that declares the name `global`.
-pub(crate) fn global_definitions<'db>(
-    model: &SemanticModel<'db>,
-    name: &str,
-) -> Vec<Definition<'db>> {
+pub(crate) fn global_definitions<'db>(model: &Model<'db>, name: &str) -> Vec<Definition<'db>> {
     let db: &dyn ty_python_core::Db = model.db();
     let index = semantic_index(db, model.program_file());
     let mut definitions = definitions_named(model, name);
@@ -408,7 +403,7 @@ pub(crate) fn global_definitions<'db>(
 }
 
 /// Report whether `function` assigns its parameter `name`.
-pub(crate) fn reassigns(model: &SemanticModel, function: &StmtFunctionDef, name: &str) -> bool {
+pub(crate) fn reassigns(model: &Model, function: &StmtFunctionDef, name: &str) -> bool {
     let index = semantic_index(model.db(), model.program_file());
     let scope = index.node_scope(NodeWithScopeRef::Function(function));
     index
@@ -419,7 +414,7 @@ pub(crate) fn reassigns(model: &SemanticModel, function: &StmtFunctionDef, name:
 
 /// Report whether `function` binds or annotates `name`, or declares it to be
 /// another scope's variable.
-pub(crate) fn declares(model: &SemanticModel, function: &StmtFunctionDef, name: &str) -> bool {
+pub(crate) fn declares(model: &Model, function: &StmtFunctionDef, name: &str) -> bool {
     let index = semantic_index(model.db(), model.program_file());
     let scope = index.node_scope(NodeWithScopeRef::Function(function));
     index
@@ -431,7 +426,7 @@ pub(crate) fn declares(model: &SemanticModel, function: &StmtFunctionDef, name: 
 /// The targets of the assignment expressions that bind variables of the body
 /// of `class`.
 pub(crate) fn named_in_body(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &ParsedModuleRef,
     class: &StmtClassDef,
 ) -> Vec<TextRange> {
@@ -449,7 +444,7 @@ pub(crate) fn named_in_body(
 
 /// The names that the functions in `class` bind or read, as the source spells
 /// them.
-pub(crate) fn function_names(model: &SemanticModel, class: &StmtClassDef) -> HashSet<String> {
+pub(crate) fn function_names(model: &Model, class: &StmtClassDef) -> HashSet<String> {
     let index = semantic_index(model.db(), model.program_file());
     let body = index.node_scope(NodeWithScopeRef::Class(class));
     let mut found = HashSet::new();
@@ -466,10 +461,7 @@ pub(crate) fn function_names(model: &SemanticModel, class: &StmtClassDef) -> Has
 
 /// The definitions of `name` in every scope of the module, including those in
 /// code that ty proves unreachable.
-pub(crate) fn definitions_named<'db>(
-    model: &SemanticModel<'db>,
-    name: &str,
-) -> Vec<Definition<'db>> {
+pub(crate) fn definitions_named<'db>(model: &Model<'db>, name: &str) -> Vec<Definition<'db>> {
     let db: &dyn ty_python_core::Db = model.db();
     let index = semantic_index(db, model.program_file());
     let mut found = Vec::new();
@@ -493,7 +485,7 @@ pub(crate) fn definitions_named<'db>(
 }
 
 /// Report whether every binding that reaches `name` is a `def` statement.
-pub(crate) fn names_function(model: &SemanticModel, name: &ExprName) -> bool {
+pub(crate) fn names_function(model: &Model, name: &ExprName) -> bool {
     let db: &dyn ty_python_core::Db = model.db();
     model.reaching_definitions(name).is_some_and(|reaching| {
         let definitions = reaching.definitions();
@@ -507,7 +499,7 @@ pub(crate) fn names_function(model: &SemanticModel, name: &ExprName) -> bool {
 /// Report whether every binding that reaches `name` is the parameter whose name
 /// stands at `parameter`.
 pub(crate) fn names_parameter(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &ParsedModuleRef,
     name: &ExprName,
     parameter: TextRange,
@@ -528,7 +520,7 @@ pub(crate) fn names_parameter(
 /// Report whether `name` can read the parameter that `parameter` names, or also
 /// another binding. The bindings that a loop repeats can include it.
 pub(crate) fn can_read_parameter(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &ParsedModuleRef,
     name: &ExprName,
     parameter: &Identifier,
@@ -550,7 +542,7 @@ pub(crate) fn can_read_parameter(
         })
 }
 
-pub(crate) fn module_level(model: &SemanticModel, name: &ExprName) -> bool {
+pub(crate) fn module_level(model: &Model, name: &ExprName) -> bool {
     let db: &dyn ty_python_core::Db = model.db();
     model.reaching_definitions(name).is_some_and(|reaching| {
         let definitions = reaching.definitions();
@@ -616,7 +608,7 @@ pub(crate) struct CallableAnnotation<'a> {
 /// Split an annotation that subscripts `typing.Callable` or
 /// `collections.abc.Callable`, or return `None` for any other annotation.
 pub(crate) fn callable_annotation<'a>(
-    model: &SemanticModel,
+    model: &Model,
     annotation: &'a Expr,
 ) -> Option<CallableAnnotation<'a>> {
     let Expr::Subscript(subscript) = annotation else {

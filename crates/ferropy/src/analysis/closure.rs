@@ -14,9 +14,9 @@ use ty_python_core::{
     scope::{NodeWithScopeKind, NodeWithScopeRef, ScopeKind},
     semantic_index,
 };
-use ty_python_semantic::SemanticModel;
 
 use super::{named, rebinding::Rebound};
+use crate::analysis::Model;
 
 /// A name that a nested function reads or rebinds from a function around it.
 pub(crate) struct Free<'a> {
@@ -36,7 +36,7 @@ pub(crate) struct Free<'a> {
 /// The names `def` and the functions nested in it read or rebind from the
 /// functions around it, in the order it first uses them.
 pub(crate) fn free_names<'a>(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &ParsedModuleRef,
     def: &'a StmtFunctionDef,
 ) -> Vec<Free<'a>> {
@@ -48,7 +48,7 @@ pub(crate) fn free_names<'a>(
 /// The first read of each name that a generator expression reads from the
 /// functions or the module around it after it evaluates its first iterable.
 pub(crate) fn generator_reads<'a>(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &ParsedModuleRef,
     generator: &'a ExprGenerator,
 ) -> Vec<&'a ExprName> {
@@ -60,7 +60,7 @@ pub(crate) fn generator_reads<'a>(
 // iterable, from the functions around it, or also from the module when
 // `module` is set, in the order it first reads them.
 fn generator_free_names<'a>(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &ParsedModuleRef,
     generator: &'a ExprGenerator,
     module: bool,
@@ -113,7 +113,7 @@ impl<'a> Visitor<'a> for Nested<'_, 'a> {
 /// lambda is. A lambda in a function reads module variables as the function
 /// does, so those count only for a lambda in module code.
 pub(crate) fn unfixed<'a>(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &ParsedModuleRef,
     lambda: &'a ExprLambda,
 ) -> Option<&'a ExprName> {
@@ -237,7 +237,7 @@ pub(crate) enum Binding<'ast> {
 
 /// The variables a stored generator expression shares with its scope.
 pub(crate) fn shared<'a, 'ast>(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &'ast ParsedModuleRef,
     generator: &'a ExprGenerator,
 ) -> Vec<Shared<'a, 'ast>> {
@@ -304,7 +304,7 @@ pub(crate) fn bindings_at<'ast>(
 /// The variables that `def` reads from the module or from a function in
 /// `enclosing`, and that this scope can bind more than once.
 pub(crate) fn rebound<'a, 'ast>(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &'ast ParsedModuleRef,
     enclosing: &[&'ast StmtFunctionDef],
     def: &'a StmtFunctionDef,
@@ -407,7 +407,7 @@ pub(crate) fn fixed(outer: &StmtFunctionDef, def: &StmtFunctionDef, free: &Free)
 /// without [`fixed`] proving its value, so `outer` keeps it in a cell that
 /// every function reading it shares.
 pub(crate) fn shared_with_functions(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &ParsedModuleRef,
     outer: &StmtFunctionDef,
     name: &str,
@@ -504,7 +504,7 @@ pub(crate) fn deletes(body: &[Stmt], name: &str) -> bool {
 
 // The names in `loads` that a scope outside `inner` binds.
 fn reads<'a>(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &ParsedModuleRef,
     inner: TextRange,
     loads: Vec<&'a ExprName>,
@@ -652,7 +652,7 @@ impl<'a> Visitor<'a> for Loads<'a> {
 /// name alone. Parameters are left out, since ty holds every binding to
 /// their declared types.
 pub(crate) fn binding_values<'ast>(
-    model: &SemanticModel,
+    model: &Model,
     parsed: &'ast ParsedModuleRef,
     target: TextRange,
 ) -> Vec<Option<&'ast Expr>> {

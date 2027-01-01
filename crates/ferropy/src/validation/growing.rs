@@ -16,8 +16,9 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::{Definition, DefinitionKind};
-use ty_python_semantic::{Db, SemanticModel, types::Type};
+use ty_python_semantic::{Db, types::Type};
 
+use crate::analysis::Model;
 use crate::{
     analysis::{
         self,
@@ -93,7 +94,7 @@ fn reaches<'db>(
 // The aliases that the value of `alias` and the defaults of its type parameters
 // name.
 fn uses_in<'db>(db: &'db dyn Db, alias: Definition<'db>) -> Vec<Use<'db>> {
-    let model = SemanticModel::new(db, alias.program_file(db));
+    let model = Model::new(db, alias.program_file(db));
     let parsed = parsed::parsed_module(db, alias.python_file(db)).load(db);
     let mut uses = Uses::new(&model);
     match alias.kind(db) {
@@ -125,12 +126,12 @@ struct Use<'db> {
 
 // Collect the aliases that code names, also inside quotes.
 struct Uses<'m, 'db> {
-    model: &'m SemanticModel<'db>,
+    model: &'m Model<'db>,
     found: Vec<Use<'db>>,
 }
 
 impl<'m, 'db> Uses<'m, 'db> {
-    fn new(model: &'m SemanticModel<'db>) -> Self {
+    fn new(model: &'m Model<'db>) -> Self {
         Self {
             model,
             found: Vec::new(),
@@ -197,7 +198,7 @@ impl Visitor<'_> for Uses<'_, '_> {
 
 // Report whether `argument` is only the name of a type parameter, also inside
 // quotes.
-fn names_parameter(model: &SemanticModel, argument: &Expr) -> bool {
+fn names_parameter(model: &Model, argument: &Expr) -> bool {
     if let Expr::StringLiteral(text) = argument {
         return model
             .enter_string_annotation(text)
@@ -213,7 +214,7 @@ fn grows_unseen<'db>(db: &'db dyn Db, alias: Definition<'db>) -> bool {
     let DefinitionKind::TypeAlias(statement) = alias.kind(db) else {
         return false;
     };
-    let model = SemanticModel::new(db, alias.program_file(db));
+    let model = Model::new(db, alias.program_file(db));
     let parsed = parsed::parsed_module(db, alias.python_file(db)).load(db);
     let parameters = statement.node(&parsed).type_params.as_deref();
     parameters.is_some_and(|TypeParams { type_params, .. }| {

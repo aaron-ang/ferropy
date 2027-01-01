@@ -8,16 +8,13 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
-use ty_python_semantic::{
-    SemanticModel,
-    types::{BoundTypeVarInstance, KnownInstanceType, Type, list_members},
-};
+use ty_python_semantic::types::{BoundTypeVarInstance, KnownInstanceType, Type, list_members};
 
 use super::Kind;
 use crate::{
     analysis::{
         self,
-        aliases::{self, InferredType},
+        aliases::{self, InferredType, Model},
         classes::{Action, Base, Classes, Lookup, MemberKind, Role, generic_base},
     },
     syntax::{self, Unsupported},
@@ -480,12 +477,12 @@ impl Bound {
 
 // The type of the object that declares a type variable, which is the same in
 // every class that uses it.
-fn declaration<'db>(model: &SemanticModel<'db>, variable: BoundTypeVarInstance<'db>) -> Type<'db> {
+fn declaration<'db>(model: &Model<'db>, variable: BoundTypeVarInstance<'db>) -> Type<'db> {
     Type::KnownInstance(KnownInstanceType::TypeVar(variable.typevar(model.db())))
 }
 
 // The declarations of the type variables that an expression names.
-struct Variables<'m, 'db>(&'m SemanticModel<'db>, Vec<Type<'db>>);
+struct Variables<'m, 'db>(&'m Model<'db>, Vec<Type<'db>>);
 
 impl Visitor<'_> for Variables<'_, '_> {
     fn visit_expr(&mut self, expr: &Expr) {

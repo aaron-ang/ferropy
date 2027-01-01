@@ -17,14 +17,11 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_python_semantic::{
-    SemanticModel,
-    types::{KnownClass, Type, UnionType, ide_support},
-};
+use ty_python_semantic::types::{KnownClass, Type, UnionType};
 
 use crate::{
     analysis::{
-        self,
+        self, Model,
         aliases::InferredType,
         classes::{Action, Classes, MemberKind},
         narrowing,
@@ -144,7 +141,7 @@ impl<'db> Tests<'_, '_, 'db> {
             |ty: Option<Type>| ty.is_some_and(|ty| ty.is_assignable_to(db, &environment, read));
         // In a generic class, the type of an assigned value names type variables,
         // which only the type of the attribute itself replaces.
-        let attribute = ide_support::static_member_type_for_attribute(model, attr);
+        let attribute = model.static_member_type_for_attribute(attr);
         if holds(attribute) {
             return false;
         }
@@ -495,7 +492,7 @@ impl<'p> Visitor<'p> for Values<'p> {
 
 // Find a binding, or a statement after which the next one may not run.
 struct Effects<'m, 'db> {
-    model: &'m SemanticModel<'db>,
+    model: &'m Model<'db>,
     found: bool,
 }
 

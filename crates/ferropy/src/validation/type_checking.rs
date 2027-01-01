@@ -19,15 +19,15 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::{
     FileScopeId, ProgramFile, definition::DefinitionKind, place::ScopedPlaceId, semantic_index,
 };
-use ty_python_semantic::SemanticModel;
 
+use crate::analysis::Model;
 use crate::{analysis, diagnostics::Report, program, syntax::Unsupported};
 
 const NAME: &str = "TYPE_CHECKING";
 
 /// Report each read of `TYPE_CHECKING` in `parsed` other than the test of
 /// an `if` that only imports, and each import of it under another name.
-pub(super) fn check(model: &SemanticModel, parsed: &ParsedModuleRef, report: &mut Report) {
+pub(super) fn check(model: &Model, parsed: &ParsedModuleRef, report: &mut Report) {
     let mut reads = Reads {
         model,
         bindings: bindings(model, parsed),
@@ -40,7 +40,7 @@ pub(super) fn check(model: &SemanticModel, parsed: &ParsedModuleRef, report: &mu
 /// declares the name `global` or `nonlocal`, so that it binds an outer scope.
 type Binding = (FileScopeId, TextRange, bool);
 
-fn bindings(model: &SemanticModel, parsed: &ParsedModuleRef) -> HashMap<String, Vec<Binding>> {
+fn bindings(model: &Model, parsed: &ParsedModuleRef) -> HashMap<String, Vec<Binding>> {
     let db: &dyn ty_python_core::Db = model.db();
     let index = semantic_index(db, model.program_file());
     let mut bindings: HashMap<String, Vec<Binding>> = HashMap::new();
@@ -69,7 +69,7 @@ fn bindings(model: &SemanticModel, parsed: &ParsedModuleRef) -> HashMap<String, 
 }
 
 struct Reads<'a, 'db> {
-    model: &'a SemanticModel<'db>,
+    model: &'a Model<'db>,
     bindings: HashMap<String, Vec<Binding>>,
     report: &'a mut Report,
 }

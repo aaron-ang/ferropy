@@ -16,10 +16,11 @@ use ty_python_core::{
     semantic_index,
 };
 use ty_python_semantic::{
-    Db, SemanticModel,
+    Db,
     types::{DynamicType, IntersectionType, KnownClass, Type, UnionType},
 };
 
+use crate::analysis::Model;
 use crate::{
     analysis::{
         self,
@@ -43,7 +44,7 @@ pub(crate) fn is_any<'db>(db: &'db dyn Db, ty: Type<'db>) -> bool {
 
 /// Replace each part of `ty` that a test proved of a value of type `Any` by
 /// what the test proved alone, such as `Any & int` by `int`.
-pub(crate) fn proven<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> Type<'db> {
+pub(crate) fn proven<'db>(model: &Model<'db>, ty: Type<'db>) -> Type<'db> {
     let db = model.db();
     let known = |part: Type<'db>| match part {
         Type::Intersection(intersection) => tested(db, intersection),

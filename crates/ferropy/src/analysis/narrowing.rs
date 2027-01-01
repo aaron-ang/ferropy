@@ -6,11 +6,9 @@ use ruff_python_ast::{
 };
 use ruff_text_size::Ranged;
 use ty_python_core::{definition::Definition, place::PlaceExpr};
-use ty_python_semantic::{
-    SemanticModel,
-    types::{KnownClass, Type},
-};
+use ty_python_semantic::types::{KnownClass, Type};
 
+use crate::analysis::Model;
 use crate::{
     analysis::{
         self,
@@ -34,7 +32,7 @@ use crate::{
 /// TODO: Delete this function once ty narrows such a variable
 /// (<https://github.com/astral-sh/ty/issues/5413>).
 pub(crate) fn unproven<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     classes: &Classes<'_, 'db>,
     program: &ClassTable,
     enclosing: Option<usize>,
@@ -79,7 +77,7 @@ fn name(ty: &str) -> &str {
 // names. Classes of the same name are not told apart. ty narrows correctly by a
 // class that a variable holds.
 fn can_derive<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     classes: &Classes<'_, 'db>,
     program: &ClassTable,
     enclosing: Option<usize>,
@@ -122,7 +120,7 @@ fn can_derive<'db>(
 }
 
 // Report whether `ty` is the built-in class `int`, under any name.
-fn is_int<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> bool {
+fn is_int<'db>(model: &Model<'db>, ty: Type<'db>) -> bool {
     let (db, environment) = (model.db(), model.program_environment());
     let definition = |ty: Type<'db>| ty.definition(db, &environment)?.definition();
     let int = KnownClass::Int.to_instance(db, &environment);
@@ -136,7 +134,7 @@ fn is_int<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> bool {
 /// item that the test itself reads is among them. There are none where ty never
 /// narrows the item, as for a key that is not a literal.
 pub(crate) fn item_types<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     suite: &[Stmt],
     item: &ExprSubscript,
 ) -> Vec<Type<'db>> {
@@ -155,7 +153,7 @@ pub(crate) fn item_types<'db>(
 }
 
 struct Reads<'e, 'm, 'db> {
-    model: &'m SemanticModel<'db>,
+    model: &'m Model<'db>,
     item: &'e ExprSubscript,
     place: PlaceExpr,
     bindings: Vec<Definition<'db>>,
@@ -195,7 +193,7 @@ impl<'e> Visitor<'e> for Reads<'e, '_, '_> {
 
 // The bindings that the variable at the root of `expr` can have, or none where
 // ty does not tell.
-fn bindings<'db>(model: &SemanticModel<'db>, mut expr: &Expr) -> Vec<Definition<'db>> {
+fn bindings<'db>(model: &Model<'db>, mut expr: &Expr) -> Vec<Definition<'db>> {
     let name = loop {
         expr = match expr {
             Expr::Name(name) => break name,

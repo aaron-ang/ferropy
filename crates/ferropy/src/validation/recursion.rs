@@ -9,8 +9,8 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
-use ty_python_semantic::SemanticModel;
 
+use crate::analysis::Model;
 use crate::{
     analysis::{self, aliases::InferredType, exceptions},
     diagnostics::Report,
@@ -20,12 +20,12 @@ use crate::{
 /// Report each expression in `suite` that is the class, under any name, or one
 /// of its instances. ty gives the class the type of its instances where it
 /// reads a type, as in an annotation.
-pub(super) fn check(model: &SemanticModel, suite: &[Stmt], report: &mut Report) {
+pub(super) fn check(model: &Model, suite: &[Stmt], report: &mut Report) {
     Names { model, report }.visit_body(suite);
 }
 
 struct Names<'a, 'db> {
-    model: &'a SemanticModel<'db>,
+    model: &'a Model<'db>,
     report: &'a mut Report,
 }
 

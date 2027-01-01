@@ -6,8 +6,8 @@
 
 use ruff_python_ast::{Expr, Stmt};
 use ruff_text_size::{Ranged as _, TextRange};
-use ty_python_semantic::SemanticModel;
 
+use crate::analysis::Model;
 use crate::{
     analysis::{self, aliases::InferredType as _},
     marker,
@@ -48,7 +48,7 @@ pub(super) fn unsupported(program: &Program) -> Vec<(usize, TextRange)> {
 // Whether a method's decorator only calls what it is given: a builtin
 // descriptor, a library decorator that returns the function it is given, or
 // an accessor of a property.
-fn kept(model: &SemanticModel, expr: &Expr) -> bool {
+fn kept(model: &Model, expr: &Expr) -> bool {
     analysis::builtin(model, expr, "staticmethod")
         || analysis::builtin(model, expr, "classmethod")
         || library(model, expr, &["builtins"], "property")
@@ -62,7 +62,7 @@ fn kept(model: &SemanticModel, expr: &Expr) -> bool {
 // Whether `expr` is the `setter`, `getter` or `deleter` method of a property.
 // ty types a property as a property instance rather than a class instance,
 // so the method is the check: builtins defines it on `property` alone.
-fn accessor(model: &SemanticModel, expr: &Expr) -> bool {
+fn accessor(model: &Model, expr: &Expr) -> bool {
     let Expr::Attribute(attribute) = expr else {
         return false;
     };
@@ -72,7 +72,7 @@ fn accessor(model: &SemanticModel, expr: &Expr) -> bool {
 
 // Whether ty resolves `expr` to the definition `name` of one of `modules`,
 // so that an alias or a re-export counts as the library's own.
-fn library(model: &SemanticModel, expr: &Expr, modules: &[&str], name: &str) -> bool {
+fn library(model: &Model, expr: &Expr, modules: &[&str], name: &str) -> bool {
     let db = model.db();
     let Some(definition) = expr
         .inferred_type(model)

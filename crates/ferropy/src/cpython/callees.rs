@@ -11,12 +11,12 @@ use ruff_text_size::Ranged as _;
 use ty_module_resolver::Module;
 use ty_python_core::definition::{Definition, DefinitionKind, ParameterDefinitionNodeKind};
 use ty_python_semantic::{
-    Db, ImportAliasResolution, SemanticModel,
-    types::{KnownClass, Type, ide_support, list_members},
+    Db, ImportAliasResolution,
+    types::{KnownClass, Type, list_members},
 };
 
 use super::Blocked;
-use crate::analysis::{aliases::InferredType as _, dunder::Dunder};
+use crate::analysis::{Model, aliases::InferredType as _, dunder::Dunder};
 use crate::rust_type;
 
 /// The functions of the standard library that read or change the calling
@@ -99,7 +99,7 @@ const WRAPPERS: &[(&str, &[&str])] = &[
 pub(super) const READS_FRAME: &str = "a function that reads the calling frame";
 
 /// Whether `ty` is a function that reads the calling frame.
-pub(super) fn reads_frame(model: &SemanticModel, ty: Type) -> bool {
+pub(super) fn reads_frame(model: &Model, ty: Type) -> bool {
     matches!(
         ty,
         Type::FunctionLiteral(_) | Type::BoundMethod(_) | Type::ClassLiteral(_)
@@ -108,7 +108,7 @@ pub(super) fn reads_frame(model: &SemanticModel, ty: Type) -> bool {
 
 // Whether `names` lists the definition of `ty`, in the standard library, by
 // its module.
-fn listed(model: &SemanticModel, ty: Type, names: &[(&str, &[&str])]) -> bool {
+fn listed(model: &Model, ty: Type, names: &[(&str, &[&str])]) -> bool {
     let db = model.db();
     let Some(definition) = definition(model, ty).filter(|found| found.file(db).is_stub(db)) else {
         return false;
@@ -131,7 +131,7 @@ fn module_of<'db>(db: &'db dyn Db, definition: Definition<'db>) -> Option<Module
 /// # Errors
 ///
 /// Returns [`Blocked`] if the types cannot rule that out.
-pub(super) fn check(model: &SemanticModel, call: &ExprCall) -> Result<(), Blocked> {
+pub(super) fn check(model: &Model, call: &ExprCall) -> Result<(), Blocked> {
     let blocked = |expr: &Expr, ty: Type| {
         if rust_type::contains_dynamic(model.db(), ty) {
             Blocked::Dynamic(expr.range())
@@ -169,10 +169,10 @@ pub(super) fn check(model: &SemanticModel, call: &ExprCall) -> Result<(), Blocke
 // Whether the callee of `call` may call its argument at `index`: whether
 // the annotation of the parameter that takes it lets it, in any overload. One
 // such as `object` or a type variable only passes the value on.
-fn may_call(model: &SemanticModel, call: &ExprCall, index: usize) -> bool {
+fn may_call(model: &Model, call: &ExprCall, index: usize) -> bool {
     let db = model.db();
     let mut matched = false;
-    for signature in ide_support::call_signature_details(model, call) {
+    for signature in model.call_signature_details(call) {
         let Some(argument) = signature
             .argument_to_parameter_mapping
             .get(index)
@@ -198,7 +198,7 @@ fn may_call(model: &SemanticModel, call: &ExprCall, index: usize) -> bool {
 // Whether `ty` is a function or class of the standard library that may call
 // what it is given by position, such as `operator.call`, or a value of a kind
 // that this does not inspect.
-fn calls_argument(model: &SemanticModel, ty: Type) -> bool {
+fn calls_argument(model: &Model, ty: Type) -> bool {
     let db = model.db();
     match ty {
         Type::FunctionLiteral(_) | Type::BoundMethod(_) => {
@@ -211,10 +211,11 @@ fn calls_argument(model: &SemanticModel, ty: Type) -> bool {
                 return false;
             };
             let module = parsed::parsed_module(db, definition.python_file(db)).load(db);
-            let source = SemanticModel::new(db, definition.program_file(db));
+            let source = Model::new(db, definition.program_file(db));
             // A `__call__` method runs its unannotated `self`.
             definition.name(db).as_deref() == Some("__call__")
-                || ide_support::function_definitions_rev(&source, function.node(&module))
+                || source
+                    .function_definitions_rev(function.node(&module))
                     .any(|definition| takes_callable(db, definition))
         }
         Type::ClassLiteral(_) => list_members::all_members(db, &model.program_environment(), ty)
@@ -255,7 +256,7 @@ fn takes_callable(db: &dyn Db, definition: Definition) -> bool {
         return false;
     };
     let module = parsed::parsed_module(db, definition.python_file(db)).load(db);
-    let model = SemanticModel::new(db, definition.program_file(db));
+    let model = Model::new(db, definition.program_file(db));
     let parameters = &function.node(&module).parameters;
     parameters
         .posonlyargs
@@ -293,7 +294,7 @@ fn lets_call(db: &dyn Db, definition: Definition) -> bool {
     {
         return true;
     }
-    let model = SemanticModel::new(db, definition.program_file(db));
+    let model = Model::new(db, definition.program_file(db));
     annotation
         .inferred_type(&model)
         .is_none_or(|ty| rust_type::contains_dynamic(db, ty) || annotates_callable(&model, ty))
@@ -301,7 +302,7 @@ fn lets_call(db: &dyn Db, definition: Definition) -> bool {
 
 // Whether a parameter annotated with `ty` takes a callable to call it. One
 // annotated with `type`, as `issubclass` has, takes a class to inspect it.
-fn annotates_callable(model: &SemanticModel, ty: Type) -> bool {
+fn annotates_callable(model: &Model, ty: Type) -> bool {
     let db = model.db();
     match ty {
         Type::Union(union) => union
@@ -318,11 +319,11 @@ fn annotates_callable(model: &SemanticModel, ty: Type) -> bool {
 
 // Whether the type of a callable names what it runs, and that is not a
 // function that reads the calling frame.
-fn runs_apart(model: &SemanticModel, expr: &Expr, ty: Type) -> bool {
+fn runs_apart(model: &Model, expr: &Expr, ty: Type) -> bool {
     apart(model, ty) || wraps_function(model, expr)
 }
 
-fn apart(model: &SemanticModel, ty: Type) -> bool {
+fn apart(model: &Model, ty: Type) -> bool {
     let db = model.db();
     let environment = model.program_environment();
     match ty {
@@ -360,26 +361,26 @@ fn apart(model: &SemanticModel, ty: Type) -> bool {
 
 // Whether a call of an instance of type `ty` runs in a frame of its own or
 // calls nothing that reads one.
-fn keeps_frame(model: &SemanticModel, ty: Type) -> bool {
+fn keeps_frame(model: &Model, ty: Type) -> bool {
     listed(model, ty, APART)
         || call_method(model, ty).is_some_and(|method| runs_python(model, method))
 }
 
 // Whether `ty` is defined in Python source, whose calls run in a frame of
 // their own.
-fn runs_python(model: &SemanticModel, ty: Type) -> bool {
+fn runs_python(model: &Model, ty: Type) -> bool {
     let db = model.db();
     definition(model, ty).is_some_and(|definition| !definition.file(db).is_stub(db))
 }
 
-fn definition<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> Option<Definition<'db>> {
+fn definition<'db>(model: &Model<'db>, ty: Type<'db>) -> Option<Definition<'db>> {
     ty.definition(model.db(), &model.program_environment())?
         .definition()
 }
 
 // Whether a value of type `ty` can be called, but its type does not tell
 // what it runs.
-fn calls_unknown(model: &SemanticModel, ty: Type) -> bool {
+fn calls_unknown(model: &Model, ty: Type) -> bool {
     let db = model.db();
     match ty {
         Type::Callable(_) => true,
@@ -399,7 +400,7 @@ fn calls_unknown(model: &SemanticModel, ty: Type) -> bool {
     }
 }
 
-fn call_method<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> Option<Type<'db>> {
+fn call_method<'db>(model: &Model<'db>, ty: Type<'db>) -> Option<Type<'db>> {
     list_members::all_members(model.db(), &model.program_environment(), ty)
         .into_iter()
         .find(|member| member.name == "__call__")
@@ -407,16 +408,15 @@ fn call_method<'db>(model: &SemanticModel<'db>, ty: Type<'db>) -> Option<Type<'d
 }
 
 // Whether `expr` names a function or method that only `WRAPPERS` decorate.
-fn wraps_function(model: &SemanticModel, expr: &Expr) -> bool {
+fn wraps_function(model: &Model, expr: &Expr) -> bool {
     let db = model.db();
     let definitions = match expr {
-        Expr::Name(name) => ide_support::definitions_for_name(
-            model,
+        Expr::Name(name) => model.definitions_for_name(
             name.id.as_str(),
             name.into(),
             ImportAliasResolution::ResolveAliases,
         ),
-        Expr::Attribute(attribute) => ide_support::definitions_for_attribute(model, attribute),
+        Expr::Attribute(attribute) => model.definitions_for_attribute(attribute),
         _ => return false,
     };
     !definitions.is_empty()
@@ -428,7 +428,7 @@ fn wraps_function(model: &SemanticModel, expr: &Expr) -> bool {
                 return false;
             };
             let module = parsed::parsed_module(db, definition.python_file(db)).load(db);
-            let model = SemanticModel::new(db, definition.program_file(db));
+            let model = Model::new(db, definition.program_file(db));
             !definition.file(db).is_stub(db)
                 && function
                     .node(&module)

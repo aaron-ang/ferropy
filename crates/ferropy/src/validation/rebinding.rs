@@ -3,12 +3,10 @@
 use ruff_python_ast::{ExprName, Operator, StmtAugAssign, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::{FileScopeId, semantic_index};
-use ty_python_semantic::{
-    SemanticModel,
-    types::{KnownClass, Type},
-};
+use ty_python_semantic::types::{KnownClass, Type};
 
 use super::Validator;
+use crate::analysis::Model;
 use crate::{
     analysis::{
         aliases::InferredType,
@@ -181,12 +179,7 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     // Report the same for a read of type `ty` and bindings in the module of
     // `model`.
-    fn accepts(
-        &self,
-        ty: Type<'db>,
-        model: &SemanticModel<'db>,
-        bindings: &[Binding],
-    ) -> Option<bool> {
+    fn accepts(&self, ty: Type<'db>, model: &Model<'db>, bindings: &[Binding]) -> Option<bool> {
         let db = self.model.db();
         let kind = self.rust_type(ty).ok().filter(|&kind| scalar(kind));
         let mut exact = true;
@@ -217,11 +210,7 @@ impl<'a, 'db> Validator<'a, 'db> {
 
     // The types that cover the result of an augmented assignment, or `None`
     // for a result that the types of the operands do not show.
-    fn augmented(
-        &self,
-        assign: &StmtAugAssign,
-        model: &SemanticModel<'db>,
-    ) -> Option<Vec<Type<'db>>> {
+    fn augmented(&self, assign: &StmtAugAssign, model: &Model<'db>) -> Option<Vec<Type<'db>>> {
         let db = self.model.db();
         let class = |class: KnownClass| class.to_instance(db, &self.environment);
         let represented = |ty| self.rust_type(ty).ok();

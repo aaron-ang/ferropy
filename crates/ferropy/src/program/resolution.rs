@@ -2,9 +2,10 @@ use ruff_db::{files::File, system::SystemPath};
 use ruff_python_ast::{Alias, Expr, Stmt, StmtImportFrom};
 use ruff_text_size::{Ranged as _, TextRange};
 use ty_module_resolver::{ImportingFile, Module as ResolvedModule, ModuleName, SearchPath};
-use ty_python_semantic::{SemanticModel, types::Type};
+use ty_python_semantic::types::Type;
 
 use super::{Program, imports::imported_names};
+use crate::analysis::Model;
 
 use crate::{analysis::aliases::InferredType, db::TranspilerDb, library, third_party};
 
@@ -181,7 +182,7 @@ pub(crate) fn stub(db: &dyn ty_module_resolver::Db, module: ResolvedModule) -> b
 pub(super) fn beside_stubs<'db>(
     db: &'db TranspilerDb,
     root: &SystemPath,
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     stmt: &Stmt,
 ) -> Vec<ResolvedModule<'db>> {
     let file = model.file();
@@ -217,7 +218,7 @@ pub(super) fn beside_stubs<'db>(
 
 /// Report whether ty reaches a module through a first-party stub file: its
 /// own or one of its packages'.
-pub(crate) fn stubbed(model: &SemanticModel, module: ResolvedModule) -> bool {
+pub(crate) fn stubbed(model: &Model, module: ResolvedModule) -> bool {
     chain(model, module.name(model.db()))
         .into_iter()
         .any(|module| stub(model.db(), module))
@@ -226,7 +227,7 @@ pub(crate) fn stubbed(model: &SemanticModel, module: ResolvedModule) -> bool {
 // A module and its packages, each package first, that are first-party. The
 // chain ends at a stub, whose import is rejected, so the modules below it
 // are not part of the program.
-fn chain<'db>(model: &SemanticModel<'db>, name: &ModuleName) -> Vec<ResolvedModule<'db>> {
+fn chain<'db>(model: &Model<'db>, name: &ModuleName) -> Vec<ResolvedModule<'db>> {
     let db = model.db();
     let mut ancestors = name.ancestors().collect::<Vec<_>>();
     ancestors.reverse();
@@ -247,10 +248,7 @@ fn chain<'db>(model: &SemanticModel<'db>, name: &ModuleName) -> Vec<ResolvedModu
 
 // The first-party modules that `stmt` initializes, each package before its
 // submodules.
-pub(super) fn initialized<'db>(
-    model: &SemanticModel<'db>,
-    stmt: &Stmt,
-) -> Vec<ResolvedModule<'db>> {
+pub(super) fn initialized<'db>(model: &Model<'db>, stmt: &Stmt) -> Vec<ResolvedModule<'db>> {
     match stmt {
         Stmt::Import(import) => import
             .names
@@ -262,14 +260,11 @@ pub(super) fn initialized<'db>(
     }
 }
 
-fn alias_chain<'db>(model: &SemanticModel<'db>, alias: &Alias) -> Vec<ResolvedModule<'db>> {
+fn alias_chain<'db>(model: &Model<'db>, alias: &Alias) -> Vec<ResolvedModule<'db>> {
     ModuleName::new(&alias.name).map_or_else(Vec::new, |name| chain(model, &name))
 }
 
-fn from_chain<'db>(
-    model: &SemanticModel<'db>,
-    import: &StmtImportFrom,
-) -> Vec<ResolvedModule<'db>> {
+fn from_chain<'db>(model: &Model<'db>, import: &StmtImportFrom) -> Vec<ResolvedModule<'db>> {
     let db = model.db();
     let Some(module) = model.resolve_module(import.module.as_deref(), import.level) else {
         return Vec::new();
@@ -286,7 +281,7 @@ fn from_chain<'db>(
 /// Return the submodule of `package` that `from package import alias` runs.
 /// Any other module that it can name is a value that `package` binds.
 pub(crate) fn submodule<'db>(
-    model: &SemanticModel<'db>,
+    model: &Model<'db>,
     package: ResolvedModule<'db>,
     alias: &Alias,
 ) -> Option<ResolvedModule<'db>> {
@@ -308,7 +303,7 @@ pub(super) struct Named<'db> {
     pub(super) reexport: bool,
 }
 
-pub(super) fn named<'db>(model: &SemanticModel<'db>, stmt: &Stmt) -> Vec<Named<'db>> {
+pub(super) fn named<'db>(model: &Model<'db>, stmt: &Stmt) -> Vec<Named<'db>> {
     let mut found = Vec::new();
     match stmt {
         Stmt::Import(import) => {

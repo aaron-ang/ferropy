@@ -18,17 +18,18 @@ use anyhow::{Context as _, Result, anyhow};
 use ruff_db::source;
 use ruff_python_ast::{Expr, ExprRef, PythonVersion};
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_python_semantic::{SemanticModel, types::Type};
+use ty_python_semantic::types::Type;
 
 use crate::analysis::{
-    aliases::InferredType, classes::Classes, dunder::Dunder, enums::Enumeration, managers,
+    Model as AnalysisModel, aliases::InferredType, classes::Classes, dunder::Dunder,
+    enums::Enumeration, managers,
 };
 use crate::diagnostics;
 use crate::program::Program;
 use crate::rust_type::{self, RustType, UnsupportedType};
 
 /// Opaque semantic model handle passed through `codegen/` without importing `ty_*`.
-pub(crate) type Model<'db> = SemanticModel<'db>;
+pub(crate) type Model<'db> = AnalysisModel<'db>;
 
 /// Opaque Python module name handle passed through `codegen` without importing `ty_*`.
 pub(crate) type ModuleName = ty_module_resolver::ModuleName;
@@ -36,14 +37,14 @@ pub(crate) type ModuleName = ty_module_resolver::ModuleName;
 /// Construct an owned semantic model for `module` in `program`.
 pub(crate) fn module_model<'db>(program: &Program<'db>, module: usize) -> Model<'db> {
     let model = &program.modules[module].model;
-    SemanticModel::new(model.db(), model.program_file())
+    Model::new(model.db(), model.program_file())
 }
 
 /// Read-only semantic context for resolving queries within a module.
 pub(crate) struct Context<'a, 'db> {
     pub(crate) program: &'a Program<'db>,
     pub(crate) module: usize,
-    pub(crate) model: &'a SemanticModel<'db>,
+    pub(crate) model: &'a Model<'db>,
     pub(crate) classes: &'a Classes<'a, 'db>,
     pub(crate) class: Option<usize>,
     pub(crate) defining: Option<usize>,

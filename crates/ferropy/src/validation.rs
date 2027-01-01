@@ -43,10 +43,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextLen, TextRange};
 
-use ty_python_semantic::{
-    SemanticModel,
-    types::{ProgramEnvironment, Type},
-};
+use ty_python_semantic::types::{ProgramEnvironment, Type};
 
 pub(crate) use self::exceptions::leaving_jumps;
 
@@ -54,6 +51,7 @@ use self::exceptions::Clause;
 use self::functions::ParameterKind;
 use self::imports::imported;
 use self::library::check_library;
+use crate::analysis::Model;
 use crate::{
     analysis::{
         self,
@@ -186,7 +184,7 @@ fn validate_module(
 struct Validator<'a, 'db> {
     program: &'a Program<'db>,
     module: usize,
-    model: &'a SemanticModel<'db>,
+    model: &'a Model<'db>,
     parsed: &'a ParsedModuleRef,
     source: &'a str,
     environment: ProgramEnvironment<'db>,

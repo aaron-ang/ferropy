@@ -16,11 +16,9 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use strum::IntoEnumIterator;
-use ty_python_semantic::{
-    SemanticModel,
-    types::{KnownClass, KnownInstanceType, Type, TypeVarKind},
-};
+use ty_python_semantic::types::{KnownClass, KnownInstanceType, Type, TypeVarKind};
 
+use crate::analysis::Model;
 use crate::{
     analysis::{
         self,
@@ -73,7 +71,7 @@ pub(crate) fn defers(
 }
 
 /// The class that `expr` names before any type arguments: `Box` in `Box[int]`.
-pub(crate) fn origin<'e>(model: &SemanticModel, expr: &'e Expr) -> &'e Expr {
+pub(crate) fn origin<'e>(model: &Model, expr: &'e Expr) -> &'e Expr {
     match expr {
         Expr::Subscript(subscript) if specializes(model, expr) => &subscript.value,
         _ => expr,
@@ -83,7 +81,7 @@ pub(crate) fn origin<'e>(model: &SemanticModel, expr: &'e Expr) -> &'e Expr {
 /// Report whether `expr` gives a class type arguments, as `Box[int]` does. That
 /// makes an alias object, while a subscript of a container reads a class.
 /// `type[Color]` of a class that nothing inherits from means the class itself.
-pub(crate) fn specializes(model: &SemanticModel, expr: &Expr) -> bool {
+pub(crate) fn specializes(model: &Model, expr: &Expr) -> bool {
     let is_class = |expr: &Expr| {
         matches!(
             expr.inferred_type(model),
@@ -96,7 +94,7 @@ pub(crate) fn specializes(model: &SemanticModel, expr: &Expr) -> bool {
 
 /// Report whether `expr` is `Generic[...]`, which only declares the type
 /// variables of a class that inherits from it.
-pub(crate) fn generic_base(model: &SemanticModel, expr: &Expr) -> bool {
+pub(crate) fn generic_base(model: &Model, expr: &Expr) -> bool {
     expr.is_subscript_expr()
         && matches!(
             InferredType::inferred_type(expr, model),
@@ -108,7 +106,7 @@ pub(crate) fn generic_base(model: &SemanticModel, expr: &Expr) -> bool {
 
 /// The function of a call `super().__eq__(other)` or another method that can
 /// defer, such as `super().__add__(other)`.
-pub(crate) fn overridden<'a>(model: &SemanticModel, expr: &'a Expr) -> Option<&'a ExprAttribute> {
+pub(crate) fn overridden<'a>(model: &Model, expr: &'a Expr) -> Option<&'a ExprAttribute> {
     let function = expr.as_call_expr()?.func.as_attribute_expr()?;
     let defers = function
         .attr
@@ -1078,7 +1076,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     pub(crate) fn item_type(
         &self,
         program: &Program<'db>,
-        model: &SemanticModel<'db>,
+        model: &Model<'db>,
         ty: Type<'db>,
         enclosing: Option<usize>,
     ) -> Option<(Type<'db>, bool)> {
@@ -1095,7 +1093,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// `Self` is the class `enclosing` whose body holds the code.
     pub(crate) fn of_type(
         &self,
-        model: &SemanticModel<'db>,
+        model: &Model<'db>,
         ty: Type<'db>,
         enclosing: Option<usize>,
     ) -> Vec<(usize, bool)> {
@@ -1152,7 +1150,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// that is `ty` itself when the returned flag is set.
     pub(crate) fn exact(
         &self,
-        model: &SemanticModel<'db>,
+        model: &Model<'db>,
         ty: Type<'db>,
         enclosing: Option<usize>,
     ) -> Option<(usize, bool)> {
@@ -1187,7 +1185,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     pub(crate) fn held(
         &self,
         table: &ClassTable,
-        model: &SemanticModel<'db>,
+        model: &Model<'db>,
         ty: Type<'db>,
         enclosing: Option<usize>,
     ) -> Option<Vec<usize>> {
@@ -1217,7 +1215,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     // each with whether it binds it on the class itself.
     fn assigned(
         &self,
-        model: &SemanticModel<'db>,
+        model: &Model<'db>,
         ty: Type<'db>,
         enclosing: Option<usize>,
     ) -> Vec<(usize, bool)> {
@@ -1235,7 +1233,7 @@ impl<'a, 'db> Classes<'a, 'db> {
     }
 
     /// The class that the statement `class` in the module `model` defines.
-    pub(crate) fn defined_by(&self, model: &SemanticModel, class: &StmtClassDef) -> usize {
+    pub(crate) fn defined_by(&self, model: &Model, class: &StmtClassDef) -> usize {
         self.position(model.file(), class)
     }
 
@@ -1268,7 +1266,7 @@ impl<'a, 'db> Classes<'a, 'db> {
 }
 
 // Report whether `annotation` names a type variable, also inside quotes.
-pub(crate) fn names_type_variable(model: &SemanticModel, annotation: &Expr) -> bool {
+pub(crate) fn names_type_variable(model: &Model, annotation: &Expr) -> bool {
     helpers::any_over_expr(annotation, |part| {
         if let Expr::StringLiteral(string) = part {
             return model
@@ -1286,7 +1284,7 @@ pub(crate) fn names_type_variable(model: &SemanticModel, annotation: &Expr) -> b
 
 // Collect the class statements, before any name resolves to one.
 struct Finder<'f, 'a, 'db> {
-    model: &'f SemanticModel<'db>,
+    model: &'f Model<'db>,
     module: usize,
     scope: Scope,
     prefix: Vec<&'a str>,
@@ -1354,7 +1352,7 @@ struct Assigned<'a, 'db> {
 
 struct Resolver<'f, 'a, 'db> {
     program: &'f Program<'db>,
-    model: &'f SemanticModel<'db>,
+    model: &'f Model<'db>,
     module: usize,
     // The innermost class around the code, whose name mangles private names.
     enclosing: Option<usize>,
@@ -1513,7 +1511,7 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
 
 /// The names that the body of `class`, in the module of `model`, binds or
 /// declares.
-pub(crate) fn names(model: &SemanticModel, class: &StmtClassDef) -> HashSet<String> {
+pub(crate) fn names(model: &Model, class: &StmtClassDef) -> HashSet<String> {
     let mut body = Body {
         model,
         program: None,
@@ -1527,7 +1525,7 @@ pub(crate) fn names(model: &SemanticModel, class: &StmtClassDef) -> HashSet<Stri
 
 // Collect what the statements of a class body bind in its namespace.
 struct Body<'f, 'a, 'db> {
-    model: &'f SemanticModel<'db>,
+    model: &'f Model<'db>,
     // The program and the module of the class, which recognize the native
     // marker. Without them, a marked method counts as decorated.
     program: Option<(&'f Program<'db>, usize)>,
@@ -1647,7 +1645,7 @@ pub(crate) fn role(program: &Program, module: usize, def: &StmtFunctionDef) -> R
 }
 
 // What `def` binds, given the decorators that run on it.
-fn role_of(model: &SemanticModel, def: &StmtFunctionDef, running: &[&Decorator]) -> Role {
+fn role_of(model: &Model, def: &StmtFunctionDef, running: &[&Decorator]) -> Role {
     let builtin =
         |decorator: &Decorator, name| analysis::builtin(model, &decorator.expression, name);
     match running {

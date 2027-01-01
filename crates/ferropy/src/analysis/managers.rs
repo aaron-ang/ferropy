@@ -3,18 +3,16 @@
 use ruff_db::parsed;
 use ruff_python_ast::Expr;
 use ty_python_core::definition::DefinitionKind;
-use ty_python_semantic::{
-    SemanticModel,
-    types::{KnownClass, Type, list_members},
-};
+use ty_python_semantic::types::{KnownClass, Type, list_members};
 
 use super::{aliases::InferredType, dunder::Dunder};
+use crate::analysis::Model;
 
 /// Report whether a `with` statement over `manager`, or an `async with` one if
 /// `is_async`, can suppress an exception. It cannot if the `__exit__` or
 /// `__aexit__` of its class is annotated with a literal `None`, because the gate
 /// rejects a subclass whose method returns `bool` then.
-pub(crate) fn suppresses(model: &SemanticModel, manager: &Expr, is_async: bool) -> bool {
+pub(crate) fn suppresses(model: &Model, manager: &Expr, is_async: bool) -> bool {
     let db = model.db();
     let environment = model.program_environment();
     let (_, method) = Dunder::managers(is_async);
@@ -43,7 +41,7 @@ pub(crate) fn suppresses(model: &SemanticModel, manager: &Expr, is_async: bool) 
 /// beside `None`. A parameter of `__exit__` with such a type has no
 /// representation of its own: it holds the exception or the `None` of the
 /// second parameter, and the gate lets the method only test it or pass it on.
-pub(crate) fn opaque_type(model: &SemanticModel, ty: Type) -> bool {
+pub(crate) fn opaque_type(model: &Model, ty: Type) -> bool {
     let (db, environment) = (model.db(), model.program_environment());
     let exceptions = KnownClass::BaseException.to_subclass_of(db, &environment);
     let opaque = |ty: Type| match ty {
@@ -71,14 +69,14 @@ pub(crate) fn opaque_type(model: &SemanticModel, ty: Type) -> bool {
 }
 
 /// Report whether `annotation` has a type that [`opaque_type`] accepts.
-pub(crate) fn opaque_annotation(model: &SemanticModel, annotation: &Expr) -> bool {
+pub(crate) fn opaque_annotation(model: &Model, annotation: &Expr) -> bool {
     annotation
         .inferred_type(model)
         .is_some_and(|ty| opaque_type(model, ty))
 }
 
 /// Report whether `annotation` is `object`.
-pub(crate) fn object_annotation(model: &SemanticModel, annotation: &Expr) -> bool {
+pub(crate) fn object_annotation(model: &Model, annotation: &Expr) -> bool {
     let object = KnownClass::Object.to_instance(model.db(), &model.program_environment());
     annotation.inferred_type(model) == Some(object)
 }

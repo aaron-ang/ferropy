@@ -5,13 +5,13 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
-use ty_python_semantic::SemanticModel;
 
+use crate::analysis::Model;
 use crate::{analysis, diagnostics::Report, syntax::Unsupported};
 
 /// Report every assignment expression in a generator expression, whose code
 /// runs after its scope goes on.
-pub(super) fn check(model: &SemanticModel, suite: &[Stmt], report: &mut Report) {
+pub(super) fn check(model: &Model, suite: &[Stmt], report: &mut Report) {
     let mut assignments = Assignments {
         model,
         report,
@@ -21,7 +21,7 @@ pub(super) fn check(model: &SemanticModel, suite: &[Stmt], report: &mut Report) 
 }
 
 struct Assignments<'a, 'db> {
-    model: &'a SemanticModel<'db>,
+    model: &'a Model<'db>,
     report: &'a mut Report,
     within: Option<&'static str>,
 }

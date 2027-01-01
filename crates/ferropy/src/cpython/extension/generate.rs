@@ -6,9 +6,9 @@ use quote::{format_ident, quote};
 use ruff_db::source;
 use ruff_python_ast::{PythonVersion, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged as _, TextSize};
-use ty_python_semantic::SemanticModel;
 
 use super::source as embedded;
+use crate::analysis::Model;
 use crate::{
     cpython::{self, Emitted, Reference, function::Code, global_ident},
     exports,
@@ -95,7 +95,7 @@ pub(super) fn emit(
 // The line of the `def` keyword, which Python records as the definition's
 // line. Only whitespace and backslash-newlines can stand between the keyword
 // and the name, so the last `def` before the name is the keyword.
-fn keyword_line(model: &SemanticModel, def: &StmtFunctionDef) -> Result<usize> {
+fn keyword_line(model: &Model, def: &StmtFunctionDef) -> Result<usize> {
     let text = source::source_text(model.db(), model.file());
     let keyword = text[..usize::from(def.name.start())]
         .rfind("def")

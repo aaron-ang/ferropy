@@ -8,8 +8,9 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::Ranged;
-use ty_python_semantic::{SemanticModel, types::Type};
+use ty_python_semantic::types::Type;
 
+use crate::analysis::Model;
 use crate::{
     analysis::{self, aliases::InferredType},
     diagnostics::Report,
@@ -18,12 +19,12 @@ use crate::{
 
 /// Report each expression other than a module's name whose value is a module
 /// that code reads an attribute of.
-pub(super) fn check(model: &SemanticModel, parsed: &ParsedModuleRef, report: &mut Report) {
+pub(super) fn check(model: &Model, parsed: &ParsedModuleRef, report: &mut Report) {
     Attributes { model, report }.visit_body(parsed.suite());
 }
 
 struct Attributes<'a, 'db> {
-    model: &'a SemanticModel<'db>,
+    model: &'a Model<'db>,
     report: &'a mut Report,
 }
 

@@ -4,13 +4,13 @@
 use ruff_python_ast::{CmpOp, Expr, ExprCall};
 use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::{Definition, DefinitionKind};
-use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType, ide_support};
-use ty_python_semantic::{Db, ImportAliasResolution, SemanticModel};
+use ty_python_semantic::types::{KnownClass, ProgramEnvironment, Type, UnionType};
+use ty_python_semantic::{Db, ImportAliasResolution};
 
 use super::Context;
 use super::iteration::{self, IterKind};
 use crate::analysis::{
-    self,
+    self, Model,
     aliases::{self, InferredType},
     classes::{Classes, Lookup},
     operators,
@@ -529,7 +529,7 @@ fn check_ordered_items<'db>(
 
 // Report whether `key` is `list.copy`, which returns a list of the items
 // of the value it copies.
-fn copies_list(model: &SemanticModel, key: &Expr) -> bool {
+fn copies_list(model: &Model, key: &Expr) -> bool {
     matches!(key, Expr::Attribute(attr)
         if attr.attr.as_str() == "copy"
             && analysis::builtin_class(model, &attr.value) == Some("List"))
@@ -554,7 +554,7 @@ fn unordered<'db>(ctx: &Context<'_, 'db>, types: &[Type<'db>]) -> Option<Type<'d
 
 // The types of the keys a `key` function's body returns, element by element
 // for a tuple display, whose elements are compared in turn.
-fn key_types<'db>(model: &SemanticModel<'db>, body: &Expr) -> Option<Vec<Type<'db>>> {
+fn key_types<'db>(model: &Model<'db>, body: &Expr) -> Option<Vec<Type<'db>>> {
     match body {
         Expr::Tuple(tuple) => tuple.elts.iter().try_fold(Vec::new(), |mut types, elt| {
             types.extend(key_types(model, elt)?);
@@ -599,13 +599,12 @@ impl<'db> Returns<'_, '_, 'db> {
             return Some(types);
         }
         let definitions = match function {
-            Expr::Name(name) => ide_support::definitions_for_name(
-                model,
+            Expr::Name(name) => model.definitions_for_name(
                 &name.id,
                 name.into(),
                 ImportAliasResolution::ResolveAliases,
             ),
-            Expr::Attribute(attr) => ide_support::definitions_for_attribute(model, attr),
+            Expr::Attribute(attr) => model.definitions_for_attribute(attr),
             _ => return None,
         };
         let mut returned = definitions
@@ -631,7 +630,7 @@ impl<'db> Returns<'_, '_, 'db> {
 
     // What a function of type `ty`, or the `__call__` of an object of that type,
     // returns. The members of a union can return different types.
-    fn of_type(&self, model: &SemanticModel<'db>, ty: Type<'db>) -> Option<Vec<Type<'db>>> {
+    fn of_type(&self, model: &Model<'db>, ty: Type<'db>) -> Option<Vec<Type<'db>>> {
         if let Type::FunctionLiteral(_) | Type::BoundMethod(_) = ty {
             let definition = ty.definition(model.db(), &model.program_environment())?;
             return self.of_def(definition.definition()?);

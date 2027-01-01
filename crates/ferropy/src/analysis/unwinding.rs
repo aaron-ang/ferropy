@@ -24,11 +24,9 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use ty_python_core::{place::PlaceExpr, scope::FileScopeId, semantic_index, symbol::Symbol};
-use ty_python_semantic::{
-    SemanticModel,
-    types::{KnownClass, Type, UnionType},
-};
+use ty_python_semantic::types::{KnownClass, Type, UnionType};
 
+use crate::analysis::Model;
 use crate::{
     analysis::{self, aliases::InferredType, exceptions, flow, managers, rebinding::Rebound},
     library,
@@ -40,7 +38,7 @@ use crate::{
 /// that ends a clause of a `try` statement or the body of a `with` statement
 /// early.
 pub(crate) fn unproven(
-    model: &SemanticModel,
+    model: &Model,
     classes: ClassScope,
     rebound: &Rebound,
     parameters: Option<&Parameters>,
@@ -159,7 +157,7 @@ struct Entry {
 }
 
 struct Scope<'a, 'db> {
-    model: &'a SemanticModel<'db>,
+    model: &'a Model<'db>,
     classes: ClassScope<'a>,
     rebound: &'a Rebound,
     end: TextSize,
@@ -906,7 +904,7 @@ fn names(target: &Expr) -> Vec<&str> {
 // The exceptions that ty ignores, such as those from formatting and hashing.
 // TODO: Delete each case once ty sees its exception.
 struct Raises<'a, 'db> {
-    model: &'a SemanticModel<'db>,
+    model: &'a Model<'db>,
     classes: ClassScope<'a>,
     rebound: &'a Rebound,
     any: bool,
@@ -919,7 +917,7 @@ struct Raises<'a, 'db> {
 
 impl<'a, 'db> Raises<'a, 'db> {
     fn within(
-        model: &'a SemanticModel<'db>,
+        model: &'a Model<'db>,
         classes: ClassScope<'a>,
         rebound: &'a Rebound,
         body: &[Stmt],
@@ -999,11 +997,7 @@ impl<'a> Visitor<'a> for Raises<'_, '_> {
     }
 }
 
-fn represented<'db>(
-    model: &SemanticModel<'db>,
-    classes: ClassScope,
-    ty: Type<'db>,
-) -> Option<RustType> {
+fn represented<'db>(model: &Model<'db>, classes: ClassScope, ty: Type<'db>) -> Option<RustType> {
     rust_type::to_rust_type(model.db(), &model.program_environment(), classes, ty).ok()
 }
 

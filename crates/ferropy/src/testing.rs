@@ -13,8 +13,9 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use serde_json::json;
-use ty_python_semantic::{Db as _, SemanticModel};
+use ty_python_semantic::Db as _;
 
+use crate::analysis::Model;
 use crate::analysis::{self, Purpose, aliases::InferredType};
 
 /// The canonical path of `tests/fixtures/<name>`.
@@ -39,7 +40,7 @@ pub(crate) fn write(dir: &Path, modules: &[(&str, &str)]) {
 /// `modules`, checked on Python 3.14 beside the others.
 pub(crate) fn with_model<T>(
     modules: &[(&str, &str)],
-    use_module: impl FnOnce(&SemanticModel, &[Stmt]) -> T,
+    use_module: impl FnOnce(&Model, &[Stmt]) -> T,
 ) -> T {
     with_model_on(PythonVersion::PY314, modules, use_module)
 }
@@ -48,14 +49,14 @@ pub(crate) fn with_model<T>(
 pub(crate) fn with_model_on<T>(
     version: PythonVersion,
     modules: &[(&str, &str)],
-    use_module: impl FnOnce(&SemanticModel, &[Stmt]) -> T,
+    use_module: impl FnOnce(&Model, &[Stmt]) -> T,
 ) -> T {
     let directory = tempfile::tempdir().unwrap();
     write(directory.path(), modules);
     let path = directory.path().join(modules[0].0);
     let path = SystemPath::from_std_path(&path).unwrap();
     let (db, file) = analysis::open(path, Some(version), Purpose::Inspect).unwrap();
-    let model = SemanticModel::new(&db, db.program_file(file));
+    let model = Model::new(&db, db.program_file(file));
     let parsed = parsed::parsed_module(&db, model.python_file()).load(&db);
     use_module(&model, parsed.suite())
 }
@@ -115,7 +116,7 @@ pub(crate) fn diagnostics(source: &str) -> Vec<String> {
     })
 }
 
-fn display(model: &SemanticModel, expr: &impl InferredType) -> String {
+fn display(model: &Model, expr: &impl InferredType) -> String {
     let ty = expr.inferred_type(model).expect("ty types the expression");
     ty.display(model.db(), &model.program_environment())
         .to_string()

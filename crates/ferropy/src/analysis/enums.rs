@@ -6,11 +6,9 @@ use ruff_python_ast::{
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
-use ty_python_semantic::{
-    SemanticModel,
-    types::{Type, list_members},
-};
+use ty_python_semantic::types::{Type, list_members};
 
+use crate::analysis::Model;
 use crate::{
     analysis::{
         self,
@@ -64,7 +62,7 @@ impl<'a, 'db> Enumeration<'a, 'db> {
     /// Read the members of `class`, whose body binds `members`. `None` unless
     /// `enum.Enum` is its only base.
     pub(super) fn read(
-        model: &SemanticModel<'db>,
+        model: &Model<'db>,
         class: &'a StmtClassDef,
         members: &[Member<'a>],
     ) -> Option<Self> {
@@ -144,7 +142,7 @@ impl<'a, 'db> Enumeration<'a, 'db> {
     }
 
     // Read a statement of the class body, which can bind a member.
-    fn read_statement(&mut self, model: &SemanticModel, stmt: &'a Stmt) {
+    fn read_statement(&mut self, model: &Model, stmt: &'a Stmt) {
         let (target, value) = match stmt {
             Stmt::Assign(assign) if let [Expr::Name(target)] = assign.targets.as_slice() => {
                 (target, assign.value.as_ref())
@@ -188,7 +186,7 @@ impl<'a, 'db> Enumeration<'a, 'db> {
     // Find the members that are aliases. Python makes a member with the value
     // of an earlier one an alias of it. ty compares fewer values, and decides
     // tests of members by that.
-    fn resolve(&mut self, model: &SemanticModel<'db>, class: &StmtClassDef) {
+    fn resolve(&mut self, model: &Model<'db>, class: &StmtClassDef) {
         let types = class.inferred_type(model).map(|class| {
             list_members::all_members(model.db(), &model.program_environment(), class)
         });
@@ -277,13 +275,13 @@ impl<'a, 'db> Enumeration<'a, 'db> {
 }
 
 /// Report whether `decorator` is `enum.unique`.
-pub(crate) fn is_unique(model: &SemanticModel, decorator: &Decorator) -> bool {
+pub(crate) fn is_unique(model: &Model, decorator: &Decorator) -> bool {
     analysis::standard_function(model, &decorator.expression, MODULE, &["unique"])
 }
 
 /// Where the names of the members of `class` stand, if ty takes it for an
 /// enumeration of any kind.
-pub(crate) fn member_names(model: &SemanticModel, class: &StmtClassDef) -> Vec<TextSize> {
+pub(crate) fn member_names(model: &Model, class: &StmtClassDef) -> Vec<TextSize> {
     if class.bases().is_empty() {
         return Vec::new();
     }
@@ -309,7 +307,7 @@ pub(crate) fn member_names(model: &SemanticModel, class: &StmtClassDef) -> Vec<T
 }
 
 // Where the name of the member that `ty` is the type of stands in this module.
-fn member_name(model: &SemanticModel, ty: Type) -> Option<TextSize> {
+fn member_name(model: &Model, ty: Type) -> Option<TextSize> {
     let Type::LiteralValue(literal) = ty else {
         return None;
     };
@@ -321,7 +319,7 @@ fn member_name(model: &SemanticModel, ty: Type) -> Option<TextSize> {
 }
 
 // Report whether `expr` names the class `name` of the module `enum`.
-fn provides(model: &SemanticModel, expr: &Expr, name: &str) -> bool {
+fn provides(model: &Model, expr: &Expr, name: &str) -> bool {
     UnqualifiedName::from_expr(expr).is_some()
         && matches!(expr.inferred_type(model), Some(ty @ Type::ClassLiteral(_))
             if analysis::standard_definition(model, ty, MODULE, &[name]))
@@ -329,7 +327,7 @@ fn provides(model: &SemanticModel, expr: &Expr, name: &str) -> bool {
 
 // A text for the value of `expr`, which is the same for two values exactly when
 // they are equal in Python. `None` when ty does not know the value.
-fn constant(model: &SemanticModel, expr: &Expr) -> Option<String> {
+fn constant(model: &Model, expr: &Expr) -> Option<String> {
     match expr {
         Expr::Tuple(tuple) => {
             let items = tuple.iter().map(|item| constant(model, item));
