@@ -15,6 +15,7 @@ mod calls;
 mod definition;
 mod descriptors;
 mod hooks;
+pub(super) mod shared;
 mod structs;
 
 use std::rc::Rc;
@@ -241,8 +242,13 @@ impl Emitter<'_, '_> {
         role: Role,
     ) -> Option<Signature> {
         let class = &self.classes.entries[owner];
+        let shared = self.is_shared_method(owner, name, role);
         let key = method_key(&class.key, name, role);
-        let key = copy_key(key, owner, concrete);
+        let key = if shared {
+            key
+        } else {
+            copy_key(key, owner, concrete)
+        };
         let sig = if class.module == self.module {
             self.functions.get(&key).cloned()
         } else {
@@ -250,7 +256,7 @@ impl Emitter<'_, '_> {
         }?;
         // A copy that no code has called yet is not emitted.
         let copy = (class.module, key);
-        if owner != concrete && !self.shared.inherited.contains(&copy) {
+        if !shared && owner != concrete && !self.shared.inherited.contains(&copy) {
             Rc::make_mut(&mut self.shared.inherited).insert(copy);
             self.shared.retry = true;
         }

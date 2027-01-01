@@ -53,6 +53,9 @@ pub(super) struct Shared {
     pub(super) attributes: Rc<HashMap<(usize, String), (usize, RustType)>>,
     // The copies of inherited methods that code calls, by module and key.
     pub(super) inherited: Rc<HashSet<(usize, String)>>,
+    // Inherited methods emitted once taking `&E{owner}` instead of one
+    // `copy_key` copy per concrete subclass, keyed by `(owner, method_name)`.
+    pub(super) family_methods: Rc<HashSet<(usize, String)>>,
     // The classes that code can call through a class value, which needs the
     // function that builds an object from tagged arguments.
     pub(super) constructed: HashSet<usize>,
@@ -96,6 +99,7 @@ impl Shared {
             undeclared: Rc::default(),
             attributes: Rc::default(),
             inherited: Rc::default(),
+            family_methods: Rc::new(classes::shared::collect(program, classes)),
             constructed: HashSet::new(),
             mappings: HashSet::new(),
             called: HashSet::new(),
@@ -554,5 +558,18 @@ impl<'db> Emitter<'_, 'db> {
         let classes = self.program.classes.scope(self.defining.or(self.class));
         let environment = self.model.program_environment();
         rust_type::to_rust_type(self.model.db(), &environment, classes, ty)
+    }
+
+    pub(super) fn is_shared_method(
+        &self,
+        owner: usize,
+        name: &str,
+        role: analysis::classes::Role,
+    ) -> bool {
+        role == analysis::classes::Role::Method
+            && self
+                .shared
+                .family_methods
+                .contains(&(owner, name.to_owned()))
     }
 }

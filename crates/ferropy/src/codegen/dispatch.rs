@@ -135,12 +135,13 @@ impl Emitter<'_, '_> {
                 let mut reachable = vec![true; sig.params.len()];
                 let mut sources = vec![None; sig.params.len()];
                 if target.passed != Passed::Unused {
-                    let object = if sig.borrowed[0] {
+                    let object_ty = scope.program.classes.exact(concrete);
+                    let object = if sig.borrowed[0] && sig.params[0] == object_ty {
                         object
                     } else {
                         quote!(#object.clone())
                     };
-                    let object = (object, scope.program.classes.exact(concrete));
+                    let object = (object, object_ty);
                     arguments[0] = Some((call.start(), object));
                 }
                 let (mut positional, mut keywords) = (Vec::new(), Vec::new());
@@ -249,12 +250,13 @@ impl Emitter<'_, '_> {
             let receiver = if target.passed == Passed::Unused {
                 Receiver::None
             } else {
-                let object = if sig.borrowed[0] {
+                let object_ty = scope.program.classes.exact(concrete);
+                let object = if sig.borrowed[0] && sig.params[0] == object_ty {
                     object
                 } else {
                     quote!(#object.clone())
                 };
-                Receiver::This((object, scope.program.classes.exact(concrete)))
+                Receiver::This((object, object_ty))
             };
             scope.invoke_unpacking(call, sig, binding, &receiver, collects)
         })

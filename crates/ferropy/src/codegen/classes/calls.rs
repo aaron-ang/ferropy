@@ -17,7 +17,7 @@ use crate::{
     },
     codegen::{
         Emitter, Signature, Unsupported, calls, class_values,
-        dispatch::{Passed, Selector},
+        dispatch::{Callee, Passed, Selector},
         expr::{self, Typed},
         imports,
         invocation::Receiver,
@@ -123,6 +123,10 @@ impl Emitter<'_, '_> {
         };
         let label = original(&targets[0].sig.name).to_owned();
         if class.extended {
+            if let Some(sig) = shared_target(&targets, class) {
+                let receiver = Receiver::Object(&attr.value, (value, RustType::Object(class)));
+                return self.invoke_on(call, sig, &label, &receiver).map(Some);
+            }
             let selector = Selector::Object(Receivers::Class(class));
             let object = (attr.value.as_ref(), (value, selector));
             return self
@@ -452,13 +456,13 @@ impl Emitter<'_, '_> {
                     return self.undeclared_class(call, inferred);
                 };
                 let label = original(&targets[0].sig.name).to_owned();
-                if let [target] = targets.as_slice()
-                    && !narrows
+                if !narrows
+                    && let Some(sig) = match targets.as_slice() {
+                        [target] => Some(target.sig.clone()),
+                        _ => shared_target(&targets, own),
+                    }
                 {
-                    return Ok(imports::guarded(
-                        guard,
-                        self.invoke(call, target.sig.clone(), &label)?,
-                    ));
+                    return Ok(imports::guarded(guard, self.invoke(call, sig, &label)?));
                 }
                 // The object is the first argument of the call, not a receiver.
                 let mut targets = targets;
@@ -608,7 +612,8 @@ impl Emitter<'_, '_> {
                     return self.undeclared_class(call, inferred).map(Some);
                 };
                 let receiver = if role == Role::Method {
-                    let owned = !sig.borrowed[0];
+                    let owned =
+                        !sig.borrowed[0] || sig.params[0] != self.program.classes.exact(class);
                     Receiver::This(self.this(attr, owned)?)
                 } else {
                     Receiver::None
@@ -775,12 +780,13 @@ impl Emitter<'_, '_> {
         class: usize,
         mut values: Vec<Typed>,
     ) -> Result<Typed> {
-        let object = if sig.borrowed[0] {
+        let object_ty = self.program.classes.exact(class);
+        let object = if sig.borrowed[0] && sig.params[0] == object_ty {
             receiver.clone()
         } else {
             quote!(#receiver.clone())
         };
-        let object = (object, self.program.classes.exact(class));
+        let object = (object, object_ty);
         // A call that gives no argument for a parameter passes its default.
         for index in values.len() + 1..sig.params.len() {
             values.push(match sig.kind(index) {
@@ -817,4 +823,27 @@ fn without_object(call: &ExprCall) -> anyhow::Error {
         call,
         "calling a method of a class without the object as the first positional argument",
     )
+}
+
+// When every target in `targets` resolves to the same shared family method
+// whose `self` parameter holds `class`, return its signature for a direct call.
+fn shared_target(targets: &[Callee], class: &'static Class) -> Option<Signature> {
+    let first = targets.first()?;
+    if first.passed != Passed::Bound {
+        return None;
+    }
+    let Some(RustType::Object(base)) = first.sig.params.first() else {
+        return None;
+    };
+    if !base.holds(class) {
+        return None;
+    }
+    targets
+        .iter()
+        .all(|target| {
+            target.passed == Passed::Bound
+                && target.sig.module == first.sig.module
+                && target.sig.name == first.sig.name
+        })
+        .then(|| first.sig.clone())
 }
