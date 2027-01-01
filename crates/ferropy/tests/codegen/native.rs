@@ -120,6 +120,11 @@ fn runtime_fingerprint() -> u64 {
     ferropy::RUST_EDITION.hash(&mut hasher);
     optimized().hash(&mut hasher);
     env!("CARGO").hash(&mut hasher);
+    let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    rustc.hash(&mut hasher);
+    if let Ok(output) = Command::new(&rustc).arg("-vV").output() {
+        output.stdout.hash(&mut hasher);
+    }
     env::var_os("RUSTFLAGS").hash(&mut hasher);
     env::var_os("CARGO_ENCODED_RUSTFLAGS").hash(&mut hasher);
     for relative in [
