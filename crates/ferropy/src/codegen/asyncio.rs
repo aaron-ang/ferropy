@@ -12,7 +12,7 @@ use super::{
     expr::{self, Typed},
     operands::Operand,
 };
-use crate::{analysis::aliases::InferredType, library::Operation, rust_type::RustType};
+use crate::{hir::resolve::InferredType, library::Operation, rust_type::RustType};
 
 impl Emitter<'_, '_> {
     /// Emit a call of the function `operation` whose result no `await` takes at

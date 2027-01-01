@@ -16,7 +16,7 @@ use super::{
 };
 use crate::hir::ops::HirPythonVersion;
 use crate::{
-    analysis::{aliases::InferredType, asynchronous::Kind},
+    hir::resolve::{AsyncKind as Kind, InferredType},
     rust_type::RustType,
 };
 

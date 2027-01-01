@@ -7,12 +7,7 @@ use quote::quote;
 
 use super::{ClassGuard, description, narrow, reads_as_value};
 use crate::{
-    analysis::{
-        class_patterns,
-        classes::{Descriptor, Lookup, Role},
-        exceptions::Attribute,
-        ownership::Operations,
-    },
+    analysis::ownership::Operations,
     codegen::{
         Emitter, Unsupported, class_values, dispatch, exceptions,
         expr::{self, Typed},
@@ -23,7 +18,8 @@ use crate::{
     },
     hir::{
         nodes::{AttrNode, AugAssignNode, ExprNode},
-        span::Ranged,
+        resolve::{Descriptor, ExceptionAttribute as Attribute, Lookup, Role},
+        span::Spanned,
     },
     rust_type::{self, Class, Receivers, RustType, Union},
 };
@@ -45,7 +41,7 @@ impl Emitter<'_, '_> {
     // `class` at `receiver`. Only some of the subclasses may have it.
     pub(in crate::codegen) fn pattern_attribute(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         receiver: &TokenStream,
         class: &'static Class,
         name: &str,
@@ -67,7 +63,7 @@ impl Emitter<'_, '_> {
                 },
             );
         }
-        let ty = class_patterns::attribute_type(self.program, self.classes, class.index, name);
+        let ty = self.resolve().class_attribute_type(class.index, name);
         let Some(ty) = ty else {
             // Only other subclasses of the pattern's class set the attribute.
             let missing = quote!(rt::Exception::raised(
@@ -85,7 +81,7 @@ impl Emitter<'_, '_> {
     // Read the attribute `name` of an instance of `class` at `receiver`.
     pub(in crate::codegen) fn read_member(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         (receiver, class): (&TokenStream, &'static Class),
         name: &str,
         narrowed: RustType,
@@ -166,7 +162,7 @@ impl Emitter<'_, '_> {
     // defines, each with its own attribute.
     fn read_union(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         union: &'static Union,
         receiver: &TokenStream,
         name: &str,
@@ -209,7 +205,7 @@ impl Emitter<'_, '_> {
     // Read the attribute `name` of the class at `class` itself.
     pub(in crate::codegen) fn read_class(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         class: usize,
         name: &str,
         narrowed: RustType,
@@ -362,7 +358,7 @@ impl Emitter<'_, '_> {
     // Set the attribute `name` of an instance of `class` at `receiver`.
     fn write_member(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         (receiver, class): (&TokenStream, &'static Class),
         name: &str,
         value: Typed,
@@ -476,7 +472,7 @@ impl Emitter<'_, '_> {
     // Set the attribute `name` of the class at `class` itself.
     pub(in crate::codegen) fn write_class(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         class: usize,
         name: &str,
         value: Typed,

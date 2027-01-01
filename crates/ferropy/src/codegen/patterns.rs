@@ -12,7 +12,6 @@ use super::{
     Emitter, exceptions,
     expr::{self, Typed},
 };
-use crate::analysis::class_patterns;
 use crate::hir::body::{ExprId, HirBody, HirMatchCase};
 use crate::hir::nodes::{
     ExprNode, HirPattern, HirSingleton, MatchClassNode, MatchMapNode, MatchOrNode, MatchSeqNode,
@@ -396,7 +395,7 @@ impl Emitter<'_, '_> {
             let mut attributes = self.resolve().class_pattern_attributes(index, pattern)?;
             attributes.retain(|(name, pattern)| {
                 !pattern.is_ignored_wildcard()
-                    || !class_patterns::plain(self.program, self.classes, index, name)
+                    || !self.resolve().is_plain_class_attribute(index, name)
             });
             (self.program.classes.object(index), attributes)
         } else {

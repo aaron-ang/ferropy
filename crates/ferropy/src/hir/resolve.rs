@@ -40,16 +40,25 @@ use super::nodes::{
 use super::ops::HirPythonVersion;
 use super::span::{Offset, Span, Spanned};
 
-use crate::analysis::{
-    self, Model as AnalysisModel,
-    aliases::InferredType,
-    class_patterns,
-    classes::{Classes, Role},
-    closure, decorators,
-    dunder::Dunder,
-    enums::Enumeration,
-    flow, managers, named, rebinding,
+pub(crate) use crate::analysis::aliases::InferredType;
+pub(crate) use crate::analysis::asynchronous::Kind as AsyncKind;
+pub(crate) use crate::analysis::classes::{
+    Base, Classes, Descriptor, Lookup, MemberKind, Role, Scope,
 };
+pub(crate) use crate::analysis::dataclasses::{
+    Default as DataclassDefault, Field as DataclassField,
+};
+pub(crate) use crate::analysis::dynamic::Uses;
+pub(crate) use crate::analysis::enums::{Enumeration, Given as EnumGiven};
+pub(crate) use crate::analysis::exceptions::Attribute as ExceptionAttribute;
+pub(crate) use crate::analysis::iterables::Form;
+pub(crate) use crate::analysis::rebinding::Rebound;
+use crate::analysis::{
+    self, Model as AnalysisModel, class_patterns, closure, decorators, dunder::Dunder, flow,
+    managers, named, rebinding,
+};
+#[cfg(test)]
+pub(crate) use crate::analysis::{Purpose, open};
 use crate::db::TranspilerDb;
 use crate::diagnostics;
 use crate::library;
@@ -88,6 +97,20 @@ pub(crate) fn is_python_builtin(name: &str, minor: u8) -> bool {
 /// Report whether `name` is a valid Python identifier.
 pub(crate) fn is_identifier(name: &str) -> bool {
     identifiers::is_identifier(name)
+}
+
+/// Return whether `module` mentions `StopIteration`.
+pub(crate) fn names_stop_iteration(module: &Module<'_>) -> bool {
+    analysis::exceptions::names_stop_iteration(&module.model, module.parsed.suite())
+}
+
+/// Return the dynamic (`Any`) expression uses for `module`.
+pub(crate) fn dynamic_uses<'db>(
+    program: &Program<'db>,
+    classes: &Classes<'_, 'db>,
+    module: usize,
+) -> Uses<'db> {
+    analysis::dynamic::uses(program, classes, module)
 }
 
 /// Return the dynamic module loads found in `module`.
@@ -770,5 +793,71 @@ impl<'a, 'db> Context<'a, 'db> {
     ) -> bool {
         let _ = self;
         program::imports_type_checking(import.0, alias.0)
+    }
+
+    pub(crate) fn is_object_setattr(&self, func: ExprNode<'_>) -> bool {
+        analysis::object_setattr(self.model, func.0)
+    }
+
+    pub(crate) fn names_function(&self, name: NameNode<'_>) -> bool {
+        analysis::names_function(self.model, name.0)
+    }
+
+    pub(crate) fn is_implicit(&self, name: NameNode<'_>) -> bool {
+        analysis::implicit(self.model, name.0)
+    }
+
+    pub(crate) fn is_overloaded(&self, module: usize, name: &str) -> bool {
+        decorators::overloaded(self.program, module, name)
+    }
+
+    pub(crate) fn is_overloaded_method(&self, module: usize, owner: usize, name: &str) -> bool {
+        decorators::overloaded_method(
+            &self.program.modules[module].model,
+            self.classes.entries[owner].statement,
+            name,
+        )
+    }
+
+    pub(crate) fn is_descriptor_def(&self, def: FunctionDefNode<'_>) -> bool {
+        decorators::descriptor(self.model, def.0).is_some()
+    }
+
+    pub(crate) fn class_attribute_type(&self, class: usize, name: &str) -> Option<Type<'db>> {
+        class_patterns::attribute_type(self.program, self.classes, class, name)
+    }
+
+    pub(crate) fn is_plain_class_attribute(&self, class: usize, name: &str) -> bool {
+        class_patterns::plain(self.program, self.classes, class, name)
+    }
+
+    pub(crate) fn dataclass_container(&self, expr: ExprNode<'_>) -> Option<&'static str> {
+        analysis::dataclasses::container(self.model, expr.0)
+    }
+
+    pub(crate) fn loop_deletions<'e>(
+        &self,
+        body: StmtSliceNode<'e>,
+    ) -> (HashSet<&'e str>, HashSet<&'e str>) {
+        let model = self.model;
+        let deleted = analysis::deletions::in_loop(body.0, &|call| analysis::never(model, call));
+        (deleted.repeated, deleted.broken)
+    }
+
+    pub(crate) fn async_operation<'e>(
+        &self,
+        call: super::nodes::CallNode<'e>,
+    ) -> Option<(AsyncKind, ExprNode<'e>, Vec<ExprNode<'e>>)> {
+        let environment = self.model.program_environment();
+        let operation = analysis::asynchronous::operation(self.model, &environment, call.0)?;
+        Some((
+            operation.kind,
+            ExprNode(operation.iterator),
+            operation.arguments.iter().map(ExprNode).collect(),
+        ))
+    }
+
+    pub(crate) fn specializes(&self, expr: ExprNode<'_>) -> bool {
+        analysis::classes::specializes(self.model, expr.0)
     }
 }

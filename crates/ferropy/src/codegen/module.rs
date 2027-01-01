@@ -5,9 +5,8 @@ use proc_macro2::{Ident, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 
 use super::{Crate, Emitter, Shared, Unsupported, declarations};
-use crate::analysis::classes::Classes;
 use crate::hir::decl::{HirClass, HirFunction, HirProgram};
-use crate::hir::resolve::Program;
+use crate::hir::resolve::{Classes, Program};
 use crate::hir::span::{Span, Spanned};
 
 pub(super) struct Emitted {

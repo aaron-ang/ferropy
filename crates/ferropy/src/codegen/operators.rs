@@ -19,13 +19,13 @@ use super::{
 };
 use crate::{
     analysis::{
-        classes::Role,
         dunder::Dunder,
         operators::{self, Builtin},
     },
     hir::{
         body::ExprId,
         ops::{HirCmpOp, HirOperator},
+        resolve::Role,
     },
     rust_type::{Receivers, RustType},
 };

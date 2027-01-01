@@ -20,13 +20,10 @@ use super::{
     state::{Fallback, Kind},
     stmt,
 };
-use crate::analysis::{
-    classes::Role,
-    dataclasses::{Default, Field},
-    dunder::Dunder,
-};
+use crate::analysis::dunder::Dunder;
 use crate::hir::nodes::ExprNode;
 use crate::hir::ops::{HirCmpOp, HirPythonVersion};
+use crate::hir::resolve::{DataclassDefault as Default, DataclassField as Field, Role};
 use crate::rust_type::{Class, RustType};
 use crate::syntax;
 

@@ -14,8 +14,8 @@ use super::{
     Emitter, Signature, Unsupported, bytes, imports, iterables, projection::Consumption,
     scope::Access, strings,
 };
-use crate::analysis::{self, dunder::Dunder, exceptions, operators as analysis_operators};
-use crate::hir::resolve::Binding;
+use crate::analysis::{dunder::Dunder, operators as analysis_operators};
+use crate::hir::resolve::{Binding, exceptions as resolve_exceptions};
 use crate::hir::{
     nodes::{AttrNode, CallNode, ExprNode, NameNode},
     ops::HirOperator,
@@ -41,7 +41,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let args = call.args_vec();
         let func = call.func();
-        if analysis::object_setattr(&self.model, func.as_ast()) {
+        if self.resolve().is_object_setattr(func) {
             return self.object_setattr(call);
         }
         if self.held_class(&Operand::from_node(func)) {
@@ -78,12 +78,12 @@ impl Emitter<'_, '_> {
             );
         }
         let variable = if let Some(name) = func.as_name() {
-            !analysis::builtin(&self.model, func.as_ast(), name.id())
+            !self.resolve().is_builtin(func, name.id())
         } else if let Some(attr) = func.as_attr() {
             self.program
                 .module_of(self.module, attr.value().as_ast())
                 .is_some()
-                || analysis::is_super(&self.model, attr.value().as_ast())
+                || self.resolve().is_super(attr.value())
                 || self.class_of(attr.value().as_ast())?.is_some()
         } else {
             true
@@ -102,7 +102,7 @@ impl Emitter<'_, '_> {
         let Some(name) = func.as_name() else {
             bail!("{}: expected direct call", self.location(call.start()))
         };
-        if analysis::builtin(&self.model, func.as_ast(), name.id()) {
+        if self.resolve().is_builtin(func, name.id()) {
             return self.builtin_call(call, name, inferred);
         }
         let Some((sig, guard)) = self.named_function(&call, name, "calling")? else {
@@ -323,7 +323,7 @@ impl Emitter<'_, '_> {
         let nested = self
             .nested
             .get(name.id())
-            .filter(|_| analysis::names_function(&self.model, name.as_ast()));
+            .filter(|_| self.resolve().names_function(name));
         let (sig, guard) = if let Some(key) = nested {
             // A nested function that did not declare is in a rejected
             // program.
@@ -426,7 +426,7 @@ impl Emitter<'_, '_> {
             let args: Vec<_> = args.iter().copied().map(Operand::from_node).collect();
             return self.set_method_of(&attr, receiver, &python, attr.attr(), &args, inferred);
         }
-        if receiver == RustType::Exception && exceptions::is_group_method(attr.attr()) {
+        if receiver == RustType::Exception && resolve_exceptions::is_group_method(attr.attr()) {
             return self.group_method(attr, args, inferred);
         }
         let kind = match receiver {

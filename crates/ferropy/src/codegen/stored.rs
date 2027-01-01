@@ -17,7 +17,6 @@ use super::operands::{Operand, call_keyword_args, call_positional_args};
 use super::state::{Capture, Fallback, Kind};
 use super::unpacking::{self, unpacks};
 use super::{Emitter, Signature, Unsupported, classes, comprehensions, enums, imports};
-use crate::analysis::decorators;
 use crate::hir::nodes::{CallNode, ExprNode, FunctionDefNode, LambdaNode, NameNode};
 use crate::hir::resolve::{
     FunctionRead, builtin_methods as resolve_methods, types as resolve_types,
@@ -186,7 +185,7 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         check_storable(&sig, &expr)?;
-        if decorators::overloaded(self.program, sig.module, &sig.name) {
+        if self.resolve().is_overloaded(sig.module, &sig.name) {
             return Err(Unsupported::operation(
                 &expr,
                 "an overloaded function as a value",

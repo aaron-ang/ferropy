@@ -10,10 +10,8 @@ use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, classes, state::Shared};
 use crate::{
-    analysis::{
-        classes::{Lookup, Role},
-        ownership::Operations,
-    },
+    analysis::ownership::Operations,
+    hir::resolve::{Lookup, Role},
     rust_type::{
         Receivers,
         RustType::{self, Dict, List},

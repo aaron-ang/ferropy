@@ -13,8 +13,9 @@ use super::{
     imports, iterables,
     operands::Operand,
 };
-use crate::analysis::{aliases::InferredType, dunder::Dunder};
+use crate::analysis::dunder::Dunder;
 use crate::hir::ops::HirPythonVersion;
+use crate::hir::resolve::InferredType;
 use crate::library::{self, Conversion, Function, Item, Kind, Parameter};
 use crate::rust_type::RustType;
 

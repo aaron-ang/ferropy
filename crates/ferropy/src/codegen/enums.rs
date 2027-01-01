@@ -16,11 +16,8 @@ use super::{
     stmt,
 };
 use crate::{
-    analysis::{
-        classes::Classes,
-        dunder::Dunder,
-        enums::{Enumeration, Given},
-    },
+    analysis::dunder::Dunder,
+    hir::resolve::{Classes, EnumGiven as Given, Enumeration},
     rust_type::{Class, RustType},
 };
 

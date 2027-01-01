@@ -15,18 +15,10 @@ use super::loops::Exits;
 use super::scope::Local;
 use super::unwind::ActiveFrame;
 use super::{Crate, Unsupported, finals, functions};
-use crate::analysis::{
-    aliases::InferredType,
-    classes::{Classes, Role},
-    dunder::Dunder,
-    dynamic::{self, Uses},
-    exceptions,
-    ownership::Operations,
-    rebinding::Rebound,
-};
+use crate::analysis::{dunder::Dunder, ownership::Operations};
 use crate::hir::{
     self,
-    resolve::{Module, Program, shared_methods},
+    resolve::{self, Classes, InferredType, Module, Program, Rebound, Role, Uses, shared_methods},
 };
 use crate::rust_type::RustType;
 
@@ -102,9 +94,7 @@ impl Shared {
             constructed: HashSet::new(),
             mappings: HashSet::new(),
             called: HashSet::new(),
-            stop_iteration: program.modules.iter().any(|module| {
-                exceptions::names_stop_iteration(&module.model, module.parsed.suite())
-            }),
+            stop_iteration: program.modules.iter().any(resolve::names_stop_iteration),
             next_method: (0..classes.entries.len())
                 .any(|class| classes.defined(class, Dunder::Next).is_some()),
             awaits: Rc::default(),
@@ -319,7 +309,7 @@ impl ClassParameter {
 pub(super) struct Emitter<'a, 'db> {
     pub(super) program: &'a Program<'db>,
     pub(super) module: usize,
-    pub(super) model: hir::resolve::Model<'db>,
+    pub(super) model: resolve::Model<'db>,
     pub(super) shared: &'a mut Shared,
     pub(super) classes: &'a Classes<'a, 'db>,
     // The class of the objects that the method being emitted runs for, which
@@ -427,7 +417,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
         Self {
             program,
             module,
-            model: hir::resolve::module_model(program, module),
+            model: resolve::module_model(program, module),
             shared,
             classes,
             class: None,
@@ -435,7 +425,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             class_body: None,
             class_parameter: None,
             uncalled: Rc::default(),
-            dynamic: Rc::new(dynamic::uses(program, classes, module)),
+            dynamic: Rc::new(resolve::dynamic_uses(program, classes, module)),
             functions: Rc::new(functions),
             nested: HashMap::new(),
             defined: HashSet::new(),
@@ -475,8 +465,8 @@ impl<'a, 'db> Emitter<'a, 'db> {
 }
 
 impl<'db> Emitter<'_, 'db> {
-    pub(super) fn resolve(&self) -> hir::resolve::Context<'_, 'db> {
-        hir::resolve::Context {
+    pub(super) fn resolve(&self) -> resolve::Context<'_, 'db> {
+        resolve::Context {
             program: self.program,
             module: self.module,
             model: &self.model,

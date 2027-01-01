@@ -13,14 +13,14 @@ use super::{
     operands::Operand,
     stmt, unwind,
 };
-use crate::analysis::{classes::Lookup, dunder::Dunder, exceptions::Attribute};
+use crate::analysis::dunder::Dunder;
 use crate::hir::{
     body::{BlockId, HirBody, HirExceptHandler},
     nodes::{
         AssertNode, AttrNode, CallNode, ExprNode, OwnedCallNode, RaiseNode, TryNode, WithItemNode,
         WithNode,
     },
-    resolve::exceptions as resolve_exceptions,
+    resolve::{ExceptionAttribute as Attribute, Lookup, exceptions as resolve_exceptions},
 };
 use crate::rust_type::{Class, RustType};
 

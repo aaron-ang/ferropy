@@ -9,7 +9,7 @@ use super::{
     Emitter, Mismatch, Unsupported, classes, functions, imports, operands::Operand,
     projection::Consumption, scope::Access, stdlib, stmt,
 };
-use crate::analysis::{self, ownership::Operations};
+use crate::analysis::{operators as analysis_operators, ownership::Operations};
 use crate::hir::{
     body::{ExprId, HirBody},
     expr::{self as hir_expr, HirExpr, HirExprNode},
@@ -1176,7 +1176,7 @@ impl Emitter<'_, '_> {
         }
         let (value, ty) = self.expr_in(ctx, operand)?;
         if ty.receivers().is_some()
-            && let Some(dunder) = analysis::operators::unary_method(op)
+            && let Some(dunder) = analysis_operators::unary_method(op)
         {
             let label = format!("unary {op}");
             return self.object_unary(expr.range(), dunder, &label, (value, ty), inferred);

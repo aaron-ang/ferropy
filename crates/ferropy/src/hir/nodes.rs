@@ -935,12 +935,6 @@ impl<'a> ForNode<'a> {
     }
 }
 
-impl<'a> StmtSliceNode<'a> {
-    pub(crate) fn as_ast(self) -> &'a [Stmt] {
-        self.0
-    }
-}
-
 impl OwnedCallNode {
     pub(crate) fn empty(func: ExprNode<'_>) -> Self {
         Self(ExprCall {

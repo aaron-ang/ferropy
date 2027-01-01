@@ -13,8 +13,9 @@ use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, enums, iteration};
-use crate::analysis::{dunder::Dunder, iterables::Form};
+use crate::analysis::dunder::Dunder;
 use crate::hir::nodes::{CallNode, ExprNode};
+use crate::hir::resolve::Form;
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {

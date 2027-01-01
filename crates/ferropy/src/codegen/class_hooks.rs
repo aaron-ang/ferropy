@@ -10,13 +10,11 @@ use super::class_values::program_class;
 use super::invocation::Receiver;
 use super::projection::Consumption;
 use super::{Emitter, Mismatch, Unsupported, expr::Typed, imports};
-use crate::analysis::{
-    classes::{Base, Lookup, Role},
-    dunder::Dunder,
-};
+use crate::analysis::dunder::Dunder;
 use crate::hir::{
     nodes::{CallNode, ClassDefNode, FunctionDefNode, NameNode},
     ops::HirPythonVersion,
+    resolve::{Base, Lookup, Role},
 };
 use crate::rust_type::{Receivers, RustType};
 

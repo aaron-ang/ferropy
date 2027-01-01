@@ -4,8 +4,8 @@ use crate::codegen::{defaults::takes_given, operands::Operand};
 use crate::diagnostics::Report;
 use crate::hir::decl::{HirExport, HirProgram};
 use crate::hir::nodes::ExprNode;
-use crate::hir::resolve::{File, Program};
 pub(super) use crate::hir::resolve::c_abi::{AbiType as Type, Scalar};
+use crate::hir::resolve::{File, Program};
 use crate::syntax;
 
 const UNSUPPORTED_ANNOTATION: &str = "a C ABI signature with annotations other than builtin `bool`, `float`, `int` or `str`, or one of them with `None`";

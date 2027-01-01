@@ -12,11 +12,11 @@ use super::{
     Emitter, Signature, class_values::program_class, classes, expr, operands::Operand,
     scope::Storage, state::ClassParameter,
 };
-use crate::analysis::{classes::Role, dunder::Dunder};
+use crate::analysis::dunder::Dunder;
 use crate::hir::{
     decl::{self, HirFunction},
     nodes::{ExprNode, FunctionDefNode},
-    resolve::iteration,
+    resolve::{Role, iteration},
 };
 use crate::rust_type::RustType;
 

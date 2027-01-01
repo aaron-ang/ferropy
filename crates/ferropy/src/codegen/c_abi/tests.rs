@@ -1,9 +1,8 @@
-use crate::analysis::{self, Purpose};
-use crate::diagnostics::OutputFormat;
-use crate::hir::resolve::Program;
-use crate::hir::resolve::SystemPath;
-use crate::testing;
 use anyhow::Result;
+
+use crate::diagnostics::OutputFormat;
+use crate::hir::resolve::{self, Program, Purpose, SystemPath};
+use crate::testing;
 use indoc::indoc;
 
 fn emit(source: &str) -> Result<String> {
@@ -11,7 +10,7 @@ fn emit(source: &str) -> Result<String> {
     testing::write(dir.path(), &[("finance.py", source)]);
     let path = dir.path().join("finance.py");
     let path = SystemPath::from_std_path(&path).unwrap();
-    let (db, file) = analysis::open(path, None, Purpose::Emit)?;
+    let (db, file) = resolve::open(path, None, Purpose::Emit)?;
     let program = Program::load(&db, file, path, "finance", None);
     super::emit(
         &program,

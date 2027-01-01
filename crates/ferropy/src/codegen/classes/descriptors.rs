@@ -6,14 +6,14 @@ use quote::quote;
 
 use super::{description, narrow};
 use crate::{
-    analysis::{classes::Descriptor, dunder::Dunder},
+    analysis::dunder::Dunder,
     codegen::{
         Emitter, class_values,
         expr::{self, Typed},
         projection::Consumption,
         stmt,
     },
-    hir::span::Ranged,
+    hir::{resolve::Descriptor, span::Spanned},
     rust_type::{Class, RustType},
 };
 
@@ -24,7 +24,7 @@ impl Emitter<'_, '_> {
     // yield to a set instance attribute.
     pub(super) fn read_descriptor_instance(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         (receiver, class): (&TokenStream, &'static Class),
         name: &str,
         desc: Descriptor,
@@ -74,7 +74,7 @@ impl Emitter<'_, '_> {
     // if defined, or return the descriptor object itself otherwise.
     pub(super) fn read_descriptor_class(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         class: usize,
         name: &str,
         desc: Descriptor,
@@ -111,7 +111,7 @@ impl Emitter<'_, '_> {
     // Write to a user-defined descriptor on an instance of `concrete`.
     pub(in crate::codegen) fn write_descriptor(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         object: &TokenStream,
         concrete: usize,
         name: &str,
@@ -156,7 +156,7 @@ impl Emitter<'_, '_> {
     // Delete a user-defined descriptor attribute on an instance of `concrete`.
     pub(in crate::codegen) fn delete_descriptor(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         object: &TokenStream,
         concrete: usize,
         name: &str,

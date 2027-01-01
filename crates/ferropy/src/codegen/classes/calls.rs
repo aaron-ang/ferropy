@@ -8,11 +8,7 @@ use quote::quote;
 
 use super::{CALL, ClassGuard, new, original};
 use crate::{
-    analysis::{
-        self,
-        classes::{Lookup, Role},
-        dunder::Dunder,
-    },
+    analysis::dunder::Dunder,
     codegen::{
         Emitter, Signature, Unsupported, calls, class_values,
         dispatch::{Callee, Passed, Selector},
@@ -27,7 +23,8 @@ use crate::{
     },
     hir::{
         nodes::{AttrNode, CallNode, ExprNode},
-        span::{Ranged, TextSize},
+        resolve::{Lookup, Role, exceptions as resolve_exceptions},
+        span::{Offset, Spanned},
     },
     rust_type::{Class, Receivers, RustType, Union},
 };
@@ -94,7 +91,7 @@ impl Emitter<'_, '_> {
             // What `object` or a built-in exception defines.
             Lookup::Instance if dunder == Some(Dunder::Init) => None,
             Lookup::Instance | Lookup::Exception(_) if text.is_some() => None,
-            Lookup::Exception(_) if !on_class && analysis::exceptions::is_group_method(&name) => {
+            Lookup::Exception(_) if !on_class && resolve_exceptions::is_group_method(&name) => {
                 let args = call.args_vec();
                 return self.group_method(attr, &args, inferred).map(Some);
             }
@@ -204,7 +201,7 @@ impl Emitter<'_, '_> {
             .iter()
             .all(|&class| matches!(self.classes.lookup(class, &name), Lookup::Function { .. }));
         if !methods {
-            if analysis::exceptions::is_group_method(&name)
+            if resolve_exceptions::is_group_method(&name)
                 && concrete.iter().all(|&class| self.classes.is_group(class))
             {
                 let args = call.args_vec();
@@ -279,7 +276,7 @@ impl Emitter<'_, '_> {
     // `None` when every class defines a method.
     fn read_held(
         &mut self,
-        node: &impl Ranged,
+        node: &impl Spanned,
         object: &TokenStream,
         selector: Selector,
         name: &str,
@@ -556,7 +553,7 @@ impl Emitter<'_, '_> {
 
     // The object that the method being emitted runs for, which `super()`
     // reads from the first parameter.
-    pub(super) fn this(&mut self, node: &impl Ranged, owned: bool) -> Result<Typed> {
+    pub(super) fn this(&mut self, node: &impl Spanned, owned: bool) -> Result<Typed> {
         let class = self.class.expect("a method has a class");
         let object = if self.classes.is_metaclass(class) {
             RustType::Class
@@ -679,7 +676,7 @@ impl Emitter<'_, '_> {
                 let (object, _) = self.this(&attr, false)?;
                 Ok(default_text(&object, text))
             }
-            Lookup::Exception(_) if analysis::exceptions::is_group_method(&name) => {
+            Lookup::Exception(_) if resolve_exceptions::is_group_method(&name) => {
                 let (object, _) = self.this(&attr, true)?;
                 let args = call.args_vec();
                 self.super_group_method(attr, &object, &args, inferred)
@@ -702,7 +699,7 @@ impl Emitter<'_, '_> {
         &self,
         value: Typed,
         inferred: RustType,
-        at: TextSize,
+        at: Offset,
     ) -> Result<Typed> {
         let narrower = value.1 != inferred
             && (inferred == RustType::Iterable || inferred.join(value.1) == inferred);
@@ -785,7 +782,7 @@ impl Emitter<'_, '_> {
     // Call an accessor of a property with the instance at `receiver`.
     pub(in crate::codegen) fn accessor(
         &mut self,
-        at: TextSize,
+        at: Offset,
         sig: Signature,
         receiver: &TokenStream,
         class: usize,

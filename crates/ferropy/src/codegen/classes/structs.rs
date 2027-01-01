@@ -7,15 +7,15 @@ use quote::{format_ident, quote};
 
 use super::{description, hooks, nests, variant};
 use crate::{
-    analysis::{
-        classes::{Base, Classes},
-        dunder::Dunder,
-    },
+    analysis::dunder::Dunder,
     codegen::{
         Shared, class_values, containers, enums,
         module::{identifiers, runtime_imports},
     },
-    hir::{decl::HirProgram, resolve::Program},
+    hir::{
+        decl::HirProgram,
+        resolve::{Base, Classes, Program},
+    },
     rust_type::{Class, RustType},
 };
 

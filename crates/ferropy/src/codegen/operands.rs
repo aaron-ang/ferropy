@@ -21,16 +21,7 @@ use super::stmt::Source;
 use super::stored::Passing;
 use super::{Emitter, Unsupported, sequence::Sequence};
 use crate::{
-    analysis::{
-        self,
-        aliases::InferredType,
-        asynchronous::{self, Kind as AsyncKind},
-        classes::specializes,
-        deletions,
-        dunder::Dunder,
-        exceptions::Attribute,
-        iterables::Form,
-    },
+    analysis::dunder::Dunder,
     hir::{
         body::{BlockId, HirBody, StmtId},
         nodes::{
@@ -39,7 +30,7 @@ use crate::{
         },
         ops::HirCmpOp,
         resolve::{
-            builtins,
+            AsyncKind, ExceptionAttribute as Attribute, Form, InferredType, builtins,
             classes::{self as resolve_classes, BuiltinClass},
             iteration as resolve_iteration,
             ordering::{self as resolve_ordering, OrderItems},
@@ -1102,18 +1093,13 @@ impl<'db> Emitter<'_, 'db> {
             return None;
         };
         let call = expr.as_call()?;
-        let environment = self.model.program_environment();
-        let operation = asynchronous::operation(&self.model, &environment, call.as_ast())?;
-        let arguments = operation
-            .arguments
-            .iter()
-            .map(|arg| Operand::Expr(ExprNode::from_ast(arg)))
-            .collect();
+        let (kind, iterator, arguments) = self.resolve().async_operation(call)?;
+        let arguments = arguments.into_iter().map(Operand::Expr).collect();
         Some((
             call.range(),
             call.has_keywords(),
-            operation.kind,
-            Operand::Expr(ExprNode::from_ast(operation.iterator)),
+            kind,
+            Operand::Expr(iterator),
             arguments,
         ))
     }
@@ -1165,7 +1151,7 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(expr) = operand else {
             return None;
         };
-        analysis::dataclasses::container(&self.model, expr.as_ast())
+        self.resolve().dataclass_container(*expr)
     }
 
     pub(super) fn check_item_site(&self, sub: SubscriptSite<'_>) -> Result<()> {
@@ -1239,9 +1225,7 @@ impl<'db> Emitter<'_, 'db> {
         &self,
         body: StmtSlice<'e>,
     ) -> (HashSet<&'e str>, HashSet<&'e str>) {
-        let model = &self.model;
-        let deleted = deletions::in_loop(body.0.as_ast(), &|call| analysis::never(model, call));
-        (deleted.repeated, deleted.broken)
+        self.resolve().loop_deletions(body.0)
     }
 
     pub(super) fn for_generator_site(
@@ -1428,7 +1412,7 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn specializes_operand(&self, operand: &Operand) -> bool {
-        matches!(operand, Operand::Expr(expr) if specializes(&self.model, expr.as_ast()))
+        matches!(operand, Operand::Expr(expr) if self.resolve().specializes(*expr))
     }
 
     pub(super) fn held_classes_operand(&self, operand: &Operand) -> Option<Vec<usize>> {

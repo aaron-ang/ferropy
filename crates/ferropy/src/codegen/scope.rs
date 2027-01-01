@@ -17,7 +17,7 @@ use super::{
     expr::{self, Typed, casts},
     functions, stmt, unwind,
 };
-use crate::analysis::{self, ownership::Operations};
+use crate::analysis::ownership::Operations;
 use crate::hir::{
     nodes::{ExprNode, LambdaNode, NameNode, NamedExprNode},
     resolve,
@@ -587,7 +587,7 @@ impl Emitter<'_, '_> {
         if !parameter && let Some(value) = self.class_reference_name(name)? {
             return Ok(value);
         }
-        if !parameter && analysis::implicit(&self.model, name.as_ast()) {
+        if !parameter && self.resolve().is_implicit(name) {
             return self.module_attribute(name);
         }
         // The gate rejected the read. Continue with ty's type to collect

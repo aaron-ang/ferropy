@@ -20,14 +20,13 @@ use super::{
     expr::{self, Typed, discard},
     functions, iteration,
 };
-use crate::hir::nodes::{CallNode, ExprNode};
-use crate::hir::ops::HirPythonVersion;
+use crate::hir::{
+    nodes::{CallNode, ExprNode},
+    ops::HirPythonVersion,
+    resolve::{Form, Lookup, Role},
+};
 use crate::{
-    analysis::{
-        classes::{Lookup, Role},
-        dunder::Dunder,
-        iterables::Form,
-    },
+    analysis::dunder::Dunder,
     rust_type::{Receivers, RustType},
 };
 

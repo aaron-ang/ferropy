@@ -14,16 +14,14 @@ use super::{
     operands::Operand,
     state::{Capture, Coroutine},
 };
-use crate::analysis::{
-    self,
-    classes::{Lookup, Role},
-    decorators,
-    dunder::Dunder,
-};
+use crate::analysis::dunder::Dunder;
 pub(super) use crate::hir::decl::nested_key;
 use crate::hir::decl::{HirClass, HirClassRole, HirFunction, HirParameter, HirProgram};
-use crate::hir::nodes::ExprNode;
-use crate::hir::resolve::call_free::{self, Reads, call_free};
+use crate::hir::nodes::{ExprNode, StmtNode};
+use crate::hir::resolve::{
+    Lookup, Role,
+    call_free::{self, Reads, call_free},
+};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -42,7 +40,7 @@ impl Emitter<'_, '_> {
         let mut fn_cursor = 0;
         for (stmt_index, &stmt) in hir_module.reachable.iter().enumerate() {
             // Replacing a global can drop a value, which runs code.
-            let names = analysis::stored_names(stmt);
+            let names = self.resolve().stored_names(StmtNode::from_ast(stmt));
             let drops = self.classes.finalizes()
                 && call_free::is_assignment(stmt)
                 && names
@@ -187,9 +185,7 @@ impl Emitter<'_, '_> {
         match hir_fn.role {
             None => top || nested || !hir_fn.decorated,
             Some(Role::Static) => true,
-            Some(Role::Decorated) if decorators::descriptor(&self.model, hir_fn.def).is_some() => {
-                false
-            }
+            Some(Role::Decorated) if self.resolve().is_descriptor_def(hir_fn.def_node()) => false,
             Some(_) => !args.posonlyargs.is_empty() || !args.args.is_empty(),
         }
     }

@@ -13,8 +13,8 @@ use super::{
 };
 use crate::hir::ops::HirPythonVersion;
 use crate::{
-    analysis::{aliases::InferredType, exceptions::Attribute},
     hir::resolve::types as resolve_types,
+    hir::resolve::{ExceptionAttribute as Attribute, InferredType},
     rust_type::RustType,
 };
 

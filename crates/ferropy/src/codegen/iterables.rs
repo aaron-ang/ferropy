@@ -12,7 +12,7 @@ use super::operands::Operand;
 use super::operators::{self, Operation};
 use super::{Emitter, Unsupported};
 use crate::{
-    analysis::{self, dunder::Dunder},
+    analysis::{dunder::Dunder, operators as analysis_operators},
     hir::ops::HirOperator,
     rust_type::{self, Class, RustType},
 };
@@ -232,7 +232,7 @@ impl Emitter<'_, '_> {
             self.iterable_source_operand(iterable, &format_ident!("iterable"), false)?;
         let operation = Operation {
             range: node.range(),
-            kind: analysis::operators::Operation::Binary(fold.operator),
+            kind: analysis_operators::Operation::Binary(fold.operator),
         };
         if !self.keeps_type(operation, start_ty, object, object)
             || !self.keeps_type(operation, object, object, object)

@@ -14,12 +14,11 @@ use super::{
     projection::Consumption, stmt,
 };
 use crate::{
-    analysis::{
-        classes::{Lookup, MemberKind, Role},
-        dunder::Dunder,
-        ownership::Operations,
+    analysis::{dunder::Dunder, ownership::Operations},
+    hir::{
+        nodes::FunctionDefNode,
+        resolve::{Lookup, MemberKind, Role, types as resolve_types},
     },
-    hir::{nodes::FunctionDefNode, resolve::types as resolve_types},
     rust_type::{Class, Receivers, RustType},
     syntax,
 };

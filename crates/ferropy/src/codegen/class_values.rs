@@ -14,11 +14,8 @@ use super::functions::boundary;
 use super::operands::{CallSite, Operand};
 use super::projection::Consumption;
 use super::{Emitter, Shared, stmt};
-use crate::analysis::{
-    self,
-    classes::{Lookup, Role},
-    dunder::Dunder,
-};
+use crate::analysis::dunder::Dunder;
+use crate::hir::resolve::{Classes, Lookup, Role};
 use crate::rust_type::RustType;
 
 impl Emitter<'_, '_> {
@@ -419,7 +416,7 @@ pub(super) fn constructor_id(class: usize) -> Ident {
 // `__call__`, if `class`'s metaclass defines `__call__`.
 pub(super) fn type_constructor_path(
     shared: &Shared,
-    classes: &analysis::classes::Classes,
+    classes: &Classes,
     module: usize,
     class: usize,
 ) -> TokenStream {
