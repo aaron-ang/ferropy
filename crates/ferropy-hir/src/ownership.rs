@@ -14,10 +14,6 @@ pub const UNKNOWN_OBJECT: usize = 0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     Shared,
-    #[cfg_attr(
-        not(any(test, feature = "verify-liveness")),
-        expect(dead_code, reason = "only loan checks use it")
-    )]
     Exclusive,
 }
 
@@ -30,10 +26,6 @@ pub enum Action {
     },
     Use {
         binding: usize,
-        #[cfg_attr(
-            not(any(test, feature = "verify-liveness")),
-            expect(dead_code, reason = "only loan checks use it")
-        )]
         access: Option<Access>,
         movable: bool,
     },
