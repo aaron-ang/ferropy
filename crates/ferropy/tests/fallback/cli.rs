@@ -70,9 +70,8 @@ fn rejects_missing_data_when_a_program_compiles_to_rust(python: &str) {
 
 fn release_builds_omit_local_paths(python: &str) {
     let dir = support::test_dir();
-    let library = dir.join("library.py");
     fs::write(
-        &library,
+        dir.join("library.py"),
         "def add(a: int, b: int) -> int:\n    return a + b\n",
     )
     .unwrap();
@@ -119,12 +118,8 @@ fn release_builds_omit_local_paths(python: &str) {
         );
         for file in fs::read_dir(&output).unwrap() {
             let file = file.unwrap().path();
-            let mut text = String::from_utf8_lossy(&fs::read(&file).unwrap()).into_owned();
-            // The entry of an extension runs under its build path, which its
-            // tracebacks name.
-            if name == "extension" {
-                text = text.replace(library.to_str().unwrap(), "");
-            }
+            let bytes = fs::read(&file).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
             let home = etcetera::home_dir().unwrap();
             for local in [&*dir, &home, &support::target()] {
                 let local = local.to_str().unwrap();

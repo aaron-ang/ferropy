@@ -27,10 +27,10 @@ names, but never the input or the executable.
 
 Release builds leave out the directories of the machine that built them. Panic
 messages name `/cargo`, `/rust`, `/target` and `/build` in place of Cargo's
-home, the Rust toolchain and the build directories. Three outputs keep them:
+home, the Rust toolchain and the build directories. The modules of a Python
+extension [run under their paths in the project](differences.md#paths-of-modules-in-python-extensions).
+Two outputs keep local paths:
 
-- A Python extension runs its entry module under the path of its source, which
-  tracebacks and `co_filename` show.
 - `--debug` builds, and release builds that Cargo's configuration gives debug
   information, keep the paths for debuggers.
 - The crate that `--lib` writes is compiled by your own Cargo build, whose
