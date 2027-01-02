@@ -396,9 +396,10 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
-    // `dataclass` raises for a default whose class is not hashable.
+    // `dataclass` raises for a default whose class is not hashable, except that
+    // of an `InitVar`.
     fn check_defaults(&mut self, dataclass: &Dataclass) {
-        for field in &dataclass.own {
+        for field in dataclass.own.iter().filter(|field| !field.init_only) {
             let Default::Value(value) = field.default else {
                 continue;
             };
@@ -578,7 +579,7 @@ impl<'a, 'db> Validator<'a, 'db> {
     fn check_factories(&mut self, index: usize) {
         let called = self.running_factories(index);
         // `__init__` itself calls a factory whose field is no parameter.
-        let order = |field: &Field| (!field.init, field.keyword_only);
+        let order = |field: &Field| (!field.init, field.init && field.keyword_only);
         let mut constructs = Vec::new();
         if self.classes.finalizer(index).is_some() {
             constructs.extend(called.first().map(|field| {

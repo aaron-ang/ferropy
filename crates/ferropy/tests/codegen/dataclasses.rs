@@ -162,6 +162,106 @@ fn a_default_can_hold_an_unhashable_tuple() {
 }
 
 #[test]
+fn an_init_var_has_an_unhashable_default() {
+    differential::compare(indoc! {r"
+        from dataclasses import InitVar, dataclass
+
+
+        @dataclass
+        class Item:
+            size: int
+            seen: InitVar[list[int]] = []
+
+            def __post_init__(self, seen: list[int]) -> None:
+                seen.append(self.size)
+                self.size = len(seen)
+
+
+        @dataclass
+        class Derived(Item):
+            name: str = 'derived'
+
+
+        print(Item(5), Derived(6), Item(7, [1, 2, 3]), Derived(8))
+    "});
+}
+
+#[test]
+fn factories_of_fields_that_are_no_parameters_run_in_order() {
+    differential::compare(indoc! {r#"
+        from dataclasses import dataclass, field
+
+
+        def first() -> int:
+            print("first")
+            return 1
+
+
+        def second() -> int:
+            print("second")
+            return 2
+
+
+        @dataclass
+        class Item:
+            a: int = field(default_factory=first, init=False, kw_only=True)
+            b: int = field(default_factory=second, init=False)
+
+
+        @dataclass
+        class Derived(Item):
+            c: int = field(default_factory=first, init=False, kw_only=True)
+            d: int = field(default_factory=second, init=False)
+
+
+        print(Item())
+        print(Derived())
+    "#});
+}
+
+#[test]
+fn inherited_fields_choose_what_the_hash_reads() {
+    differential::compare(indoc! {r#"
+        from dataclasses import dataclass, field
+
+
+        class Key:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def __eq__(self, other: object) -> bool:
+                return isinstance(other, Key)
+
+            def __hash__(self) -> int:
+                print("hash", self.name)
+                return 1
+
+
+        @dataclass(unsafe_hash=True)
+        class Base:
+            both: Key
+            hashed: Key = field(compare=False, hash=True)
+            compared: Key = field(hash=False)
+            neither: Key = field(compare=False)
+
+
+        @dataclass(unsafe_hash=True)
+        class Derived(Base):
+            own: Key
+
+
+        class Plain(Base):
+            pass
+
+
+        keys = [Key("both"), Key("hashed"), Key("compared"), Key("neither"), Key("own")]
+        hash(Base(keys[0], keys[1], keys[2], keys[3]))
+        hash(Derived(keys[0], keys[1], keys[2], keys[3], keys[4]))
+        hash(Plain(keys[0], keys[1], keys[2], keys[3]))
+    "#});
+}
+
+#[test]
 fn defaults_have_recursive_types() {
     differential::compare_since(
         "3.12",
