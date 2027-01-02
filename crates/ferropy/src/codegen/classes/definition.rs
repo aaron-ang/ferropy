@@ -20,6 +20,7 @@ use crate::codegen::{
 };
 use ferropy_hir as syntax;
 use ferropy_hir::decl::HirFunction;
+use ferropy_hir::dunder::SpecialAttr;
 use ferropy_hir::query::{HirMemberKind as MemberKind, Role};
 use ferropy_hir::rust_type::RustType;
 use ferropy_hir::span::Spanned;
@@ -184,7 +185,7 @@ impl Emitter<'_> {
             );
         };
         let key = self.classes.mangled(Some(class), name.id());
-        if key == "__slots__" {
+        if key == SpecialAttr::Slots.as_str() {
             return Ok(None);
         }
         let value = if let Some((_, annotation, _)) = stmt.as_ann_assign() {

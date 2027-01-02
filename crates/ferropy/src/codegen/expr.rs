@@ -13,6 +13,7 @@ use super::{
     stdlib, stmt,
 };
 use ferropy_hir::body::{ExprId, HirBody};
+use ferropy_hir::dunder::SpecialAttr;
 use ferropy_hir::expr::{HirExpr, HirExprNode};
 use ferropy_hir::ops::{HirBoolOp, HirCmpOp, HirUnaryOp};
 use ferropy_hir::ownership::Operations;
@@ -1210,12 +1211,12 @@ impl Emitter<'_> {
             return Ok(value);
         }
         let value_node = ctx.expr_node(value);
-        if name == "__name__" && self.ty_in(ctx, value)? == RustType::Class {
+        if name == SpecialAttr::Name.as_str() && self.ty_in(ctx, value)? == RustType::Class {
             self.only_inspects([value_node]);
             let class = self.expected_in(ctx, value, RustType::Class)?;
             return Ok((quote!(#class.name().to_owned()), RustType::String));
         }
-        if name == "__callback__" && self.ty_in(ctx, value)? == RustType::WeakRef {
+        if name == SpecialAttr::Callback.as_str() && self.ty_in(ctx, value)? == RustType::WeakRef {
             self.only_inspects([value_node]);
             let (weak, _) = self.borrowed_in(ctx, value)?;
             return self.widened(

@@ -17,6 +17,7 @@ use crate::{
         aliases::{self, InferredType, Model},
         classes::{Action, Base, Classes, Lookup, MemberKind, Role, generic_base},
     },
+    hir::dunder::SpecialAttr,
     syntax::{self, Unsupported},
     validation::Validator,
 };
@@ -31,7 +32,7 @@ impl<'db> Validator<'_, 'db> {
         let own = classes.entries[index]
             .members
             .iter()
-            .find(|member| member.name == "__slots__");
+            .find(|member| member.name == SpecialAttr::Slots.as_str());
         for &base in &line[1..] {
             let inherited = &classes.entries[base];
             let of = &inherited.statement.name;

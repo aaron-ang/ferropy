@@ -13,7 +13,7 @@ use super::{
     expr::{self, Typed},
     imports,
 };
-use ferropy_hir::dunder::Dunder;
+use ferropy_hir::dunder::{Dunder, SpecialAttr};
 use ferropy_hir::rust_type::{Receivers, RustType};
 use ferropy_hir::span::{Offset, Span, Spanned};
 use ferropy_hir::{
@@ -312,16 +312,18 @@ impl Emitter<'_> {
                 _ => {}
             }
         }
+        let module_attr = SpecialAttr::Module.as_str();
+        let qualname_attr = SpecialAttr::QualName.as_str();
         let mut ns_inserts = Vec::new();
         ns_inserts.push(quote! {
             namespace.set(
-                rt::Value::Str("__module__".to_owned()),
+                rt::Value::Str(#module_attr.to_owned()),
                 rt::Value::Str(#module_name.to_owned()),
             )?;
         });
         ns_inserts.push(quote! {
             namespace.set(
-                rt::Value::Str("__qualname__".to_owned()),
+                rt::Value::Str(#qualname_attr.to_owned()),
                 rt::Value::Str(#cls_name.to_owned()),
             )?;
         });

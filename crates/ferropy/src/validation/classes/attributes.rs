@@ -15,7 +15,7 @@ use crate::{
         decorators,
         exceptions::{self, Attribute},
     },
-    hir::dunder::Dunder,
+    hir::dunder::{Dunder, SpecialAttr},
     rust_type::{self, RustType, Union},
     syntax::{self, Unsupported},
     validation::Validator,
@@ -54,7 +54,7 @@ impl<'a> Validator<'a, '_> {
             return true;
         }
         // The name of any class is a `str` that the runtime gives.
-        if attr.attr.as_str() == "__name__"
+        if attr.attr.as_str() == SpecialAttr::Name.as_str()
             && attr.ctx.is_load()
             && !called
             && matches!(self.rust_type(ty), Ok(RustType::Class))
@@ -62,7 +62,7 @@ impl<'a> Validator<'a, '_> {
             self.visit_expr(&attr.value);
             return true;
         }
-        if attr.attr.as_str() == "__callback__"
+        if attr.attr.as_str() == SpecialAttr::Callback.as_str()
             && attr.ctx.is_load()
             && !called
             && matches!(self.rust_type(ty), Ok(RustType::WeakRef))
