@@ -16,6 +16,7 @@ clap = "4"
 datafrog = "2"
 etcetera = "0.11"
 ferropy = { path = "crates/ferropy" }
+ferropy-codegen = { path = "crates/ferropy-codegen" }
 ferropy-cpython = { path = "crates/ferropy-cpython" }
 ferropy-hir = { path = "crates/ferropy-hir" }
 ferropy-host = { path = "crates/ferropy-host" }

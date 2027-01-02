@@ -7,7 +7,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{CALL, ClassGuard, new, original};
-use crate::codegen::{
+use crate::{
     Emitter, Signature, Unsupported, calls, class_values,
     dispatch::{Callee, Passed, Selector},
     expr::{self, Typed},
@@ -28,7 +28,7 @@ use ferropy_hir::syntax::{AttrNode, CallNode, ExprNode};
 impl Emitter<'_> {
     // Emit a call that builds an object or calls a method the program
     // defines, or return `None` for any other call.
-    pub(in crate::codegen) fn class_call(
+    pub(crate) fn class_call(
         &mut self,
         call: CallNode<'_>,
         inferred: RustType,
@@ -317,7 +317,7 @@ impl Emitter<'_> {
     // Call the method `name` of an object, which some of its classes decorate
     // or hold as a function. Each class calls its own, and a method of a
     // class that takes no object is called with the arguments alone.
-    pub(in crate::codegen) fn call_decorated(
+    pub(crate) fn call_decorated(
         &mut self,
         call: CallNode<'_>,
         name: &str,
@@ -410,7 +410,7 @@ impl Emitter<'_> {
 
     // Call a function that a class names, such as `Class.method(object)`,
     // after `guard`.
-    pub(in crate::codegen) fn unbound_call(
+    pub(crate) fn unbound_call(
         &mut self,
         call: CallNode<'_>,
         guard: Option<TokenStream>,
@@ -693,12 +693,7 @@ impl Emitter<'_> {
     // An override can return a narrower type than the method it replaces, and
     // a copied method calls the override directly. Give the value the type
     // that ty saw where the method was defined.
-    pub(in crate::codegen) fn widened(
-        &self,
-        value: Typed,
-        inferred: RustType,
-        at: Offset,
-    ) -> Result<Typed> {
+    pub(crate) fn widened(&self, value: Typed, inferred: RustType, at: Offset) -> Result<Typed> {
         let narrower = value.1 != inferred
             && (inferred == RustType::Iterable || inferred.join(value.1) == inferred);
         if self.class == self.defining || !narrower {
@@ -723,7 +718,7 @@ impl Emitter<'_> {
         Ok(Some(quote!(let object = #value;)))
     }
 
-    pub(in crate::codegen) fn construct_empty(
+    pub(crate) fn construct_empty(
         &mut self,
         expr: ExprNode<'_>,
         class: usize,
@@ -762,7 +757,7 @@ impl Emitter<'_> {
         self.invoke_empty(&expr, sig, &label, &Receiver::New(class))
     }
 
-    pub(in crate::codegen) fn construct(
+    pub(crate) fn construct(
         &mut self,
         call: CallNode<'_>,
         class: usize,
@@ -817,7 +812,7 @@ impl Emitter<'_> {
     }
 
     // Call an accessor of a property with the instance at `receiver`.
-    pub(in crate::codegen) fn accessor(
+    pub(crate) fn accessor(
         &mut self,
         at: Offset,
         sig: Signature,

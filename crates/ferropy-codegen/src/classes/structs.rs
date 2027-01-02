@@ -6,7 +6,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use super::{description, hooks, nests, variant};
-use crate::codegen::{
+use crate::{
     Shared, class_values, containers, enums,
     module::{identifiers, runtime_imports},
 };
@@ -16,7 +16,7 @@ use ferropy_hir::metadata::{ClassBase as Base, ClassTable as Classes, ProgramMet
 use ferropy_hir::rust_type::{Class, RustType};
 
 // Emit the module that holds the struct of each class.
-pub(in crate::codegen) fn define(
+pub(crate) fn define(
     program: &Program,
     classes: &Classes,
     hir: &HirProgram,

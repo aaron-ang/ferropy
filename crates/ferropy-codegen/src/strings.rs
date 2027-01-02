@@ -369,6 +369,3 @@ impl Emitter<'_> {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

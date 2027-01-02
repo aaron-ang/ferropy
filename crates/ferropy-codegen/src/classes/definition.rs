@@ -8,7 +8,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{CALL, ClassGuard, copy_key, method_key};
-use crate::codegen::{
+use crate::{
     Emitter, Mismatch, Unsupported,
     class_hooks::Bound,
     dataclasses::Given,
@@ -30,7 +30,7 @@ impl Emitter<'_> {
     // Read a name in a class body that the body binds, or return `None` for
     // any other name. Only the body's own code sees its names, so a lambda
     // or comprehension in it reads past them.
-    pub(in crate::codegen) fn class_name(&mut self, name: NameNode<'_>) -> Result<Option<Typed>> {
+    pub(crate) fn class_name(&mut self, name: NameNode<'_>) -> Result<Option<Typed>> {
         let Some(class) = self.class_body else {
             return Ok(None);
         };
@@ -71,7 +71,7 @@ impl Emitter<'_> {
 
     // Run a class statement: bind what its body binds, in order, then its
     // name.
-    pub(in crate::codegen) fn class_definition(&mut self, class: ClassDefNode<'_>) -> Result<()> {
+    pub(crate) fn class_definition(&mut self, class: ClassDefNode<'_>) -> Result<()> {
         let index = self
             .classes
             .defined_by(class.handle())
@@ -357,7 +357,7 @@ impl Emitter<'_> {
 
     // Emit the copies of a method that code calls for subclasses of the
     // class `owner` that defines it.
-    pub(in crate::codegen) fn inherited(
+    pub(crate) fn inherited(
         &mut self,
         owner: usize,
         hir_fn: &HirFunction,

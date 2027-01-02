@@ -1,0 +1,24 @@
+[package]
+name = "ferropy-codegen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+ferropy-hir = { workspace = true }
+la-arena = { workspace = true }
+prettyplease = { version = "0.3", features = ["verbatim"] }
+proc-macro2 = { workspace = true }
+pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark-to-cmark = "23"
+quote = { workspace = true }
+strum = { workspace = true }
+syn = { workspace = true, default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
+
+[dev-dependencies]
+indoc = { workspace = true }
+
+[lints]
+workspace = true

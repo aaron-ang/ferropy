@@ -6,7 +6,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 
 use super::{ClassGuard, description, narrow, reads_as_value};
-use crate::codegen::{
+use crate::{
     Emitter, Unsupported, class_values, dispatch, exceptions,
     expr::{self, Typed},
     imports,
@@ -35,7 +35,7 @@ impl Emitter<'_> {
 
     // Read the attribute `name` that a class pattern tests from an instance of
     // `class` at `receiver`. Only some of the subclasses may have it.
-    pub(in crate::codegen) fn pattern_attribute(
+    pub(crate) fn pattern_attribute(
         &mut self,
         node: &impl Spanned,
         receiver: &TokenStream,
@@ -75,7 +75,7 @@ impl Emitter<'_> {
     }
 
     // Read the attribute `name` of an instance of `class` at `receiver`.
-    pub(in crate::codegen) fn read_member(
+    pub(crate) fn read_member(
         &mut self,
         node: &impl Spanned,
         (receiver, class): (&TokenStream, &'static Class),
@@ -186,7 +186,7 @@ impl Emitter<'_> {
     }
 
     // Read the value that the body of the class `owner` gives `name`.
-    pub(in crate::codegen) fn read_class_value(
+    pub(crate) fn read_class_value(
         &mut self,
         owner: usize,
         name: &str,
@@ -199,7 +199,7 @@ impl Emitter<'_> {
     }
 
     // Read the attribute `name` of the class at `class` itself.
-    pub(in crate::codegen) fn read_class(
+    pub(crate) fn read_class(
         &mut self,
         node: &impl Spanned,
         class: usize,
@@ -295,7 +295,7 @@ impl Emitter<'_> {
 
     // Read an attribute of an object or a class, or return `None` when
     // `attr` reads neither.
-    pub(in crate::codegen) fn member(
+    pub(crate) fn member(
         &mut self,
         attr: AttrNode<'_>,
         narrowed: RustType,
@@ -466,7 +466,7 @@ impl Emitter<'_> {
     }
 
     // Set the attribute `name` of the class at `class` itself.
-    pub(in crate::codegen) fn write_class(
+    pub(crate) fn write_class(
         &mut self,
         node: &impl Spanned,
         class: usize,
@@ -542,7 +542,7 @@ impl Emitter<'_> {
     }
 
     // Assign `value`, which the code before has evaluated, to an attribute.
-    pub(in crate::codegen) fn set_attribute(
+    pub(crate) fn set_attribute(
         &mut self,
         attr: AttrNode<'_>,
         value: TokenStream,
@@ -560,7 +560,7 @@ impl Emitter<'_> {
 
     // Python evaluates the object once, reads the attribute, then evaluates
     // the right side.
-    pub(in crate::codegen) fn augment_attribute(
+    pub(crate) fn augment_attribute(
         &mut self,
         assign: AugAssignNode<'_>,
         attr: AttrNode<'_>,
@@ -642,7 +642,7 @@ impl Emitter<'_> {
         quote!(target)
     }
 
-    pub(in crate::codegen) fn delete_attribute(&mut self, attr: AttrNode<'_>) -> Result<()> {
+    pub(crate) fn delete_attribute(&mut self, attr: AttrNode<'_>) -> Result<()> {
         let Some(target) = self.target(attr)? else {
             return Ok(());
         };

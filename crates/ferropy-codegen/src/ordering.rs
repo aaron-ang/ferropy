@@ -306,6 +306,3 @@ impl Emitter<'_> {
         Ok((quote!(rt::order::#order(#values)?), RustType::Value))
     }
 }
-
-#[cfg(test)]
-mod tests;

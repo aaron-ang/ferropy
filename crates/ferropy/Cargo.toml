@@ -15,6 +15,7 @@ clap = { workspace = true, features = ["derive"] }
 csv = "1"
 dunce = "1"
 etcetera = { workspace = true }
+ferropy-codegen = { workspace = true }
 ferropy-hir = { workspace = true }
 hex = "0.4"
 la-arena = { workspace = true }
@@ -27,8 +28,6 @@ pep508_rs = "0.9"
 petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
 prettyplease = { version = "0.3", features = ["verbatim"] }
 proc-macro2 = { workspace = true }
-pulldown-cmark = { version = "0.13", default-features = false }
-pulldown-cmark-to-cmark = "23"
 quote = { workspace = true }
 ruff_db = { workspace = true, features = ["os"] }
 ruff_diagnostics = { workspace = true }
