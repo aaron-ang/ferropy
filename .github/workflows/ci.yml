@@ -74,6 +74,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           tools: nextest
+          shared-key: tests
       # Each build has its own step, so that test times leave it out.
       - name: Build the tests
         run: cargo nextest run --locked --all-features --no-run
@@ -104,6 +105,8 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           tools: nextest
+          shared-key: tests
+          save-cache: "false"
       - name: Build the optimized runtime's tests
         run: cargo nextest run -p ferropy-runtime --locked --all-features --release --no-run
       - name: Verify optimized runtime
