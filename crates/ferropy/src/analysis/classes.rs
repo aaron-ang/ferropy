@@ -978,6 +978,22 @@ impl<'a, 'db> Classes<'a, 'db> {
         self.is_metaclass.get(class).copied().unwrap_or(false)
     }
 
+    pub(crate) fn homes_table(&self) -> &HashMap<String, HashMap<usize, usize>> {
+        &self.homes
+    }
+
+    pub(crate) fn replaced_methods_set(&self) -> &HashSet<(usize, String)> {
+        &self.replaced_methods
+    }
+
+    pub(crate) fn descriptors_table(&self) -> &HashMap<(usize, String), usize> {
+        &self.descriptors
+    }
+
+    pub(crate) fn drops_suspended_flag(&self) -> bool {
+        self.drops_suspended
+    }
+
     /// The resolved program metaclass of `class`, or `None` when its metaclass
     /// is `type`.
     pub(crate) fn metaclass(&self, class: usize) -> Option<usize> {

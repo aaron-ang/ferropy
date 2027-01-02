@@ -7,6 +7,7 @@ pub(crate) use ferropy_hir::builtins;
 pub(crate) mod decl;
 pub(crate) use ferropy_hir::dunder;
 pub(crate) mod expr;
+pub(crate) mod metadata;
 pub(crate) mod nodes;
 pub(crate) mod ops;
 #[cfg_attr(not(test), allow(dead_code))]

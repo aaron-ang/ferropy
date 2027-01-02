@@ -11,11 +11,13 @@ pub mod dunder;
 pub mod expr;
 pub mod handles;
 pub mod library;
+pub mod metadata;
 pub mod ops;
 pub mod ownership;
 pub mod query;
 pub mod rust_type;
 pub mod span;
+pub mod syntax;
 pub mod unwind;
 
 /// The kind of crate to generate.

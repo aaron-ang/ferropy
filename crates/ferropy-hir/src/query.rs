@@ -3,6 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use crate::dunder::Dunder;
+use crate::handles::{
+    CallHandle, ClassDefHandle, ExprHandle, FunctionDefHandle, GeneratorHandle, NameHandle,
+};
+use crate::library::Function;
+use crate::ops::{HirCmpOp, HirOperator, Side};
 use crate::rust_type::RustType;
 use crate::span::{Offset, Span};
 
@@ -168,7 +174,7 @@ pub enum ClassScope {
 }
 
 /// What reading a function in a class body as an attribute returns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     Method,
     Static,
@@ -178,4 +184,215 @@ pub enum Role {
     Deleter,
     /// The value that the function's decorators return.
     Decorated,
+}
+
+/// How code finds the function that an expression reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FunctionRead {
+    /// By the name that its `def` or an import of it binds.
+    Direct,
+    /// In a variable, a container, an attribute of an object or a class, or the
+    /// result of another expression.
+    Stored,
+    /// By a name that a `def` binds on some paths and an assignment on others.
+    Mixed,
+}
+
+/// Where an import statement finds a module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A type-checking or compiler marker module with no native runtime effects.
+    Inert,
+    /// A module the program transpiles.
+    FirstParty,
+    /// The entry module, which Python would run a second time as a new module.
+    Entry,
+    /// A first-party stub file, which describes a module without its code.
+    Stub(String),
+    /// A first-party module that does not parse, which the program leaves out.
+    Skipped(String),
+    /// A standard library module that the runtime provides names of.
+    Library(String),
+    /// A module outside the source root, such as the standard library.
+    External(String),
+    /// ty reports the unresolved import.
+    Unresolved,
+}
+
+/// What a module's namespace binds a name to once the module has run.
+#[derive(Clone, Copy, Debug)]
+pub enum HirBinding {
+    /// A function the program defines, with the module that defines it.
+    Function(usize, FunctionDefHandle),
+    /// A class the program defines, with the module that defines it.
+    Class(usize, ClassDefHandle),
+    /// A module whose binding is not proven to have one defined end-of-scope value.
+    Block(usize),
+    /// A function of the standard library that the runtime provides.
+    Library(&'static Function),
+    /// A module that an import binds.
+    Module,
+    /// A name imported from outside the program, such as `typing.cast`.
+    External,
+    /// No function or class: another value, or nothing.
+    Other,
+}
+
+/// A user-defined descriptor bound as a class attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct Descriptor {
+    /// The class whose body binds the descriptor.
+    pub owner: usize,
+    /// The descriptor's own class.
+    pub class: usize,
+    /// Whether the descriptor class defines `__get__`.
+    pub has_get: bool,
+    /// Whether the descriptor class defines `__set__`.
+    pub has_set: bool,
+    /// Whether the descriptor class defines `__delete__`.
+    pub has_delete: bool,
+    /// Whether an instance can store its own value that shadows a non-data
+    /// descriptor or a data descriptor without `__get__`.
+    pub instance: bool,
+}
+
+impl Descriptor {
+    /// Report whether this is a data descriptor (`__set__` or `__delete__`).
+    #[must_use]
+    pub fn is_data(self) -> bool {
+        self.has_set || self.has_delete
+    }
+}
+
+/// What an attribute of a class or its instances names (handle-backed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HirLookup {
+    /// A value that only instances hold.
+    Instance,
+    /// A value that the body of the class at `owner` assigns, and that an
+    /// instance can hide with its own when `instance` is set.
+    Value { owner: usize, instance: bool },
+    /// A user-defined descriptor bound in the body of `owner`.
+    Descriptor(Descriptor),
+    /// A function in the body of the class at `owner`, or one without a `def`
+    /// that `dataclass` adds to the class.
+    Function {
+        owner: usize,
+        def: Option<FunctionDefHandle>,
+        role: Role,
+    },
+    /// A property that the body of the class at `owner` defines.
+    Property { owner: usize },
+    /// What the built-in exception with this name defines.
+    Exception(&'static str),
+    /// Any other binding.
+    Other,
+}
+
+/// A class member kind stored in [`crate::metadata::ClassMember`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HirMemberKind {
+    Function(FunctionDefHandle, Role),
+    Value(ExprHandle),
+    Declaration,
+    Other,
+}
+
+/// What a dataclass field holds when a call gives it no value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataclassDefault {
+    Required,
+    Value(ExprHandle),
+    Factory(ExprHandle),
+}
+
+/// A field of a dataclass.
+#[derive(Clone, Debug)]
+pub struct DataclassField {
+    pub name: String,
+    pub target: NameHandle,
+    pub annotation: ExprHandle,
+    pub default: DataclassDefault,
+    pub keyword_only: bool,
+    pub call: Option<CallHandle>,
+}
+
+/// Where the value of an enum member comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnumGiven {
+    Expr(ExprHandle),
+    Auto(usize),
+}
+
+/// A member or alias of an `enum.Enum` class.
+#[derive(Clone, Debug)]
+pub struct EnumVariant {
+    pub name: String,
+    pub target: NameHandle,
+    pub value: EnumGiven,
+    pub alias: Option<usize>,
+}
+
+/// How an expression gives an iterable (handle-backed).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IterForm {
+    Range(CallHandle),
+    View(ExprHandle, String),
+    Members(ExprHandle),
+    Generator(GeneratorHandle),
+    Value,
+}
+
+/// How an evaluated iterable starts a pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IterKind {
+    Range,
+    View(String),
+    Items,
+    Typed(RustType, Span),
+}
+
+/// An operation that calls methods of its operands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatorOperation {
+    Binary(HirOperator),
+    Augmented(HirOperator),
+    Ordering(HirCmpOp),
+}
+
+/// One method that a binary or ordering operator tries on an operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OperatorAttempt {
+    pub side: Side,
+    pub dunder: Dunder,
+    pub owner: usize,
+    pub def: Option<FunctionDefHandle>,
+    pub concrete: usize,
+    pub other: Option<usize>,
+    pub defers: bool,
+}
+
+/// Pure, `'static` description of the element types an ordering query inspects.
+#[derive(Clone, Debug)]
+pub enum OrderSource {
+    Exprs(Vec<ExprHandle>),
+    ListExpr(ExprHandle),
+    CallResult(CallHandle),
+    Iterable {
+        call: CallHandle,
+        iterable: ExprHandle,
+        name: String,
+        keyed: bool,
+        kind: IterKind,
+    },
+    WithoutDictItems(Box<OrderSource>),
+}
+
+/// Context passed to every frontend semantic query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryContext {
+    pub module: usize,
+    pub class: Option<usize>,
+    pub defining: Option<usize>,
 }
