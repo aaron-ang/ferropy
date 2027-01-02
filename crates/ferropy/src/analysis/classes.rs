@@ -261,8 +261,8 @@ pub(crate) enum Lookup<'a> {
     },
     /// A property that the body of the class at `owner` defines.
     Property { owner: usize },
-    /// What the built-in exception with this name defines.
-    Exception(#[allow(dead_code)] &'static str),
+    /// What a built-in exception defines.
+    Exception,
     /// Any other binding.
     Other,
 }
@@ -715,7 +715,11 @@ impl<'a, 'db> Classes<'a, 'db> {
                 Base::Exception(builtin) if self.exceptions[builtin].defines(name) => Some(builtin),
                 _ => None,
             });
-            return builtin.map_or(Lookup::Instance, Lookup::Exception);
+            return if builtin.is_some() {
+                Lookup::Exception
+            } else {
+                Lookup::Instance
+            };
         };
         let accessor = |member: &&Member| {
             matches!(

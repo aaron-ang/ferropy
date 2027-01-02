@@ -1,29 +1,21 @@
-#![allow(dead_code, clippy::unused_self)]
 //! Ergonomic query view over [`ferropy_hir::frontend::Frontend`] and
 //! [`ferropy_hir::syntax::SyntaxArena`] used inside `codegen/`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use anyhow::Result;
 use ferropy_hir::builtins::Builtin;
-use ferropy_hir::decl::{HirFunction, HirModule};
 use ferropy_hir::frontend::Frontend;
-use ferropy_hir::handles::{ExprHandle, NameHandle};
+use ferropy_hir::handles::NameHandle;
 use ferropy_hir::library::Function;
-use ferropy_hir::ops::{HirCmpOp, HirPythonVersion};
-use ferropy_hir::query::{
-    Admitted, AsyncKind, BuiltinClass, ContainerKind, FunctionRead, HirBinding, HirProbeCandidate,
-    ImportFromAliasPlan, ImportRejection, IterForm, OperatorAttempt, OperatorOperation,
-    OrderRejection, OrderSource, ProjectionError, QueryContext, Reads, ResolvedCapture, Role,
-    Source, Taken, TypedNode,
-};
-use ferropy_hir::rust_type::{Receivers, RustType};
+use ferropy_hir::ops::HirPythonVersion;
+use ferropy_hir::query::{AsyncKind, BuiltinClass, FunctionRead, QueryContext, Role, TypedNode};
+use ferropy_hir::rust_type::RustType;
 use ferropy_hir::span::{Offset, Span};
 use ferropy_hir::syntax::{
-    AliasNode, AssertNode, AttrNode, CallNode, ClassDefNode, ComprehensionNode, DecoratorNode,
-    ExprNode, FunctionDefNode, GeneratorNode, ImportFromNode, LambdaNode, MatchClassNode, NameNode,
-    PatternNode, StmtNode, StmtSliceNode, SubscriptNode, SyntaxArena, TryNode, WithItemNode,
-    WithNode,
+    AliasNode, AssertNode, CallNode, ComprehensionNode, DecoratorNode, ExprNode, FunctionDefNode,
+    GeneratorNode, ImportFromNode, LambdaNode, MatchClassNode, NameNode, PatternNode, StmtNode,
+    StmtSliceNode, SyntaxArena, TryNode, WithItemNode, WithNode,
 };
 
 /// Lightweight, `'db`-free query handle passed through code generation.
@@ -32,16 +24,11 @@ pub(super) struct ResolveView<'a> {
     pub(super) frontend: &'a dyn Frontend,
     pub(super) ctx: QueryContext,
     pub(super) syntax: &'a SyntaxArena,
-    pub(super) python: HirPythonVersion,
 }
 
 impl<'a> ResolveView<'a> {
     pub(super) fn location(self, offset: Offset) -> String {
         self.frontend.location(self.ctx, offset)
-    }
-
-    pub(super) fn python(self) -> HirPythonVersion {
-        self.python
     }
 
     pub(super) fn ty(self, node: impl Into<TypedNode>) -> Result<RustType> {
@@ -68,71 +55,8 @@ impl<'a> ResolveView<'a> {
         self.frontend.holds_only_objects(self.ctx, expr.handle())
     }
 
-    pub(super) fn admitted(self, expr: ExprNode<'_>) -> Option<Admitted> {
-        self.frontend.admitted(self.ctx, expr.into(), false)
-    }
-
-    pub(super) fn admitted_excluding_none(self, node: impl Into<TypedNode>) -> Option<Admitted> {
-        self.frontend.admitted(self.ctx, node.into(), true)
-    }
-
-    pub(super) fn has_dynamic_use(self, range: Span) -> bool {
-        self.frontend.has_dynamic_use(self.ctx, range)
-    }
-
-    pub(super) fn dynamic_target(
-        self,
-        range: Span,
-    ) -> Result<Option<(RustType, Option<Admitted>)>> {
-        self.frontend.dynamic_target(self.ctx, range)
-    }
-
-    pub(super) fn held_attribute_type(
-        self,
-        concrete: usize,
-        name: &str,
-    ) -> Result<(RustType, Option<Admitted>)> {
-        self.frontend.held_attribute_type(self.ctx, concrete, name)
-    }
-
-    pub(super) fn fold_kinds(self, call: CallNode<'_>) -> Option<Vec<RustType>> {
-        self.frontend.fold_kinds(self.ctx, call.handle())
-    }
-
-    pub(super) fn returns_none(self, def: FunctionDefNode<'_>) -> bool {
-        self.frontend.returns_none(self.ctx, def.handle())
-    }
-
-    pub(super) fn member_objects(self, expr: ExprNode<'_>) -> Option<Receivers> {
-        self.frontend.member_objects(self.ctx, expr.handle())
-    }
-
-    pub(super) fn is_function_literal(self, expr: ExprNode<'_>) -> bool {
-        self.frontend.is_function_literal(self.ctx, expr.handle())
-    }
-
     pub(super) fn specializes(self, expr: ExprNode<'_>) -> bool {
         self.frontend.specializes(self.ctx, expr.handle())
-    }
-
-    pub(super) fn builtin_method_args(self, attr: AttrNode<'_>) -> Option<Taken> {
-        self.frontend.builtin_method_args(self.ctx, attr.handle())
-    }
-
-    pub(super) fn exact_class(self, expr: ExprNode<'_>) -> Option<usize> {
-        self.frontend.exact_class(self.ctx, expr.handle())
-    }
-
-    pub(super) fn held_class(self, expr: ExprNode<'_>) -> Option<Vec<usize>> {
-        self.frontend.held_class(self.ctx, expr.handle())
-    }
-
-    pub(super) fn enumeration_of(self, expr: ExprNode<'_>) -> Option<usize> {
-        self.frontend.enumeration_of(self.ctx, expr.handle())
-    }
-
-    pub(super) fn is_python_builtin(self, name: &str, minor: u8) -> bool {
-        self.frontend.is_python_builtin(name, minor)
     }
 
     pub(super) fn named_builtin(self, expr: ExprNode<'_>) -> Option<Builtin> {
@@ -166,11 +90,6 @@ impl<'a> ResolveView<'a> {
         self.frontend.is_aliased_builtin(self.ctx, expr.handle())
     }
 
-    pub(super) fn builtin_class_method(self, callee: ExprNode<'_>, class_name: &str) -> bool {
-        self.frontend
-            .builtin_class_method(self.ctx, callee.handle(), class_name)
-    }
-
     pub(super) fn is_super(self, expr: ExprNode<'_>) -> bool {
         self.frontend.is_super(self.ctx, expr.handle())
     }
@@ -186,14 +105,6 @@ impl<'a> ResolveView<'a> {
 
     pub(super) fn is_object_setattr(self, func: ExprNode<'_>) -> bool {
         self.frontend.is_object_setattr(self.ctx, func.handle())
-    }
-
-    pub(super) fn binding(self, module: usize, name: &str) -> HirBinding {
-        self.frontend.binding(module, name)
-    }
-
-    pub(super) fn names_alias(self, module: usize, name: &str) -> bool {
-        self.frontend.names_alias(module, name)
     }
 
     pub(super) fn binding_callable_name(
@@ -289,14 +200,6 @@ impl<'a> ResolveView<'a> {
         self.frontend.package_binds_name(package, name)
     }
 
-    pub(super) fn early_bindings(
-        self,
-        module: usize,
-        hir_module: &HirModule,
-    ) -> (HashSet<String>, HashMap<String, Vec<String>>) {
-        self.frontend.early_bindings(module, hir_module)
-    }
-
     pub(super) fn import_top_level(self, alias: AliasNode<'_>) -> Vec<usize> {
         self.frontend.import_top_level(self.ctx, alias.handle())
     }
@@ -318,10 +221,6 @@ impl<'a> ResolveView<'a> {
             .import_from_alias(self.ctx, import.handle(), alias.handle())
     }
 
-    pub(super) fn import_source(self, module: usize, name: Option<&str>, level: u32) -> Source {
-        self.frontend.import_source(module, name, level)
-    }
-
     pub(super) fn source_index(self, import: ImportFromNode<'_>) -> Option<usize> {
         self.frontend.source_index(self.ctx, import.handle())
     }
@@ -333,56 +232,6 @@ impl<'a> ResolveView<'a> {
     ) -> bool {
         self.frontend
             .imports_type_checking(self.ctx, import.handle(), alias.handle())
-    }
-
-    pub(super) fn plan_import_from_alias(
-        self,
-        import: ImportFromNode<'_>,
-        source: Option<usize>,
-        alias: AliasNode<'_>,
-        stores_value: bool,
-        block_function: bool,
-    ) -> Result<ImportFromAliasPlan, ImportRejection> {
-        self.frontend.plan_import_from_alias(
-            self.ctx,
-            import.handle(),
-            source,
-            alias.handle(),
-            stores_value,
-            block_function,
-        )
-    }
-
-    pub(super) fn check_reexport(
-        self,
-        module: usize,
-        name: &str,
-        range: Span,
-    ) -> Result<(), ImportRejection> {
-        self.frontend.check_reexport(self.ctx, module, name, range)
-    }
-
-    pub(super) fn reads_member(self, name: NameNode<'_>) -> bool {
-        self.frontend.reads_member(self.ctx, name.handle())
-    }
-
-    pub(super) fn is_type_parameter(self, name: NameNode<'_>) -> bool {
-        self.frontend.is_type_parameter(self.ctx, name.handle())
-    }
-
-    pub(super) fn submodule_imported_on_all_paths(self, base: NameNode<'_>, dotted: &str) -> bool {
-        self.frontend
-            .submodule_imported_on_all_paths(self.ctx, base.handle(), dotted)
-    }
-
-    pub(super) fn resolve_imported_function(
-        self,
-        call_range: Span,
-        name: NameNode<'_>,
-        verb: &str,
-    ) -> Result<Option<(usize, String)>, ImportRejection> {
-        self.frontend
-            .resolve_imported_function(self.ctx, call_range, name.handle(), verb)
     }
 
     pub(super) fn annotations_evaluated(self, python: HirPythonVersion) -> bool {
@@ -472,40 +321,6 @@ impl<'a> ResolveView<'a> {
             .is_steady_binding(self.ctx, bindings, name.handle())
     }
 
-    pub(super) fn free_captures(
-        self,
-        chain: &[&HirFunction],
-        nested: &HirFunction,
-    ) -> Result<Vec<ResolvedCapture>> {
-        self.frontend.free_captures(self.ctx, chain, nested)
-    }
-
-    pub(super) fn fallback_direct_capture(
-        self,
-        chain: &[&HirFunction],
-        nested: &HirFunction,
-        binder_key: &str,
-        name: &str,
-    ) -> Result<ResolvedCapture> {
-        self.frontend
-            .fallback_direct_capture(self.ctx, chain, nested, binder_key, name)
-    }
-
-    pub(super) fn inert(self, module: usize, stmt: StmtNode<'_>) -> bool {
-        self.frontend.inert(module, stmt.handle())
-    }
-
-    pub(super) fn call_free(
-        self,
-        module: usize,
-        stmt: StmtNode<'_>,
-        checked: bool,
-        reads: Reads,
-    ) -> bool {
-        self.frontend
-            .call_free(module, stmt.handle(), checked, reads)
-    }
-
     pub(super) fn assert_passes(self, assert: AssertNode<'_>) -> bool {
         self.frontend.assert_passes(self.ctx, assert.handle())
     }
@@ -581,67 +396,6 @@ impl<'a> ResolveView<'a> {
             .collect()
     }
 
-    pub(super) fn raised_anew(self, expr: ExprNode<'_>, ty: RustType) -> bool {
-        self.frontend.raised_anew(self.ctx, expr.handle(), ty)
-    }
-
-    pub(super) fn builtin_exception_kind(self, expr: ExprNode<'_>) -> Option<(&'static str, bool)> {
-        self.frontend
-            .builtin_exception_kind(self.ctx, expr.handle())
-    }
-
-    pub(super) fn resolve_builtin_exception_alias(
-        self,
-        name: ExprNode<'_>,
-    ) -> Option<(&'static str, bool)> {
-        self.frontend
-            .resolve_builtin_exception_alias(self.ctx, name.handle())
-    }
-
-    pub(super) fn probe_bindings(self, expr: ExprNode<'_>) -> Vec<(String, RustType)> {
-        self.frontend.probe_bindings(self.ctx, expr.handle())
-    }
-
-    pub(super) fn enclosing_unit(self, range: Span) -> Option<Span> {
-        self.frontend.enclosing_unit(self.ctx, range)
-    }
-
-    pub(super) fn has_partial_types(
-        self,
-        gated: &[Vec<Span>],
-        undeclared: &[(usize, Span)],
-        stmt: StmtNode<'_>,
-    ) -> bool {
-        self.frontend
-            .has_partial_types(self.ctx, gated, undeclared, stmt.handle())
-    }
-
-    pub(super) fn probe_candidates(
-        self,
-        gated: &[Span],
-        stmt: StmtNode<'_>,
-    ) -> Vec<HirProbeCandidate> {
-        self.frontend
-            .probe_candidates(self.ctx, gated, stmt.handle())
-    }
-
-    pub(super) fn class_of(self, expr: ExprNode<'_>) -> Result<Option<(usize, bool)>> {
-        self.frontend.class_of(self.ctx, expr.handle())
-    }
-
-    pub(super) fn is_subclass_of(self, expr: ExprNode<'_>) -> bool {
-        self.frontend.is_subclass_of(self.ctx, expr.handle())
-    }
-
-    pub(super) fn may_hold_enum(
-        self,
-        constructed: &HashSet<usize>,
-        function: ExprNode<'_>,
-    ) -> bool {
-        self.frontend
-            .may_hold_enum(self.ctx, constructed, function.handle())
-    }
-
     pub(super) fn accepts_name(
         self,
         definer: usize,
@@ -680,15 +434,6 @@ impl<'a> ResolveView<'a> {
         self.frontend.is_generic_base(self.ctx, expr.handle())
     }
 
-    pub(super) fn class_attribute_rust_type(
-        self,
-        class: usize,
-        name: &str,
-    ) -> Option<Result<RustType>> {
-        self.frontend
-            .class_attribute_rust_type(self.ctx, class, name)
-    }
-
     pub(super) fn is_plain_class_attribute(self, class: usize, name: &str) -> bool {
         self.frontend
             .is_plain_class_attribute(self.ctx, class, name)
@@ -696,15 +441,6 @@ impl<'a> ResolveView<'a> {
 
     pub(super) fn dataclass_container(self, expr: ExprNode<'_>) -> Option<&'static str> {
         self.frontend.dataclass_container(self.ctx, expr.handle())
-    }
-
-    pub(super) fn operator_attempts(
-        self,
-        op: OperatorOperation,
-        left: Option<usize>,
-        right: Option<usize>,
-    ) -> Vec<OperatorAttempt> {
-        self.frontend.operator_attempts(op, left, right)
     }
 
     pub(super) fn pattern_capture_type(self, name: &str, range: Span) -> RustType {
@@ -742,150 +478,5 @@ impl<'a> ResolveView<'a> {
             .into_iter()
             .map(|(n, h)| (n, self.syntax.pattern(h)))
             .collect()
-    }
-
-    pub(super) fn iter_form(self, iterable: ExprNode<'_>) -> IterForm {
-        self.frontend.iter_form(self.ctx, iterable.handle())
-    }
-
-    pub(super) fn iter_item_type(self, iterable: ExprNode<'_>) -> RustType {
-        self.frontend.iter_item_type(self.ctx, iterable.handle())
-    }
-
-    pub(super) fn proj_check_attribute(self, attr: AttrNode<'_>) -> Result<(), ProjectionError> {
-        self.frontend.proj_check_attribute(self.ctx, attr.handle())
-    }
-
-    pub(super) fn proj_check_origin(self, expr: ExprNode<'_>) -> Result<(), ProjectionError> {
-        self.frontend.proj_check_origin(self.ctx, expr.handle())
-    }
-
-    pub(super) fn proj_check_item(self, item: SubscriptNode<'_>) -> Result<(), ProjectionError> {
-        self.frontend.proj_check_item(self.ctx, item.handle())
-    }
-
-    pub(super) fn proj_mutable_item_type(
-        self,
-        receiver: ExprNode<'_>,
-        container: RustType,
-    ) -> Result<RustType, ProjectionError> {
-        self.frontend
-            .proj_mutable_item_type(self.ctx, receiver.handle(), container)
-    }
-
-    pub(super) fn proj_union_item_type(
-        self,
-        container: ExprNode<'_>,
-        item: Option<(SubscriptNode<'_>, bool)>,
-        inferred: RustType,
-    ) -> Result<RustType, ProjectionError> {
-        self.frontend.proj_union_item_type(
-            self.ctx,
-            container.handle(),
-            item.map(|(s, b)| (s.handle(), b)),
-            inferred,
-        )
-    }
-
-    pub(super) fn proj_dict_key_type(
-        self,
-        receiver: ExprNode<'_>,
-    ) -> Result<RustType, ProjectionError> {
-        self.frontend
-            .proj_dict_key_type(self.ctx, receiver.handle())
-    }
-
-    pub(super) fn proj_type_argument(
-        self,
-        receiver: ExprNode<'_>,
-        container: ContainerKind,
-        position: usize,
-    ) -> Result<RustType, ProjectionError> {
-        self.frontend
-            .proj_type_argument(self.ctx, receiver.handle(), container, position)
-    }
-
-    pub(super) fn order_items_from_nodes(self, exprs: &[ExprNode<'_>]) -> OrderSource {
-        OrderSource::Exprs(exprs.iter().map(|e| e.handle()).collect())
-    }
-
-    pub(super) fn order_joined_rust_type(self, source: &OrderSource) -> RustType {
-        self.frontend.order_joined_rust_type(self.ctx, source)
-    }
-
-    pub(super) fn order_check_ordered(
-        self,
-        source: &OrderSource,
-        call: CallNode<'_>,
-        name: &str,
-        iterable: ExprNode<'_>,
-    ) -> Result<(), OrderRejection> {
-        self.frontend
-            .order_check_ordered(self.ctx, source, call.handle(), name, iterable.handle())
-    }
-
-    pub(super) fn order_orders_builtin_keys(
-        self,
-        source: &OrderSource,
-        key: ExprNode<'_>,
-        returns: RustType,
-    ) -> bool {
-        self.frontend
-            .order_orders_builtin_keys(self.ctx, source, key.handle(), returns)
-    }
-
-    pub(super) fn order_check_value(
-        self,
-        source: &OrderSource,
-        function: ExprNode<'_>,
-        name: &str,
-        single: bool,
-    ) -> Result<(), OrderRejection> {
-        self.frontend
-            .order_check_value(self.ctx, source, function.handle(), name, single)
-    }
-
-    pub(super) fn order_check_pair(
-        self,
-        op: HirCmpOp,
-        left: ExprNode<'_>,
-        right: ExprNode<'_>,
-    ) -> Result<(), OrderRejection> {
-        self.frontend
-            .order_check_pair(self.ctx, op, left.handle(), right.handle())
-    }
-
-    pub(super) fn order_check_field(
-        self,
-        op: HirCmpOp,
-        annotation: ExprNode<'_>,
-    ) -> Result<(), OrderRejection> {
-        self.frontend
-            .order_check_field(self.ctx, op, annotation.handle())
-    }
-
-    pub(super) fn order_check_key_return(
-        self,
-        call: CallNode<'_>,
-        key: ExprNode<'_>,
-        name: &str,
-    ) -> Result<(), OrderRejection> {
-        self.frontend
-            .order_check_key_return(self.ctx, call.handle(), key.handle(), name)
-    }
-
-    pub(super) fn ordering_function(self, function: ExprNode<'_>) -> Option<&'static str> {
-        self.frontend.ordering_function(self.ctx, function.handle())
-    }
-
-    pub(super) fn class_defined_by(self, class: ClassDefNode<'_>) -> Option<usize> {
-        let _ = self;
-        // Resolved via ClassTable::defined_by(class.handle()).
-        let _ = class;
-        None
-    }
-
-    pub(super) fn expr_node(self, handle: ExprHandle) -> ExprNode<'a> {
-        self.syntax.expr(handle)
     }
 }

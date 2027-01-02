@@ -771,22 +771,18 @@ impl<'a> Emitter<'a> {
         self.ordering_value(operand, name, args, types)
     }
 
-    #[allow(clippy::unused_self)]
-    pub(super) fn order_items_from_call_result(&self, call: CallSite<'_>) -> OrderSource {
+    pub(super) fn order_items_from_call_result(call: CallSite<'_>) -> OrderSource {
         OrderSource::CallResult(call.0.handle())
     }
 
-    #[allow(clippy::unused_self)]
-    pub(super) fn order_items_from_list_operand(&self, receiver: &Operand) -> OrderSource {
+    pub(super) fn order_items_from_list_operand(receiver: &Operand) -> OrderSource {
         let Operand::Expr(expr) = receiver else {
             return OrderSource::Exprs(Vec::new());
         };
         OrderSource::ListExpr(expr.handle())
     }
 
-    #[allow(clippy::unused_self)]
     pub(super) fn order_items_from_iterable_operand(
-        &self,
         call: CallSite<'_>,
         iterable: &Operand,
         name: &str,
@@ -897,8 +893,7 @@ impl<'a> Emitter<'a> {
             .map_err(ordering::reject)
     }
 
-    #[allow(clippy::unused_self)]
-    pub(super) fn order_items_from_operands(&self, iterables: &[Operand]) -> OrderSource {
+    pub(super) fn order_items_from_operands(iterables: &[Operand]) -> OrderSource {
         let exprs: Vec<_> = iterables
             .iter()
             .filter_map(|operand| match operand {

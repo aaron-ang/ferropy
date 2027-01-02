@@ -223,7 +223,7 @@ impl<'a> Validator<'a, '_> {
     pub(in crate::validation) fn holds_function(&self, attr: &ExprAttribute) -> bool {
         !syntax::special_name(&attr.attr)
             && self.found(attr).is_some_and(|lookup| {
-                !matches!(lookup, Lookup::Function { .. } | Lookup::Exception(_))
+                !matches!(lookup, Lookup::Function { .. } | Lookup::Exception)
             })
             && attr.inferred_type(self.model).is_some_and(|ty| {
                 rust_type::is_function(self.model.db(), ty)
@@ -321,7 +321,7 @@ impl<'a> Validator<'a, '_> {
         let lookup = self.classes.lookup(class, name);
         let dunder = name.parse::<Dunder>().ok();
         let text = dunder.is_some_and(Dunder::converts_to_text);
-        if let Lookup::Exception(_) = lookup {
+        if let Lookup::Exception = lookup {
             let runs = called
                 && (on_class && dunder == Some(Dunder::Init)
                     || text
@@ -373,7 +373,7 @@ impl<'a> Validator<'a, '_> {
             // `object` defines these.
             (Lookup::Instance, _) if base => return None,
             _ if called => (format!("calling the value of attribute `{name}`"), true),
-            (Lookup::Exception(_) | Lookup::Other, _) => (format!("attribute `{name}`"), false),
+            (Lookup::Exception | Lookup::Other, _) => (format!("attribute `{name}`"), false),
             (Lookup::Property { .. }, _) if on_class => {
                 (format!("property `{name}` as a value"), true)
             }
@@ -553,7 +553,7 @@ impl<'a> Validator<'a, '_> {
         let ends = dunder == Some(Dunder::InitSubclass);
         let meta_type_hook = self.classes.is_metaclass(class)
             && matches!(dunder, Some(Dunder::New | Dunder::Init | Dunder::Call));
-        if let Lookup::Exception(_) = found {
+        if let Lookup::Exception = found {
             let known =
                 called && (!on_class && (default || exceptions::is_group_method(&name)) || ends);
             return (!known).then(|| builtin_attribute(&name));
@@ -601,9 +601,7 @@ impl<'a> Validator<'a, '_> {
                 format!("reading `{name}`, which no base class body binds, through `super()`"),
                 false,
             ),
-            Lookup::Exception(_) | Lookup::Other => {
-                unsupported(format!("attribute `{name}`"), false)
-            }
+            Lookup::Exception | Lookup::Other => unsupported(format!("attribute `{name}`"), false),
         }
     }
 }

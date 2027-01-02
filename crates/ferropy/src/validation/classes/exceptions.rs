@@ -183,7 +183,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 }
                 (line[0].to_owned(), line, true)
             } else {
-                let builtin = |lookup| matches!(lookup, Lookup::Exception(_));
+                let builtin = |lookup| matches!(lookup, Lookup::Exception);
                 let (class, line) = if let Some(class) = self.generic_class(&call.func) {
                     let builtin = builtin(classes.lookup(class, "__init__"));
                     let line = builtin.then(|| classes.exceptions(class));
@@ -241,7 +241,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             }
             (line[0].to_owned(), line)
         } else if let Some((class, _)) = self.classes.exact(self.model, made, self.class)
-            && matches!(self.classes.lookup(class, "__init__"), Lookup::Exception(_))
+            && matches!(self.classes.lookup(class, "__init__"), Lookup::Exception)
         {
             let name = &self.classes.entries[class].statement.name;
             (name.to_string(), self.classes.exceptions(class))
@@ -272,7 +272,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             self.classes.exceptions(object).contains(&line[0])
         } else {
             let class = self.generic_class(&attr.value)?;
-            matches!(self.classes.lookup(class, "__init__"), Lookup::Exception(_))
+            matches!(self.classes.lookup(class, "__init__"), Lookup::Exception)
                 && self.classes.line(object).contains(&class)
         };
         inherits.then_some(object)
@@ -304,10 +304,7 @@ impl<'a, 'db> Validator<'a, 'db> {
                 let name = self.classes.mangled(self.class, &attr.attr);
                 union.members.iter().all(|class| {
                     class.exception
-                        && matches!(
-                            self.classes.lookup(class.index, &name),
-                            Lookup::Exception(_)
-                        )
+                        && matches!(self.classes.lookup(class.index, &name), Lookup::Exception)
                 })
             }
             _ => false,

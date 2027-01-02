@@ -28,16 +28,6 @@ pub(crate) use ferropy_hir::query::OrderRejection;
 pub(crate) struct OrderItems<'db>(Option<Vec<Type<'db>>>);
 
 impl<'db> OrderItems<'db> {
-    #[allow(dead_code)]
-    pub(crate) fn from_exprs(ctx: &Context<'_, 'db>, exprs: &[Expr]) -> Self {
-        Self(
-            exprs
-                .iter()
-                .map(|arg| arg.inferred_type(ctx.model))
-                .collect(),
-        )
-    }
-
     pub(crate) fn from_list_expr(ctx: &Context<'_, 'db>, list: &Expr) -> Self {
         let db = ctx.model.db();
         let environment = ctx.model.program_environment();
@@ -97,8 +87,8 @@ impl<'db> OrderItems<'db> {
                 .and_then(|call| call.func.as_attribute_expr())
                 .and_then(|view| view.value.inferred_type(ctx.model))
                 .and_then(|ty| iteration::held_types(ctx, ty)),
-            IterKind::Typed(RustType::Object(_) | RustType::Union(_), _) => from_call(),
-            IterKind::Typed(RustType::Generator, _) => {
+            IterKind::Typed(RustType::Object(_) | RustType::Union(_)) => from_call(),
+            IterKind::Typed(RustType::Generator) => {
                 iteration::item_types(ctx, iterable).or_else(from_call)
             }
             _ => iteration::item_types(ctx, iterable),

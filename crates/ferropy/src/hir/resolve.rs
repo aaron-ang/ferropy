@@ -35,11 +35,11 @@ use ty_python_semantic::types::Type;
 
 use super::builtins::Builtin;
 use super::nodes::{
-    AliasNode, AssertNode, CallNode, ClassDefNode, ComprehensionNode, DecoratorNode, ExprNode,
-    FunctionDefNode, GeneratorNode, ImportFromNode, LambdaNode, MatchClassNode, NameNode,
-    OwnedNameNode, PatternNode, StmtNode, StmtSliceNode, TryNode, WithItemNode, WithNode,
+    AliasNode, AssertNode, CallNode, ComprehensionNode, DecoratorNode, ExprNode, FunctionDefNode,
+    ImportFromNode, LambdaNode, MatchClassNode, NameNode, OwnedNameNode, PatternNode, StmtNode,
+    StmtSliceNode, TryNode, WithNode,
 };
-use super::ops::{self, HirPythonVersion};
+use super::ops::HirPythonVersion;
 use super::span::{Offset, OffsetExt, Span, SpanExt, Spanned};
 
 pub(crate) use crate::analysis::aliases::InferredType;
@@ -189,12 +189,6 @@ impl<'a, 'db> Context<'a, 'db> {
         let position =
             diagnostics::position(self.model.db(), self.model.file(), offset.into_text_size());
         format!("{}:{position}", self.program.modules[self.module].path)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn python(&self) -> HirPythonVersion {
-        let db = self.model.db();
-        ops::from_python_version(self.model.program_file().program(db).python_version(db))
     }
 
     pub(crate) fn python_type<'e>(&self, expr: impl Into<ExprRef<'e>>) -> String {
@@ -351,18 +345,6 @@ impl<'a, 'db> Context<'a, 'db> {
     pub(crate) fn lambda_unfixed(&self, lambda: LambdaNode<'a>) -> Option<NameNode<'a>> {
         let parsed = &self.program.modules[self.module].parsed;
         closure::unfixed(self.model, parsed, lambda.0).map(NameNode)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn generator_shared_reads(
-        &self,
-        generator: GeneratorNode<'_>,
-    ) -> Vec<OwnedNameNode> {
-        let parsed = &self.program.modules[self.module].parsed;
-        closure::shared(self.model, parsed, generator.0)
-            .into_iter()
-            .map(|shared| OwnedNameNode(shared.reads[0].clone()))
-            .collect()
     }
 
     pub(crate) fn awaits_in(
@@ -537,12 +519,8 @@ impl<'a, 'db> Context<'a, 'db> {
         names
     }
 
-    pub(crate) fn with_diverges_within(
-        &self,
-        statement: WithNode<'_>,
-        rest: &[WithItemNode<'_>],
-    ) -> bool {
-        let offset = statement.0.items.len() - rest.len();
+    pub(crate) fn with_diverges_within(&self, statement: WithNode<'_>, rest_len: usize) -> bool {
+        let offset = statement.0.items.len() - rest_len;
         flow::diverges_within(self.model, statement.0, &statement.0.items[offset..])
     }
 
@@ -556,16 +534,6 @@ impl<'a, 'db> Context<'a, 'db> {
             .iter()
             .map(ExprNode)
             .collect()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn accepts_name(
-        &self,
-        definer: usize,
-        def: FunctionDefNode<'_>,
-        owner: usize,
-    ) -> bool {
-        classes::accepts_name(self, definer, def.0, owner)
     }
 
     pub(crate) fn named_bound<'e>(
@@ -599,11 +567,6 @@ impl<'a, 'db> Context<'a, 'db> {
 
     pub(crate) fn module_of(&self, expr: ExprNode<'_>) -> Option<usize> {
         self.program.module_of(self.module, expr.0)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn class_defined_by(&self, class: ClassDefNode<'_>) -> usize {
-        self.classes.defined_by(self.model, class.0)
     }
 
     pub(crate) fn method_role_of(&self, class: usize, def: FunctionDefNode<'_>) -> (String, Role) {

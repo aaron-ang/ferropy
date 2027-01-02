@@ -178,14 +178,6 @@ impl<'a> Dataclass<'a> {
         self.fields.iter().filter(|field| !field.keyword_only)
     }
 
-    /// The fields that the parameters of `__init__` set, in the order of the
-    /// parameters.
-    #[allow(dead_code)]
-    pub(crate) fn parameters(&self) -> impl Iterator<Item = &Field<'a>> {
-        let keyword_only = self.fields.iter().filter(|field| field.keyword_only);
-        self.positional().chain(keyword_only)
-    }
-
     fn reject(&mut self, node: impl Ranged, construct: impl Into<String>, planned: bool) {
         self.problems
             .push((node.range(), Unsupported::new(construct, planned)));

@@ -343,7 +343,7 @@ impl<'a> Validator<'a, '_> {
     pub(super) fn reads_stop_value(&self, attr: &ExprAttribute) -> bool {
         let built_in = |class: &Class| {
             let found = self.classes.lookup(class.index, "value");
-            matches!(found, Lookup::Exception(_))
+            matches!(found, Lookup::Exception)
         };
         &attr.attr == "value"
             && match self.receiver(attr) {

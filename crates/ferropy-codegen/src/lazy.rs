@@ -326,7 +326,7 @@ impl Emitter<'_> {
             let guard = self.library_guard_operand(function)?;
             let items = (0..iterables.len()).map(|index| quote!(args[#index].clone()));
             let value = if let Some(name) = self.ordering_function_operand(function) {
-                let types = self.order_items_from_operands(iterables);
+                let types = Self::order_items_from_operands(iterables);
                 self.ordering_value_operand(function, name, &items.collect::<Vec<_>>(), &types)?
             } else {
                 let args = items

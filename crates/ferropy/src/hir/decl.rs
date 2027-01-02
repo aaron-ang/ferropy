@@ -16,7 +16,6 @@ pub(crate) use ferropy_hir::decl::{
 
 use super::arena::NodeArena;
 use super::body;
-use super::nodes::ExprNode;
 use super::resolve::{
     Context, builtins, c_abi, iteration,
     types::{self as resolve_types},
@@ -97,14 +96,6 @@ pub(crate) fn annotation_type(ctx: &Context<'_, '_>, annotation: &Expr) -> Resul
         .collect::<Result<Vec<_>>>()?;
     let returns = iteration::boundary(ctx.ty(callable.returns)?);
     Ok(RustType::Callable(Callable::intern(params, returns)))
-}
-
-#[allow(dead_code)]
-pub(crate) fn annotation_node_type(
-    ctx: &Context<'_, '_>,
-    annotation: ExprNode<'_>,
-) -> Result<RustType> {
-    annotation_type(ctx, annotation.0)
 }
 
 /// Extract and dedent a function's docstring, if its first statement is a string literal.

@@ -148,7 +148,7 @@ pub(crate) fn attribute_type<'db>(
                 analysis::attribute_type(model(set.module), set.target)
             })
         }
-        Lookup::Function { .. } | Lookup::Exception(_) | Lookup::Other => None,
+        Lookup::Function { .. } | Lookup::Exception | Lookup::Other => None,
     }
 }
 
@@ -363,7 +363,7 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
     // succeeds. `reading` holds the properties being read.
     fn has(self, class: usize, name: &str, reading: &mut Vec<String>) -> bool {
         match self.classes.lookup(class, name) {
-            Lookup::Value { .. } | Lookup::Exception(_) => true,
+            Lookup::Value { .. } | Lookup::Exception => true,
             Lookup::Instance => {
                 let deleted = self.classes.reflects(class, name, true)
                     || self.classes.sharing(class, name).any(|owner| {
@@ -411,7 +411,7 @@ impl<'a, 'db> Objects<'_, 'a, 'db> {
             }
             // `object.__init__` does nothing, and that of a built-in exception
             // sets only what every exception has.
-            Lookup::Instance | Lookup::Exception(_) => return Start::Skips,
+            Lookup::Instance | Lookup::Exception => return Start::Skips,
             _ => return Start::Unknown,
         };
         let Some(receiver) = receiver(def) else {

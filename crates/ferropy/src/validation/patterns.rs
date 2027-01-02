@@ -108,7 +108,7 @@ impl<'a> Validator<'a, '_> {
             let construct = format!("method `{name}` in a class pattern");
             return Some(Unsupported::new(construct, true));
         }
-        let builtin = |class| matches!(self.classes.lookup(class, name), Lookup::Exception(_));
+        let builtin = |class| matches!(self.classes.lookup(class, name), Lookup::Exception);
         if family().any(builtin) {
             return Attribute::named(name)
                 .is_none()
