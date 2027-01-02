@@ -16,7 +16,7 @@ use ruff_text_size::{Ranged, TextRange};
 
 pub(super) use exceptions::{builtin_attribute, unread_value};
 
-use super::{Validator, imports::imported};
+use super::Validator;
 use crate::{
     analysis::{
         self,
@@ -54,24 +54,15 @@ impl<'a> Validator<'a, '_> {
         let classes = self.classes;
         let found = &classes.entries[index];
         let place = match found.scope {
-            Scope::Module | Scope::Function => None,
+            Scope::Module => None,
+            // Each run of the class statement makes a new class with its own
+            // attributes and defaults, which the emitter does not keep apart.
+            Scope::Function => Some("class defined in a function"),
             Scope::Block => Some("class defined in a block"),
             Scope::Class => Some("class defined in a class"),
         };
         if let Some(place) = place {
             self.unsupported(name, &Unsupported::new(place, true));
-        } else if matches!(found.scope, Scope::Function) {
-            if self.in_method {
-                self.unsupported(name, &Unsupported::new("class defined in a method", true));
-            } else if let Some((outer, names)) = self.enclosing.last_mut() {
-                if !names.insert(class.name.as_str()) {
-                    let construct = format!("redefinition of `{}`", class.name);
-                    self.unsupported(name, &Unsupported::new(construct, false));
-                } else if imported(self.model, &outer.body).contains(class.name.as_str()) {
-                    let construct = format!("class `{}` with the name of an import", class.name);
-                    self.unsupported(name, &Unsupported::new(construct, false));
-                }
-            }
         } else if !self.functions.insert(class.name.as_str()) {
             let construct = format!("redefinition of `{}`", class.name);
             self.unsupported(name, &Unsupported::new(construct, false));

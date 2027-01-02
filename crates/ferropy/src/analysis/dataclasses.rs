@@ -35,8 +35,6 @@ pub(crate) struct Dataclass<'a> {
     pub(crate) own: Vec<Field<'a>>,
     /// The annotation `KW_ONLY`, after which each field is keyword-only.
     pub(crate) marker: Option<TextRange>,
-    /// The first `InitVar`, `ClassVar`, `KW_ONLY` or call of `field`.
-    pub(crate) special: Option<TextRange>,
     /// The names from `dataclasses` and `typing` that the class statement reads.
     pub(crate) names: Vec<&'a Expr>,
     /// The code that this does not describe, which the gate reports.
@@ -129,7 +127,6 @@ impl<'a> Dataclass<'a> {
         let mut found = Self {
             own: Vec::new(),
             marker: None,
-            special: None,
             names: vec![dataclass_function(decorator)],
             problems: Vec::new(),
             frozen: false,
@@ -296,9 +293,6 @@ impl<'a> Dataclass<'a> {
             let marker = annotation
                 .inferred_type(model)
                 .is_some_and(|ty| analysis::standard_definition(model, ty, MODULE, &["KW_ONLY"]));
-            if init_only || marker || qualifiers.contains(TypeQualifiers::CLASS_VAR) {
-                self.special.get_or_insert(assign.annotation.range());
-            }
             // Python looks for neither inside an `InitVar`.
             if init_only && (marker || qualifiers.contains(TypeQualifiers::CLASS_VAR)) {
                 let construct = "`InitVar` around `ClassVar` or `KW_ONLY`";
@@ -348,7 +342,6 @@ impl<'a> Dataclass<'a> {
             match assign.value.as_deref() {
                 Some(Expr::Call(call)) if is_field(model, &call.func) => {
                     field.call = Some(call);
-                    self.special.get_or_insert(call.range());
                     self.names.push(&call.func);
                     self.specify(&mut field, &call.arguments);
                 }
