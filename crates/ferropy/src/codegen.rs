@@ -5,7 +5,6 @@ mod asyncio;
 mod attributes;
 mod builtin_methods;
 mod bytes;
-pub(crate) mod c_abi;
 mod callables;
 mod calls;
 mod captures;
@@ -21,7 +20,7 @@ mod coroutines;
 mod dataclasses;
 mod declarations;
 mod decorators;
-mod defaults;
+pub(crate) mod defaults;
 mod dispatch;
 mod enums;
 mod exceptions;
@@ -39,7 +38,7 @@ mod lazy;
 mod library;
 mod loops;
 mod module;
-mod operands;
+pub(crate) mod operands;
 mod operators;
 mod ordering;
 mod patterns;
@@ -71,9 +70,9 @@ pub(crate) use crate::emit::{Request, explain, free_threaded, sources};
 use self::module::{declare_globals, emit_module, identifiers, reads_functions, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
 use crate::analysis::ownership::Operations;
-use crate::db::TranspilerDb;
 use crate::hir::decl::HirProgram;
 use crate::hir::dunder::Dunder;
+use crate::hir::ops::HirPythonVersion;
 use crate::hir::resolve::{Classes, Program};
 use crate::hir::span::{Span, Spanned};
 use crate::syntax;
@@ -156,8 +155,9 @@ pub(crate) fn pretty(code: TokenStream) -> Result<String> {
 }
 
 // Declare the release whose behavior the program follows.
-fn release(db: &TranspilerDb) -> TokenStream {
-    let (major, minor) = db.program().python_version(db).as_tuple();
+fn release(version: HirPythonVersion) -> TokenStream {
+    let major = version.major;
+    let minor = version.minor;
     let release = format_ident!("V{major}_{minor}");
     quote!(const PYTHON: rt::Python = rt::Python::#release;)
 }
@@ -166,7 +166,7 @@ pub(crate) fn emit<'db>(
     program: &Program<'db>,
     classes: &Classes<'_, 'db>,
     hir: &HirProgram,
-    db: &TranspilerDb,
+    python_version: HirPythonVersion,
     gated: Vec<Vec<Span>>,
     kind: Crate,
 ) -> Result<Emission> {
@@ -224,11 +224,11 @@ pub(crate) fn emit<'db>(
     let uses_python = bodies.iter().any(|(_, used)| used.contains("PYTHON"));
     // Operations whose results changed between releases read this constant.
     // A library's root holds only public items, so its entry module keeps it.
-    let python = uses_python.then(|| release(db));
+    let python = uses_python.then(|| release(python_version));
     let library = kind.is_library();
     let mut code = classes::define(program, classes, hir, &shared)?;
     if library {
-        code.extend(library::root(program, db, hir, &shared.signatures[0]));
+        code.extend(library::root(program, hir, &shared.signatures[0]));
     }
     for (index, (body, used)) in bodies.into_iter().enumerate() {
         let imports = runtime_imports(&used);

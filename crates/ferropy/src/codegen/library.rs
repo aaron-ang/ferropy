@@ -12,7 +12,6 @@ use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 
 use super::{Signature, functions};
-use crate::db::TranspilerDb;
 use crate::hir::decl::{HirExport, HirProgram};
 use crate::hir::resolve::{self, Program};
 use crate::rust_type::RustType;
@@ -23,7 +22,6 @@ mod docs;
 /// cannot name.
 pub(super) fn root(
     program: &Program,
-    _db: &TranspilerDb,
     hir: &HirProgram,
     signatures: &HashMap<String, Signature>,
 ) -> TokenStream {

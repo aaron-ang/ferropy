@@ -17,7 +17,7 @@ use super::{
     functions, stmt, unwind,
 };
 use crate::analysis::ownership::Operations;
-use crate::hir::span::{Span, SpanExt, Spanned};
+use crate::hir::span::{Span, Spanned};
 use crate::hir::{
     nodes::{ExprNode, LambdaNode, NameNode, NamedExprNode},
     resolve,
@@ -522,9 +522,9 @@ impl Emitter<'_, '_> {
         let value = if owned && self.outlives(local, ty) {
             quote!(#id.clone())
         } else if owned {
-            self.ownership.read(id, range.into_text_range())
+            self.ownership.read(id, range)
         } else {
-            self.ownership.borrow(id, range.into_text_range())
+            self.ownership.borrow(id, range)
         };
         Some((value, ty))
     }
@@ -659,9 +659,9 @@ impl Emitter<'_, '_> {
             if owned && kept {
                 quote!(#id.clone())
             } else if owned {
-                self.ownership.read(id.clone(), range.into_text_range())
+                self.ownership.read(id.clone(), range)
             } else {
-                self.ownership.borrow(id.clone(), range.into_text_range())
+                self.ownership.borrow(id.clone(), range)
             }
         })
     }

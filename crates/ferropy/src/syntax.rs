@@ -6,31 +6,7 @@ use ruff_python_ast::{
     Stmt, StmtFunctionDef, TypeParam, TypeParams, UnaryOp,
 };
 
-/// A construct the emitter does not translate.
-#[derive(Debug)]
-pub(crate) struct Unsupported {
-    construct: String,
-    planned: bool,
-}
-
-/// Report whether Python gives the attribute `name` a meaning of its own.
-pub(crate) fn special_name(name: &str) -> bool {
-    name.len() > 4 && name.starts_with("__") && name.ends_with("__")
-}
-
-impl Unsupported {
-    pub(crate) fn new(construct: impl Into<String>, planned: bool) -> Self {
-        Self {
-            construct: construct.into(),
-            planned,
-        }
-    }
-
-    pub(crate) fn message(&self) -> String {
-        let yet = if self.planned { " yet" } else { "" };
-        format!("{} is not supported{yet}", self.construct)
-    }
-}
+pub(crate) use ferropy_hir::{Unsupported, special_name};
 
 const PLANNED: bool = true;
 const UNPLANNED: bool = false;

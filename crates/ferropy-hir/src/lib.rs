@@ -8,6 +8,7 @@ pub mod builtins;
 pub mod dunder;
 pub mod library;
 pub mod ops;
+pub mod ownership;
 pub mod rust_type;
 pub mod span;
 
@@ -38,4 +39,34 @@ impl Crate {
     pub fn is_library(self) -> bool {
         matches!(self, Self::Library | Self::CLibrary)
     }
+}
+
+/// A Python construct the emitter does not translate.
+#[derive(Debug)]
+pub struct Unsupported {
+    construct: String,
+    planned: bool,
+}
+
+impl Unsupported {
+    /// Build a rejection for `construct`, noting whether a milestone plans it.
+    pub fn new(construct: impl Into<String>, planned: bool) -> Self {
+        Self {
+            construct: construct.into(),
+            planned,
+        }
+    }
+
+    /// Format the user-facing rejection message.
+    #[must_use]
+    pub fn message(&self) -> String {
+        let yet = if self.planned { " yet" } else { "" };
+        format!("{} is not supported{yet}", self.construct)
+    }
+}
+
+/// Report whether Python gives the attribute `name` a meaning of its own.
+#[must_use]
+pub fn special_name(name: &str) -> bool {
+    name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }

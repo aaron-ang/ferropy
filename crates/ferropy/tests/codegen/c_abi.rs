@@ -124,6 +124,8 @@ fn assert_relocatable_install_name(file: &File) {
 #[test]
 fn panic_and_pointer_boundaries() {
     let dir = support::test_dir();
+    let support_file = dir.join("support.rs.in");
+    fs::write(&support_file, ferropy::C_ABI_SUPPORT).unwrap();
     let executable = dir.join(support::exe("boundaries"));
     support::stdout(
         Command::new("rustc")
@@ -132,10 +134,7 @@ fn panic_and_pointer_boundaries() {
             .arg(support::fixture("c_abi/boundary.rs"))
             .arg("-o")
             .arg(&executable)
-            .env(
-                "FERROPY_ABI_SUPPORT",
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("src/codegen/c_abi/support.rs.in"),
-            ),
+            .env("FERROPY_ABI_SUPPORT", &support_file),
     );
     let output = Command::new(executable).output().unwrap();
     assert!(output.status.success(), "{output:?}");

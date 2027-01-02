@@ -43,7 +43,7 @@ use crate::{
 
 /// An argument of a builtin function or method.
 #[derive(Clone)]
-pub(super) enum Operand<'e> {
+pub(crate) enum Operand<'e> {
     Expr(ExprNode<'e>),
     /// A value that is already evaluated, with where the code passes it.
     Value(Typed, Offset),

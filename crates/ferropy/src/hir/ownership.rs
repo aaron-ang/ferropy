@@ -22,7 +22,7 @@ use super::{
     body::{BlockId, ExprId, HirBody, HirExpr, HirExprStmtKind, HirStmt, StmtId},
     expr::HirFStringPart,
     ops::HirBoolOp,
-    span::SpanExt,
+    span::{Span, SpanExt},
 };
 use crate::analysis::ownership::{Access, Action, Body, Event, UNKNOWN_OBJECT};
 
@@ -45,7 +45,7 @@ pub(crate) struct HirOwnership<'a> {
     cfg: Body,
     blocks: ArenaMap<BlockId<'a>, BlockLiveness>,
     stmts: ArenaMap<StmtId<'a>, StmtLiveness>,
-    moves: HashSet<TextRange>,
+    moves: HashSet<Span>,
 }
 
 impl<'a> HirOwnership<'a> {
@@ -84,7 +84,7 @@ impl<'a> HirOwnership<'a> {
         &self.cfg
     }
 
-    pub(crate) fn can_move(&self, range: TextRange) -> bool {
+    pub(crate) fn can_move(&self, range: Span) -> bool {
         self.moves.contains(&range)
     }
 
@@ -97,7 +97,7 @@ impl<'a> HirOwnership<'a> {
     }
 }
 
-fn compute_moves(cfg: &Body) -> HashSet<TextRange> {
+fn compute_moves(cfg: &Body) -> HashSet<Span> {
     let Some(read_later) = cfg.read_later() else {
         return HashSet::new();
     };
@@ -136,7 +136,10 @@ struct Lower<'b, 'a> {
 impl<'a> Lower<'_, 'a> {
     fn event(&mut self, range: TextRange, action: Action) -> usize {
         let index = self.cfg.events.len();
-        self.cfg.events.push(Event { range, action });
+        self.cfg.events.push(Event {
+            range: Span::from_text_range(range),
+            action,
+        });
         self.cfg
             .edges
             .extend(self.cursor.drain(..).map(|from| (from, index)));

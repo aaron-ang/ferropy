@@ -2,9 +2,10 @@ mod signatures;
 mod wrappers;
 
 use anyhow::{Context, Result};
+use ferropy_hir::Crate;
 use quote::quote;
 
-use super::Crate;
+use crate::codegen;
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Report};
 use crate::emit::{self, Checked};
@@ -12,6 +13,9 @@ use crate::hir::resolve::Program;
 use crate::hir::resolve::SystemPath;
 use crate::hir::span::SpanExt;
 use crate::units;
+
+#[doc(hidden)]
+pub const SUPPORT: &str = include_str!("c_abi/support.rs.in");
 
 pub(crate) fn emit(
     program: &Program,
@@ -48,7 +52,7 @@ pub(crate) fn emit(
             .into());
     }
     let code = code.context("internal error: a rejected C ABI library had no diagnostics")?;
-    let support = syn::parse_str::<syn::File>(include_str!("c_abi/support.rs.in"))
+    let support = syn::parse_str::<syn::File>(SUPPORT)
         .context("internal error: invalid C ABI boundary support")?;
     let strings = functions
         .iter()
@@ -57,7 +61,7 @@ pub(crate) fn emit(
         .iter()
         .map(|function| wrappers::function(function, strings));
     let take = strings.then(|| wrappers::take_string(&program.modules[0].name));
-    super::pretty(quote! {
+    codegen::pretty(quote! {
         #code
         mod __ferropy_c_abi {
             #support

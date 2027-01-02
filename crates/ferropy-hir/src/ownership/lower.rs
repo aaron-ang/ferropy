@@ -5,13 +5,13 @@ use std::{
 };
 
 use proc_macro2::Ident;
-use ruff_text_size::TextRange;
 use syn::{
     BinOp, Block, Expr, ExprBinary, ExprBlock, ExprIf, ExprLet, ExprMatch, Label, Lifetime, Macro,
     Pat, Stmt, Token, parse::Parser, punctuated::Punctuated,
 };
 
 use super::{Access, Action, Body, Event, Operations, UNKNOWN_OBJECT, operations};
+use crate::span::Span;
 
 #[derive(Clone, Copy)]
 enum Source {
@@ -45,19 +45,19 @@ pub(super) fn function(block: &Block, parameters: &[Ident], reads: &Operations) 
         loops: Vec::new(),
         formatting: 0,
     };
-    lower.event(TextRange::default(), Action::Nop);
+    lower.event(Span::default(), Action::Nop);
     for parameter in parameters {
         let binding = lower.declare(parameter);
         lower.body.parameters.push(binding);
         lower.body.objects.push((binding, UNKNOWN_OBJECT));
     }
     lower.block(block)?;
-    lower.event(TextRange::default(), Action::Nop);
+    lower.event(Span::default(), Action::Nop);
     Some(lower.body)
 }
 
 impl Lower<'_> {
-    fn event(&mut self, range: TextRange, action: Action) -> usize {
+    fn event(&mut self, range: Span, action: Action) -> usize {
         let index = self.body.events.len();
         self.body.events.push(Event { range, action });
         self.body
@@ -68,7 +68,7 @@ impl Lower<'_> {
     }
 
     fn nop(&mut self) -> usize {
-        self.event(TextRange::default(), Action::Nop)
+        self.event(Span::default(), Action::Nop)
     }
 
     fn declare(&mut self, name: &Ident) -> usize {
@@ -118,7 +118,7 @@ impl Lower<'_> {
     }
 
     fn define(&mut self, binding: usize, source: Source) {
-        let event = self.event(TextRange::default(), Action::Define { binding });
+        let event = self.event(Span::default(), Action::Define { binding });
         match source {
             Source::Fresh => self.body.objects.push((binding, event + 1)),
             Source::Alias(source) => self.body.aliases.push((binding, source)),
@@ -128,7 +128,7 @@ impl Lower<'_> {
 
     fn use_binding(&mut self, binding: usize) {
         self.event(
-            TextRange::default(),
+            Span::default(),
             Action::Use {
                 binding,
                 access: Some(Access::Shared),
@@ -430,7 +430,7 @@ impl Lower<'_> {
             self.expr(arg)?;
         }
         self.deferred(start..self.body.events.len());
-        self.event(TextRange::default(), Action::Effect);
+        self.event(Span::default(), Action::Effect);
         Some(())
     }
 

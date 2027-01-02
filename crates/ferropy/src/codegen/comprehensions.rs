@@ -25,7 +25,7 @@ use crate::hir::{
         OwnedNameNode, SetCompNode,
     },
     ops::HirPythonVersion,
-    span::{Span, SpanExt, Spanned},
+    span::{Span, Spanned},
 };
 use crate::rust_type::RustType;
 
@@ -495,7 +495,7 @@ impl Emitter<'_, '_> {
         let clones = captured.iter().map(|name| {
             let id = Ident::new(name, proc_macro2::Span::call_site());
             let value = if is_local(name) {
-                self.ownership.read(id.clone(), range.into_text_range())
+                self.ownership.read(id.clone(), range)
             } else {
                 quote!(#id.clone())
             };

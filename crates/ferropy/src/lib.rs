@@ -6,6 +6,7 @@
 
 mod analysis;
 pub mod build;
+mod c_abi;
 pub mod codegen;
 mod config;
 mod cpython;
@@ -27,6 +28,8 @@ pub mod types_dump;
 mod units;
 mod validation;
 
+#[doc(hidden)]
+pub use c_abi::SUPPORT as C_ABI_SUPPORT;
 pub use config::{
     DEFAULT_PYTHON_RELEASE, FREE_THREADED_PYTHON_RELEASES, PYTHON_RELEASES, RUST_EDITION,
 };
