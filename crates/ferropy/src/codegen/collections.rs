@@ -213,8 +213,8 @@ impl Emitter<'_, '_> {
         elements: &[ExprId],
     ) -> Result<TokenStream> {
         let has_starred = elements.iter().any(|&id| match ctx {
-            ExprContext::Body(_) => matches!(ctx.node(id).kind, HirExpr::Starred { .. }),
-            ExprContext::Shallow(_) => ctx.expr_node(id).is_starred(),
+            ExprContext::Body(..) => matches!(ctx.node(id).kind, HirExpr::Starred { .. }),
+            ExprContext::Shallow(..) => ctx.expr_node(id).is_starred(),
         });
         if !has_starred {
             let values = elements
@@ -226,11 +226,11 @@ impl Emitter<'_, '_> {
         let mut steps = Vec::new();
         for &id in elements {
             let starred = match ctx {
-                ExprContext::Body(_) => match &ctx.node(id).kind {
+                ExprContext::Body(..) => match &ctx.node(id).kind {
                     HirExpr::Starred { value, .. } => Some(self.starred_in(ctx, *value)?),
                     _ => None,
                 },
-                ExprContext::Shallow(_) => Operand::from_node(ctx.expr_node(id))
+                ExprContext::Shallow(..) => Operand::from_node(ctx.expr_node(id))
                     .starred_inner()
                     .map(|inner| self.starred(&inner))
                     .transpose()?,

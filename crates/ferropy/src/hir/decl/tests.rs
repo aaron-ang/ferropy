@@ -1,7 +1,7 @@
 use indoc::indoc;
 use ruff_db::system::SystemPath;
 
-use super::{HirClassRole, HirFunctionKind, HirLiteral, HirParameterKind, HirProgram};
+use super::{HirClassRole, HirFunctionKind, HirLiteral, HirParameterKind};
 use crate::analysis::{self, Purpose, classes::Classes};
 use crate::program::Program;
 use crate::rust_type::RustType;
@@ -15,7 +15,7 @@ fn lower(source: &str, library: bool) -> (tempfile::TempDir, bool) {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let hir = HirProgram::lower(&program, &classes, library);
+    let (hir, _) = super::lower(&program, &classes, library);
     let ok = !hir.modules.is_empty();
     (dir, ok)
 }
@@ -47,7 +47,7 @@ fn lowers_functions_parameters_and_nested_defs() {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let hir = HirProgram::lower(&program, &classes, true);
+    let (hir, _) = super::lower(&program, &classes, true);
 
     assert_eq!(hir.modules.len(), 1);
     let module = &hir.modules[0];
@@ -122,7 +122,7 @@ fn lowers_classes_globals_and_exports() {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let hir = HirProgram::lower(&program, &classes, true);
+    let (hir, _) = super::lower(&program, &classes, true);
 
     let module = &hir.modules[0];
     assert_eq!(module.globals.len(), 2);

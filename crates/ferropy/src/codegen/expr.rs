@@ -12,6 +12,7 @@ use super::{
     stdlib, stmt,
 };
 use crate::analysis::ownership::Operations;
+use crate::hir::arena::NodeArena;
 use crate::hir::span::{Offset, Span, SpanExt, Spanned};
 use crate::hir::{
     body::{ExprId, HirBody},
@@ -36,23 +37,29 @@ pub(super) type Typed = (TokenStream, RustType);
 /// that only hold an [`ExprNode`].
 #[derive(Clone, Copy)]
 pub(super) enum ExprContext<'b, 'a> {
-    Body(&'b HirBody<'a>),
-    Shallow(&'b Arena<HirExprNode<'a>>),
+    Body(&'b HirBody, &'b NodeArena<'a>),
+    Shallow(&'b Arena<HirExprNode>, &'b NodeArena<'a>),
 }
 
 impl<'b, 'a> ExprContext<'b, 'a> {
-    pub(super) fn node(self, id: ExprId<'a>) -> &'b HirExprNode<'a> {
+    pub(super) fn node(self, id: ExprId) -> &'b HirExprNode {
         match self {
-            Self::Body(body) => body.expr(id),
-            Self::Shallow(arena) => &arena[id],
+            Self::Body(body, _) => body.expr(id),
+            Self::Shallow(arena, _) => &arena[id],
         }
     }
 
-    pub(super) fn expr_node(self, id: ExprId<'a>) -> ExprNode<'a> {
-        ExprNode::from_ast(self.node(id).ast)
+    pub(super) fn arena(self) -> &'b NodeArena<'a> {
+        match self {
+            Self::Body(_, nodes) | Self::Shallow(_, nodes) => nodes,
+        }
     }
 
-    pub(super) fn range(self, id: ExprId<'a>) -> Span {
+    pub(super) fn expr_node(self, id: ExprId) -> ExprNode<'a> {
+        ExprNode::from_ast(self.arena().expr(self.node(id).ast))
+    }
+
+    pub(super) fn range(self, id: ExprId) -> Span {
         self.node(id).range
     }
 }
@@ -710,22 +717,24 @@ impl Emitter<'_, '_> {
 
     pub(super) fn expr_in(&mut self, ctx: ExprContext, id: ExprId) -> Result<Typed> {
         match ctx {
-            ExprContext::Body(body) => self.expr_id(body, id),
-            ExprContext::Shallow(arena) => self.expr(ExprNode::from_ast(arena[id].ast)),
+            ExprContext::Body(body, _) => self.expr_id(body, id),
+            ExprContext::Shallow(arena, nodes) => {
+                self.expr(ExprNode::from_ast(nodes.expr(arena[id].ast)))
+            }
         }
     }
 
     pub(super) fn borrowed_id(&mut self, hir_body: &HirBody, id: ExprId) -> Result<Typed> {
         let node = hir_body.expr(id);
-        if let HirExpr::Name(name) = &node.kind
+        if let HirExpr::Name { raw, .. } = &node.kind
             && !matches!(
                 self.dynamic.get(&node.range.into_text_range()),
                 Some(Some(_))
             )
         {
-            match self.function_value(ExprNode::from_ast(node.ast))? {
+            match self.function_value(ExprNode::from_ast(self.arena.expr(node.ast)))? {
                 Some(function) => Ok(function),
-                None => self.read(NameNode::from_ast(name), false),
+                None => self.read(NameNode::from_ast(self.arena.name(*raw)), false),
             }
         } else {
             self.expr_id(hir_body, id)
@@ -734,8 +743,10 @@ impl Emitter<'_, '_> {
 
     pub(super) fn borrowed_in(&mut self, ctx: ExprContext, id: ExprId) -> Result<Typed> {
         match ctx {
-            ExprContext::Body(body) => self.borrowed_id(body, id),
-            ExprContext::Shallow(arena) => self.borrowed(ExprNode::from_ast(arena[id].ast)),
+            ExprContext::Body(body, _) => self.borrowed_id(body, id),
+            ExprContext::Shallow(arena, nodes) => {
+                self.borrowed(ExprNode::from_ast(nodes.expr(arena[id].ast)))
+            }
         }
     }
 
@@ -768,7 +779,7 @@ impl Emitter<'_, '_> {
 
     // Report whether `id` is a class or a scalar, or a display of those.
     pub(super) fn holds_no_object_in(&self, ctx: ExprContext, id: ExprId) -> bool {
-        if let ExprContext::Body(_) = ctx {
+        if let ExprContext::Body(..) = ctx {
             match &ctx.node(id).kind {
                 HirExpr::Tuple { elts, .. }
                 | HirExpr::List { elts, .. }
@@ -810,13 +821,18 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         let node = hir_body.expr(id);
-        self.wrap_expression(node, ExprContext::Body(hir_body), consumption)
+        self.wrap_expression(node, ExprContext::Body(hir_body, self.arena), consumption)
     }
 
     fn expression(&mut self, expr: ExprNode<'_>, consumption: Consumption) -> Result<Typed> {
+        let mut nodes_arena = NodeArena::default();
         let mut arena = Arena::new();
-        let id = hir_expr::lower_shallow(&mut arena, expr.as_ast());
-        self.wrap_expression(&arena[id], ExprContext::Shallow(&arena), consumption)
+        let id = hir_expr::lower_shallow(&mut nodes_arena, &mut arena, expr.as_ast());
+        self.wrap_expression(
+            &arena[id],
+            ExprContext::Shallow(&arena, &nodes_arena),
+            consumption,
+        )
     }
 
     fn wrap_expression(
@@ -825,7 +841,7 @@ impl Emitter<'_, '_> {
         ctx: ExprContext,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let expr_node = ExprNode::from_ast(node.ast);
+        let expr_node = ExprNode::from_ast(ctx.arena().expr(node.ast));
         let (value, ty) = match self.function_value(expr_node)? {
             Some(function) => function,
             None => self.emit_hir_expr(node, ctx, consumption)?,
@@ -848,19 +864,21 @@ impl Emitter<'_, '_> {
         ctx: ExprContext,
         consumption: Consumption,
     ) -> Result<Typed> {
+        let nodes = ctx.arena();
+        let ast_expr = nodes.expr(node.ast);
         let inferred = match node.ty {
             Some(ty) => ty,
-            None => self.ty(node.ast)?,
+            None => self.ty(ast_expr)?,
         };
         let code = match &node.kind {
             HirExpr::Number(n) => return Ok(literal(n)),
             HirExpr::Bool(value) => quote!(#value),
             HirExpr::String(s) => {
-                let value = s.value.to_str();
+                let value = nodes.string(*s).value.to_str();
                 quote!(String::from(#value))
             }
             HirExpr::Bytes(b) => {
-                let value = b.value.bytes().collect::<Vec<_>>();
+                let value = nodes.bytes(*b).value.bytes().collect::<Vec<_>>();
                 let value = Literal::byte_string(&value);
                 quote!(PyBytes::new(#value))
             }
@@ -878,25 +896,30 @@ impl Emitter<'_, '_> {
             }
             HirExpr::Dict { items, .. } => self.dict(ctx, items)?,
             HirExpr::ListComp { raw, .. } => {
-                self.list_comprehension(ListCompNode::from_ast(raw))?
+                self.list_comprehension(ListCompNode::from_ast(nodes.list_comp(*raw)))?
             }
             HirExpr::DictComp { raw, .. } => {
-                self.dict_comprehension(DictCompNode::from_ast(raw))?
+                self.dict_comprehension(DictCompNode::from_ast(nodes.dict_comp(*raw)))?
             }
-            HirExpr::SetComp { raw, .. } => self.set_comprehension(SetCompNode::from_ast(raw))?,
+            HirExpr::SetComp { raw, .. } => {
+                self.set_comprehension(SetCompNode::from_ast(nodes.set_comp(*raw)))?
+            }
             HirExpr::GeneratorExp { raw, .. } => {
-                self.stored_generator(GeneratorNode::from_ast(raw))?
+                self.stored_generator(GeneratorNode::from_ast(nodes.generator(*raw)))?
             }
             HirExpr::Set { elts, .. } => self.set_display(ctx, elts)?,
             // Cloning a list or dict handle aliases it, as Python binding does.
-            HirExpr::Name(name) => return self.read(NameNode::from_ast(name), true),
+            HirExpr::Name { raw, .. } => {
+                return self.read(NameNode::from_ast(nodes.name(*raw)), true);
+            }
             HirExpr::Call { raw, .. } => {
-                return self.call(CallNode::from_ast(raw), inferred, consumption);
+                return self.call(CallNode::from_ast(nodes.call(*raw)), inferred, consumption);
             }
             HirExpr::Await { raw, .. } => {
+                let awaited = nodes.r#await(*raw);
                 return self.awaited(
-                    *raw,
-                    &Operand::Expr(ExprNode::from_ast(&raw.value)),
+                    awaited,
+                    &Operand::Expr(ExprNode::from_ast(&awaited.value)),
                     inferred,
                     consumption,
                 );
@@ -904,18 +927,20 @@ impl Emitter<'_, '_> {
             HirExpr::Attribute { value, attr, raw } => {
                 return self.attribute(
                     ctx,
-                    ExprNode::from_ast(node.ast),
+                    ExprNode::from_ast(ast_expr),
                     *value,
                     attr,
-                    AttrNode::from_ast(raw),
+                    AttrNode::from_ast(nodes.attr(*raw)),
                     inferred,
                     consumption,
                 );
             }
-            HirExpr::Named { raw, .. } => return self.named(NamedExprNode::from_ast(raw)),
+            HirExpr::Named { raw, .. } => {
+                return self.named(NamedExprNode::from_ast(nodes.named_expr(*raw)));
+            }
             HirExpr::Subscript { raw, .. } => {
                 return self.item(
-                    SubscriptSite(SubscriptNode::from_ast(raw)),
+                    SubscriptSite(SubscriptNode::from_ast(nodes.subscript(*raw))),
                     inferred,
                     consumption,
                 );
@@ -929,20 +954,20 @@ impl Emitter<'_, '_> {
                 quote!((!#test))
             }
             HirExpr::UnaryOp { op, operand, .. } => {
-                return self.unary(ctx, ExprNode::from_ast(node.ast), *op, *operand, inferred);
+                return self.unary(ctx, ExprNode::from_ast(ast_expr), *op, *operand, inferred);
             }
             HirExpr::BinOp {
                 left, op, right, ..
             } => return self.binary(ctx, node.range, *op, *left, *right, inferred),
             HirExpr::BoolOp { raw, .. } if inferred == Bool => self.boolean(
-                ExprNode::from_ast(node.ast),
-                BoolOpNode::from_ast(raw),
+                ExprNode::from_ast(ast_expr),
+                BoolOpNode::from_ast(nodes.bool_op(*raw)),
                 BooleanContext::Value,
             )?,
             HirExpr::BoolOp { raw, .. } => {
                 return self.chosen(
-                    ExprNode::from_ast(node.ast),
-                    BoolOpNode::from_ast(raw),
+                    ExprNode::from_ast(ast_expr),
+                    BoolOpNode::from_ast(nodes.bool_op(*raw)),
                     inferred,
                 );
             }
@@ -954,7 +979,7 @@ impl Emitter<'_, '_> {
             } => {
                 return self.choice(
                     ctx,
-                    ExprNode::from_ast(node.ast),
+                    ExprNode::from_ast(ast_expr),
                     *test,
                     *body,
                     *orelse,
@@ -963,9 +988,10 @@ impl Emitter<'_, '_> {
             }
             HirExpr::FString { parts } => self.fstring(ctx, parts)?,
             HirExpr::Yield { raw, .. } => {
+                let item = nodes.r#yield(*raw);
                 return self.sent(
-                    *raw,
-                    raw.value
+                    item,
+                    item.value
                         .as_deref()
                         .map(|expr| Operand::Expr(ExprNode::from_ast(expr)))
                         .as_ref(),
@@ -973,9 +999,10 @@ impl Emitter<'_, '_> {
                 );
             }
             HirExpr::YieldFrom { raw, .. } => {
+                let delegation = nodes.yield_from(*raw);
                 return self.delegated(
-                    *raw,
-                    &Operand::Expr(ExprNode::from_ast(&raw.value)),
+                    delegation,
+                    &Operand::Expr(ExprNode::from_ast(&delegation.value)),
                     inferred,
                 );
             }

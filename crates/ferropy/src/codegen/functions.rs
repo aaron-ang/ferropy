@@ -45,7 +45,7 @@ pub(super) enum Implicit {
 impl Emitter<'_, '_> {
     // Poison unusable parameters so checking can continue after signature failure.
     pub(super) fn check_body(&mut self, hir_fn: &HirFunction) -> Result<TokenStream> {
-        let def = hir_fn.def_node();
+        let def = FunctionDefNode::from_ast(self.arena.function_def(hir_fn.def));
         for free in self.resolve().function_free_names(def) {
             self.poison(&free);
         }
@@ -211,7 +211,7 @@ impl Emitter<'_, '_> {
         params: &[RustType],
         returns: RustType,
     ) -> Result<TokenStream> {
-        let def = hir_fn.def_node();
+        let def = FunctionDefNode::from_ast(self.arena.function_def(hir_fn.def));
         self.class_parameter = match (self.implicit_parameter(def), def.parameters().next()) {
             (Implicit::Class, Some(param)) => {
                 let param_name = param.name();

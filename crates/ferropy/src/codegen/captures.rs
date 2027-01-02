@@ -15,14 +15,14 @@ impl Emitter<'_, '_> {
     // The values that `nested` reads from the functions in `chain` around
     // it, with their types, including those that the functions it calls
     // read.
-    pub(super) fn captures<'a>(
+    pub(super) fn captures(
         &self,
-        chain: &[&HirFunction<'a>],
-        nested: &HirFunction<'a>,
+        chain: &[&HirFunction],
+        nested: &HirFunction,
     ) -> Result<Vec<(Capture, RustType)>> {
         let outlives = nested.kind.is_async() || nested.kind.yields();
         let mut captures: Vec<(Capture, RustType)> = Vec::new();
-        for resolved in captures::free_captures(&self.resolve(), chain, nested)? {
+        for resolved in captures::free_captures(&self.resolve(), self.arena, chain, nested)? {
             let found = match resolved {
                 ResolvedCapture::Sibling { binder_key, name } => {
                     if let Some(sibling) = self.functions.get(&nested_key(&binder_key, &name)) {
@@ -43,6 +43,7 @@ impl Emitter<'_, '_> {
                             ty,
                         } = captures::fallback_direct_capture(
                             &self.resolve(),
+                            self.arena,
                             chain,
                             nested,
                             &binder_key,

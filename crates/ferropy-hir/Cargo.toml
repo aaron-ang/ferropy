@@ -11,6 +11,7 @@ verify-liveness = ["dep:datafrog", "dep:polonius-engine"]
 [dependencies]
 anyhow = { workspace = true }
 datafrog = { workspace = true, optional = true }
+la-arena = { workspace = true }
 polonius-engine = { workspace = true, optional = true }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }

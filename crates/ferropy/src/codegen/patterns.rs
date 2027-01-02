@@ -100,12 +100,12 @@ impl Emitter<'_, '_> {
         cases: &[HirMatchCase],
         exhaustive: bool,
     ) -> Result<()> {
-        let subject_expr = hir_body.expr(subject_id).ast;
+        let subject_expr = self.arena.expr(hir_body.expr(subject_id).ast);
         let ty = self.ty(subject_expr)?;
         let scalar = scalar(ty)
             && !cases
                 .iter()
-                .any(|case| structural(PatternNode::from_ast(case.pattern)));
+                .any(|case| structural(PatternNode::from_ast(self.arena.pattern(case.pattern))));
         let before = self.bound.clone();
         let (value, ty) = if scalar {
             self.expr_id(hir_body, subject_id)?
@@ -128,7 +128,11 @@ impl Emitter<'_, '_> {
             self.bound.clone_from(&before);
             self.poisoned.clone_from(&poisoned);
             let mut test = Test::default();
-            self.pattern(PatternNode::from_ast(case.pattern), &subject, &mut test)?;
+            self.pattern(
+                PatternNode::from_ast(self.arena.pattern(case.pattern)),
+                &subject,
+                &mut test,
+            )?;
             let captures = mem::take(&mut test.captures);
             let bind = self.capture(|scope| scope.bind_captures(captures))?;
             let otherwise = (!code.is_empty()).then(|| quote!(else));
@@ -140,7 +144,7 @@ impl Emitter<'_, '_> {
                     test.conditions.push(quote!({ #bind true }));
                 }
                 if let Some(guard_id) = case.guard {
-                    let guard = hir_body.expr(guard_id).ast;
+                    let guard = self.arena.expr(hir_body.expr(guard_id).ast);
                     let matched = self.bound.clone();
                     test.conditions.push(self.truth(guard)?);
                     self.bind_named(&matched, ExprNode::from_ast(guard), Some(true));

@@ -3,7 +3,7 @@ use ruff_db::system::SystemPath;
 
 use super::{HirExpr, HirExprStmtKind, HirStmt};
 use crate::analysis::{self, Purpose, classes::Classes};
-use crate::hir::decl::HirProgram;
+use crate::hir::decl;
 use crate::program::Program;
 use crate::rust_type::RustType;
 use crate::testing;
@@ -49,7 +49,7 @@ fn lowers_branches_and_loops_into_hir_body() {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let hir = HirProgram::lower(&program, &classes, false);
+    let (hir, _) = decl::lower(&program, &classes, false);
 
     let module_body = &hir.modules[0].body;
     let entry_stmts = &module_body.block(module_body.entry()).stmts;
@@ -149,7 +149,7 @@ fn lowers_try_match_and_return_into_hir_body() {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let hir = HirProgram::lower(&program, &classes, false);
+    let (hir, _) = decl::lower(&program, &classes, false);
 
     let fn_body = &hir.modules[0].functions[0].body;
     assert!(fn_body.has_try());
@@ -179,7 +179,7 @@ fn lowers_try_match_and_return_into_hir_body() {
         ..
     } = fn_body.stmt(fn_stmts[2]).kind
     {
-        assert!(matches!(fn_body.expr(subject).kind, HirExpr::Name(_)));
+        assert!(matches!(fn_body.expr(subject).kind, HirExpr::Name { .. }));
         assert_eq!(cases.len(), 2);
         assert!(exhaustive);
     } else {
@@ -215,7 +215,7 @@ fn lowers_with_delete_and_unreachable_pruning() {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let hir = HirProgram::lower(&program, &classes, false);
+    let (hir, _) = decl::lower(&program, &classes, false);
 
     let fn_body = &hir.modules[0].functions[0].body;
     assert!(!fn_body.has_try());

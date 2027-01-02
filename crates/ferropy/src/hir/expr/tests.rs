@@ -5,7 +5,7 @@ use super::{HirConversion, HirExpr, HirFStringPart};
 use crate::analysis::{self, Purpose, classes::Classes};
 use crate::hir::{
     body::HirStmt,
-    decl::HirProgram,
+    decl,
     ops::{HirBoolOp, HirCmpOp, HirOperator, HirUnaryOp},
 };
 use crate::program::Program;
@@ -31,7 +31,7 @@ fn lowers_recursive_operators_and_conditionals() {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let lowered = HirProgram::lower(&program, &classes, false);
+    let (lowered, _) = decl::lower(&program, &classes, false);
     let body = &lowered.modules[0].functions[0].body;
     let stmts = &body.block(body.entry()).stmts;
 
@@ -101,7 +101,7 @@ fn lowers_containers_slices_comprehensions_and_fstrings() {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let lowered = HirProgram::lower(&program, &classes, false);
+    let (lowered, _) = decl::lower(&program, &classes, false);
     let body = &lowered.modules[0].functions[0].body;
     let stmts = &body.block(body.entry()).stmts;
 
@@ -163,7 +163,7 @@ fn lowers_containers_slices_comprehensions_and_fstrings() {
     assert_eq!(fields.len(), 3);
     assert_eq!(fields[0].1, HirConversion::None);
     assert!(!fields[0].2);
-    assert!(matches!(body.expr(fields[0].0).kind, HirExpr::Name(_)));
+    assert!(matches!(body.expr(fields[0].0).kind, HirExpr::Name { .. }));
     assert!(matches!(body.expr(fields[1].0).kind, HirExpr::Call { .. }));
 }
 
@@ -186,7 +186,7 @@ fn lowers_compare_ops_and_fstring_specs() {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let lowered = HirProgram::lower(&program, &classes, false);
+    let (lowered, _) = decl::lower(&program, &classes, false);
     let body = &lowered.modules[0].functions[0].body;
     let stmts = &body.block(body.entry()).stmts;
 
@@ -223,7 +223,7 @@ fn lowers_compare_ops_and_fstring_specs() {
         panic!("expected single debug field with format spec");
     };
     assert_eq!(debug, "x=");
-    assert!(matches!(body.expr(*expr).kind, HirExpr::Name(_)));
+    assert!(matches!(body.expr(*expr).kind, HirExpr::Name { .. }));
     assert_eq!(spec.len(), 1);
     assert!(matches!(spec[0], HirFStringPart::Field { .. }));
 }

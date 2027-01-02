@@ -18,6 +18,7 @@ use crate::analysis::ownership::Operations;
 pub(super) use crate::hir::decl::HirParameterKind as Kind;
 use crate::hir::{
     self,
+    arena::NodeArena,
     dunder::Dunder,
     resolve::{self, Classes, InferredType, Module, Program, Rebound, Role, Uses, shared_methods},
     span::{Offset, Span, Spanned},
@@ -312,6 +313,7 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) model: resolve::Model<'db>,
     pub(super) shared: &'a mut Shared,
     pub(super) classes: &'a Classes<'a, 'db>,
+    pub(super) arena: &'a NodeArena<'a>,
     // The class of the objects that the method being emitted runs for, which
     // `Self` means there.
     pub(super) class: Option<usize>,
@@ -409,6 +411,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
         program: &'a Program<'db>,
         module: usize,
         classes: &'a Classes<'a, 'db>,
+        arena: &'a NodeArena<'a>,
         shared: &'a mut Shared,
         functions: HashMap<String, Signature>,
     ) -> Self {
@@ -420,6 +423,7 @@ impl<'a, 'db> Emitter<'a, 'db> {
             model: resolve::module_model(program, module),
             shared,
             classes,
+            arena,
             class: None,
             defining: None,
             class_body: None,

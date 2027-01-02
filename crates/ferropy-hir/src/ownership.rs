@@ -1,3 +1,4 @@
+pub mod hir;
 mod lower;
 mod operations;
 #[cfg(any(test, feature = "verify-liveness"))]
@@ -7,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::span::Span;
 
+pub use hir::{BlockLiveness, HirOwnership, StmtLiveness};
 pub use operations::Operations;
 
 pub const UNKNOWN_OBJECT: usize = 0;

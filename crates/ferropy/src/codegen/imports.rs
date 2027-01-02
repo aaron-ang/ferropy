@@ -41,8 +41,9 @@ impl Emitter<'_, '_> {
     // could call its functions. Its functions read imported ones without a
     // check, and may read any of them where a builtin shares the name. The
     // gate rejects `del`, so no code unbinds them later.
-    pub(super) fn find_early_bindings(&mut self, hir_module: &HirModule<'_>) {
-        let (early, early_modules) = resolve::early_bindings(self.program, self.module, hir_module);
+    pub(super) fn find_early_bindings(&mut self, hir_module: &HirModule) {
+        let (early, early_modules) =
+            resolve::early_bindings(self.program, self.arena, self.module, hir_module);
         self.early = Rc::new(early);
         self.early_modules = Rc::new(early_modules);
     }

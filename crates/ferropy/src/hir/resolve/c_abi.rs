@@ -6,20 +6,7 @@ use ty_python_semantic::types::{SpecialFormType, Type as InferredKind};
 use crate::analysis::{self, Model, aliases::InferredType};
 use crate::hir::ops::{self, HirOperator};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Scalar {
-    Float,
-    Bool,
-    Int,
-    Str,
-}
-
-/// A builtin annotation, or one of them with `None`.
-#[derive(Clone, Copy)]
-pub(crate) struct AbiType {
-    pub(crate) scalar: Scalar,
-    pub(crate) optional: bool,
-}
+pub(crate) use ferropy_hir::decl::{AbiType, Scalar};
 
 pub(crate) fn annotation_type(model: &Model, annotation: &Expr) -> Option<AbiType> {
     if let Some(scalar) = scalar(model, annotation) {

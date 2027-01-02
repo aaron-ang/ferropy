@@ -18,19 +18,22 @@ use crate::analysis::{
     aliases::{self, InferredType},
     exceptions,
 };
+use crate::hir::arena::NodeArena;
 use crate::hir::decl::HirModule;
 use crate::program::{self, Binding, Program};
 
 /// Compute the early-bound names and early-bound module aliases for `hir_module`.
 pub(crate) fn early_bindings(
     program: &Program<'_>,
+    arena: &NodeArena<'_>,
     module: usize,
-    hir_module: &HirModule<'_>,
+    hir_module: &HirModule,
 ) -> (HashSet<String>, HashMap<String, Vec<String>>) {
     let prefix = hir_module
         .reachable
         .iter()
         .copied()
+        .map(|stmt| arena.stmt(stmt))
         .take_while(|&stmt| call_free::inert(program, module, stmt))
         .collect::<Vec<_>>();
     let mut early = HashSet::new();

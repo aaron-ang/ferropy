@@ -56,7 +56,7 @@ impl Emitter<'_, '_> {
     // the rejection.
     pub(super) fn checked(&mut self, hir_body: &HirBody, stmt_id: StmtId) -> Result<()> {
         let node = hir_body.stmt(stmt_id);
-        let stmt = StmtNode::from_ast(node.ast);
+        let stmt = StmtNode::from_ast(self.arena.stmt(node.ast));
         let loop_depth = self.loop_depth;
         let bound = self.bound.clone();
         let poisoned = self.poisoned.clone();
@@ -88,22 +88,22 @@ impl Emitter<'_, '_> {
         // A def's defaults assign no names, and its body binds its own. A
         // rejected nested def or class leaves its name without storage.
         match &node.kind {
-            HirStmt::ClassDef { raw: class } => {
+            HirStmt::ClassDef { name, .. } => {
                 if self.returns.is_some() {
-                    self.poison(&class.name);
+                    self.poison(name);
                 } else {
-                    self.bound.insert(class.name.to_string());
+                    self.bound.insert(name.clone());
                 }
                 return Ok(());
             }
             // A rejected decorated def also has no function, and its name is
             // read through storage that the rejected statement never created.
-            HirStmt::FunctionDef { raw: def } => {
-                let def_node = FunctionDefNode::from_ast(def);
+            HirStmt::FunctionDef { name, raw: def } => {
+                let def_node = FunctionDefNode::from_ast(self.arena.function_def(*def));
                 if self.returns.is_some() || self.resolve().is_decorated_def(def_node) {
-                    self.poison(def_node.name());
+                    self.poison(name);
                 } else {
-                    self.bound.insert(def_node.name().to_owned());
+                    self.bound.insert(name.clone());
                 }
                 return Ok(());
             }
@@ -134,7 +134,7 @@ impl Emitter<'_, '_> {
         elif_else: &[HirElifElse],
     ) -> Result<()> {
         let test_node = hir_body.expr(test_id);
-        let test_expr = ExprNode::from_ast(test_node.ast);
+        let test_expr = ExprNode::from_ast(self.arena.expr(test_node.ast));
         let mut before = self.bound.clone();
         let test = self.condition(test_expr)?;
         self.bind_named(&before, test_expr, Some(true));
@@ -157,7 +157,8 @@ impl Emitter<'_, '_> {
             self.bound.clone_from(&before);
             self.poisoned.clone_from(&poisoned);
             if let Some(clause_test_id) = clause.test {
-                let clause_test = ExprNode::from_ast(hir_body.expr(clause_test_id).ast);
+                let clause_test =
+                    ExprNode::from_ast(self.arena.expr(hir_body.expr(clause_test_id).ast));
                 let condition = self.condition(clause_test)?;
                 let reached = before.clone();
                 self.bind_named(&reached, clause_test, Some(false));
@@ -274,7 +275,7 @@ impl Emitter<'_, '_> {
         let node = hir_body.stmt(stmt_id);
         let targets = self
             .resolve()
-            .header_target_names(StmtNode::from_ast(node.ast));
+            .header_target_names(StmtNode::from_ast(self.arena.stmt(node.ast)));
         let outer = mem::replace(&mut self.rebinding, targets.into_iter().collect());
         let result = self.statement(hir_body, stmt_id);
         self.rebinding = outer;
@@ -282,9 +283,10 @@ impl Emitter<'_, '_> {
         // Python evaluates the annotation of a module's variable after it
         // assigns the value, and never evaluates that of a local variable.
         match &node.kind {
-            HirStmt::AnnAssign { annotation, .. } if self.returns.is_none() => {
-                self.check_annotation(ExprNode::from_ast(hir_body.expr(*annotation).ast))
-            }
+            HirStmt::AnnAssign { annotation, .. } if self.returns.is_none() => self
+                .check_annotation(ExprNode::from_ast(
+                    self.arena.expr(hir_body.expr(*annotation).ast),
+                )),
             _ => Ok(()),
         }
     }
@@ -317,14 +319,18 @@ impl Emitter<'_, '_> {
             // A type variable or alias has no runtime value, so its name only records that
             // the declaration ran.
             HirStmt::TypeAlias { name, value } => self.type_name(
-                StmtNode::from_ast(node.ast),
-                NameNode::from_ast(name),
-                value.map(|id| ExprNode::from_ast(hir_body.expr(id).ast)),
+                StmtNode::from_ast(self.arena.stmt(node.ast)),
+                NameNode::from_ast(self.arena.name(*name)),
+                value.map(|id| ExprNode::from_ast(self.arena.expr(hir_body.expr(id).ast))),
             ),
-            HirStmt::Assign { raw, .. } => self.assignment(AssignNode::from_ast(raw)),
+            HirStmt::Assign { raw, .. } => {
+                self.assignment(AssignNode::from_ast(self.arena.assign(*raw)))
+            }
             HirStmt::Delete { targets } => {
                 for &target in targets {
-                    self.delete(ExprNode::from_ast(hir_body.expr(target).ast))?;
+                    self.delete(ExprNode::from_ast(
+                        self.arena.expr(hir_body.expr(target).ast),
+                    ))?;
                 }
                 Ok(())
             }
@@ -339,7 +345,7 @@ impl Emitter<'_, '_> {
                 *target,
                 *op,
                 *value,
-                AugAssignNode::from_ast(assign),
+                AugAssignNode::from_ast(self.arena.aug_assign(*assign)),
             ),
             HirStmt::Break if self.loop_depth > 0 => {
                 self.break_loop();
@@ -351,13 +357,13 @@ impl Emitter<'_, '_> {
                 Ok(())
             }
             HirStmt::Pass | HirStmt::Global | HirStmt::Nonlocal => Ok(()),
-            HirStmt::FunctionDef { raw: def } => {
-                self.function_definition(FunctionDefNode::from_ast(def))
+            HirStmt::FunctionDef { raw: def, .. } => {
+                self.function_definition(FunctionDefNode::from_ast(self.arena.function_def(*def)))
             }
-            HirStmt::ClassDef { raw: class } => {
-                self.class_definition(ClassDefNode::from_ast(class))
+            HirStmt::ClassDef { raw: class, .. } => {
+                self.class_definition(ClassDefNode::from_ast(self.arena.class_def(*class)))
             }
-            HirStmt::Import { raw } => self.import(ImportStmtNode::from_ast(raw)),
+            HirStmt::Import { raw } => self.import(ImportStmtNode::from_ast(self.arena.stmt(*raw))),
             HirStmt::For {
                 body,
                 orelse,
@@ -366,7 +372,7 @@ impl Emitter<'_, '_> {
             } => self.for_loop(
                 hir_body,
                 stmt_id,
-                ForLoopSite(ForNode::from_ast(stmt)),
+                ForLoopSite(ForNode::from_ast(self.arena.r#for(*stmt))),
                 *body,
                 *orelse,
             ),
@@ -378,7 +384,7 @@ impl Emitter<'_, '_> {
             } => self.while_loop(
                 hir_body,
                 stmt_id,
-                WhileLoopSite(WhileNode::from_ast(stmt)),
+                WhileLoopSite(WhileNode::from_ast(self.arena.r#while(*stmt))),
                 *body,
                 *orelse,
             ),
@@ -401,8 +407,10 @@ impl Emitter<'_, '_> {
                 ..
             } => self.ann_assign(hir_body, node.range, *target, *annotation, *value),
             HirStmt::Return { value } => self.return_stmt(hir_body, node.range, *value),
-            HirStmt::Raise { raw, .. } => self.raise(RaiseNode::from_ast(raw)),
-            HirStmt::Assert { raw, .. } => self.assert(AssertNode::from_ast(raw)),
+            HirStmt::Raise { raw, .. } => self.raise(RaiseNode::from_ast(self.arena.raise(*raw))),
+            HirStmt::Assert { raw, .. } => {
+                self.assert(AssertNode::from_ast(self.arena.assert(*raw)))
+            }
             HirStmt::Try {
                 body,
                 handlers,
@@ -412,14 +420,14 @@ impl Emitter<'_, '_> {
                 ..
             } => self.try_statement(
                 hir_body,
-                TryNode::from_ast(raw),
+                TryNode::from_ast(self.arena.r#try(*raw)),
                 *body,
                 handlers,
                 *orelse,
                 *finalbody,
             ),
             HirStmt::With { body, raw, .. } => {
-                self.with_statement(hir_body, WithNode::from_ast(raw), *body)
+                self.with_statement(hir_body, WithNode::from_ast(self.arena.with(*raw)), *body)
             }
             HirStmt::Expr { kind, value } => self.expr_stmt(hir_body, node.range, kind, *value),
             // The emitter resolves the names where it reads and binds them.
@@ -440,17 +448,17 @@ impl Emitter<'_, '_> {
         assign: AugAssignNode<'_>,
     ) -> Result<()> {
         match &hir_body.expr(target).kind {
-            HirExpr::Name(name)
+            HirExpr::Name { raw: name, .. }
                 if op == HirOperator::Add
                     && self.append(
-                        NameNode::from_ast(name),
-                        ExprNode::from_ast(hir_body.expr(target).ast),
-                        ExprNode::from_ast(hir_body.expr(value).ast),
+                        NameNode::from_ast(self.arena.name(*name)),
+                        ExprNode::from_ast(self.arena.expr(hir_body.expr(target).ast)),
+                        ExprNode::from_ast(self.arena.expr(hir_body.expr(value).ast)),
                     )? =>
             {
                 Ok(())
             }
-            HirExpr::Name(name) => {
+            HirExpr::Name { raw: name, .. } => {
                 let left = self.expr_id(hir_body, target)?;
                 let (value, ty) = self.augmented(
                     op,
@@ -458,16 +466,16 @@ impl Emitter<'_, '_> {
                     &Operand::from_node(assign.value()),
                     left,
                 )?;
-                self.assign(NameNode::from_ast(name), value, ty)
+                self.assign(NameNode::from_ast(self.arena.name(*name)), value, ty)
             }
             HirExpr::Subscript { raw: sub, .. } => self.augment_item(
                 op,
                 &Operand::from_node(assign.target()),
                 &Operand::from_node(assign.value()),
-                SubscriptSite::from_node(SubscriptNode::from_ast(sub)),
+                SubscriptSite::from_node(SubscriptNode::from_ast(self.arena.subscript(*sub))),
             ),
             HirExpr::Attribute { raw: attr, .. } => {
-                self.augment_attribute(assign, AttrNode::from_ast(attr))
+                self.augment_attribute(assign, AttrNode::from_ast(self.arena.attr(*attr)))
             }
             _ => bail!(
                 "{}: unsupported assignment target",
@@ -483,9 +491,10 @@ impl Emitter<'_, '_> {
         value: Option<ExprId>,
     ) -> Result<()> {
         let value = match (value, self.returns) {
-            (Some(expr_id), Some(ty)) => {
-                self.return_value(ExprNode::from_ast(hir_body.expr(expr_id).ast), ty)?
-            }
+            (Some(expr_id), Some(ty)) => self.return_value(
+                ExprNode::from_ast(self.arena.expr(hir_body.expr(expr_id).ast)),
+                ty,
+            )?,
             (None, Some(ty)) => {
                 expr::convert((quote!(()), RustType::None), ty).ok_or_else(|| {
                     anyhow!(
@@ -512,26 +521,28 @@ impl Emitter<'_, '_> {
             // CPython keeps a docstring in `__doc__`, which reads reject, and
             // discards any other string literal or `...` statement.
             HirExprStmtKind::Inert => Ok(()),
-            HirExprStmtKind::CallOrAwait => {
-                self.call_statement(ExprNode::from_ast(hir_body.expr(value).ast))
-            }
+            HirExprStmtKind::CallOrAwait => self.call_statement(ExprNode::from_ast(
+                self.arena.expr(hir_body.expr(value).ast),
+            )),
             HirExprStmtKind::Named { target, value } => {
                 let (value, ty) = self.expr_id(hir_body, *value)?;
                 self.assign_target(
-                    ExprNode::from_ast(hir_body.expr(*target).ast),
+                    ExprNode::from_ast(self.arena.expr(hir_body.expr(*target).ast)),
                     value,
                     Source::Typed(ty),
                 )
             }
             HirExprStmtKind::Yield(item) => self.yield_item(
-                item.value
+                self.arena
+                    .r#yield(*item)
+                    .value
                     .as_deref()
                     .map(|v| Operand::from_node(ExprNode::from_ast(v)))
                     .as_ref(),
             ),
-            HirExprStmtKind::YieldFrom(delegation) => {
-                self.yield_from(&Operand::from_node(ExprNode::from_ast(&delegation.value)))
-            }
+            HirExprStmtKind::YieldFrom(delegation) => self.yield_from(&Operand::from_node(
+                ExprNode::from_ast(&self.arena.yield_from(*delegation).value),
+            )),
             HirExprStmtKind::Other => {
                 bail!("{}: unsupported statement", self.location(range.start()))
             }
@@ -548,26 +559,28 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         match (&hir_body.expr(target).kind, value) {
             // An annotation alone declares a type and binds nothing.
-            (HirExpr::Name(_) | HirExpr::Attribute { .. }, None) => Ok(()),
+            (HirExpr::Name { .. } | HirExpr::Attribute { .. }, None) => Ok(()),
             // The annotation of an attribute declares it for ty only.
             (HirExpr::Attribute { raw: attr, .. }, Some(value)) => self.assign_attribute(
-                AttrNode::from_ast(attr),
-                ExprNode::from_ast(hir_body.expr(value).ast),
+                AttrNode::from_ast(self.arena.attr(*attr)),
+                ExprNode::from_ast(self.arena.expr(hir_body.expr(value).ast)),
             ),
-            (HirExpr::Name(name), Some(value)) => {
-                let name = NameNode::from_ast(name);
+            (HirExpr::Name { raw: name, .. }, Some(value)) => {
+                let name = NameNode::from_ast(self.arena.name(*name));
                 // Only the entry module, which no module imports, can skip
                 // the module state of a constant.
                 if self.module == 0 && self.returns.is_none() && self.is_final_constant(name.id()) {
                     self.bound.insert(name.id().to_owned());
                     return Ok(());
                 }
-                let annotation = ExprNode::from_ast(hir_body.expr(annotation).ast);
+                let annotation = ExprNode::from_ast(self.arena.expr(hir_body.expr(annotation).ast));
                 if !self.resolve().is_final(name) {
                     self.ty(&annotation)?;
                 }
                 let (value, ty) = self.annotated(
-                    &Operand::from_node(ExprNode::from_ast(hir_body.expr(value).ast)),
+                    &Operand::from_node(ExprNode::from_ast(
+                        self.arena.expr(hir_body.expr(value).ast),
+                    )),
                     &Operand::from_node(annotation),
                 )?;
                 self.assign(name, value, ty)

@@ -15,7 +15,7 @@ struct Comparison<'b, 'a> {
     ctx: ExprContext<'b, 'a>,
     range: Span,
     ops: &'b [HirCmpOp],
-    operands: &'b [ExprId<'a>],
+    operands: &'b [ExprId],
 }
 
 impl Emitter<'_, '_> {
@@ -108,7 +108,7 @@ impl Emitter<'_, '_> {
         &mut self,
         ctx: ExprContext<'_, 'e>,
         index: usize,
-        id: ExprId<'e>,
+        id: ExprId,
     ) -> Result<(Operand<'e>, Sequence)> {
         let mut sequence = Sequence::default();
         let node = ctx.expr_node(id);

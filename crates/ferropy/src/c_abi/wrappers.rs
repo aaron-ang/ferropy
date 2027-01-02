@@ -239,7 +239,12 @@ struct Given {
     default: Ident,
 }
 
-impl Scalar {
+trait AbiTokens {
+    fn value(self) -> TokenStream;
+    fn storage(self) -> TokenStream;
+}
+
+impl AbiTokens for Scalar {
     /// The Rust type of a value the Python function accepts or produces.
     fn value(self) -> TokenStream {
         match self {
@@ -259,7 +264,7 @@ impl Scalar {
     }
 }
 
-impl Type {
+impl AbiTokens for Type {
     /// The Rust type of the value the Python function produces.
     fn value(self) -> TokenStream {
         let value = self.scalar.value();

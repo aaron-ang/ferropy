@@ -3,7 +3,7 @@ use ruff_db::system::SystemPath;
 
 use super::*;
 use crate::analysis::{self, Purpose, classes::Classes};
-use crate::hir::decl::HirProgram;
+use crate::hir::{body::HirStmt, decl};
 use crate::program::Program;
 use crate::testing;
 
@@ -34,7 +34,7 @@ fn routes_try_finally_exits_and_marks_enclosing_loop_label() {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let lowered = HirProgram::lower(&program, &classes, false);
+    let (lowered, _) = decl::lower(&program, &classes, false);
     let hir = &lowered.modules[0].functions[0].body;
     let unwind = hir.unwind();
 
@@ -115,7 +115,7 @@ fn routes_raise_inside_try_and_break_crossing_try() {
     let (db, file) = analysis::open(path, None, Purpose::Emit).unwrap();
     let program = Program::load(&db, file, path, "sample", None);
     let classes = Classes::collect(&program);
-    let lowered = HirProgram::lower(&program, &classes, false);
+    let (lowered, _) = decl::lower(&program, &classes, false);
     let hir = &lowered.modules[0].functions[0].body;
     let unwind = hir.unwind();
 

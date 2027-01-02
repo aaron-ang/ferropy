@@ -1,23 +1,27 @@
-//! Typed declaration-level HIR lowered once per program before Rust codegen.
-//!
-//! Covers module structure, top-level/nested functions, class declarations and
-//! methods, module-level globals/constants, and library / C ABI exports.
+//! Typed declaration-level HIR lowering into [`ferropy_hir::decl`].
 
-use std::{ops::Range, ptr, slice, str::FromStr};
+use std::{ptr, slice, str::FromStr};
 
 use anyhow::Result;
-use ruff_python_ast::{Expr, Number, Parameters, Stmt, StmtClassDef, StmtFunctionDef};
+use ruff_python_ast::{Expr, Number, Parameters, Stmt, StmtFunctionDef};
 use ruff_python_trivia::textwrap;
 use ruff_text_size::{Ranged, TextRange};
 
-use super::body::HirBody;
-use super::nodes::{ExprNode, FunctionDefNode};
-use super::resolve::{
-    Context, builtins,
-    c_abi::{self, AbiType},
-    iteration,
-    types::{self as resolve_types, Admitted},
+#[allow(unused_imports)]
+pub(crate) use ferropy_hir::decl::{
+    HirClass, HirClassRole, HirExport, HirExportParam, HirField, HirFunction, HirFunctionKind,
+    HirGlobal, HirLiteral, HirModule, HirParameter, HirParameterKind, HirProgram, HirReturn,
+    held_type, method_key, nested_key,
 };
+
+use super::arena::NodeArena;
+use super::body;
+use super::nodes::ExprNode;
+use super::resolve::{
+    Context, builtins, c_abi, iteration,
+    types::{self as resolve_types},
+};
+use super::span::{Span, SpanExt};
 use crate::analysis::{
     self,
     classes::{Base, Classes, MemberKind, Role, Scope},
@@ -28,206 +32,43 @@ use crate::hir::dunder::Dunder;
 use crate::program::Program;
 use crate::rust_type::{Callable, RustType};
 
-/// Lowered declaration tables for an entire Python program.
-pub(crate) struct HirProgram<'a> {
-    pub(crate) modules: Vec<HirModule<'a>>,
-    pub(crate) classes: Vec<HirClass<'a>>,
-    pub(crate) exports: Vec<HirExport<'a>>,
-}
+/// Lower all module, function, class, global, and export declarations once,
+/// returning the frontend-independent [`HirProgram`] alongside its [`NodeArena`].
+pub(crate) fn lower<'a>(
+    program: &'a Program<'_>,
+    classes: &Classes<'a, '_>,
+    library: bool,
+) -> (HirProgram, NodeArena<'a>) {
+    let mut arena = NodeArena::default();
+    let mut hir_classes: Vec<HirClass> = classes
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(index, _)| lower_class(program, classes, &mut arena, index))
+        .collect();
 
-/// Lowered declaration tables for a single Python module.
-pub(crate) struct HirModule<'a> {
-    pub(crate) name: String,
-    pub(crate) cyclic: bool,
-    /// Reachable top-level statements in source order.
-    pub(crate) reachable: Vec<&'a Stmt>,
-    /// Lowered structured body HIR for top-level module execution.
-    pub(crate) body: HirBody<'a>,
-    /// Module-scope functions (top-level and in top-level blocks), in source order.
-    pub(crate) functions: Vec<HirFunction<'a>>,
-    /// Indices into [`HirProgram::classes`] for module-level classes, in source order.
-    pub(crate) classes: Vec<usize>,
-    /// Indices into [`HirProgram::classes`] for function-local classes.
-    pub(crate) local_classes: Vec<usize>,
-    /// Module-level global bindings and `Final` constants, in source order.
-    pub(crate) globals: Vec<HirGlobal<'a>>,
-}
-
-pub(crate) use ferropy_hir::decl::{
-    HirClassRole, HirFunctionKind, HirLiteral, HirParameterKind, held_type, method_key, nested_key,
-};
-
-/// A lowered parameter of a function or method.
-#[derive(Clone)]
-pub(crate) struct HirParameter<'a> {
-    pub(crate) name: String,
-    pub(crate) kind: HirParameterKind,
-    /// Lowered parameter type from its annotation, if annotated and supported.
-    pub(crate) ty: Option<RustType>,
-    /// Extra runtime check required by the annotation, if any.
-    pub(crate) admitted: Option<Admitted>,
-    pub(crate) annotation: Option<&'a Expr>,
-    pub(crate) default: Option<&'a Expr>,
-    /// Whether this is the implicit `self` / `cls` parameter of a method.
-    pub(crate) is_implicit: bool,
-}
-
-/// A lowered return specification of a function or method.
-#[derive(Clone)]
-pub(crate) struct HirReturn<'a> {
-    /// Lowered return type from its annotation, if annotated and supported.
-    pub(crate) ty: Option<RustType>,
-    pub(crate) annotation: Option<&'a Expr>,
-}
-
-impl<'a> HirReturn<'a> {
-    pub(crate) fn annotation_node(&self) -> Option<ExprNode<'a>> {
-        self.annotation.map(ExprNode)
+    let mut modules = Vec::with_capacity(program.modules.len());
+    for module_index in 0..program.modules.len() {
+        modules.push(lower_module(
+            program,
+            classes,
+            &mut arena,
+            &mut hir_classes,
+            module_index,
+            library,
+        ));
     }
-}
 
-/// A lowered function or method declaration.
-#[derive(Clone)]
-pub(crate) struct HirFunction<'a> {
-    pub(crate) name: String,
-    /// Unique key in the module's function table (e.g. `foo`, `C.m`, `f.<locals>.g`).
-    pub(crate) key: String,
-    /// Statement index in [`HirModule::reachable`] for top-level functions.
-    pub(crate) stmt_index: Option<usize>,
-    /// Whether the `def` lives inside a nested block (`if`, `try`, etc.).
-    pub(crate) block: bool,
-    pub(crate) kind: HirFunctionKind,
-    pub(crate) role: Option<Role>,
-    pub(crate) decorated: bool,
-    pub(crate) exported: bool,
-    pub(crate) params: Vec<HirParameter<'a>>,
-    pub(crate) returns: HirReturn<'a>,
-    /// Functions defined directly or in blocks inside this function's body.
-    pub(crate) nested: Vec<HirFunction<'a>>,
-    /// Lowered structured body HIR for this function.
-    pub(crate) body: HirBody<'a>,
-    /// Original AST node, retained for signature/diagnostic metadata.
-    pub(crate) def: &'a StmtFunctionDef,
-}
+    let exports = lower_exports(program, &mut arena);
 
-impl<'a> HirFunction<'a> {
-    pub(crate) fn def_node(&self) -> FunctionDefNode<'a> {
-        FunctionDefNode(self.def)
-    }
-}
-
-/// Semantic role of a lowered class declaration.
-/// A lowered class field declaration (dataclass field or annotated class attribute).
-#[derive(Clone, Debug)]
-#[allow(dead_code)] // Typed declaration metadata for lowered classes.
-pub(crate) struct HirField<'a> {
-    pub(crate) name: String,
-    pub(crate) ty: Option<RustType>,
-    pub(crate) keyword_only: bool,
-    pub(crate) has_default: bool,
-    pub(crate) annotation: Option<&'a Expr>,
-}
-
-/// A lowered class declaration.
-pub(crate) struct HirClass<'a> {
-    pub(crate) index: usize,
-    #[allow(dead_code)]
-    pub(crate) name: String,
-    pub(crate) key: String,
-    pub(crate) stmt_index: Option<usize>,
-    pub(crate) role: HirClassRole,
-    /// Program class indices in this class's direct bases.
-    #[allow(dead_code)]
-    pub(crate) base_classes: Vec<usize>,
-    /// Built-in exception bases, if any.
-    pub(crate) exception_bases: Vec<&'static str>,
-    /// Lowered fields (dataclass fields or declared class attributes).
-    #[allow(dead_code)]
-    pub(crate) fields: Vec<HirField<'a>>,
-    /// Methods declared in the class body, in source order (excluding `@overload` stubs).
-    pub(crate) methods: Vec<HirFunction<'a>>,
-    /// Original AST node for the class declaration.
-    #[allow(dead_code)]
-    pub(crate) statement: &'a StmtClassDef,
-}
-
-/// A module-level global binding or `Final` constant.
-pub(crate) struct HirGlobal<'a> {
-    pub(crate) name: String,
-    #[allow(dead_code)]
-    pub(crate) ty: Option<RustType>,
-    pub(crate) is_final: bool,
-    pub(crate) literal: Option<HirLiteral>,
-    pub(crate) stmt_index: usize,
-    #[allow(dead_code)]
-    pub(crate) stmt: &'a Stmt,
-}
-
-/// A lowered parameter of an exported library / C ABI function.
-pub(crate) struct HirExportParam<'a> {
-    pub(crate) name: String,
-    pub(crate) kind: HirParameterKind,
-    pub(crate) annotation: Option<&'a Expr>,
-    pub(crate) default: Option<&'a Expr>,
-    pub(crate) c_abi_type: Option<AbiType>,
-}
-
-/// A lowered library / C ABI export entry from the entry module.
-pub(crate) struct HirExport<'a> {
-    /// 0-based position among exports, used to name C ABI default getters.
-    pub(crate) position: usize,
-    pub(crate) name: String,
-    pub(crate) symbol: String,
-    /// Dedented Python docstring extracted from the function body.
-    pub(crate) doc: String,
-    /// Byte range of the function header (`def ... -> ...`) in the entry module source.
-    pub(crate) header_range: Range<usize>,
-    pub(crate) has_variadic: bool,
-    pub(crate) params: Vec<HirExportParam<'a>>,
-    pub(crate) returns_annotation: Option<&'a Expr>,
-    pub(crate) c_abi_return: Option<AbiType>,
-    pub(crate) def: &'a StmtFunctionDef,
-}
-
-impl<'a> HirExport<'a> {
-    pub(crate) fn non_variadic_params(&self) -> impl Iterator<Item = &HirExportParam<'a>> {
-        self.params.iter().filter(|param| !param.kind.is_variadic())
-    }
-}
-
-impl<'a> HirProgram<'a> {
-    /// Lower all module, function, class, global, and export declarations once.
-    pub(crate) fn lower(
-        program: &'a Program<'_>,
-        classes: &Classes<'a, '_>,
-        library: bool,
-    ) -> Self {
-        let mut hir_classes: Vec<HirClass<'a>> = classes
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(index, _)| lower_class(program, classes, index))
-            .collect();
-
-        let mut modules = Vec::with_capacity(program.modules.len());
-        for module_index in 0..program.modules.len() {
-            modules.push(lower_module(
-                program,
-                classes,
-                &mut hir_classes,
-                module_index,
-                library,
-            ));
-        }
-
-        let exports = lower_exports(program);
-
-        Self {
+    (
+        HirProgram {
             modules,
             classes: hir_classes,
             exports,
-        }
-    }
+        },
+        arena,
+    )
 }
 
 /// The kind of the parameter at `index` among those that are not variadic.
@@ -285,10 +126,11 @@ pub(crate) fn documentation(def: &StmtFunctionDef) -> String {
 fn lower_module<'a>(
     program: &'a Program<'_>,
     classes: &Classes<'a, '_>,
-    hir_classes: &mut [HirClass<'a>],
+    arena: &mut NodeArena<'a>,
+    hir_classes: &mut [HirClass],
     module_index: usize,
     library: bool,
-) -> HirModule<'a> {
+) -> HirModule {
     let module = &program.modules[module_index];
     let model = &module.model;
     let reachable = analysis::reachable(model, module.parsed.suite());
@@ -312,7 +154,7 @@ fn lower_module<'a>(
             module_classes.push(class_index);
         }
 
-        collect_globals(&ctx, stmt, stmt_index, &mut globals);
+        collect_globals(&ctx, arena, stmt, stmt_index, &mut globals);
 
         let body = slice::from_ref(stmt);
         for def in analysis::scope_functions(model, body) {
@@ -322,6 +164,7 @@ fn lower_module<'a>(
             let exported = library && module_index == 0 && top && exports::selected(program, def);
             functions.push(lower_function(
                 &ctx,
+                arena,
                 def,
                 key,
                 Some(stmt_index),
@@ -340,7 +183,11 @@ fn lower_module<'a>(
         .map(|(index, _)| index)
         .collect();
 
-    let body = HirBody::lower(&ctx, module.parsed.suite());
+    let body = body::lower(&ctx, arena, module.parsed.suite());
+    let reachable = reachable
+        .into_iter()
+        .map(|stmt| arena.intern_stmt(stmt))
+        .collect();
 
     HirModule {
         name: module.name.clone(),
@@ -357,8 +204,9 @@ fn lower_module<'a>(
 fn lower_class<'a>(
     program: &'a Program<'_>,
     classes: &Classes<'a, '_>,
+    arena: &mut NodeArena<'a>,
     index: usize,
-) -> HirClass<'a> {
+) -> HirClass {
     let entry = &classes.entries[index];
     let module = &program.modules[entry.module];
     let model = &module.model;
@@ -404,7 +252,7 @@ fn lower_class<'a>(
                 ty: annotation_type(&ctx, field.annotation).ok(),
                 keyword_only: field.keyword_only,
                 has_default: !matches!(field.default, dataclasses::Default::Required),
-                annotation: Some(field.annotation),
+                annotation: Some(arena.intern_expr(field.annotation)),
             })
             .collect()
     } else {
@@ -434,7 +282,7 @@ fn lower_class<'a>(
         .map(|def| {
             let (name, method_role) = classes.role_of(index, def);
             let key = method_key(&entry.key, &name, method_role);
-            lower_function(&ctx, def, key, None, false, Some(method_role), false)
+            lower_function(&ctx, arena, def, key, None, false, Some(method_role), false)
         })
         .collect();
 
@@ -448,19 +296,25 @@ fn lower_class<'a>(
         exception_bases,
         fields,
         methods,
-        statement: entry.statement,
+        statement: arena.intern_class_def(entry.statement),
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "function declaration lowering inputs"
+)]
 fn lower_function<'a>(
     ctx: &Context<'_, '_>,
+    arena: &mut NodeArena<'a>,
     def: &'a StmtFunctionDef,
     key: String,
     stmt_index: Option<usize>,
     block: bool,
     role: Option<Role>,
     exported: bool,
-) -> HirFunction<'a> {
+) -> HirFunction {
     let yields = analysis::yields(def);
     let kind = match (def.is_async, yields) {
         (false, false) => HirFunctionKind::Sync,
@@ -499,8 +353,8 @@ fn lower_function<'a>(
             kind: param_kind,
             ty,
             admitted,
-            annotation,
-            default,
+            annotation: annotation.map(|expr| arena.intern_expr(expr)),
+            default: default.map(|expr| arena.intern_expr(expr)),
             is_implicit,
         });
     }
@@ -514,7 +368,10 @@ fn lower_function<'a>(
                 kind: param_kind,
                 ty: Some(ty),
                 admitted: None,
-                annotation: param.annotation.as_deref(),
+                annotation: param
+                    .annotation
+                    .as_deref()
+                    .map(|expr| arena.intern_expr(expr)),
                 default: None,
                 is_implicit: false,
             });
@@ -526,7 +383,7 @@ fn lower_function<'a>(
         .and_then(|annotation| lower_return_type(ctx, def, annotation, role).ok());
     let returns = HirReturn {
         ty: returns_ty,
-        annotation: returns_annotation,
+        annotation: returns_annotation.map(|expr| arena.intern_expr(expr)),
     };
 
     let decorated = decorators::decorated(ctx.program, ctx.module, def);
@@ -536,11 +393,20 @@ fn lower_function<'a>(
         .map(|nested_def| {
             let nested_key = nested_key(&key, &nested_def.name);
             let nested_block = !direct(&def.body, nested_def);
-            lower_function(ctx, nested_def, nested_key, None, nested_block, None, false)
+            lower_function(
+                ctx,
+                arena,
+                nested_def,
+                nested_key,
+                None,
+                nested_block,
+                None,
+                false,
+            )
         })
         .collect();
 
-    let body = HirBody::lower(ctx, &def.body);
+    let body = body::lower(ctx, arena, &def.body);
 
     HirFunction {
         name: def.name.to_string(),
@@ -555,7 +421,7 @@ fn lower_function<'a>(
         returns,
         nested,
         body,
-        def,
+        def: arena.intern_function_def(def),
     }
 }
 
@@ -584,9 +450,10 @@ fn lower_return_type(
 
 fn collect_globals<'a>(
     ctx: &Context<'_, '_>,
+    arena: &mut NodeArena<'a>,
     stmt: &'a Stmt,
     stmt_index: usize,
-    globals: &mut Vec<HirGlobal<'a>>,
+    globals: &mut Vec<HirGlobal>,
 ) {
     match stmt {
         Stmt::AnnAssign(assign) => {
@@ -605,7 +472,7 @@ fn collect_globals<'a>(
                 is_final,
                 literal,
                 stmt_index,
-                stmt,
+                stmt: arena.intern_stmt(stmt),
             });
         }
         Stmt::Assign(assign) => {
@@ -620,7 +487,7 @@ fn collect_globals<'a>(
                     is_final: false,
                     literal: None,
                     stmt_index,
-                    stmt,
+                    stmt: arena.intern_stmt(stmt),
                 });
             }
         }
@@ -640,7 +507,7 @@ fn extract_literal(expr: &Expr) -> Option<HirLiteral> {
     })
 }
 
-fn lower_exports<'a>(program: &'a Program<'_>) -> Vec<HirExport<'a>> {
+fn lower_exports<'a>(program: &'a Program<'_>, arena: &mut NodeArena<'a>) -> Vec<HirExport> {
     let module = &program.modules[0];
     if !module.parsed.has_valid_syntax() {
         return Vec::new();
@@ -652,13 +519,16 @@ fn lower_exports<'a>(program: &'a Program<'_>) -> Vec<HirExport<'a>> {
             let mut params = Vec::new();
             for (index, param) in args.iter_non_variadic_params().enumerate() {
                 let annotation = param.parameter.annotation.as_deref();
+                let default = param.default.as_deref();
                 let c_abi_type =
                     annotation.and_then(|ann| c_abi::annotation_type(&module.model, ann));
                 params.push(HirExportParam {
                     name: param.name().to_string(),
                     kind: parameter_kind(args, index),
-                    annotation,
-                    default: param.default.as_deref(),
+                    annotation: annotation.map(|expr| arena.intern_expr(expr)),
+                    default: default.map(|expr| arena.intern_expr(expr)),
+                    default_is_none_literal: default
+                        .is_some_and(|expr| matches!(expr, Expr::NoneLiteral(_))),
                     c_abi_type,
                 });
             }
@@ -670,8 +540,12 @@ fn lower_exports<'a>(program: &'a Program<'_>) -> Vec<HirExport<'a>> {
                     params.push(HirExportParam {
                         name: param.name.to_string(),
                         kind,
-                        annotation: param.annotation.as_deref(),
+                        annotation: param
+                            .annotation
+                            .as_deref()
+                            .map(|expr| arena.intern_expr(expr)),
                         default: None,
+                        default_is_none_literal: false,
                         c_abi_type: None,
                     });
                 }
@@ -684,14 +558,15 @@ fn lower_exports<'a>(program: &'a Program<'_>) -> Vec<HirExport<'a>> {
             HirExport {
                 position,
                 name: def.name.to_string(),
+                name_range: Span::from_text_range(def.name.range()),
                 symbol: format!("ferropy_{}_{}", module.name, def.name),
                 doc: documentation(def),
                 header_range,
                 has_variadic: args.vararg.is_some() || args.kwarg.is_some(),
                 params,
-                returns_annotation,
+                returns_annotation: returns_annotation.map(|expr| arena.intern_expr(expr)),
                 c_abi_return,
-                def,
+                def: arena.intern_function_def(def),
             }
         })
         .collect()

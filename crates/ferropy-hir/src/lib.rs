@@ -4,6 +4,7 @@
 //! This crate intentionally has no `ty_*` or `ruff_*` dependencies so Cargo
 //! enforces that pure HIR types stay decoupled from the Python frontend.
 
+pub mod body;
 pub mod builtins;
 pub mod decl;
 pub mod dunder;
@@ -15,6 +16,7 @@ pub mod ownership;
 pub mod query;
 pub mod rust_type;
 pub mod span;
+pub mod unwind;
 
 /// The kind of crate to generate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

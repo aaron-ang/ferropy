@@ -2,18 +2,19 @@
 //! borrowed `&'a ruff_python_ast::*` references without exposing AST types or
 //! lifetimes to code generation.
 
-use std::{cell::RefCell, collections::HashMap, hash::Hash, ptr};
+use std::{collections::HashMap, hash::Hash, ptr};
 
 use ferropy_hir::handles::{
-    AliasHandle, AssertHandle, AssignHandle, AttrHandle, AugAssignHandle, AwaitHandle, BinOpHandle,
-    BoolOpHandle, BytesHandle, CallHandle, ClassDefHandle, CompareHandle, ComprehensionHandle,
-    DecoratorHandle, DictCompHandle, DictHandle, ExceptHandlerHandle, ExprHandle, ForHandle,
-    FunctionDefHandle, GeneratorHandle, IfExpHandle, ImportFromHandle, ImportHandle, KeywordHandle,
-    LambdaHandle, ListCompHandle, ListHandle, MatchClassHandle, MatchMapHandle, MatchOrHandle,
-    MatchSeqHandle, NameHandle, NamedExprHandle, ParamWithDefaultHandle, ParameterHandle,
-    PatternHandle, RaiseHandle, SetCompHandle, SetHandle, StarredHandle, StmtHandle,
-    StmtSliceHandle, StringHandle, SubscriptHandle, TryHandle, TupleHandle, UnaryOpHandle,
-    WhileHandle, WithHandle, WithItemHandle, YieldFromHandle, YieldHandle,
+    AliasHandle, AnnAssignHandle, AssertHandle, AssignHandle, AttrHandle, AugAssignHandle,
+    AwaitHandle, BinOpHandle, BoolOpHandle, BytesHandle, CallHandle, ClassDefHandle, CompareHandle,
+    ComprehensionHandle, DecoratorHandle, DictCompHandle, DictHandle, ExceptHandlerHandle,
+    ExprHandle, ForHandle, FunctionDefHandle, GeneratorHandle, IfExpHandle, IfHandle,
+    ImportFromHandle, ImportHandle, KeywordHandle, LambdaHandle, ListCompHandle, ListHandle,
+    MatchClassHandle, MatchHandle, MatchMapHandle, MatchOrHandle, MatchSeqHandle, NameHandle,
+    NamedExprHandle, ParamWithDefaultHandle, ParameterHandle, PatternHandle, RaiseHandle,
+    SetCompHandle, SetHandle, StarredHandle, StmtHandle, StmtSliceHandle, StringHandle,
+    SubscriptHandle, TryHandle, TupleHandle, UnaryOpHandle, WhileHandle, WithHandle,
+    WithItemHandle, YieldFromHandle, YieldHandle,
 };
 use ferropy_hir::span::{Offset, Span};
 use ruff_python_ast::{
@@ -22,9 +23,9 @@ use ruff_python_ast::{
     ExprGenerator, ExprIf, ExprLambda, ExprList, ExprListComp, ExprName, ExprNamed, ExprSet,
     ExprSetComp, ExprStarred, ExprStringLiteral, ExprSubscript, ExprTuple, ExprUnaryOp, ExprYield,
     ExprYieldFrom, Keyword, Parameter, ParameterWithDefault, Pattern, PatternMatchClass,
-    PatternMatchMapping, PatternMatchOr, PatternMatchSequence, Stmt, StmtAssert, StmtAssign,
-    StmtAugAssign, StmtClassDef, StmtFor, StmtFunctionDef, StmtImport, StmtImportFrom, StmtRaise,
-    StmtTry, StmtWhile, StmtWith, WithItem,
+    PatternMatchMapping, PatternMatchOr, PatternMatchSequence, Stmt, StmtAnnAssign, StmtAssert,
+    StmtAssign, StmtAugAssign, StmtClassDef, StmtFor, StmtFunctionDef, StmtIf, StmtImport,
+    StmtImportFrom, StmtMatch, StmtRaise, StmtTry, StmtWhile, StmtWith, WithItem,
 };
 use ruff_text_size::Ranged;
 
@@ -64,73 +65,76 @@ impl<T: Copy, K: Eq + Hash> Slot<T, K> {
 #[derive(Default)]
 #[allow(dead_code)] // Slots are wired into the Frontend trait in the next PR.
 pub(crate) struct NodeArena<'a> {
-    exprs: RefCell<Slot<&'a Expr>>,
-    names: RefCell<Slot<&'a ExprName>>,
-    attrs: RefCell<Slot<&'a ExprAttribute>>,
-    calls: RefCell<Slot<&'a ExprCall>>,
-    starred: RefCell<Slot<&'a ExprStarred>>,
-    lambdas: RefCell<Slot<&'a ExprLambda>>,
-    function_defs: RefCell<Slot<&'a StmtFunctionDef>>,
-    parameters: RefCell<Slot<&'a Parameter>>,
-    params_with_default: RefCell<Slot<&'a ParameterWithDefault>>,
-    keywords: RefCell<Slot<&'a Keyword>>,
-    comprehensions: RefCell<Slot<&'a Comprehension>>,
-    list_comps: RefCell<Slot<&'a ExprListComp>>,
-    set_comps: RefCell<Slot<&'a ExprSetComp>>,
-    dict_comps: RefCell<Slot<&'a ExprDictComp>>,
-    generators: RefCell<Slot<&'a ExprGenerator>>,
-    fors: RefCell<Slot<&'a StmtFor>>,
-    whiles: RefCell<Slot<&'a StmtWhile>>,
-    stmt_slices: RefCell<Slot<&'a [Stmt], (usize, usize)>>,
-    patterns: RefCell<Slot<&'a Pattern>>,
-    match_seqs: RefCell<Slot<&'a PatternMatchSequence>>,
-    match_maps: RefCell<Slot<&'a PatternMatchMapping>>,
-    match_classes: RefCell<Slot<&'a PatternMatchClass>>,
-    match_ors: RefCell<Slot<&'a PatternMatchOr>>,
-    import_froms: RefCell<Slot<&'a StmtImportFrom>>,
-    aliases: RefCell<Slot<&'a Alias>>,
-    raises: RefCell<Slot<&'a StmtRaise>>,
-    asserts: RefCell<Slot<&'a StmtAssert>>,
-    tries: RefCell<Slot<&'a StmtTry>>,
-    withs: RefCell<Slot<&'a StmtWith>>,
-    with_items: RefCell<Slot<&'a WithItem>>,
-    decorators: RefCell<Slot<&'a Decorator>>,
-    imports: RefCell<Slot<&'a StmtImport>>,
-    except_handlers: RefCell<Slot<&'a ExceptHandlerExceptHandler>>,
-    class_defs: RefCell<Slot<&'a StmtClassDef>>,
-    named_exprs: RefCell<Slot<&'a ExprNamed>>,
-    bool_ops: RefCell<Slot<&'a ExprBoolOp>>,
-    subscripts: RefCell<Slot<&'a ExprSubscript>>,
-    assigns: RefCell<Slot<&'a StmtAssign>>,
-    aug_assigns: RefCell<Slot<&'a StmtAugAssign>>,
-    stmts: RefCell<Slot<&'a Stmt>>,
-    unary_ops: RefCell<Slot<&'a ExprUnaryOp>>,
-    bin_ops: RefCell<Slot<&'a ExprBinOp>>,
-    compares: RefCell<Slot<&'a ExprCompare>>,
-    if_exps: RefCell<Slot<&'a ExprIf>>,
-    lists: RefCell<Slot<&'a ExprList>>,
-    tuples: RefCell<Slot<&'a ExprTuple>>,
-    sets: RefCell<Slot<&'a ExprSet>>,
-    dicts: RefCell<Slot<&'a ExprDict>>,
-    awaits: RefCell<Slot<&'a ExprAwait>>,
-    yields: RefCell<Slot<&'a ExprYield>>,
-    yield_froms: RefCell<Slot<&'a ExprYieldFrom>>,
-    strings: RefCell<Slot<&'a ExprStringLiteral>>,
-    bytes: RefCell<Slot<&'a ExprBytesLiteral>>,
+    exprs: Slot<&'a Expr>,
+    names: Slot<&'a ExprName>,
+    attrs: Slot<&'a ExprAttribute>,
+    calls: Slot<&'a ExprCall>,
+    starred: Slot<&'a ExprStarred>,
+    lambdas: Slot<&'a ExprLambda>,
+    function_defs: Slot<&'a StmtFunctionDef>,
+    parameters: Slot<&'a Parameter>,
+    params_with_default: Slot<&'a ParameterWithDefault>,
+    keywords: Slot<&'a Keyword>,
+    comprehensions: Slot<&'a Comprehension>,
+    list_comps: Slot<&'a ExprListComp>,
+    set_comps: Slot<&'a ExprSetComp>,
+    dict_comps: Slot<&'a ExprDictComp>,
+    generators: Slot<&'a ExprGenerator>,
+    fors: Slot<&'a StmtFor>,
+    whiles: Slot<&'a StmtWhile>,
+    stmt_slices: Slot<&'a [Stmt], (usize, usize)>,
+    patterns: Slot<&'a Pattern>,
+    match_seqs: Slot<&'a PatternMatchSequence>,
+    match_maps: Slot<&'a PatternMatchMapping>,
+    match_classes: Slot<&'a PatternMatchClass>,
+    match_ors: Slot<&'a PatternMatchOr>,
+    import_froms: Slot<&'a StmtImportFrom>,
+    aliases: Slot<&'a Alias>,
+    raises: Slot<&'a StmtRaise>,
+    asserts: Slot<&'a StmtAssert>,
+    tries: Slot<&'a StmtTry>,
+    withs: Slot<&'a StmtWith>,
+    with_items: Slot<&'a WithItem>,
+    decorators: Slot<&'a Decorator>,
+    imports: Slot<&'a StmtImport>,
+    except_handlers: Slot<&'a ExceptHandlerExceptHandler>,
+    class_defs: Slot<&'a StmtClassDef>,
+    named_exprs: Slot<&'a ExprNamed>,
+    bool_ops: Slot<&'a ExprBoolOp>,
+    subscripts: Slot<&'a ExprSubscript>,
+    assigns: Slot<&'a StmtAssign>,
+    aug_assigns: Slot<&'a StmtAugAssign>,
+    ann_assigns: Slot<&'a StmtAnnAssign>,
+    ifs: Slot<&'a StmtIf>,
+    matches: Slot<&'a StmtMatch>,
+    stmts: Slot<&'a Stmt>,
+    unary_ops: Slot<&'a ExprUnaryOp>,
+    bin_ops: Slot<&'a ExprBinOp>,
+    compares: Slot<&'a ExprCompare>,
+    if_exps: Slot<&'a ExprIf>,
+    lists: Slot<&'a ExprList>,
+    tuples: Slot<&'a ExprTuple>,
+    sets: Slot<&'a ExprSet>,
+    dicts: Slot<&'a ExprDict>,
+    awaits: Slot<&'a ExprAwait>,
+    yields: Slot<&'a ExprYield>,
+    yield_froms: Slot<&'a ExprYieldFrom>,
+    strings: Slot<&'a ExprStringLiteral>,
+    bytes: Slot<&'a ExprBytesLiteral>,
 }
 
 macro_rules! impl_arena_slot {
     ($field:ident, $intern:ident, $get:ident, $ast:ty, $handle:ty) => {
         #[allow(dead_code)]
-        pub(crate) fn $intern(&self, node: &'a $ast) -> $handle {
+        pub(crate) fn $intern(&mut self, node: &'a $ast) -> $handle {
             let key = ptr::from_ref(node).addr();
-            let id = self.$field.borrow_mut().intern(key, node);
+            let id = self.$field.intern(key, node);
             <$handle>::from_raw(id, Span::from_text_range(node.range()))
         }
 
         #[allow(dead_code)]
         pub(crate) fn $get(&self, handle: $handle) -> &'a $ast {
-            self.$field.borrow().get(handle.raw_id())
+            self.$field.get(handle.raw_id())
         }
     };
 }
@@ -294,6 +298,15 @@ impl<'a> NodeArena<'a> {
         StmtAugAssign,
         AugAssignHandle
     );
+    impl_arena_slot!(
+        ann_assigns,
+        intern_ann_assign,
+        ann_assign,
+        StmtAnnAssign,
+        AnnAssignHandle
+    );
+    impl_arena_slot!(ifs, intern_if, r#if, StmtIf, IfHandle);
+    impl_arena_slot!(matches, intern_match, r#match, StmtMatch, MatchHandle);
     impl_arena_slot!(stmts, intern_stmt, stmt, Stmt, StmtHandle);
     impl_arena_slot!(
         unary_ops,
@@ -334,7 +347,7 @@ impl<'a> NodeArena<'a> {
     impl_arena_slot!(bytes, intern_bytes, bytes, ExprBytesLiteral, BytesHandle);
 
     #[allow(dead_code)]
-    pub(crate) fn intern_stmt_slice(&self, stmts: &'a [Stmt]) -> StmtSliceHandle {
+    pub(crate) fn intern_stmt_slice(&mut self, stmts: &'a [Stmt]) -> StmtSliceHandle {
         let range = match (stmts.first(), stmts.last()) {
             (Some(first), Some(last)) => Span::new(
                 Span::from_text_range(first.range()).start(),
@@ -343,13 +356,13 @@ impl<'a> NodeArena<'a> {
             _ => Span::new(Offset::new(0), Offset::new(0)),
         };
         let key = (stmts.as_ptr().addr(), stmts.len());
-        let id = self.stmt_slices.borrow_mut().intern(key, stmts);
+        let id = self.stmt_slices.intern(key, stmts);
         StmtSliceHandle::from_raw(id, range)
     }
 
     #[allow(dead_code)]
     pub(crate) fn stmt_slice(&self, handle: StmtSliceHandle) -> &'a [Stmt] {
-        self.stmt_slices.borrow().get(handle.raw_id())
+        self.stmt_slices.get(handle.raw_id())
     }
 }
 
