@@ -39,6 +39,10 @@ impl Builtin {
     pub(crate) fn defines(&self, name: &str) -> bool {
         self.members.contains(name)
     }
+
+    pub(crate) fn members(&self) -> &HashSet<String> {
+        &self.members
+    }
 }
 
 // Report whether the built-in exception `class` has an `__init__` of its own,

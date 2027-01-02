@@ -4,7 +4,6 @@
 use ruff_python_ast::Expr;
 
 use super::Context;
-pub(crate) use crate::analysis::exceptions::is_group_method;
 use crate::analysis::{aliases::InferredType, exceptions};
 use crate::rust_type::RustType;
 

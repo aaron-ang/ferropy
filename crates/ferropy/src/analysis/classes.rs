@@ -19,7 +19,7 @@ use strum::IntoEnumIterator;
 use ty_python_semantic::types::{KnownClass, KnownInstanceType, Type, TypeVarKind};
 
 use crate::analysis::Model;
-use crate::hir::dunder::Dunder;
+use crate::hir::dunder::{Dunder, SpecialAttr};
 use crate::{
     analysis::{
         self,
@@ -262,7 +262,7 @@ pub(crate) enum Lookup<'a> {
     /// A property that the body of the class at `owner` defines.
     Property { owner: usize },
     /// What the built-in exception with this name defines.
-    Exception(&'static str),
+    Exception(#[allow(dead_code)] &'static str),
     /// Any other binding.
     Other,
 }
@@ -825,7 +825,10 @@ impl<'a, 'db> Classes<'a, 'db> {
         self.entries[class].reflections.iter().any(|reflection| {
             !reflection.deletes
                 && reflection.name.as_ref().map_or_else(
-                    || self.has_slot(class, "__dict__") || !self.undeclared_slots(class).is_empty(),
+                    || {
+                        self.has_slot(class, SpecialAttr::Dict.as_str())
+                            || !self.undeclared_slots(class).is_empty()
+                    },
                     |name| !self.declares(class, name) && self.has_slot(class, name),
                 )
         })
@@ -880,7 +883,9 @@ impl<'a, 'db> Classes<'a, 'db> {
             .members
             .iter()
             .find_map(|member| match member.kind {
-                MemberKind::Value(value) if member.name == "__slots__" => Some(value),
+                MemberKind::Value(value) if member.name == SpecialAttr::Slots.as_str() => {
+                    Some(value)
+                }
                 _ => None,
             })?;
         let names = match value {
@@ -907,8 +912,11 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// Report whether instances of `class` can hold an attribute `name`.
     pub(crate) fn has_slot(&self, class: usize, name: &str) -> bool {
         self.line(class).into_iter().any(|class| {
-            self.slots(class)
-                .is_none_or(|slots| slots.iter().any(|slot| slot == name || slot == "__dict__"))
+            self.slots(class).is_none_or(|slots| {
+                slots
+                    .iter()
+                    .any(|slot| slot == name || slot == SpecialAttr::Dict.as_str())
+            })
         })
     }
 
@@ -917,8 +925,11 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// its `__slots__` is weakrefable.
     pub(crate) fn weakrefable(&self, class: usize) -> bool {
         self.line(class).into_iter().any(|class| {
-            self.slots(class)
-                .is_none_or(|slots| slots.iter().any(|slot| slot == "__weakref__"))
+            self.slots(class).is_none_or(|slots| {
+                slots
+                    .iter()
+                    .any(|slot| slot == SpecialAttr::WeakRef.as_str())
+            })
         })
     }
 
@@ -951,6 +962,13 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// in a class body can run the program's code.
     pub(crate) fn names_values(&self) -> bool {
         (0..self.entries.len()).any(|class| self.defined(class, Dunder::SetName).is_some())
+    }
+
+    pub(crate) fn exception_members(&self) -> HashMap<&'static str, HashSet<String>> {
+        self.exceptions
+            .iter()
+            .map(|(&name, builtin)| (name, builtin.members().clone()))
+            .collect()
     }
 
     /// Report whether `class` is a descriptor class (defines `__get__`,

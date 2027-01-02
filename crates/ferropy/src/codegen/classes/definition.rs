@@ -8,28 +8,25 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{CALL, ClassGuard, copy_key, method_key};
-use crate::{
-    codegen::{
-        Emitter, Mismatch, Unsupported,
-        class_hooks::Bound,
-        dataclasses::Given,
-        expr::{self, Typed},
-        module,
-        operands::Operand,
-        projection::Consumption,
-        stored,
-    },
-    hir::{
-        decl::HirFunction,
-        nodes::{ClassDefNode, FunctionDefNode, NameNode, StmtNode},
-        resolve::{MemberKind, Role},
-        span::Spanned,
-    },
-    rust_type::RustType,
-    syntax,
+use crate::codegen::{
+    Emitter, Mismatch, Unsupported,
+    class_hooks::Bound,
+    dataclasses::Given,
+    expr::{self, Typed},
+    module,
+    operands::Operand,
+    projection::Consumption,
+    stored,
 };
+use ferropy_hir as syntax;
+use ferropy_hir::decl::HirFunction;
+use ferropy_hir::dunder::SpecialAttr;
+use ferropy_hir::query::{HirMemberKind as MemberKind, Role};
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
+use ferropy_hir::syntax::{ClassDefNode, FunctionDefNode, NameNode, StmtNode};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Read a name in a class body that the body binds, or return `None` for
     // any other name. Only the body's own code sees its names, so a lambda
     // or comprehension in it reads past them.
@@ -67,7 +64,7 @@ impl Emitter<'_, '_> {
                 ),
             ));
         }
-        let narrowed = self.ty(&name)?;
+        let narrowed = self.ty(name)?;
         self.read_class(&name, class, &key, narrowed, Consumption::Typed)
             .map(Some)
     }
@@ -75,7 +72,10 @@ impl Emitter<'_, '_> {
     // Run a class statement: bind what its body binds, in order, then its
     // name.
     pub(in crate::codegen) fn class_definition(&mut self, class: ClassDefNode<'_>) -> Result<()> {
-        let index = self.resolve().class_defined_by(class);
+        let index = self
+            .classes
+            .defined_by(class.handle())
+            .expect("class statement must be registered");
         // Record each rejection and go on, so one run reports them all.
         if let Err(error) = self.check_markers(&class.decorators()) {
             self.rejected.push(error.downcast()?);
@@ -185,7 +185,7 @@ impl Emitter<'_, '_> {
             );
         };
         let key = self.classes.mangled(Some(class), name.id());
-        if key == "__slots__" {
+        if key == SpecialAttr::Slots.as_str() {
             return Ok(None);
         }
         let value = if let Some((_, annotation, _)) = stmt.as_ann_assign() {
@@ -208,7 +208,7 @@ impl Emitter<'_, '_> {
         key: &str,
     ) -> Result<()> {
         let mut copies = Vec::new();
-        for concrete in self.program.classes.family(class).collect::<Vec<_>>() {
+        for concrete in self.classes.family(class).collect::<Vec<_>>() {
             // An undeclared method is rejected, and its rejection is reported.
             let Some(sig) = self.method_signature(class, concrete, name, Role::Decorated) else {
                 return Ok(());
@@ -216,7 +216,7 @@ impl Emitter<'_, '_> {
             stored::check_storable(&sig, &def.name_range())?;
             copies.push((concrete, sig));
         }
-        let RustType::Object(object) = self.program.classes.object(class) else {
+        let RustType::Object(object) = self.classes.object(class) else {
             unreachable!("a class has objects");
         };
         self.check_unnamed(&def.name_range(), RustType::Function)?;
@@ -260,14 +260,14 @@ impl Emitter<'_, '_> {
         let at = def.name_range().start();
         if replaced {
             let mut copies = Vec::new();
-            for concrete in self.program.classes.family(class).collect::<Vec<_>>() {
+            for concrete in self.classes.family(class).collect::<Vec<_>>() {
                 let Some(sig) = self.method_signature(class, concrete, name, role) else {
                     return Ok(());
                 };
                 stored::check_storable(&sig, &def.name_range())?;
                 copies.push((concrete, sig));
             }
-            let RustType::Object(object) = self.program.classes.object(class) else {
+            let RustType::Object(object) = self.classes.object(class) else {
                 unreachable!("a class has objects");
             };
             let value = self.stored_method(object, copies, at)?;
@@ -279,7 +279,7 @@ impl Emitter<'_, '_> {
         match role {
             Role::Method => {
                 let mut copies = Vec::new();
-                for concrete in self.program.classes.family(class).collect::<Vec<_>>() {
+                for concrete in self.classes.family(class).collect::<Vec<_>>() {
                     // An undeclared method is rejected, and its rejection is reported.
                     let Some(sig) = self.method_signature(class, concrete, name, role) else {
                         return Ok(());
@@ -287,7 +287,7 @@ impl Emitter<'_, '_> {
                     stored::check_storable(&sig, &def.name_range())?;
                     copies.push((concrete, sig));
                 }
-                let RustType::Object(object) = self.program.classes.object(class) else {
+                let RustType::Object(object) = self.classes.object(class) else {
                     unreachable!("a class has objects");
                 };
                 values.push((key, self.stored_method(object, copies, at)?));
@@ -297,7 +297,7 @@ impl Emitter<'_, '_> {
                 values.push((key, self.stored_function(own, &def.name_range())?));
             }
             _ => {
-                for concrete in self.program.classes.family(class).collect::<Vec<_>>() {
+                for concrete in self.classes.family(class).collect::<Vec<_>>() {
                     let Some(sig) = self.method_signature(class, concrete, name, role) else {
                         return Ok(());
                     };
@@ -365,7 +365,7 @@ impl Emitter<'_, '_> {
     ) -> Result<TokenStream> {
         let def = hir_fn.def;
         let mut items = TokenStream::new();
-        for concrete in self.program.classes.family(owner).collect::<Vec<_>>() {
+        for concrete in self.classes.family(owner).collect::<Vec<_>>() {
             let key = copy_key(key.to_owned(), owner, concrete);
             let called = self.shared.inherited.contains(&(self.module, key.clone()));
             if concrete == owner || !called {
@@ -381,16 +381,16 @@ impl Emitter<'_, '_> {
                     self.returns = None;
                     self.function = None;
                     self.finish_scope(0);
-                    let class = &self.classes.entries[concrete].statement.name;
-                    let def = self.arena.function_def(def);
+                    let class = &self.classes.entries[concrete].name;
+                    let def = self.syntax.function_def(def);
                     self.rejected.push(Unsupported {
-                        range: def.name.range(),
+                        range: def.name_range(),
                         code: "unsupported-operation",
                         construct: syntax::Unsupported::new(
                             format!(
                                 "inheriting `{}` in class `{class}`, which overrides what the \
                                  method uses with other types,",
-                                def.name
+                                def.name()
                             ),
                             false,
                         ),

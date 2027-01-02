@@ -6,13 +6,13 @@ use quote::{format_ident, quote};
 
 use super::expr::{ExprContext, Typed, unbox};
 use super::{Emitter, Unsupported, operands::Operand, stmt};
-use crate::hir::span::Spanned;
-use crate::hir::{
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
+use ferropy_hir::{
     builtins,
     expr::ExprId,
     ops::{HirCmpOp, HirOperator},
 };
-use crate::rust_type::RustType;
 
 // The set operation an operator performs.
 fn operation(op: HirOperator) -> &'static str {
@@ -60,7 +60,7 @@ fn consumed(call: &TokenStream) -> TokenStream {
     quote!({ let result = #call; result })
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     pub(super) fn set_display(&mut self, ctx: ExprContext, elts: &[ExprId]) -> Result<TokenStream> {
         let elements = self.elements_in(ctx, elts)?;
         Ok(quote!(PySet::from_values(#elements)?))

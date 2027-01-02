@@ -21,7 +21,7 @@ pub(crate) enum IterKind<'e> {
     View(&'e str),
     /// The items of a generator expression that its consumer iterates.
     Items,
-    Typed(RustType, Span),
+    Typed(RustType, #[allow(dead_code)] Span),
 }
 
 /// The type that holds any argument an annotation admits, such as a `bool`

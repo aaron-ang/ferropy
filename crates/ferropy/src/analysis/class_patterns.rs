@@ -9,7 +9,7 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_python_semantic::types::{KnownClass, Type, UnionType, list_members};
 
 use crate::analysis::Model;
-use crate::hir::dunder::Dunder;
+use crate::hir::dunder::{Dunder, SpecialAttr};
 use crate::{
     analysis::{
         self,
@@ -65,7 +65,7 @@ fn names(classes: &Classes, class: usize) -> Result<Vec<String>, Unsupported> {
                          an unannotated tuple of literal names";
         Unsupported::new(construct, false)
     };
-    let owner = match classes.lookup(class, "__match_args__") {
+    let owner = match classes.lookup(class, SpecialAttr::MatchArgs.as_str()) {
         Lookup::Instance => {
             let dataclass = classes.entries[class].dataclass.as_ref();
             let fields = dataclass.into_iter().flat_map(Dataclass::positional);
@@ -77,10 +77,12 @@ fn names(classes: &Classes, class: usize) -> Result<Vec<String>, Unsupported> {
     let entry = &classes.entries[owner];
     let annotated = entry.statement.body.iter().any(|stmt| {
         matches!(stmt, Stmt::AnnAssign(assign)
-            if matches!(assign.target.as_ref(), Expr::Name(name) if name.id == "__match_args__"))
+            if matches!(assign.target.as_ref(), Expr::Name(name) if name.id == SpecialAttr::MatchArgs.as_str()))
     });
     let value = entry.members.iter().find_map(|member| match member.kind {
-        MemberKind::Value(Expr::Tuple(tuple)) if member.name == "__match_args__" => Some(tuple),
+        MemberKind::Value(Expr::Tuple(tuple)) if member.name == SpecialAttr::MatchArgs.as_str() => {
+            Some(tuple)
+        }
         _ => None,
     });
     let Some(value) = value.filter(|_| !annotated) else {

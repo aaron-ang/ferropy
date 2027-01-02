@@ -19,13 +19,11 @@ use super::{
     state::{Fallback, Kind},
     stmt,
 };
-use crate::hir::dunder::Dunder;
-use crate::hir::nodes::ExprNode;
-use crate::hir::ops::{HirCmpOp, HirPythonVersion};
-use crate::hir::resolve::{DataclassDefault as Default, DataclassField as Field, Role};
-use crate::hir::span::{Offset, Span, Spanned};
-use crate::rust_type::{Class, RustType};
-use crate::syntax;
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::ops::{HirCmpOp, HirPythonVersion};
+use ferropy_hir::query::{DataclassDefault as Default, DataclassField as Field, Role};
+use ferropy_hir::rust_type::{Class, RustType};
+use ferropy_hir::span::{Offset, Span, Spanned};
 
 // The methods that a dataclass or an enumeration can generate.
 const METHODS: [Dunder; 10] = [
@@ -49,11 +47,11 @@ pub(super) enum Given<'a> {
     Other,
 }
 
-impl<'a> Emitter<'a, '_> {
+impl<'a> Emitter<'a> {
     // Declare the methods that the class at `index` generates.
     pub(super) fn declare_generated(&mut self, index: usize, last_effect: Offset) -> Result<()> {
         for name in METHODS {
-            if !self.classes.generates(index, name.into()) {
+            if !self.classes.generates(index, name) {
                 continue;
             }
             match self.generated_signature(index, name, last_effect) {
@@ -74,7 +72,7 @@ impl<'a> Emitter<'a, '_> {
         name: Dunder,
         last_effect: Offset,
     ) -> Result<Signature> {
-        let object = self.program.classes.exact(index);
+        let object = self.classes.exact(index);
         let key = method_key(&self.classes.entries[index].key, name.into(), Role::Method);
         // Fields can have the name `self`, which no keyword gives the object.
         let mut signature = Signature {
@@ -128,10 +126,9 @@ impl<'a> Emitter<'a, '_> {
             signature.defaults.push(None);
         }
         for field in fields {
-            let mut ty = held(self.annotation(field.annotation)?);
-            signature
-                .annotated
-                .push((ty, self.admitted(field.annotation)));
+            let annotation = self.syntax.expr(field.annotation);
+            let mut ty = held(self.annotation(annotation)?);
+            signature.annotated.push((ty, self.admitted(annotation)));
             let default = self.field_default(field, &mut ty, default_key(&key, &field.name))?;
             signature.params.push(ty);
             signature.borrowed.push(false);
@@ -148,7 +145,7 @@ impl<'a> Emitter<'a, '_> {
 
     // The fields of the class at `index`, in the order of the parameters of its
     // `__init__`.
-    fn initialized(&self, index: usize) -> Vec<&'a Field<'a>> {
+    fn initialized(&self, index: usize) -> Vec<&'a Field> {
         let dataclass = self.classes.entries[index].dataclass.as_ref();
         dataclass.map_or_else(Vec::new, |dataclass| dataclass.parameters().collect())
     }
@@ -164,20 +161,22 @@ impl<'a> Emitter<'a, '_> {
         Ok(match field.default {
             Default::Required => None,
             // `__set_name__` can replace any value that the class holds.
-            Default::Value(value) if syntax::constant(value) && self.classes.names_values() => {
+            Default::Value(value)
+                if self.syntax.expr(value).is_constant() && self.classes.names_values() =>
+            {
                 if ty.join(self.ty(value)?) != *ty {
                     *ty = boundary(*ty);
                 }
                 Some(Fallback::Stored(key))
             }
             Default::Value(value) => Some(self.declare_default(
-                &Operand::Expr(ExprNode::from_ast(value)),
+                &Operand::Expr(self.syntax.expr(value)),
                 ty,
                 key,
                 None,
             )?),
             Default::Factory(factory) => Some(
-                match self.empty_container(&Operand::Expr(ExprNode::from_ast(factory))) {
+                match self.empty_container(&Operand::Expr(self.syntax.expr(factory))) {
                     Some(value) => Fallback::Constant(value),
                     None => Fallback::Called(key),
                 },
@@ -200,8 +199,8 @@ impl<'a> Emitter<'a, '_> {
         let class = &self.classes.entries[index];
         let dataclass = class.dataclass.iter().flat_map(|found| &found.names);
         let enumeration = class.enumeration.iter().flat_map(|found| &found.names);
-        for name in dataclass.chain(enumeration) {
-            match self.check_bound(ExprNode::from_ast(name)) {
+        for &name in dataclass.chain(enumeration) {
+            match self.check_bound(self.syntax.expr(name)) {
                 Ok(checks) => self.push(checks),
                 Err(error) => self.rejected.push(error.downcast()?),
             }
@@ -224,22 +223,23 @@ impl<'a> Emitter<'a, '_> {
             return Ok(None);
         };
         let mut fields = dataclass.fields.iter();
-        let Some(field) = fields.find(|field| field.target.range() == target) else {
+        let Some(field) = fields.find(|field| self.syntax.name(field.target).range() == target)
+        else {
             return Ok(None);
         };
         Ok(Some(match field.default {
-            Default::Value(value) => Given::Value(Operand::Expr(ExprNode::from_ast(value))),
+            Default::Value(value) => Given::Value(Operand::Expr(self.syntax.expr(value))),
             Default::Required => Given::Other,
             Default::Factory(factory) => {
-                let factory_node = ExprNode::from_ast(factory);
+                let factory_node = self.syntax.expr(factory);
                 if self.empty_container(&Operand::Expr(factory_node)).is_some() {
                     let checks = self.check_bound(factory_node)?;
                     self.push(checks);
                 } else {
-                    let function = self.expected(factory, RustType::Function)?;
-                    if self.classes.generates(index, Dunder::Init.into()) {
+                    let function = self.expected(factory_node, RustType::Function)?;
+                    if self.classes.generates(index, Dunder::Init) {
                         let key = self.stored_default(index, field);
-                        self.bind(&key, factory.range(), function, RustType::Function)?;
+                        self.bind(&key, factory_node.range(), function, RustType::Function)?;
                     } else {
                         self.push(quote!(let _ = #function;));
                     }
@@ -266,7 +266,7 @@ impl<'a> Emitter<'a, '_> {
         let Some(sig) = self.functions.get(&init).cloned() else {
             return Ok(());
         };
-        if !self.classes.generates(index, Dunder::Init.into()) {
+        if !self.classes.generates(index, Dunder::Init) {
             return Ok(());
         }
         for (field, default) in self.initialized(index).into_iter().zip(&sig.defaults[1..]) {
@@ -298,14 +298,14 @@ impl<'a> Emitter<'a, '_> {
 
     fn generated_methods(&mut self, index: usize) -> Result<TokenStream> {
         for field in self.fields(index) {
-            let ty = held(self.annotation(field.annotation)?);
-            Self::storable(field.target, ty)?;
+            let ty = held(self.annotation(self.syntax.expr(field.annotation))?);
+            Self::storable(&self.syntax.name(field.target), ty)?;
         }
         let mut items = TokenStream::new();
         for name in METHODS {
             let class = &self.classes.entries[index].key;
             let key = method_key(class, name.into(), Role::Method);
-            if !self.classes.generates(index, name.into()) || !self.functions.contains_key(&key) {
+            if !self.classes.generates(index, name) || !self.functions.contains_key(&key) {
                 continue;
             }
             items.extend(self.scope(|scope| {
@@ -342,7 +342,7 @@ impl<'a> Emitter<'a, '_> {
                 *ty = boundary(*ty);
             }
         }
-        let RustType::Object(class) = self.program.classes.exact(index) else {
+        let RustType::Object(class) = self.classes.exact(index) else {
             unreachable!("a class has objects");
         };
         let (parameters, body) = match name {
@@ -396,11 +396,15 @@ impl<'a> Emitter<'a, '_> {
                     scope.class_value(class.index, &field.name, ty);
                 }
                 let (slot, storage) = scope.attribute_storage(class.index, &field.name, ty);
-                let value = scope.converted((quote!(#id), ty), storage, field.target.start())?;
+                let value = scope.converted(
+                    (quote!(#id), ty),
+                    storage,
+                    scope.syntax.name(field.target).start(),
+                )?;
                 let value = stmt::ungroup(value);
                 scope.push(quote!(object.#slot.set(#value);));
             }
-            let range = scope.classes.entries[class.index].statement.name.range();
+            let range = scope.classes.entries[class.index].name_range;
             let hook = scope.method_call(
                 range,
                 Dunder::PostInit,
@@ -417,7 +421,7 @@ impl<'a> Emitter<'a, '_> {
     }
 
     // The fields of the class at `index`, in the order of its body.
-    fn fields(&self, index: usize) -> &'a [Field<'a>] {
+    fn fields(&self, index: usize) -> &'a [Field] {
         let dataclass = self.classes.entries[index].dataclass.as_ref();
         dataclass.map_or(&[], |dataclass| &dataclass.fields)
     }
@@ -429,10 +433,10 @@ impl<'a> Emitter<'a, '_> {
         field: &Field,
         object: &TokenStream,
     ) -> Result<TokenStream> {
-        let target = field.target;
-        let ty = held(self.annotation(field.annotation)?);
+        let target = self.syntax.name(field.target);
+        let ty = held(self.annotation(self.syntax.expr(field.annotation))?);
         let read = self.read_member(
-            target,
+            &target,
             (object, class),
             &field.name,
             ty,
@@ -470,7 +474,7 @@ impl<'a> Emitter<'a, '_> {
 
     fn order_body(&mut self, class: &'static Class, op: HirCmpOp) -> Result<TokenStream> {
         for field in self.fields(class.index) {
-            self.check_ordered_field(op, ExprNode::from_ast(field.annotation))?;
+            self.check_ordered_field(op, self.syntax.expr(field.annotation))?;
         }
         let left = self.field_values(class, &quote!(object))?;
         let right = self.field_values(class, &quote!(other))?;

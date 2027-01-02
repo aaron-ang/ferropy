@@ -14,17 +14,17 @@ use quote::quote;
 use super::expr::{self, Typed};
 use super::operands::{IterForm, Operand};
 use super::{Emitter, Unsupported, stmt};
-use crate::hir::resolve::iteration::IterKind;
-use crate::hir::span::Span;
-use crate::rust_type::RustType;
+use ferropy_hir::query::IterKind;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Span;
 
 // How an evaluated iterable starts a pass.
-pub(super) type Kind<'e> = IterKind<'e>;
+pub(super) type Kind = IterKind;
 
 // An iterable that is evaluated, and whose pass has not started.
-pub(super) struct Iterated<'e> {
+pub(super) struct Iterated {
     pub(super) value: TokenStream,
-    pub(super) kind: Kind<'e>,
+    pub(super) kind: Kind,
 }
 
 // A pass over an iterable, as code for a Rust iterator.
@@ -36,11 +36,15 @@ pub(super) struct Pass {
     pub(super) fallible: bool,
 }
 
-impl Kind<'_> {
+pub(super) trait KindExt {
+    fn handle(&self, name: &Ident) -> TokenStream;
+}
+
+impl KindExt for Kind {
     // The iterable in the variable `name`, for a pass that a call starts. A
     // pass releases an object once `__iter__` has run, but a call keeps its
     // arguments, so the pass takes a handle of its own.
-    pub(super) fn handle(self, name: &Ident) -> TokenStream {
+    fn handle(&self, name: &Ident) -> TokenStream {
         if let Kind::Typed(
             RustType::Object(_) | RustType::Union(_) | RustType::Value | RustType::Iterable,
             _,
@@ -53,7 +57,7 @@ impl Kind<'_> {
     }
 }
 
-impl Iterated<'_> {
+impl Iterated {
     // The value for a variable to hold until the pass starts.
     pub(super) fn held(&self) -> TokenStream {
         let value = &self.value;
@@ -87,20 +91,23 @@ impl Pass {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Evaluate an iterable for a pass.
-    pub(super) fn iterated<'e>(&mut self, iterable: &Operand<'e>) -> Result<Iterated<'e>> {
+    pub(super) fn iterated(&mut self, iterable: &Operand<'_>) -> Result<Iterated> {
         let (value, kind) = match self.iter_form_operand(iterable) {
             IterForm::Range => (self.range_operand(iterable)?, Kind::Range),
             IterForm::Generator => (self.generator_items_operand(iterable)?, Kind::Items),
-            IterForm::View(dict, method) => (self.borrowed_operand(&dict)?.0, Kind::View(method)),
+            IterForm::View(dict, method) => {
+                (self.borrowed_operand(&dict)?.0, Kind::View(method.clone()))
+            }
             IterForm::Members(class) => {
                 let kind = Kind::Typed(RustType::Tuple, iterable.range());
                 (self.enum_members(&class)?, kind)
             }
-            IterForm::Value if self.operand_type(iterable)? == RustType::Dict => {
-                (self.borrowed_operand(iterable)?.0, Kind::View("keys"))
-            }
+            IterForm::Value if self.operand_type(iterable)? == RustType::Dict => (
+                self.borrowed_operand(iterable)?.0,
+                Kind::View("keys".to_owned()),
+            ),
             IterForm::Value => {
                 let (value, ty) = self.value_operand(iterable)?;
                 (value, Kind::Typed(ty, iterable.range()))
@@ -115,7 +122,7 @@ impl Emitter<'_, '_> {
         let (ty, range) = match kind {
             Kind::Range => return Ok(Some(Pass::new(place, RustType::Int, false))),
             Kind::View(method) => {
-                let view = view(method);
+                let view = view(&method);
                 let items = quote!(#place.view(#view));
                 return Ok(Some(Pass::new(items, RustType::Value, true)));
             }
@@ -209,7 +216,7 @@ impl Emitter<'_, '_> {
     // Evaluate an iterable for a source, which can outlive the variables that a
     // pass would borrow. A generator expression is a chain of its items, unless
     // `stored` says that it outlives the call.
-    fn owned<'e>(&mut self, iterable: &Operand<'e>, stored: bool) -> Result<Iterated<'e>> {
+    fn owned(&mut self, iterable: &Operand<'_>, stored: bool) -> Result<Iterated> {
         let (value, kind) = match self.iter_form_operand(iterable) {
             IterForm::Generator if !stored => {
                 (self.generator_items_operand(iterable)?, Kind::Items)
@@ -242,7 +249,8 @@ impl Emitter<'_, '_> {
         } else {
             quote!(#name)
         };
-        let source = self.source(kind, place, self.operand_python_type(iterable))?;
+        let python = self.operand_python_type(iterable);
+        let source = self.source(kind, place, python)?;
         Ok((value, source))
     }
 
@@ -251,14 +259,15 @@ impl Emitter<'_, '_> {
     // iterables where the code passes or returns them. The class of an
     // enumeration becomes a tuple of its members.
     pub(super) fn iterable(&mut self, iterable: &Operand) -> Result<Typed> {
-        let code = match self.iter_form_operand(iterable) {
+        let form = self.iter_form_operand(iterable);
+        let code = match form {
             IterForm::Range => {
                 let range = self.range_operand(iterable)?;
                 quote!(rt::Iterable::from(#range))
             }
             IterForm::View(dict, method) => {
                 let (dict, _) = self.borrowed_operand(&dict)?;
-                let view = view(method);
+                let view = view(&method);
                 quote!(rt::Iterable::view(#dict.clone(), #view))
             }
             IterForm::Members(class) => return Ok((self.enum_members(&class)?, RustType::Tuple)),

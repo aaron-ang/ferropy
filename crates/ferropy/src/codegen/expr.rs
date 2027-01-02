@@ -1,4 +1,5 @@
 use anyhow::{Result, bail};
+use ferropy_hir::library;
 use la_arena::Arena;
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
@@ -11,24 +12,15 @@ use super::{
     scope::Access,
     stdlib, stmt,
 };
-use crate::analysis::ownership::Operations;
-use crate::hir::arena::NodeArena;
-use crate::hir::span::{Offset, Span, SpanExt, Spanned};
-use crate::hir::{
-    body::{ExprId, HirBody},
-    expr::{self as hir_expr, HirExpr, HirExprNode},
-    nodes::{
-        AttrNode, BoolOpNode, CallNode, DictCompNode, ExprNode, GeneratorNode, HirNumber,
-        ListCompNode, NameNode, NamedExprNode, SetCompNode, SubscriptNode,
-    },
-    ops::{HirBoolOp, HirCmpOp, HirUnaryOp},
-    resolve::{
-        builtins,
-        types::{self as resolve_types, AdmittedClass},
-    },
-};
-use crate::library;
-use crate::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
+use ferropy_hir::body::{ExprId, HirBody};
+use ferropy_hir::dunder::SpecialAttr;
+use ferropy_hir::expr::{HirExpr, HirExprNode};
+use ferropy_hir::ops::{HirBoolOp, HirCmpOp, HirUnaryOp};
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::query::{Admitted as ResolvedAdmitted, AdmittedClass};
+use ferropy_hir::rust_type::RustType::{self, Bool, Complex, Dict, F64, List, Tuple};
+use ferropy_hir::span::{Offset, Span, Spanned};
+use ferropy_hir::syntax::{AttrNode, BoolOpNode, ExprNode, HirNumber, SyntaxArena};
 
 pub(super) type Typed = (TokenStream, RustType);
 
@@ -36,12 +28,12 @@ pub(super) type Typed = (TokenStream, RustType);
 /// recursively lowered [`HirBody`] or a single-level shallow arena for callers
 /// that only hold an [`ExprNode`].
 #[derive(Clone, Copy)]
-pub(super) enum ExprContext<'b, 'a> {
-    Body(&'b HirBody, &'b NodeArena<'a>),
-    Shallow(&'b Arena<HirExprNode>, &'b NodeArena<'a>),
+pub(super) enum ExprContext<'b> {
+    Body(&'b HirBody, &'b SyntaxArena),
+    Shallow(&'b Arena<HirExprNode>, &'b SyntaxArena),
 }
 
-impl<'b, 'a> ExprContext<'b, 'a> {
+impl<'b> ExprContext<'b> {
     pub(super) fn node(self, id: ExprId) -> &'b HirExprNode {
         match self {
             Self::Body(body, _) => body.expr(id),
@@ -49,14 +41,14 @@ impl<'b, 'a> ExprContext<'b, 'a> {
         }
     }
 
-    pub(super) fn arena(self) -> &'b NodeArena<'a> {
+    pub(super) fn syntax(self) -> &'b SyntaxArena {
         match self {
-            Self::Body(_, nodes) | Self::Shallow(_, nodes) => nodes,
+            Self::Body(_, syntax) | Self::Shallow(_, syntax) => syntax,
         }
     }
 
-    pub(super) fn expr_node(self, id: ExprId) -> ExprNode<'a> {
-        ExprNode::from_ast(self.arena().expr(self.node(id).ast))
+    pub(super) fn expr_node(self, id: ExprId) -> ExprNode<'b> {
+        self.syntax().expr(self.node(id).ast)
     }
 
     pub(super) fn range(self, id: ExprId) -> Span {
@@ -259,10 +251,10 @@ pub(super) fn conforming(
     })
 }
 
-pub(super) fn render_admitted(admitted: resolve_types::Admitted) -> Admitted {
+pub(super) fn render_admitted(admitted: ResolvedAdmitted) -> Admitted {
     match admitted {
-        resolve_types::Admitted::Real => Admitted::Real,
-        resolve_types::Admitted::Classes(classes) => {
+        ResolvedAdmitted::Real => Admitted::Real,
+        ResolvedAdmitted::Classes(classes) => {
             let classes = classes.into_iter().map(|entry| match entry {
                 AdmittedClass::Builtin(name) => {
                     let name = format_ident!("{name}");
@@ -300,11 +292,13 @@ pub(super) fn render_admitted(admitted: resolve_types::Admitted) -> Admitted {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // What `annotation` admits, or `None` if unboxing the value checks its
     // class.
     pub(super) fn admitted<'e>(&self, annotation: impl Into<ExprNode<'e>>) -> Option<Admitted> {
-        resolve_types::admitted(&self.resolve(), annotation.into().as_ast()).map(render_admitted)
+        self.frontend
+            .admitted(self.ctx(), annotation.into().into(), false)
+            .map(render_admitted)
     }
 }
 
@@ -514,7 +508,7 @@ pub(super) fn comparator(op: HirCmpOp) -> TokenStream {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     pub(super) fn expected<'e>(
         &mut self,
         expr: impl Into<ExprNode<'e>>,
@@ -600,7 +594,7 @@ impl Emitter<'_, '_> {
             return Ok(quote!((!#test)));
         }
         if let Some(boolean) = expr.as_boolop()
-            && self.runs_truth(self.ty(&expr)?)
+            && self.runs_truth(self.ty(expr)?)
         {
             return self.repeated_truth(expr, boolean);
         }
@@ -624,7 +618,7 @@ impl Emitter<'_, '_> {
             let repeats = !last
                 && !value.is_boolop()
                 && !self.resolve().is_unreachable(value.range())
-                && self.runs_truth(self.ty(&value)?);
+                && self.runs_truth(self.ty(value)?);
             operands.push(if repeats {
                 let mut sequence = Sequence::default();
                 let (code, ty) = self.expr(value)?;
@@ -663,7 +657,7 @@ impl Emitter<'_, '_> {
         {
             return Ok(place);
         }
-        if self.ty(&expr)?.is_tagged() {
+        if self.ty(expr)?.is_tagged() {
             Ok(self.borrowed(expr)?.0)
         } else {
             Ok(boxed(self.observed(expr)?))
@@ -675,10 +669,7 @@ impl Emitter<'_, '_> {
     pub(super) fn borrowed<'e>(&mut self, expr: impl Into<ExprNode<'e>>) -> Result<Typed> {
         let expr = expr.into();
         if let Some(name) = expr.as_name()
-            && !matches!(
-                self.dynamic.get(&expr.range().into_text_range()),
-                Some(Some(_))
-            )
+            && !self.frontend.has_dynamic_use(self.ctx(), expr.range())
         {
             match self.function_value(expr)? {
                 Some(function) => Ok(function),
@@ -718,23 +709,18 @@ impl Emitter<'_, '_> {
     pub(super) fn expr_in(&mut self, ctx: ExprContext, id: ExprId) -> Result<Typed> {
         match ctx {
             ExprContext::Body(body, _) => self.expr_id(body, id),
-            ExprContext::Shallow(arena, nodes) => {
-                self.expr(ExprNode::from_ast(nodes.expr(arena[id].ast)))
-            }
+            ExprContext::Shallow(arena, syntax) => self.expr(syntax.expr(arena[id].ast)),
         }
     }
 
     pub(super) fn borrowed_id(&mut self, hir_body: &HirBody, id: ExprId) -> Result<Typed> {
         let node = hir_body.expr(id);
         if let HirExpr::Name { raw, .. } = &node.kind
-            && !matches!(
-                self.dynamic.get(&node.range.into_text_range()),
-                Some(Some(_))
-            )
+            && !self.frontend.has_dynamic_use(self.ctx(), node.range)
         {
-            match self.function_value(ExprNode::from_ast(self.arena.expr(node.ast)))? {
+            match self.function_value(self.syntax.expr(node.ast))? {
                 Some(function) => Ok(function),
-                None => self.read(NameNode::from_ast(self.arena.name(*raw)), false),
+                None => self.read(self.syntax.name(*raw), false),
             }
         } else {
             self.expr_id(hir_body, id)
@@ -744,9 +730,7 @@ impl Emitter<'_, '_> {
     pub(super) fn borrowed_in(&mut self, ctx: ExprContext, id: ExprId) -> Result<Typed> {
         match ctx {
             ExprContext::Body(body, _) => self.borrowed_id(body, id),
-            ExprContext::Shallow(arena, nodes) => {
-                self.borrowed(ExprNode::from_ast(nodes.expr(arena[id].ast)))
-            }
+            ExprContext::Shallow(arena, syntax) => self.borrowed(syntax.expr(arena[id].ast)),
         }
     }
 
@@ -758,7 +742,7 @@ impl Emitter<'_, '_> {
         if let Some(ty) = ctx.node(id).ty {
             return Ok(ty);
         }
-        self.ty(&ctx.expr_node(id))
+        self.ty(ctx.expr_node(id))
     }
 
     pub(super) fn numeric_in(&mut self, ctx: ExprContext, id: ExprId) -> Result<TokenStream> {
@@ -794,7 +778,7 @@ impl Emitter<'_, '_> {
 
     fn holds_no_object_ast(&self, expr: ExprNode<'_>) -> bool {
         let Some(items) = expr.collection_elts() else {
-            return scalar_holds_no_object(&self.ty(&expr));
+            return scalar_holds_no_object(&self.ty(expr));
         };
         items.into_iter().all(|item| self.holds_no_object_ast(item))
     }
@@ -805,8 +789,7 @@ impl Emitter<'_, '_> {
 
     // Convert a value of type `Any` to the type that the code around `expr` takes.
     fn checked_use(&self, expr: ExprNode<'_>, value: Typed) -> Result<Typed> {
-        let Some((target, admitted)) =
-            resolve_types::dynamic_target(&self.resolve(), &self.dynamic, expr.range())?
+        let Some((target, admitted)) = self.frontend.dynamic_target(self.ctx(), expr.range())?
         else {
             return Ok(value);
         };
@@ -821,16 +804,15 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         let node = hir_body.expr(id);
-        self.wrap_expression(node, ExprContext::Body(hir_body, self.arena), consumption)
+        self.wrap_expression(node, ExprContext::Body(hir_body, self.syntax), consumption)
     }
 
     fn expression(&mut self, expr: ExprNode<'_>, consumption: Consumption) -> Result<Typed> {
-        let mut nodes_arena = NodeArena::default();
         let mut arena = Arena::new();
-        let id = hir_expr::lower_shallow(&mut nodes_arena, &mut arena, expr.as_ast());
+        let id = self.syntax.lower_shallow(&mut arena, expr.handle());
         self.wrap_expression(
             &arena[id],
-            ExprContext::Shallow(&arena, &nodes_arena),
+            ExprContext::Shallow(&arena, self.syntax),
             consumption,
         )
     }
@@ -841,7 +823,7 @@ impl Emitter<'_, '_> {
         ctx: ExprContext,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let expr_node = ExprNode::from_ast(ctx.arena().expr(node.ast));
+        let expr_node = ctx.syntax().expr(node.ast);
         let (value, ty) = match self.function_value(expr_node)? {
             Some(function) => function,
             None => self.emit_hir_expr(node, ctx, consumption)?,
@@ -864,8 +846,8 @@ impl Emitter<'_, '_> {
         ctx: ExprContext,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let nodes = ctx.arena();
-        let ast_expr = nodes.expr(node.ast);
+        let syntax = ctx.syntax();
+        let ast_expr = syntax.expr(node.ast);
         let inferred = match node.ty {
             Some(ty) => ty,
             None => self.ty(ast_expr)?,
@@ -874,12 +856,12 @@ impl Emitter<'_, '_> {
             HirExpr::Number(n) => return Ok(literal(n)),
             HirExpr::Bool(value) => quote!(#value),
             HirExpr::String(s) => {
-                let value = nodes.string(*s).value.to_str();
+                let value = syntax.string_value(*s);
                 quote!(String::from(#value))
             }
             HirExpr::Bytes(b) => {
-                let value = nodes.bytes(*b).value.bytes().collect::<Vec<_>>();
-                let value = Literal::byte_string(&value);
+                let value = syntax.bytes_value(*b);
+                let value = Literal::byte_string(value);
                 quote!(PyBytes::new(#value))
             }
             HirExpr::None => quote!(()),
@@ -895,31 +877,22 @@ impl Emitter<'_, '_> {
                 return self.emit_slice(ctx, *lower, *upper, *step);
             }
             HirExpr::Dict { items, .. } => self.dict(ctx, items)?,
-            HirExpr::ListComp { raw, .. } => {
-                self.list_comprehension(ListCompNode::from_ast(nodes.list_comp(*raw)))?
-            }
-            HirExpr::DictComp { raw, .. } => {
-                self.dict_comprehension(DictCompNode::from_ast(nodes.dict_comp(*raw)))?
-            }
-            HirExpr::SetComp { raw, .. } => {
-                self.set_comprehension(SetCompNode::from_ast(nodes.set_comp(*raw)))?
-            }
-            HirExpr::GeneratorExp { raw, .. } => {
-                self.stored_generator(GeneratorNode::from_ast(nodes.generator(*raw)))?
-            }
+            HirExpr::ListComp { raw, .. } => self.list_comprehension(syntax.list_comp(*raw))?,
+            HirExpr::DictComp { raw, .. } => self.dict_comprehension(syntax.dict_comp(*raw))?,
+            HirExpr::SetComp { raw, .. } => self.set_comprehension(syntax.set_comp(*raw))?,
+            HirExpr::GeneratorExp { raw, .. } => self.stored_generator(syntax.generator(*raw))?,
             HirExpr::Set { elts, .. } => self.set_display(ctx, elts)?,
             // Cloning a list or dict handle aliases it, as Python binding does.
             HirExpr::Name { raw, .. } => {
-                return self.read(NameNode::from_ast(nodes.name(*raw)), true);
+                return self.read(syntax.name(*raw), true);
             }
             HirExpr::Call { raw, .. } => {
-                return self.call(CallNode::from_ast(nodes.call(*raw)), inferred, consumption);
+                return self.call(syntax.call(*raw), inferred, consumption);
             }
             HirExpr::Await { raw, .. } => {
-                let awaited = nodes.r#await(*raw);
                 return self.awaited(
-                    awaited,
-                    &Operand::Expr(ExprNode::from_ast(&awaited.value)),
+                    ast_expr,
+                    &Operand::Expr(syntax.await_value(*raw)),
                     inferred,
                     consumption,
                 );
@@ -927,23 +900,19 @@ impl Emitter<'_, '_> {
             HirExpr::Attribute { value, attr, raw } => {
                 return self.attribute(
                     ctx,
-                    ExprNode::from_ast(ast_expr),
+                    ast_expr,
                     *value,
                     attr,
-                    AttrNode::from_ast(nodes.attr(*raw)),
+                    syntax.attr(*raw),
                     inferred,
                     consumption,
                 );
             }
             HirExpr::Named { raw, .. } => {
-                return self.named(NamedExprNode::from_ast(nodes.named_expr(*raw)));
+                return self.named(syntax.named_expr(*raw));
             }
             HirExpr::Subscript { raw, .. } => {
-                return self.item(
-                    SubscriptSite(SubscriptNode::from_ast(nodes.subscript(*raw))),
-                    inferred,
-                    consumption,
-                );
+                return self.item(SubscriptSite(syntax.subscript(*raw)), inferred, consumption);
             }
             HirExpr::UnaryOp {
                 op: HirUnaryOp::Not,
@@ -954,22 +923,16 @@ impl Emitter<'_, '_> {
                 quote!((!#test))
             }
             HirExpr::UnaryOp { op, operand, .. } => {
-                return self.unary(ctx, ExprNode::from_ast(ast_expr), *op, *operand, inferred);
+                return self.unary(ctx, ast_expr, *op, *operand, inferred);
             }
             HirExpr::BinOp {
                 left, op, right, ..
             } => return self.binary(ctx, node.range, *op, *left, *right, inferred),
-            HirExpr::BoolOp { raw, .. } if inferred == Bool => self.boolean(
-                ExprNode::from_ast(ast_expr),
-                BoolOpNode::from_ast(nodes.bool_op(*raw)),
-                BooleanContext::Value,
-            )?,
+            HirExpr::BoolOp { raw, .. } if inferred == Bool => {
+                self.boolean(ast_expr, syntax.bool_op(*raw), BooleanContext::Value)?
+            }
             HirExpr::BoolOp { raw, .. } => {
-                return self.chosen(
-                    ExprNode::from_ast(ast_expr),
-                    BoolOpNode::from_ast(nodes.bool_op(*raw)),
-                    inferred,
-                );
+                return self.chosen(ast_expr, syntax.bool_op(*raw), inferred);
             }
             HirExpr::Compare { ops, operands, .. } => {
                 self.comparison(ctx, node.range, ops, operands)?
@@ -977,32 +940,20 @@ impl Emitter<'_, '_> {
             HirExpr::IfExp {
                 test, body, orelse, ..
             } => {
-                return self.choice(
-                    ctx,
-                    ExprNode::from_ast(ast_expr),
-                    *test,
-                    *body,
-                    *orelse,
-                    inferred,
-                );
+                return self.choice(ctx, ast_expr, *test, *body, *orelse, inferred);
             }
             HirExpr::FString { parts } => self.fstring(ctx, parts)?,
             HirExpr::Yield { raw, .. } => {
-                let item = nodes.r#yield(*raw);
                 return self.sent(
-                    item,
-                    item.value
-                        .as_deref()
-                        .map(|expr| Operand::Expr(ExprNode::from_ast(expr)))
-                        .as_ref(),
+                    ast_expr,
+                    syntax.yield_value(*raw).map(Operand::Expr).as_ref(),
                     inferred,
                 );
             }
             HirExpr::YieldFrom { raw, .. } => {
-                let delegation = nodes.yield_from(*raw);
                 return self.delegated(
-                    delegation,
-                    &Operand::Expr(ExprNode::from_ast(&delegation.value)),
+                    ast_expr,
+                    &Operand::Expr(syntax.yield_from_value(*raw)),
                     inferred,
                 );
             }
@@ -1147,7 +1098,7 @@ impl Emitter<'_, '_> {
                         format!(
                             "`{}` with a result of type `{}` that leaves out an operand",
                             if or { "or" } else { "and" },
-                            self.python_type(expr.as_ast())
+                            self.python_type(expr)
                         ),
                     ));
                 }
@@ -1201,7 +1152,7 @@ impl Emitter<'_, '_> {
         operand: ExprId,
         inferred: RustType,
     ) -> Result<Typed> {
-        if let Some(value) = builtins::signed_literal(expr.as_ast()) {
+        if let Some(value) = expr.signed_literal() {
             return Ok((quote!(PyInt::from(#value)), RustType::Int));
         }
         let (value, ty) = self.expr_in(ctx, operand)?;
@@ -1236,7 +1187,7 @@ impl Emitter<'_, '_> {
             (HirUnaryOp::Invert, _) => {
                 return Err(Unsupported::operation(
                     &expr,
-                    format!("`~` on `{}`", self.python_type(operand_node.as_ast())),
+                    format!("`~` on `{}`", self.python_type(operand_node)),
                 ));
             }
             _ => bail!("{}: unsupported unary {op}", self.location(expr.start())),
@@ -1260,13 +1211,12 @@ impl Emitter<'_, '_> {
             return Ok(value);
         }
         let value_node = ctx.expr_node(value);
-        let value_ast = value_node.as_ast();
-        if name == "__name__" && self.ty_in(ctx, value)? == RustType::Class {
+        if name == SpecialAttr::Name.as_str() && self.ty_in(ctx, value)? == RustType::Class {
             self.only_inspects([value_node]);
             let class = self.expected_in(ctx, value, RustType::Class)?;
             return Ok((quote!(#class.name().to_owned()), RustType::String));
         }
-        if name == "__callback__" && self.ty_in(ctx, value)? == RustType::WeakRef {
+        if name == SpecialAttr::Callback.as_str() && self.ty_in(ctx, value)? == RustType::WeakRef {
             self.only_inspects([value_node]);
             let (weak, _) = self.borrowed_in(ctx, value)?;
             return self.widened(
@@ -1280,9 +1230,10 @@ impl Emitter<'_, '_> {
             let read = self.read_global(module, name, inferred, Access::Attribute)?;
             return Ok(imports::guarded(guard, read));
         }
-        if let Some(library::Item::Constant { ty, path, call }) =
-            library::module_of(&self.model, value_ast)
-                .and_then(|module| library::item(&module, name))
+        if let Some(library::Item::Constant { ty, path, call }) = self
+            .frontend
+            .library_module_of(self.ctx(), value_node.handle())
+            .and_then(|module| library::item(&module, name))
         {
             let guard = self.guard_module(value_node)?;
             return Ok(imports::guarded(guard, stdlib::constant(*ty, path, *call)));

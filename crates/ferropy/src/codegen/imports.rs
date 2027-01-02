@@ -12,17 +12,14 @@ use super::{
     expr::{self, Typed},
     scope::{Access, BoundGlobal},
 };
-use crate::hir::resolve::{Binding, Source};
-use crate::hir::span::Spanned;
-use crate::hir::{
-    decl::HirModule,
-    nodes::{
-        AliasNode, AttrNode, DecoratorNode, ExprNode, FunctionDefNode, ImportFromNode,
-        ImportStmtNode, NameNode,
-    },
-    resolve::imports::{self as resolve, ImportRejection},
+use ferropy_hir::decl::HirModule;
+use ferropy_hir::query::{HirBinding as Binding, ImportRejection, Source};
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
+use ferropy_hir::syntax::{
+    AliasNode, AttrNode, DecoratorNode, ExprNode, FunctionDefNode, ImportFromNode, ImportStmtNode,
+    NameNode,
 };
-use crate::rust_type::RustType;
 
 // Run `guard`, if any, before evaluating `value`.
 pub(super) fn guarded(guard: Option<TokenStream>, (value, ty): Typed) -> Typed {
@@ -36,14 +33,13 @@ fn reject_import(rejection: ImportRejection) -> anyhow::Error {
     Unsupported::operation(&rejection.range, rejection.construct)
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Find the names that the module binds before it runs any code that
     // could call its functions. Its functions read imported ones without a
     // check, and may read any of them where a builtin shares the name. The
     // gate rejects `del`, so no code unbinds them later.
     pub(super) fn find_early_bindings(&mut self, hir_module: &HirModule) {
-        let (early, early_modules) =
-            resolve::early_bindings(self.program, self.arena, self.module, hir_module);
+        let (early, early_modules) = self.frontend.early_bindings(self.module, hir_module);
         self.early = Rc::new(early);
         self.early_modules = Rc::new(early_modules);
     }
@@ -82,11 +78,12 @@ impl Emitter<'_, '_> {
             ImportStmtNode::Other => return Ok(()),
         };
         if let Source::Library(module) =
-            self.program
-                .source(self.module, import.module(), import.level())
+            self.frontend
+                .import_source(self.module, import.module(), import.level())
         {
             let aliases: Vec<_> = import
                 .names()
+                .into_iter()
                 .map(|alias| {
                     let (bound, range) = alias.bound_ident();
                     (alias.name(), bound, range)
@@ -113,15 +110,17 @@ impl Emitter<'_, '_> {
         let (name, name_range) = alias.bound_ident();
         let stores_value = self.returns.is_none() && self.stores_value(name);
         let block_function = source.is_some_and(|source| self.block_function(source, alias));
-        let plan = resolve::plan_import_from_alias(
-            &self.resolve(),
-            import.as_ast(),
-            source,
-            alias.as_ast(),
-            stores_value,
-            block_function,
-        )
-        .map_err(reject_import)?;
+        let plan = self
+            .frontend
+            .plan_import_from_alias(
+                self.ctx(),
+                import.handle(),
+                source,
+                alias.handle(),
+                stores_value,
+                block_function,
+            )
+            .map_err(reject_import)?;
         let marker = plan.marker;
         let type_name = plan.type_name;
         let needs_check = plan.needs_check;
@@ -137,7 +136,7 @@ impl Emitter<'_, '_> {
         }
         match source {
             Some(source) if !marker => {
-                let narrowed = self.ty(&alias)?;
+                let narrowed = self.ty(alias)?;
                 let (value, ty) =
                     self.read_global(source, alias.name(), narrowed, Access::Import)?;
                 self.bind(name, name_range, value, ty)?;
@@ -227,7 +226,7 @@ impl Emitter<'_, '_> {
         alias: AliasNode<'_>,
         modules: &[usize],
     ) -> Result<()> {
-        let narrowed = self.ty(&alias)?;
+        let narrowed = self.ty(alias)?;
         let (path, _) = self.global(self.module, key, narrowed);
         let storage = self.widen_global(self.module, key, narrowed);
         self.bound.insert(key.to_owned());
@@ -278,7 +277,9 @@ impl Emitter<'_, '_> {
     // than once in an import cycle, where the read can run between them. Uses
     // of a module resolve to the last one.
     fn check_reexport(&self, module: usize, name: &str, node: &impl Spanned) -> Result<()> {
-        resolve::check_reexport(&self.resolve(), module, name, node.range()).map_err(reject_import)
+        self.frontend
+            .check_reexport(self.ctx(), module, name, node.range())
+            .map_err(reject_import)
     }
 
     // Check that the names of the typing decorators in `decorators` are bound.
@@ -320,13 +321,13 @@ impl Emitter<'_, '_> {
         let mut checks = TokenStream::new();
         if let Some(name) = value.as_name() {
             if self.class_body.is_some()
-                && resolve::reads_member(&self.resolve(), name.as_ast())
+                && self.frontend.reads_member(self.ctx(), name.handle())
                 && let Some((value, _)) = self.class_name(name)?
             {
                 return Ok(quote!(let _ = #value;));
             }
             // A type parameter is bound wherever code can name it.
-            let bound = resolve::is_type_parameter(&self.resolve(), name.as_ast());
+            let bound = self.frontend.is_type_parameter(self.ctx(), name.handle());
             if !bound && !self.poisoned.contains(name.id()) {
                 let guard = self.guard(name)?;
                 checks.extend(quote!(#guard));
@@ -340,17 +341,11 @@ impl Emitter<'_, '_> {
                 }
             }
         } else if let Some(attr) = value.as_attr() {
-            checks.extend(
-                if self
-                    .program
-                    .module_of(self.module, attr.value().as_ast())
-                    .is_some()
-                {
-                    self.attribute_checks(attr)?
-                } else {
-                    self.check_bound(attr.value())?
-                },
-            );
+            checks.extend(if self.resolve().module_of(attr.value()).is_some() {
+                self.attribute_checks(attr)?
+            } else {
+                self.check_bound(attr.value())?
+            });
         } else if let Some(starred) = value.as_starred() {
             checks.extend(self.check_bound(starred.value())?);
         } else if let Some((base, slice)) = value.subscript_parts() {
@@ -381,7 +376,7 @@ impl Emitter<'_, '_> {
                 let (check, _) =
                     self.read_global(module, name, RustType::None, Access::Attribute)?;
                 checks.extend(quote!(#check;));
-            } else if let Binding::Block(owner) = self.program.binding(module, name) {
+            } else if let Binding::Block(owner) = self.frontend.binding(module, name) {
                 let owner = &self.program.modules[owner].name;
                 return Err(Unsupported::operation(
                     &attr,
@@ -402,11 +397,11 @@ impl Emitter<'_, '_> {
     // Report whether `module` binds the name that `alias` imports by a def
     // in a block, which may not have run.
     fn block_function(&self, module: usize, alias: AliasNode<'_>) -> bool {
-        match self.program.binding(module, alias.name()) {
+        match self.frontend.binding(module, alias.name()) {
             Binding::Function(source, def) => {
                 source == module
                     && self.shared.signatures[source]
-                        .get(def.name.as_str())
+                        .get(self.syntax.function_def(def).name())
                         .is_some_and(|sig| sig.block)
             }
             _ => false,
@@ -468,8 +463,8 @@ impl Emitter<'_, '_> {
             let package = &self.program.modules[parent].name;
             let attr = step.attr();
             let submodule = self
-                .program
-                .module_of(self.module, expr.as_ast())
+                .resolve()
+                .module_of(expr)
                 .filter(|&child| self.program.modules[child].name == format!("{package}.{attr}"));
             if let Some(child) = submodule {
                 if self.program.modules[parent].lazy_names.contains(attr) {
@@ -548,7 +543,10 @@ impl Emitter<'_, '_> {
         {
             return Ok(());
         }
-        if resolve::submodule_imported_on_all_paths(&self.resolve(), base.as_ast(), dotted) {
+        if self
+            .frontend
+            .submodule_imported_on_all_paths(self.ctx(), base.handle(), dotted)
+        {
             return Ok(());
         }
         Err(Unsupported::unbound(
@@ -565,9 +563,10 @@ impl Emitter<'_, '_> {
         name: NameNode<'_>,
         verb: &str,
     ) -> Result<Option<(Signature, Option<TokenStream>)>> {
-        let Some((source, defined)) =
-            resolve::resolve_imported_function(&self.resolve(), call.range(), name.as_ast(), verb)
-                .map_err(reject_import)?
+        let Some((source, defined)) = self
+            .frontend
+            .resolve_imported_function(self.ctx(), call.range(), name.handle(), verb)
+            .map_err(reject_import)?
         else {
             return Ok(None);
         };

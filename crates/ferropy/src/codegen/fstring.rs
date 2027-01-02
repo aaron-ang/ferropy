@@ -6,9 +6,9 @@ use super::{
     Emitter,
     expr::{self, ExprContext, Typed},
 };
-use crate::analysis::ownership::Operations;
-use crate::hir::expr::{ExprId, HirConversion, HirFStringPart};
-use crate::rust_type::RustType;
+use ferropy_hir::expr::{ExprId, HirConversion, HirFStringPart};
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::rust_type::RustType;
 
 // A `format!` template and its arguments, in source order.
 #[derive(Default)]
@@ -37,7 +37,7 @@ impl Template {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Render fields before format! so later fields cannot change earlier values.
     pub(super) fn fstring(
         &mut self,

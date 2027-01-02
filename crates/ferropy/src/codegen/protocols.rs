@@ -19,14 +19,13 @@ use super::{
     expr::{self, Typed, discard},
     functions, iteration,
 };
-use crate::hir::dunder::Dunder;
-use crate::hir::span::Span;
-use crate::hir::{
-    nodes::{CallNode, ExprNode},
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::rust_type::{Receivers, RustType};
+use ferropy_hir::span::Span;
+use ferropy_hir::{
     ops::HirPythonVersion,
-    resolve::{Form, Lookup, Role},
+    query::{HirLookup as Lookup, IterForm as Form, Role},
 };
-use crate::rust_type::{Receivers, RustType};
 
 // Report whether a value of `ty` can hold an object whose methods can raise.
 fn fallible(ty: RustType) -> bool {
@@ -41,7 +40,7 @@ fn fallible(ty: RustType) -> bool {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit the truth of `code`, a value of type `ty`. Only a class that defines
     // `__bool__` or `__len__` can run code here, so a program without them keeps
     // the plain test.
@@ -147,17 +146,17 @@ impl Emitter<'_, '_> {
         Ok(match self.operand_form(operand) {
             Form::Range(call) => {
                 let (operands, start, end, step) =
-                    self.range_parts(CallSite(CallNode::from_ast(call)))?;
+                    self.range_parts(CallSite(self.syntax.call(call)))?;
                 let test = quote!(rt::range_truth(&#start, &#end, #step));
                 Some(operands.value(test))
             }
             Form::View(dict, _) => {
-                let (dict, _) = self.borrowed(dict)?;
+                let (dict, _) = self.borrowed(self.syntax.expr(dict))?;
                 Some(quote!(Truth::truth(&#dict)))
             }
             // A class without a `__bool__` in its metaclass is true.
             Form::Members(class) => {
-                let members = self.enum_members(&Operand::Expr(ExprNode::from_ast(class)))?;
+                let members = self.enum_members(&Operand::Expr(self.syntax.expr(class)))?;
                 Some(quote!({ let _ = #members; true }))
             }
             Form::Generator(_) | Form::Value => None,
@@ -169,16 +168,16 @@ impl Emitter<'_, '_> {
         match self.operand_form(arg) {
             Form::Range(call) => {
                 let (operands, start, end, step) =
-                    self.range_parts(CallSite(CallNode::from_ast(call)))?;
+                    self.range_parts(CallSite(self.syntax.call(call)))?;
                 let length = quote!(rt::range_length(#start, #end, #step)?);
                 return Ok(operands.value(length));
             }
             Form::View(dict, _) => {
-                let (dict, _) = self.borrowed(dict)?;
+                let (dict, _) = self.borrowed(self.syntax.expr(dict))?;
                 return Ok(quote!(#dict.length()));
             }
             Form::Members(class) => {
-                let members = self.enum_members(&Operand::Expr(ExprNode::from_ast(class)))?;
+                let members = self.enum_members(&Operand::Expr(self.syntax.expr(class)))?;
                 return Ok(quote!(#members.length()));
             }
             Form::Generator(_) | Form::Value => {}
@@ -238,7 +237,7 @@ impl Emitter<'_, '_> {
                 let length = if let Some(length) = scope.checked_length(range, concrete, &handle)? {
                     length
                 } else {
-                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let name = scope.classes.entries[concrete].name.as_str();
                     quote!(rt::object::no_length::<PyInt>(#name)?)
                 };
                 Ok((length, RustType::Int))
@@ -336,7 +335,7 @@ impl Emitter<'_, '_> {
         let form = self.operand_form(haystack);
         if let Form::Members(class) = form
             && Some(self.operand_type(needle)?)
-                != self.member_type(&Operand::Expr(ExprNode::from_ast(class)))
+                != self.member_type(&Operand::Expr(self.syntax.expr(class)))
         {
             // Python 3.12 and later look for a member with the value too.
             let construct = "`in` on an enum for a value that ty does not type as its member";
@@ -346,20 +345,24 @@ impl Emitter<'_, '_> {
         let needle = sequence.bind("needle", self.boxed_operand(needle)?);
         if let Form::Range(call) = form {
             let (operands, start, end, step) =
-                self.range_parts(CallSite(CallNode::from_ast(call)))?;
+                self.range_parts(CallSite(self.syntax.call(call)))?;
             sequence.append(operands);
             let test = quote!(rt::range_contains(#start, #end, #step, &#needle)?);
             return Ok(sequence.value(test));
         }
         if let Form::Members(class) = form {
-            let members = self.enum_members(&Operand::Expr(ExprNode::from_ast(class)))?;
+            let members = self.enum_members(&Operand::Expr(self.syntax.expr(class)))?;
             return Ok(sequence.value(quote!({ let _ = (&#needle, #members); true })));
         }
         let iterated = self.iterated_operand(haystack)?;
         let place = sequence.bind("haystack", iterated.held());
         let test = match iterated.kind {
-            iteration::Kind::View("keys") => quote!(#place.contains(&#needle)?),
-            iteration::Kind::View("items") => quote!(#place.contains_item(&#needle)?),
+            iteration::Kind::View(ref kind) if kind == "keys" => {
+                quote!(#place.contains(&#needle)?)
+            }
+            iteration::Kind::View(ref kind) if kind == "items" => {
+                quote!(#place.contains_item(&#needle)?)
+            }
             kind => {
                 let Some(pass) = self.pass(kind, place)? else {
                     return Err(Unsupported::operation(
@@ -439,7 +442,7 @@ impl Emitter<'_, '_> {
     // passes a stored one. Only the signature tells, which the body can widen.
     fn check_searched(&mut self, range: Span, concrete: usize) -> Result<()> {
         let dunder = Dunder::Contains;
-        let Some((owner, _)) = self.classes.defined(concrete, dunder) else {
+        let Some(owner) = self.classes.defined(concrete, dunder) else {
             return Ok(());
         };
         let borrows = self
@@ -448,7 +451,7 @@ impl Emitter<'_, '_> {
         if !borrows {
             return Ok(());
         }
-        let name = self.classes.entries[concrete].statement.name.as_str();
+        let name = self.classes.entries[concrete].name.as_str();
         Err(Unsupported::operation(
             &range,
             format!("`in` that passes a function to `{name}.__contains__`"),
@@ -538,7 +541,7 @@ impl Emitter<'_, '_> {
             receivers,
             |scope, concrete, handle| {
                 if scope.classes.defined(concrete, Dunder::Index).is_none() {
-                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let name = scope.classes.entries[concrete].name.as_str();
                     let code = quote!(rt::object::no_index::<PyInt>(#name)?);
                     return Ok((code, RustType::Int));
                 }
@@ -795,7 +798,7 @@ impl Emitter<'_, '_> {
             .concrete(receivers)
             .into_iter()
             .map(|concrete| {
-                let (owner, _) = self.classes.defined(concrete, dunder)?;
+                let owner = self.classes.defined(concrete, dunder)?;
                 self.method_signature(owner, concrete, &dunder.to_string(), Role::Method)
                     .map(|sig| sig.returns)
             })
@@ -861,7 +864,7 @@ impl Emitter<'_, '_> {
                     let value = expr::boxed(called);
                     return Ok((quote!(#value.index()?), RustType::Int));
                 }
-                let name = scope.classes.entries[concrete].statement.name.as_str();
+                let name = scope.classes.entries[concrete].name.as_str();
                 Ok((quote!(rt::object::no_int::<PyInt>(#name)?), RustType::Int))
             },
         )?;
@@ -898,7 +901,7 @@ impl Emitter<'_, '_> {
                     let number = scope.converted(called, RustType::Number, range.start())?;
                     return Ok((quote!(PyNumber::Float(#number.float()?)), RustType::Number));
                 }
-                let name = scope.classes.entries[concrete].statement.name.as_str();
+                let name = scope.classes.entries[concrete].name.as_str();
                 Ok((
                     quote!(rt::object::no_float::<PyNumber>(#name)?),
                     RustType::Number,
@@ -1012,7 +1015,7 @@ impl Emitter<'_, '_> {
         receiver: &TokenStream,
         arguments: Vec<Typed>,
     ) -> Result<Option<Typed>> {
-        let Some(owner) = self.classes.method_owner(concrete, dunder) else {
+        let Some(owner) = self.classes.method_owner(concrete, dunder.into()) else {
             return Ok(None);
         };
         let name: &str = dunder.into();

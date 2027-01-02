@@ -5,9 +5,12 @@ use std::collections::BTreeMap;
 
 use crate::dunder::Dunder;
 use crate::handles::{
-    CallHandle, ClassDefHandle, ExprHandle, FunctionDefHandle, GeneratorHandle, NameHandle,
+    AliasHandle, AttrHandle, CallHandle, ClassDefHandle, ExceptHandlerHandle, ExprHandle,
+    FunctionDefHandle, GeneratorHandle, LambdaHandle, NameHandle, ParamWithDefaultHandle,
 };
 use crate::library::Function;
+use crate::metadata::ClassTable;
+use crate::ops::BuiltinOp;
 use crate::ops::{HirCmpOp, HirOperator, Side};
 use crate::rust_type::RustType;
 use crate::span::{Offset, Span};
@@ -353,6 +356,14 @@ pub enum IterKind {
     Typed(RustType, Span),
 }
 
+impl IterKind {
+    /// Report whether this iteration walks a dictionary's `.items()` view.
+    #[must_use]
+    pub fn is_dict_items(&self) -> bool {
+        matches!(self, Self::View(method) if method == "items")
+    }
+}
+
 /// An operation that calls methods of its operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperatorOperation {
@@ -373,6 +384,99 @@ pub struct OperatorAttempt {
     pub defers: bool,
 }
 
+impl OperatorOperation {
+    /// The methods that objects of the classes `left` and `right` have for the
+    /// operation, whatever the earlier ones return: the side, the class of the
+    /// object and the method.
+    pub fn candidates(
+        self,
+        classes: &ClassTable,
+        left: Option<usize>,
+        right: Option<usize>,
+    ) -> impl Iterator<Item = (Side, usize, Dunder)> {
+        let (forward, reflected) = match self {
+            Self::Binary(op) | Self::Augmented(op) => {
+                (Some(op.dunder()), Some(op.reflected_dunder()))
+            }
+            Self::Ordering(op) => op.ordering_dunders().unzip(),
+        };
+        let in_place = match self {
+            Self::Augmented(op) => Some(op.in_place_dunder()),
+            Self::Binary(_) | Self::Ordering(_) => None,
+        };
+        [
+            (Side::Left, left, in_place),
+            (Side::Left, left, forward),
+            (Side::Right, right, reflected),
+        ]
+        .into_iter()
+        .filter_map(|(side, class, dunder)| {
+            let (class, dunder) = class.zip(dunder)?;
+            classes.defined(class, dunder)?;
+            Some((side, class, dunder))
+        })
+    }
+
+    /// The operation that `CPython` itself performs on operands of the types
+    /// `left` and `right`, or `None` when it has none for them.
+    #[must_use]
+    pub fn builtin(
+        self,
+        classes: &ClassTable,
+        left: RustType,
+        right: RustType,
+    ) -> Option<BuiltinOp> {
+        use crate::ops::{
+            BuiltinOp as Builtin,
+            HirOperator::{Add, BitAnd, BitOr, BitXor, LShift, Mult, RShift, Sub},
+        };
+        let (op, in_place) = match self {
+            Self::Binary(op) => (op, false),
+            Self::Augmented(op) => (op, true),
+            Self::Ordering(_) => return None,
+        };
+        let number = |ty| matches!(ty, RustType::Bool | RustType::Int | RustType::Number);
+        let counts = |ty| {
+            number(ty)
+                || matches!(ty, RustType::Object(class)
+                    if classes.defined(class.index, Dunder::Index).is_some())
+        };
+        Some(match (op, left, right) {
+            (Add, RustType::List, _) if in_place => Builtin::ExtendList,
+            (Mult, RustType::List, count) if in_place && counts(count) => Builtin::RepeatList,
+            (BitOr, RustType::Dict, _) if in_place => Builtin::UpdateDict,
+            (BitOr, RustType::Dict, RustType::Dict) => Builtin::MergeDicts,
+            (BitOr | BitAnd | BitXor | Sub, set, other) if set.is_set() && other.is_set() => {
+                if in_place && set == RustType::Set {
+                    Builtin::UpdateSet(op)
+                } else {
+                    Builtin::CombineSets(op)
+                }
+            }
+            (BitOr | BitAnd | BitXor | Sub, RustType::DictView, _) if !in_place => {
+                Builtin::CombineDictView(op, Side::Left)
+            }
+            (BitOr | BitAnd | BitXor | Sub, _, RustType::DictView) if !in_place => {
+                Builtin::CombineDictView(op, Side::Right)
+            }
+            (Add, _, _) if left == right && left.is_sequence() => Builtin::Concatenate,
+            (Mult, sequence, count) if sequence.is_sequence() && counts(count) => {
+                Builtin::Repeat(Side::Right)
+            }
+            (Mult, count, sequence) if counts(count) && sequence.is_sequence() => {
+                Builtin::Repeat(Side::Left)
+            }
+            (BitOr | BitAnd | BitXor | LShift | RShift, _, _) if number(left) && number(right) => {
+                Builtin::Bitwise(op)
+            }
+            _ if op.is_arithmetic() && left.is_numeric() && right.is_numeric() => {
+                Builtin::Arithmetic(op)
+            }
+            _ => return None,
+        })
+    }
+}
+
 /// Pure, `'static` description of the element types an ordering query inspects.
 #[derive(Clone, Debug)]
 pub enum OrderSource {
@@ -386,7 +490,8 @@ pub enum OrderSource {
         keyed: bool,
         kind: IterKind,
     },
-    WithoutDictItems(Box<OrderSource>),
+    /// Drop key-only types (for `dict.items()` passed to a `key` function, which receives tuples).
+    Unknown,
 }
 
 /// Context passed to every frontend semantic query.
@@ -395,4 +500,102 @@ pub struct QueryContext {
     pub module: usize,
     pub class: Option<usize>,
     pub defining: Option<usize>,
+}
+
+/// Any syntax node whose inferred Python type codegen can query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypedNode {
+    Expr(ExprHandle),
+    Name(NameHandle),
+    Attr(AttrHandle),
+    Call(CallHandle),
+    Lambda(LambdaHandle),
+    FunctionDef(FunctionDefHandle),
+    ParamWithDefault(ParamWithDefaultHandle),
+    Alias(AliasHandle),
+    ExceptHandler(ExceptHandlerHandle),
+}
+
+impl From<ExprHandle> for TypedNode {
+    fn from(h: ExprHandle) -> Self {
+        Self::Expr(h)
+    }
+}
+impl From<NameHandle> for TypedNode {
+    fn from(h: NameHandle) -> Self {
+        Self::Name(h)
+    }
+}
+impl From<AttrHandle> for TypedNode {
+    fn from(h: AttrHandle) -> Self {
+        Self::Attr(h)
+    }
+}
+impl From<CallHandle> for TypedNode {
+    fn from(h: CallHandle) -> Self {
+        Self::Call(h)
+    }
+}
+impl From<LambdaHandle> for TypedNode {
+    fn from(h: LambdaHandle) -> Self {
+        Self::Lambda(h)
+    }
+}
+impl From<FunctionDefHandle> for TypedNode {
+    fn from(h: FunctionDefHandle) -> Self {
+        Self::FunctionDef(h)
+    }
+}
+impl From<ParamWithDefaultHandle> for TypedNode {
+    fn from(h: ParamWithDefaultHandle) -> Self {
+        Self::ParamWithDefault(h)
+    }
+}
+impl From<AliasHandle> for TypedNode {
+    fn from(h: AliasHandle) -> Self {
+        Self::Alias(h)
+    }
+}
+impl From<ExceptHandlerHandle> for TypedNode {
+    fn from(h: ExceptHandlerHandle) -> Self {
+        Self::ExceptHandler(h)
+    }
+}
+
+/// Independent diagnostic probe candidate inside a rejected statement.
+#[derive(Clone, Debug)]
+pub struct HirProbeCandidate {
+    pub expr: ExprHandle,
+    pub condition: bool,
+    pub poisoned: Vec<String>,
+}
+
+/// The type that holds any argument an annotation admits, such as a `bool`
+/// for `int`.
+#[must_use]
+pub fn iter_boundary(ty: RustType) -> RustType {
+    match ty {
+        RustType::Int => RustType::Number,
+        RustType::Optional(inner) => iter_boundary(*inner).optional(),
+        other => other,
+    }
+}
+
+/// The storage type for a projected container element.
+#[must_use]
+pub fn proj_storage(ty: RustType) -> RustType {
+    match ty {
+        RustType::Optional(inner) => proj_storage(*inner).optional(),
+        ty if ty.is_numeric() => RustType::Number,
+        other => other,
+    }
+}
+
+/// Report whether a read as `inferred` takes every value of type `available`.
+#[must_use]
+pub fn proj_covers(inferred: RustType, available: RustType) -> bool {
+    let inferred_storage = proj_storage(inferred);
+    // Every value that ty lets an item hold is one an iterable takes.
+    inferred == RustType::Iterable
+        || inferred_storage.join(proj_storage(available)) == inferred_storage
 }

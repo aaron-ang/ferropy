@@ -6,12 +6,12 @@ use quote::quote;
 use super::declarations::nested_key;
 use super::functions::{boundary, held};
 use super::{Emitter, Signature, expr::Typed, state::Capture};
-use crate::hir::decl::HirFunction;
-use crate::hir::resolve::captures::{self, ResolvedCapture};
-use crate::hir::span::{Offset, Span};
-use crate::rust_type::RustType;
+use ferropy_hir::decl::HirFunction;
+use ferropy_hir::query::ResolvedCapture;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::{Offset, Span};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // The values that `nested` reads from the functions in `chain` around
     // it, with their types, including those that the functions it calls
     // read.
@@ -22,7 +22,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Vec<(Capture, RustType)>> {
         let outlives = nested.kind.is_async() || nested.kind.yields();
         let mut captures: Vec<(Capture, RustType)> = Vec::new();
-        for resolved in captures::free_captures(&self.resolve(), self.arena, chain, nested)? {
+        for resolved in self.frontend.free_captures(self.ctx(), chain, nested)? {
             let found = match resolved {
                 ResolvedCapture::Sibling { binder_key, name } => {
                     if let Some(sibling) = self.functions.get(&nested_key(&binder_key, &name)) {
@@ -41,9 +41,8 @@ impl Emitter<'_, '_> {
                             id,
                             cell,
                             ty,
-                        } = captures::fallback_direct_capture(
-                            &self.resolve(),
-                            self.arena,
+                        } = self.frontend.fallback_direct_capture(
+                            self.ctx(),
                             chain,
                             nested,
                             &binder_key,

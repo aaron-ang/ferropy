@@ -28,6 +28,7 @@ pub(crate) use ferropy_hir::query::OrderRejection;
 pub(crate) struct OrderItems<'db>(Option<Vec<Type<'db>>>);
 
 impl<'db> OrderItems<'db> {
+    #[allow(dead_code)]
     pub(crate) fn from_exprs(ctx: &Context<'_, 'db>, exprs: &[Expr]) -> Self {
         Self(
             exprs
@@ -105,10 +106,9 @@ impl<'db> OrderItems<'db> {
         Self(types)
     }
 
-    /// A key receives each item of a dict whole, as a tuple, so drop the
-    /// key-only types for `dict.items()`.
-    pub(crate) fn without_dict_items(self, kind: IterKind<'_>) -> Self {
-        Self(self.0.filter(|_| !matches!(kind, IterKind::View("items"))))
+    /// An item source whose element types are unknown (e.g. `dict.items()` tuples).
+    pub(crate) fn unknown() -> Self {
+        Self(None)
     }
 
     /// The joined `RustType` representing the items, or `RustType::Value` when

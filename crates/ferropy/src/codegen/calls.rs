@@ -13,21 +13,15 @@ use super::{
     Emitter, Signature, Unsupported, imports, iterables, projection::Consumption, scope::Access,
     unpacking,
 };
-use crate::analysis::operators as analysis_operators;
-use crate::hir::dunder::Dunder;
-use crate::hir::resolve::{
-    Binding, builtins as resolve_builtins, exceptions as resolve_exceptions,
-};
-use crate::hir::span::Spanned;
-use crate::hir::{
-    builtins::{self, Builtin},
-    nodes::{AttrNode, CallNode, ExprNode, NameNode},
-    ops::HirOperator,
-    resolve::types as resolve_types,
-};
-use crate::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
+use ferropy_hir::builtins::{self, Builtin};
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::ops::HirOperator;
+use ferropy_hir::query::{HirBinding as Binding, OperatorOperation};
+use ferropy_hir::rust_type::RustType::{self, Bool, Complex, Dict, List, Tuple};
+use ferropy_hir::span::Spanned;
+use ferropy_hir::syntax::{AttrNode, CallNode, ExprNode, NameNode};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     pub(super) fn call(
         &mut self,
         call: CallNode<'_>,
@@ -67,8 +61,8 @@ impl Emitter<'_, '_> {
             } else {
                 None
             };
-            let kinds = resolve_types::fold_kinds(&self.resolve(), call.as_ast());
-            let python = self.resolve().python_type(call.as_ast());
+            let kinds = self.frontend.fold_kinds(self.ctx(), call.handle());
+            let python = self.resolve().python_type(call);
             return self.library_function_call(
                 &call,
                 &Operand::from_node(func),
@@ -84,11 +78,9 @@ impl Emitter<'_, '_> {
         let variable = if let Some(name) = func.as_name() {
             !self.resolve().is_builtin(func, name.id())
         } else if let Some(attr) = func.as_attr() {
-            self.program
-                .module_of(self.module, attr.value().as_ast())
-                .is_some()
+            self.resolve().module_of(attr.value()).is_some()
                 || self.resolve().is_super(attr.value())
-                || self.class_of(attr.value().as_ast())?.is_some()
+                || self.class_of(attr.value())?.is_some()
         } else {
             true
         };
@@ -126,7 +118,7 @@ impl Emitter<'_, '_> {
         consumption: Consumption,
     ) -> Result<Typed> {
         let receiver = attr.value();
-        if matches!(self.ty(&receiver), Ok(RustType::Future)) {
+        if matches!(self.ty(receiver), Ok(RustType::Future)) {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             return self.future_method(
@@ -144,12 +136,15 @@ impl Emitter<'_, '_> {
             let called = specialized(called, self.result_type(inferred))?;
             return Ok(imports::guarded(guard, called));
         }
-        if resolve_builtins::dict_class_method(&self.model, call.func().as_ast()) {
+        if self
+            .frontend
+            .builtin_class_method(self.ctx(), call.func().handle(), "dict")
+        {
             self.check_no_keywords(call)?;
             let args = operands::call_positional_args(call);
             return self.dict_from_keys(&call, &args);
         }
-        if attr.attr() == "sort" && self.ty(&receiver)? == List {
+        if attr.attr() == "sort" && self.ty(receiver)? == List {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             return self.sort(
@@ -159,21 +154,27 @@ impl Emitter<'_, '_> {
                 &kw,
             );
         }
-        if resolve_builtins::bytes_class_method(&self.model, call.func().as_ast()) {
+        if self
+            .frontend
+            .builtin_class_method(self.ctx(), call.func().handle(), "bytes")
+        {
             let args = operands::call_positional_args(call);
             return self.bytes_class_method(&attr, attr.attr(), &args);
         }
-        if resolve_builtins::str_class_method(&self.model, call.func().as_ast()) {
+        if self
+            .frontend
+            .is_str_class_method(self.ctx(), call.func().handle())
+        {
             self.check_no_keywords(call)?;
             let args = operands::call_positional_args(call);
             return self.str_maketrans(&call, &args);
         }
-        if builtins::bytes_method(self.ty(&receiver)?, attr.attr()) {
+        if builtins::bytes_method(self.ty(receiver)?, attr.attr()) {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             return self.bytes_method(&attr, &Operand::from_node(receiver), attr.attr(), pos, kw);
         }
-        if builtins::str_method(self.ty(&receiver)?, attr.attr()) {
+        if builtins::str_method(self.ty(receiver)?, attr.attr()) {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             return self.str_method(
@@ -185,7 +186,7 @@ impl Emitter<'_, '_> {
                 kw,
             );
         }
-        if attr.attr() == "update" && self.ty(&receiver)? == Dict {
+        if attr.attr() == "update" && self.ty(receiver)? == Dict {
             let pos = operands::call_positional_args(call);
             let kw = operands::call_keyword_args(call);
             return self.dict_update(&call, &Operand::from_node(receiver), &pos, &kw);
@@ -237,8 +238,8 @@ impl Emitter<'_, '_> {
             Ok(Builtin::Sum) => {
                 let pos = operands::call_positional_args(call);
                 let kw = operands::call_keyword_args(call);
-                let kinds = resolve_types::fold_kinds(&self.resolve(), call.as_ast());
-                let python = self.resolve().python_type(call.as_ast());
+                let kinds = self.frontend.fold_kinds(self.ctx(), call.handle());
+                let python = self.resolve().python_type(call);
                 return self.fold(&call, &pos, &kw, kinds, &python, &iterables::SUM);
             }
             Ok(Builtin::Dict) => {
@@ -279,9 +280,9 @@ impl Emitter<'_, '_> {
         let found = self
             .resolve()
             .binding_callable_name(module, attr.attr())
-            .and_then(|(source, name)| self.shared.signatures[source].get(name).cloned());
+            .and_then(|(source, name)| self.shared.signatures[source].get(&name).cloned());
         let Some(sig) = found else {
-            let construct = match self.program.binding(module, attr.attr()) {
+            let construct = match self.frontend.binding(module, attr.attr()) {
                 Binding::Function(..) | Binding::Class(..) => {
                     bail!("{}: undeclared function", self.location(node.start()))
                 }
@@ -361,7 +362,7 @@ impl Emitter<'_, '_> {
         let Some(sig) = self.functions.get(name.id()).cloned() else {
             if self.resolve().is_module_level(name)
                 && let Binding::Function(..) | Binding::Class(..) =
-                    self.program.binding(self.module, name.id())
+                    self.frontend.binding(self.module, name.id())
             {
                 bail!("{}: undeclared function", self.location(call.start()));
             }
@@ -418,7 +419,7 @@ impl Emitter<'_, '_> {
         inferred: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let receiver = self.ty(&attr.value())?;
+        let receiver = self.ty(attr.value())?;
         if attr.attr() == Dunder::AIter.as_str()
             && args.is_empty()
             && receiver.receivers().is_none()
@@ -427,11 +428,12 @@ impl Emitter<'_, '_> {
         }
         if receiver.is_set() {
             let receiver = self.borrowed(attr.value())?;
-            let python = self.python_type(attr.value().as_ast());
+            let python = self.python_type(attr.value());
             let args: Vec<_> = args.iter().copied().map(Operand::from_node).collect();
             return self.set_method_of(&attr, receiver, &python, attr.attr(), &args, inferred);
         }
-        if receiver == RustType::Exception && resolve_exceptions::is_group_method(attr.attr()) {
+        if receiver == RustType::Exception && matches!(attr.attr(), "split" | "subgroup" | "derive")
+        {
             return self.group_method(attr, args, inferred);
         }
         let kind = match receiver {
@@ -458,7 +460,7 @@ impl Emitter<'_, '_> {
             Operand::Read(value, attr.value())
         };
         let args: Vec<_> = args.iter().copied().map(Operand::from_node).collect();
-        let python = self.python_type(attr.value().as_ast());
+        let python = self.python_type(attr.value());
         self.method_of(
             &attr,
             &receiver,
@@ -522,7 +524,7 @@ impl Emitter<'_, '_> {
                 let item = self.boxed_operand(item)?;
                 if let [start, stop] = bounds
                     && let (Some(start), Some(stop)) = (start.as_node(), stop.as_node())
-                    && self.converts_index(self.ty(&start)?)
+                    && self.converts_index(self.ty(start)?)
                 {
                     // Both bounds are evaluated before `__index__` runs.
                     let bounds = [
@@ -745,7 +747,7 @@ impl Emitter<'_, '_> {
                 let right = self.pow_operand(exp, right);
                 let operation = operators::Operation {
                     range: node.range(),
-                    kind: analysis_operators::Operation::Binary(HirOperator::Pow),
+                    kind: OperatorOperation::Binary(HirOperator::Pow),
                 };
                 return self.operate(operation, left, right, inferred);
             }

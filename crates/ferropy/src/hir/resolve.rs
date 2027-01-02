@@ -8,6 +8,7 @@ pub(crate) mod call_free;
 pub(crate) mod captures;
 pub(crate) mod classes;
 pub(crate) mod exceptions;
+pub(crate) mod frontend;
 pub(crate) mod imports;
 pub(crate) mod iteration;
 pub(crate) mod ordering;
@@ -43,16 +44,9 @@ use super::span::{Offset, OffsetExt, Span, SpanExt, Spanned};
 
 pub(crate) use crate::analysis::aliases::InferredType;
 pub(crate) use crate::analysis::asynchronous::Kind as AsyncKind;
-pub(crate) use crate::analysis::classes::{
-    Base, Classes, Descriptor, Lookup, MemberKind, Role, Scope,
-};
-pub(crate) use crate::analysis::dataclasses::{
-    Default as DataclassDefault, Field as DataclassField,
-};
+pub(crate) use crate::analysis::classes::{Base, Classes, MemberKind, Role};
 pub(crate) use crate::analysis::dynamic::Uses;
-pub(crate) use crate::analysis::enums::{Enumeration, Given as EnumGiven};
-pub(crate) use crate::analysis::exceptions::Attribute as ExceptionAttribute;
-pub(crate) use crate::analysis::iterables::Form;
+pub(crate) use crate::analysis::enums::Enumeration;
 pub(crate) use crate::analysis::rebinding::Rebound;
 use crate::analysis::{
     self, Model as AnalysisModel, class_patterns, closure, decorators, flow, managers, named,
@@ -65,7 +59,7 @@ use crate::diagnostics;
 use crate::hir::dunder::Dunder;
 use crate::library;
 use crate::program;
-pub(crate) use crate::program::{Binding, FunctionRead, Module, Program, Root, Source};
+pub(crate) use crate::program::{Binding, FunctionRead, Module, Program, Root};
 use crate::rust_type::{self, RustType, UnsupportedType};
 
 /// Opaque semantic model handle passed through `codegen/` without importing `ty_*`.
@@ -197,6 +191,7 @@ impl<'a, 'db> Context<'a, 'db> {
         format!("{}:{position}", self.program.modules[self.module].path)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn python(&self) -> HirPythonVersion {
         let db = self.model.db();
         ops::from_python_version(self.model.program_file().program(db).python_version(db))
@@ -358,6 +353,7 @@ impl<'a, 'db> Context<'a, 'db> {
         closure::unfixed(self.model, parsed, lambda.0).map(NameNode)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn generator_shared_reads(
         &self,
         generator: GeneratorNode<'_>,
@@ -562,6 +558,7 @@ impl<'a, 'db> Context<'a, 'db> {
             .collect()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn accepts_name(
         &self,
         definer: usize,
@@ -604,6 +601,7 @@ impl<'a, 'db> Context<'a, 'db> {
         self.program.module_of(self.module, expr.0)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn class_defined_by(&self, class: ClassDefNode<'_>) -> usize {
         self.classes.defined_by(self.model, class.0)
     }

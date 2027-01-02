@@ -16,12 +16,12 @@ use super::{
     projection::Consumption,
     state::Kind,
 };
-use crate::hir::nodes::{CallNode, ExprNode, StarredNode};
-use crate::hir::resolve::projection::ContainerKind;
-use crate::hir::span::Spanned;
-use crate::rust_type::RustType;
+use ferropy_hir::query::ContainerKind;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
+use ferropy_hir::syntax::{CallNode, ExprNode, StarredNode};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Call a first-party function with starred arguments or `**` unpacking.
     // The arguments run in order, and the ones the source does not match to
     // a parameter merge in the order of `steps`. They bind when the call
@@ -43,7 +43,7 @@ impl Emitter<'_, '_> {
         }
         if let Receiver::Object(object, value) = receiver {
             let value = self.receiver(&sig, *object, value.clone())?;
-            let value = statements.hold_operand(self.stable(object.as_ast()), "receiver", value);
+            let value = statements.hold_operand(self.stable(object), "receiver", value);
             arguments[captured - 1] = Some((object.start(), value));
         }
         let mut reachable = vec![true; sig.params.len()];
@@ -67,8 +67,7 @@ impl Emitter<'_, '_> {
             }
             let (setup, value) = self.argument(&sig, index, arg)?;
             statements.run(setup);
-            let mut value =
-                statements.hold_operand(self.stable(arg.as_ast()), &format!("a{index}"), value);
+            let mut value = statements.hold_operand(self.stable(arg), &format!("a{index}"), value);
             if let &Receiver::New(class) = receiver {
                 passed.extend(self.kept(call, class, arg, &value)?);
             }
@@ -113,7 +112,7 @@ impl Emitter<'_, '_> {
             arguments[index] = Some((call.start(), value));
         }
         let (code, ty) = if let &Receiver::New(class) = receiver {
-            self.built(call, class, sig, arguments, &reachable, &sources)?
+            self.built(&call, class, sig, arguments, &reachable, &sources)?
         } else {
             self.call_copy(sig, arguments, &reachable, &sources)?
         };
@@ -169,7 +168,7 @@ impl Emitter<'_, '_> {
             Step::Pass(..) => bail!("a passed argument has a parameter"),
             Step::Push(arg) => {
                 let value = self.collected(arg)?;
-                items.positional(self.ty(&arg)?);
+                items.positional(self.ty(arg)?);
                 quote!(rest.push(#value);)
             }
             Step::Extend(starred) => {
@@ -189,7 +188,7 @@ impl Emitter<'_, '_> {
             Step::Expand => quote!(rest.extend(starred)?;),
             Step::Hold(arg) => {
                 let value = self.collected(arg)?;
-                items.keyword(self.ty(&arg)?);
+                items.keyword(self.ty(arg)?);
                 let temporary = held(arg);
                 quote!(let #temporary = #value;)
             }
@@ -207,7 +206,7 @@ impl Emitter<'_, '_> {
                 let merge = self.string_mapping(mapping)?;
                 // ty checks the values of `P.kwargs` one by one.
                 let forwarded = self.resolve().is_param_spec_attribute(mapping);
-                if !forwarded && self.ty(&mapping)? == RustType::Dict {
+                if !forwarded && self.ty(mapping)? == RustType::Dict {
                     items.keyword(self.mutable_item_type(mapping, RustType::Dict)?);
                 }
                 merge
@@ -219,7 +218,7 @@ impl Emitter<'_, '_> {
     // Merge the mapping that `**` unpacks into `rest`. CPython checks its keys
     // only once the call runs.
     pub(super) fn string_mapping(&mut self, mapping: ExprNode<'_>) -> Result<TokenStream> {
-        if self.ty(&mapping)? == RustType::Dict
+        if self.ty(mapping)? == RustType::Dict
             && !matches!(self.dict_key_type(mapping), Ok(RustType::String))
         {
             return Err(Unsupported::operation(
@@ -234,7 +233,7 @@ impl Emitter<'_, '_> {
     // tuple, whose items ty checks one by one, and for an object, whose methods
     // return items of the type that ty checks.
     fn starred_item(&self, iterable: ExprNode<'_>) -> Result<Option<RustType>> {
-        let class = match self.ty(&iterable)? {
+        let class = match self.ty(iterable)? {
             RustType::Tuple | RustType::Object(_) | RustType::Union(_) => return Ok(None),
             RustType::String => return Ok(Some(RustType::String)),
             RustType::Bytes | RustType::Range => return Ok(Some(RustType::Int)),

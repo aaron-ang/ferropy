@@ -78,6 +78,10 @@ impl<T: Copy, K: Eq + Hash> Slot<T, K> {
     fn get(&self, id: u32) -> T {
         self.items[id as usize]
     }
+
+    fn find(&self, key: &K) -> Option<u32> {
+        self.index.get(key).copied()
+    }
 }
 
 /// Pointer-deduplicating arena for borrowed `ruff_python_ast` nodes, populated
@@ -161,7 +165,7 @@ macro_rules! impl_arena_slot {
 }
 
 macro_rules! impl_syntax_slot {
-    ($field:ident, $intern:ident, $get:ident, $ast:ty, $handle:ty, $placeholder:expr, $lower:ident) => {
+    ($field:ident, $intern:ident, $get:ident, $find:ident, $ast:ty, $handle:ty, $placeholder:expr, $lower:ident) => {
         #[allow(dead_code)]
         pub(crate) fn $intern(&mut self, node: &'a $ast) -> $handle {
             let key = ptr::from_ref(node).addr();
@@ -178,19 +182,41 @@ macro_rules! impl_syntax_slot {
         pub(crate) fn $get(&self, handle: $handle) -> &'a $ast {
             self.$field.get(handle.raw_id())
         }
+
+        #[allow(dead_code)]
+        pub(crate) fn $find(&self, node: &$ast) -> Option<$handle> {
+            let key = ptr::from_ref(node).addr();
+            self.$field
+                .find(&key)
+                .map(|id| <$handle>::from_raw(id, Span::from_text_range(node.range())))
+        }
     };
 }
 
 impl<'a> NodeArena<'a> {
-    #[allow(dead_code)]
     pub(crate) fn syntax(&self) -> &SyntaxArena {
         &self.syntax
+    }
+
+    pub(crate) fn finalize_syntax(&mut self) {
+        if self.syntax.name_exprs.is_empty() {
+            for (idx, data) in self.syntax.exprs.iter().enumerate() {
+                if let ExprKind::Name(name) = data.kind {
+                    let raw = u32::try_from(idx).expect("arena index fits in u32");
+                    let span = Span::from_text_range(self.exprs.get(raw).range());
+                    self.syntax
+                        .name_exprs
+                        .insert(name.raw_id(), ExprHandle::from_raw(raw, span));
+                }
+            }
+        }
     }
 
     impl_syntax_slot!(
         exprs,
         intern_expr,
         expr,
+        find_expr,
         Expr,
         ExprHandle,
         ExprData::default(),
@@ -200,6 +226,7 @@ impl<'a> NodeArena<'a> {
         names,
         intern_name,
         name,
+        find_name,
         ExprName,
         NameHandle,
         NameData::default(),
@@ -209,6 +236,7 @@ impl<'a> NodeArena<'a> {
         attrs,
         intern_attr,
         attr,
+        find_attr,
         ExprAttribute,
         AttrHandle,
         AttrData {
@@ -222,6 +250,7 @@ impl<'a> NodeArena<'a> {
         calls,
         intern_call,
         call,
+        find_call,
         ExprCall,
         CallHandle,
         CallData {
@@ -235,6 +264,7 @@ impl<'a> NodeArena<'a> {
         starred,
         intern_starred,
         starred,
+        find_starred,
         ExprStarred,
         StarredHandle,
         StarredData {
@@ -246,6 +276,7 @@ impl<'a> NodeArena<'a> {
         lambdas,
         intern_lambda,
         lambda,
+        find_lambda,
         ExprLambda,
         LambdaHandle,
         LambdaData {
@@ -259,6 +290,7 @@ impl<'a> NodeArena<'a> {
         function_defs,
         intern_function_def,
         function_def,
+        find_function_def,
         StmtFunctionDef,
         FunctionDefHandle,
         FunctionDefData {
@@ -270,6 +302,7 @@ impl<'a> NodeArena<'a> {
             parameters: Vec::new(),
             all_params: Vec::new(),
             non_variadic_defaults: Vec::new(),
+            non_variadic_param_defaults: Vec::new(),
             signature_annotations: Vec::new(),
             setter_annotation: None,
         },
@@ -279,6 +312,7 @@ impl<'a> NodeArena<'a> {
         parameters,
         intern_parameter,
         parameter,
+        find_parameter,
         Parameter,
         ParameterHandle,
         ParameterData {
@@ -292,6 +326,7 @@ impl<'a> NodeArena<'a> {
         params_with_default,
         intern_param_with_default,
         param_with_default,
+        find_param_with_default,
         ParameterWithDefault,
         ParamWithDefaultHandle,
         ParamWithDefaultData {
@@ -304,6 +339,7 @@ impl<'a> NodeArena<'a> {
         keywords,
         intern_keyword,
         keyword,
+        find_keyword,
         Keyword,
         KeywordHandle,
         KeywordData {
@@ -316,6 +352,7 @@ impl<'a> NodeArena<'a> {
         comprehensions,
         intern_comprehension,
         comprehension,
+        find_comprehension,
         Comprehension,
         ComprehensionHandle,
         ComprehensionData {
@@ -330,6 +367,7 @@ impl<'a> NodeArena<'a> {
         list_comps,
         intern_list_comp,
         list_comp,
+        find_list_comp,
         ExprListComp,
         ListCompHandle,
         CompData {
@@ -342,6 +380,7 @@ impl<'a> NodeArena<'a> {
         set_comps,
         intern_set_comp,
         set_comp,
+        find_set_comp,
         ExprSetComp,
         SetCompHandle,
         CompData {
@@ -354,6 +393,7 @@ impl<'a> NodeArena<'a> {
         dict_comps,
         intern_dict_comp,
         dict_comp,
+        find_dict_comp,
         ExprDictComp,
         DictCompHandle,
         DictCompData {
@@ -367,6 +407,7 @@ impl<'a> NodeArena<'a> {
         generators,
         intern_generator,
         generator,
+        find_generator,
         ExprGenerator,
         GeneratorHandle,
         CompData {
@@ -379,6 +420,7 @@ impl<'a> NodeArena<'a> {
         fors,
         intern_for,
         r#for,
+        find_for,
         StmtFor,
         ForHandle,
         ForData {
@@ -394,6 +436,7 @@ impl<'a> NodeArena<'a> {
         whiles,
         intern_while,
         r#while,
+        find_while,
         StmtWhile,
         WhileHandle,
         WhileData {
@@ -408,6 +451,7 @@ impl<'a> NodeArena<'a> {
         patterns,
         intern_pattern,
         pattern,
+        find_pattern,
         Pattern,
         PatternHandle,
         PatternData::Star(None),
@@ -417,6 +461,7 @@ impl<'a> NodeArena<'a> {
         match_seqs,
         intern_match_seq,
         match_seq,
+        find_match_seq,
         PatternMatchSequence,
         MatchSeqHandle,
         MatchSeqData {
@@ -428,6 +473,7 @@ impl<'a> NodeArena<'a> {
         match_maps,
         intern_match_map,
         match_map,
+        find_match_map,
         PatternMatchMapping,
         MatchMapHandle,
         MatchMapData {
@@ -441,6 +487,7 @@ impl<'a> NodeArena<'a> {
         match_classes,
         intern_match_class,
         match_class,
+        find_match_class,
         PatternMatchClass,
         MatchClassHandle,
         MatchClassData {
@@ -455,6 +502,7 @@ impl<'a> NodeArena<'a> {
         match_ors,
         intern_match_or,
         match_or,
+        find_match_or,
         PatternMatchOr,
         MatchOrHandle,
         MatchOrData {
@@ -466,6 +514,7 @@ impl<'a> NodeArena<'a> {
         import_froms,
         intern_import_from,
         import_from,
+        find_import_from,
         StmtImportFrom,
         ImportFromHandle,
         ImportFromData {
@@ -480,6 +529,7 @@ impl<'a> NodeArena<'a> {
         aliases,
         intern_alias,
         alias,
+        find_alias,
         Alias,
         AliasHandle,
         AliasData {
@@ -494,6 +544,7 @@ impl<'a> NodeArena<'a> {
         raises,
         intern_raise,
         raise,
+        find_raise,
         StmtRaise,
         RaiseHandle,
         RaiseData {
@@ -506,6 +557,7 @@ impl<'a> NodeArena<'a> {
         asserts,
         intern_assert,
         assert,
+        find_assert,
         StmtAssert,
         AssertHandle,
         AssertData {
@@ -518,6 +570,7 @@ impl<'a> NodeArena<'a> {
         tries,
         intern_try,
         r#try,
+        find_try,
         StmtTry,
         TryHandle,
         TryData {
@@ -533,6 +586,7 @@ impl<'a> NodeArena<'a> {
         withs,
         intern_with,
         with,
+        find_with,
         StmtWith,
         WithHandle,
         WithData {
@@ -546,6 +600,7 @@ impl<'a> NodeArena<'a> {
         with_items,
         intern_with_item,
         with_item,
+        find_with_item,
         WithItem,
         WithItemHandle,
         WithItemData {
@@ -558,6 +613,7 @@ impl<'a> NodeArena<'a> {
         decorators,
         intern_decorator,
         decorator,
+        find_decorator,
         Decorator,
         DecoratorHandle,
         DecoratorData {
@@ -569,6 +625,7 @@ impl<'a> NodeArena<'a> {
         imports,
         intern_import,
         import,
+        find_import,
         StmtImport,
         ImportHandle,
         ImportData {
@@ -581,6 +638,7 @@ impl<'a> NodeArena<'a> {
         except_handlers,
         intern_except_handler,
         except_handler,
+        find_except_handler,
         ExceptHandlerExceptHandler,
         ExceptHandlerHandle,
         ExceptHandlerData {
@@ -594,6 +652,7 @@ impl<'a> NodeArena<'a> {
         class_defs,
         intern_class_def,
         class_def,
+        find_class_def,
         StmtClassDef,
         ClassDefHandle,
         ClassDefData {
@@ -610,6 +669,7 @@ impl<'a> NodeArena<'a> {
         named_exprs,
         intern_named_expr,
         named_expr,
+        find_named_expr,
         ExprNamed,
         NamedExprHandle,
         NamedExprData {
@@ -622,6 +682,7 @@ impl<'a> NodeArena<'a> {
         bool_ops,
         intern_bool_op,
         bool_op,
+        find_bool_op,
         ExprBoolOp,
         BoolOpHandle,
         BoolOpData {
@@ -634,6 +695,7 @@ impl<'a> NodeArena<'a> {
         subscripts,
         intern_subscript,
         subscript,
+        find_subscript,
         ExprSubscript,
         SubscriptHandle,
         SubscriptData {
@@ -647,6 +709,7 @@ impl<'a> NodeArena<'a> {
         assigns,
         intern_assign,
         assign,
+        find_assign,
         StmtAssign,
         AssignHandle,
         AssignData {
@@ -659,6 +722,7 @@ impl<'a> NodeArena<'a> {
         aug_assigns,
         intern_aug_assign,
         aug_assign,
+        find_aug_assign,
         StmtAugAssign,
         AugAssignHandle,
         AugAssignData {
@@ -681,6 +745,7 @@ impl<'a> NodeArena<'a> {
         stmts,
         intern_stmt,
         stmt,
+        find_stmt,
         Stmt,
         StmtHandle,
         StmtData::default(),
@@ -706,12 +771,31 @@ impl<'a> NodeArena<'a> {
     impl_arena_slot!(tuples, intern_tuple, tuple, ExprTuple, TupleHandle);
     impl_arena_slot!(sets, intern_set, set, ExprSet, SetHandle);
     impl_arena_slot!(dicts, intern_dict, dict, ExprDict, DictHandle);
-    impl_arena_slot!(awaits, intern_await, r#await, ExprAwait, AwaitHandle);
-    impl_arena_slot!(yields, intern_yield, r#yield, ExprYield, YieldHandle);
+    impl_syntax_slot!(
+        awaits,
+        intern_await,
+        r#await,
+        find_await,
+        ExprAwait,
+        AwaitHandle,
+        ExprHandle::from_raw(0, Span::new(Offset::new(0), Offset::new(0))),
+        lower_await
+    );
+    impl_syntax_slot!(
+        yields,
+        intern_yield,
+        r#yield,
+        find_yield,
+        ExprYield,
+        YieldHandle,
+        None,
+        lower_yield
+    );
     impl_syntax_slot!(
         yield_froms,
         intern_yield_from,
         yield_from,
+        find_yield_from,
         ExprYieldFrom,
         YieldFromHandle,
         ExprHandle::from_raw(0, Span::new(Offset::new(0), Offset::new(0))),
@@ -721,6 +805,7 @@ impl<'a> NodeArena<'a> {
         strings,
         intern_string,
         string,
+        find_string,
         ExprStringLiteral,
         StringHandle,
         String::new(),
@@ -730,6 +815,7 @@ impl<'a> NodeArena<'a> {
         bytes,
         intern_bytes,
         bytes,
+        find_bytes,
         ExprBytesLiteral,
         BytesHandle,
         Vec::new(),
@@ -887,10 +973,7 @@ impl<'a> NodeArena<'a> {
                 }
                 InterpolatedStringElement::Interpolation(field) => SyntaxFStringPart::Field {
                     expr: self.intern_expr(&field.expression),
-                    debug_text: field
-                        .debug_text
-                        .as_ref()
-                        .map(|d| format!("{}{}", d.leading(), d.trailing())),
+                    debug_text: field.debug_text.as_ref().map(|d| d.as_str().to_owned()),
                     conversion: match field.conversion {
                         ConversionFlag::None => HirConversion::None,
                         ConversionFlag::Str => HirConversion::Str,
@@ -951,7 +1034,7 @@ impl<'a> NodeArena<'a> {
                 params.posonlyargs.len(),
                 params
                     .iter_non_variadic_params()
-                    .map(|p| self.intern_parameter(&p.parameter))
+                    .map(|p| self.intern_param_with_default(p))
                     .collect(),
             ),
             None => (0, Vec::new()),
@@ -991,6 +1074,11 @@ impl<'a> NodeArena<'a> {
             .iter_non_variadic_params()
             .filter_map(|p| p.default.as_deref().map(|d| self.intern_expr(d)))
             .collect();
+        let non_variadic_param_defaults = def
+            .parameters
+            .iter_non_variadic_params()
+            .map(|p| p.default.as_deref().map(|d| self.intern_expr(d)))
+            .collect();
         let p = &def.parameters;
         let signature_annotations = [&p.args, &p.posonlyargs]
             .into_iter()
@@ -1018,6 +1106,7 @@ impl<'a> NodeArena<'a> {
             parameters,
             all_params,
             non_variadic_defaults,
+            non_variadic_param_defaults,
             signature_annotations,
             setter_annotation,
         }
@@ -1369,6 +1458,11 @@ impl<'a> NodeArena<'a> {
     fn lower_stmt(&mut self, stmt: &'a Stmt) -> StmtData {
         match stmt {
             Stmt::Assign(a) => StmtData::Assign(self.intern_assign(a)),
+            Stmt::AnnAssign(ann) => StmtData::AnnAssign {
+                target: self.intern_expr(&ann.target),
+                annotation: self.intern_expr(&ann.annotation),
+                value: ann.value.as_deref().map(|v| self.intern_expr(v)),
+            },
             Stmt::FunctionDef(f) => StmtData::FunctionDef(self.intern_function_def(f)),
             Stmt::Import(i) => StmtData::Import(self.intern_import(i)),
             Stmt::ImportFrom(i) => StmtData::ImportFrom(self.intern_import_from(i)),
@@ -1376,6 +1470,14 @@ impl<'a> NodeArena<'a> {
             Stmt::Expr(e) if e.value.is_string_literal_expr() => StmtData::StringExpr,
             _ => StmtData::Other,
         }
+    }
+
+    fn lower_await(&mut self, awaited: &'a ExprAwait) -> ExprHandle {
+        self.intern_expr(&awaited.value)
+    }
+
+    fn lower_yield(&mut self, yielded: &'a ExprYield) -> Option<ExprHandle> {
+        yielded.value.as_deref().map(|e| self.intern_expr(e))
     }
 
     fn lower_yield_from(&mut self, yf: &'a ExprYieldFrom) -> ExprHandle {

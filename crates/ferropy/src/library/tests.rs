@@ -9,7 +9,9 @@ use ruff_text_size::Ranged as _;
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::Type;
 
-use super::{Function, Item, Kind, MODULES};
+use ferropy_hir::library::Kind;
+
+use super::{Function, Item, MODULES};
 use crate::hir::ops;
 use crate::{
     PYTHON_RELEASES,

@@ -12,13 +12,12 @@ use super::operands::Operand;
 use super::state::Kind;
 use super::unpacking::unpacks;
 use super::{Emitter, Mismatch, Signature, Unsupported};
-use crate::hir::span::Spanned;
-use crate::hir::{
-    decl,
+use ferropy_hir::rust_type::{Callable, RustType};
+use ferropy_hir::span::Spanned;
+use ferropy_hir::{
     dunder::Dunder,
-    nodes::{CallNode, ExprNode, LambdaNode},
+    syntax::{CallNode, ExprNode, LambdaNode},
 };
-use crate::rust_type::{Callable, RustType};
 
 // What a function value returns for its arguments.
 struct Body {
@@ -30,12 +29,13 @@ struct Body {
     value: Typed,
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // The representation of a parameter annotation. A `Callable` parameter
     // borrows the function it receives, unless the annotation leaves out its
     // parameters.
     pub(super) fn annotation<'a>(&self, annotation: impl Into<ExprNode<'a>>) -> Result<RustType> {
-        decl::annotation_node_type(&self.resolve(), annotation.into())
+        self.frontend
+            .annotation_type(self.ctx(), annotation.into().handle())
     }
 
     // Read a parameter that borrows a function. One that a generator or a
@@ -85,7 +85,7 @@ impl Emitter<'_, '_> {
         }
         let mut values = Vec::new();
         for (arg, &ty) in args.into_iter().zip(&callable.params) {
-            values.push(self.expected(arg.as_ast(), ty)?);
+            values.push(self.expected(arg, ty)?);
         }
         Ok(Some((quote!(#function(#(#values),*)?), callable.returns)))
     }
@@ -176,8 +176,8 @@ impl Emitter<'_, '_> {
     // method of a builtin class, which run as a call of them does.
     pub(super) fn builtin_function(&self, function: ExprNode<'_>) -> bool {
         if self
-            .program
-            .library_function(self.module, function.as_ast())
+            .frontend
+            .library_function(self.ctx(), function.handle())
             .is_some()
         {
             return true;
@@ -199,7 +199,7 @@ impl Emitter<'_, '_> {
             self.resolve().builtin_class(function),
             Some(class) if class != "Dict"
         );
-        !direct && matches!(self.ty(&function), Ok(RustType::Class))
+        !direct && matches!(self.ty(function), Ok(RustType::Class))
     }
 
     // Call a builtin function, class or method with arguments that are
@@ -220,8 +220,8 @@ impl Emitter<'_, '_> {
         }
         let mut args = args.into_iter();
         if let Some(runtime) = self
-            .program
-            .library_function(self.module, function.as_ast())
+            .frontend
+            .library_function(self.ctx(), function.handle())
         {
             let args: Vec<_> = args.map(|arg| Operand::Value(arg, at)).collect();
             return self.library_call(&function, runtime, args);
@@ -328,9 +328,8 @@ impl Emitter<'_, '_> {
             });
         }
         if let Some(attr) = self.builtin_method_read(function) {
-            let (setup, receiver) =
-                self.held_receiver(attr.as_ast(), &Operand::from_node(attr.value()))?;
-            let python = self.python_type(attr.value().as_ast());
+            let (setup, receiver) = self.held_receiver(&attr, &Operand::from_node(attr.value()))?;
+            let python = self.python_type(attr.value());
             let value =
                 self.builtin_method(&function, receiver, &python, attr.attr(), args, returns)?;
             return Ok(Body {
@@ -388,8 +387,7 @@ impl Emitter<'_, '_> {
 
     // Report whether `expr` gives an object of a class of the program.
     fn holds_object(&self, expr: ExprNode<'_>) -> Result<bool> {
-        Ok(self.union_of(expr.as_ast()).is_some()
-            || matches!(self.class_of(expr.as_ast())?, Some((_, false))))
+        Ok(self.union_of(expr).is_some() || matches!(self.class_of(expr)?, Some((_, false))))
     }
 
     // Call the method `name` of the object that `object` gives, which the code
@@ -402,13 +400,13 @@ impl Emitter<'_, '_> {
         name: &str,
         args: &[Typed],
     ) -> Result<Option<Body>> {
-        let Some(receivers) = self.ty(&object)?.receivers() else {
+        let Some(receivers) = self.ty(object)?.receivers() else {
             return Ok(None);
         };
         let Some(targets) = self.receiver_targets(receivers, name) else {
             return Ok(None);
         };
-        let (code, receivers) = self.object_receivers(object.as_ast())?;
+        let (code, receivers) = self.object_receivers(object)?;
         let id = format_ident!("h{}", function.start().to_u32());
         let value = self.dispatch(
             function.start(),
@@ -453,7 +451,7 @@ impl Emitter<'_, '_> {
             .iter()
             .filter_map(|parameter| parameter.default())
         {
-            let (code, _) = self.expr(default.as_ast())?;
+            let (code, _) = self.expr(default)?;
             setup.extend(quote!(let _ = #code;));
         }
         let mut params = Vec::new();
@@ -463,9 +461,8 @@ impl Emitter<'_, '_> {
             params.push((parameter.name(), fitted.1));
             values.push(fitted);
         }
-        let (value, scope) = self.lambda_scope(lambda, &params, |emitter| {
-            emitter.expr(lambda.body().as_ast())
-        })?;
+        let (value, scope) =
+            self.lambda_scope(lambda, &params, |emitter| emitter.expr(lambda.body()))?;
         let mut bindings = TokenStream::new();
         for ((id, ty, mutable), arg) in scope.params.into_iter().zip(values) {
             let qualifier = mutable.then(|| quote!(mut));

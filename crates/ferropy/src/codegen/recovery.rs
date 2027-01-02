@@ -8,25 +8,23 @@ use super::{
     comprehensions::Frame,
     operands::{Operand, StmtSite},
 };
-use crate::analysis::ownership::Operations;
-use crate::hir::resolve::{self, recovery as resolve_recovery};
-use crate::hir::span::{Span, Spanned};
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::span::{Span, Spanned};
 
-impl<'db> Emitter<'_, 'db> {
-    fn diagnostic<'b>(&'b self, shared: &'b mut Shared) -> Emitter<'b, 'db> {
+impl Emitter<'_> {
+    fn diagnostic<'b>(&'b self, shared: &'b mut Shared) -> Emitter<'b> {
         Emitter {
+            frontend: self.frontend,
             program: self.program,
             module: self.module,
-            model: resolve::module_model(self.program, self.module),
             shared,
             classes: self.classes,
-            arena: self.arena,
+            syntax: self.syntax,
             class: self.class,
             defining: self.defining,
             class_body: self.class_body,
             class_parameter: self.class_parameter.clone(),
             uncalled: self.uncalled.clone(),
-            dynamic: self.dynamic.clone(),
             functions: self.functions.clone(),
             nested: self.nested.clone(),
             defined: self.defined.clone(),
@@ -77,16 +75,16 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn partial_unit(&self, stmt: StmtSite<'_>) -> bool {
-        let resolve = self.resolve();
-        let current = resolve_recovery::enclosing_unit(&resolve, stmt.range());
+        let ctx = self.ctx();
+        let current = self.frontend.enclosing_unit(ctx, stmt.range());
         if !self.poisoned.is_empty()
             || self.shared.gated[self.module]
                 .iter()
-                .any(|range| resolve_recovery::enclosing_unit(&resolve, *range) == current)
+                .any(|range| self.frontend.enclosing_unit(ctx, *range) == current)
             || self
                 .rejected
                 .iter()
-                .any(|error| resolve_recovery::enclosing_unit(&resolve, error.range) == current)
+                .any(|error| self.frontend.enclosing_unit(ctx, error.range) == current)
         {
             return true;
         }
@@ -120,14 +118,15 @@ impl<'db> Emitter<'_, 'db> {
             match result {
                 Ok(()) => checked.push(expression.range()),
                 Err(error) => {
-                    if let Ok(rejection) = error.downcast::<Unsupported>()
-                        && !self.rejected.iter().any(|known| {
+                    if let Ok(rejection) = error.downcast::<Unsupported>() {
+                        let duplicate = self.rejected.iter().any(|known| {
                             known.range == rejection.range
                                 && known.code == rejection.code
                                 && known.construct.message() == rejection.construct.message()
-                        })
-                    {
-                        self.rejected.push(rejection);
+                        });
+                        if !duplicate {
+                            self.rejected.push(rejection);
+                        }
                     }
                 }
             }

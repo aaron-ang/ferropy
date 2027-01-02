@@ -12,21 +12,20 @@ use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 
 use super::{Signature, functions};
-use crate::hir::decl::{HirExport, HirProgram};
-use crate::hir::resolve::{self, Program};
-use crate::rust_type::RustType;
+use ferropy_hir::decl::{HirExport, HirProgram};
+use ferropy_hir::metadata::ProgramMeta;
+use ferropy_hir::rust_type::RustType;
 
 mod docs;
 
 /// The library's root items. The strict gate rejects the functions Rust
 /// cannot name.
 pub(super) fn root(
-    program: &Program,
+    program: &ProgramMeta,
     hir: &HirProgram,
     signatures: &HashMap<String, Signature>,
 ) -> TokenStream {
-    let module = &program.modules[0];
-    let source = resolve::module_source_text(module);
+    let source = &program.modules[0].source_text;
     let mut wrappers = TokenStream::new();
     for export in &hir.exports {
         let name = export.name.as_str();

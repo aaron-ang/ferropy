@@ -7,29 +7,25 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{CALL, ClassGuard, new, original};
-use crate::{
-    codegen::{
-        Emitter, Signature, Unsupported, calls, class_values,
-        dispatch::{Callee, Passed, Selector},
-        expr::{self, Typed},
-        imports,
-        invocation::Receiver,
-        operands::{self, CallSite, Operand},
-        projection::Consumption,
-        sequence::Sequence,
-        state::Kind,
-        stored,
-    },
-    hir::{
-        dunder::Dunder,
-        nodes::{AttrNode, CallNode, ExprNode},
-        resolve::{Lookup, Role, exceptions as resolve_exceptions},
-        span::{Offset, Spanned},
-    },
-    rust_type::{Class, Receivers, RustType, Union},
+use crate::codegen::{
+    Emitter, Signature, Unsupported, calls, class_values,
+    dispatch::{Callee, Passed, Selector},
+    expr::{self, Typed},
+    imports,
+    invocation::Receiver,
+    operands::{self, CallSite, Operand},
+    projection::Consumption,
+    sequence::Sequence,
+    state::Kind,
+    stored,
 };
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::query::{HirLookup as Lookup, Role};
+use ferropy_hir::rust_type::{Class, Receivers, RustType, Union};
+use ferropy_hir::span::{Offset, Spanned};
+use ferropy_hir::syntax::{AttrNode, CallNode, ExprNode};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit a call that builds an object or calls a method the program
     // defines, or return `None` for any other call.
     pub(in crate::codegen) fn class_call(
@@ -91,7 +87,9 @@ impl Emitter<'_, '_> {
             // What `object` or a built-in exception defines.
             Lookup::Instance if dunder == Some(Dunder::Init) => None,
             Lookup::Instance | Lookup::Exception(_) if text.is_some() => None,
-            Lookup::Exception(_) if !on_class && resolve_exceptions::is_group_method(&name) => {
+            Lookup::Exception(_)
+                if !on_class && matches!(name.as_str(), "split" | "subgroup" | "derive") =>
+            {
                 let args = call.args_vec();
                 return self.group_method(attr, &args, inferred).map(Some);
             }
@@ -179,7 +177,7 @@ impl Emitter<'_, '_> {
         inferred: RustType,
     ) -> Result<Option<Typed>> {
         let name = self.classes.mangled(self.defining, attr.attr());
-        let concrete = self.program.classes.concrete(Receivers::Union(union));
+        let concrete = self.classes.concrete(Receivers::Union(union));
         // A decorated method or a function held in an attribute is called
         // as a value, which the class of each member decides.
         let tagged = concrete.iter().any(|&class| {
@@ -201,7 +199,7 @@ impl Emitter<'_, '_> {
             .iter()
             .all(|&class| matches!(self.classes.lookup(class, &name), Lookup::Function { .. }));
         if !methods {
-            if resolve_exceptions::is_group_method(&name)
+            if matches!(name.as_str(), "split" | "subgroup" | "derive")
                 && concrete.iter().all(|&class| self.classes.is_group(class))
             {
                 let args = call.args_vec();
@@ -262,7 +260,7 @@ impl Emitter<'_, '_> {
 
     // Report whether an object of `class` can have a decorated or runtime-replaced method `name`.
     fn decorated(&self, class: &'static Class, name: &str) -> bool {
-        self.program.classes.family(class.index).any(|class| {
+        self.classes.family(class.index).any(|class| {
             matches!(
                 self.classes.lookup(class, name),
                 Lookup::Function { owner, role, .. }
@@ -283,7 +281,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Option<TokenStream>> {
         let holds = |lookup| matches!(lookup, Lookup::Instance | Lookup::Value { .. });
         let concrete = match selector {
-            Selector::Object(receivers) => self.program.classes.concrete(receivers),
+            Selector::Object(receivers) => self.classes.concrete(receivers),
             Selector::Class(classes) => classes.to_vec(),
         };
         if !concrete
@@ -445,7 +443,7 @@ impl Emitter<'_, '_> {
                 // `Self` of a class method names an object of the class that
                 // defines it, and `cls` can be a class that inherits from that.
                 let own = RustType::Object(own);
-                let base = self.program.classes.object(owner);
+                let base = self.classes.object(owner);
                 let narrows = expr::casts(own, base);
                 let value = if narrows {
                     quote!((#value).clone())
@@ -558,7 +556,7 @@ impl Emitter<'_, '_> {
         let object = if self.classes.is_metaclass(class) {
             RustType::Class
         } else {
-            self.program.classes.exact(class)
+            self.classes.exact(class)
         };
         self.first_parameter(node.range(), owned)
             .filter(|(_, ty)| *ty == object)
@@ -616,8 +614,7 @@ impl Emitter<'_, '_> {
                     return self.undeclared_class(&call, inferred).map(Some);
                 };
                 let receiver = if role == Role::Method {
-                    let owned =
-                        !sig.borrowed[0] || sig.params[0] != self.program.classes.exact(class);
+                    let owned = !sig.borrowed[0] || sig.params[0] != self.classes.exact(class);
                     Receiver::This(self.this(&attr, owned)?)
                 } else {
                     Receiver::None
@@ -677,7 +674,7 @@ impl Emitter<'_, '_> {
                 let (object, _) = self.this(&attr, false)?;
                 Ok(default_text(&object, text))
             }
-            Lookup::Exception(_) if resolve_exceptions::is_group_method(&name) => {
+            Lookup::Exception(_) if matches!(name.as_str(), "split" | "subgroup" | "derive") => {
                 let (object, _) = self.this(&attr, true)?;
                 let args = call.args_vec();
                 self.super_group_method(attr, &object, &args, inferred)
@@ -690,7 +687,7 @@ impl Emitter<'_, '_> {
 
     // Report whether a call calls a value that is a function.
     fn held_function(&self, call: CallNode<'_>) -> bool {
-        matches!(self.ty(&call.func()), Ok(RustType::Function))
+        matches!(self.ty(call.func()), Ok(RustType::Function))
     }
 
     // An override can return a narrower type than the method it replaces, and
@@ -726,6 +723,45 @@ impl Emitter<'_, '_> {
         Ok(Some(quote!(let object = #value;)))
     }
 
+    pub(in crate::codegen) fn construct_empty(
+        &mut self,
+        expr: ExprNode<'_>,
+        class: usize,
+        inferred: RustType,
+    ) -> Result<Typed> {
+        if let Some(meta) = self.classes.metaclass(class)
+            && let Lookup::Function { owner, role, .. } =
+                self.classes.lookup(meta, Dunder::Call.into())
+        {
+            self.call_later([class], &expr);
+            let Some(sig) = self.method_signature(owner, meta, Dunder::Call.into(), role) else {
+                return self.undeclared_class(&expr, inferred);
+            };
+            let label = self.classes.entries[class].name.clone();
+            let receiver = Receiver::This((class_values::program_class(class), RustType::Class));
+            let called = self.invoke_empty(&expr, sig, &label, &receiver)?;
+            return if called.1 == inferred {
+                Ok(called)
+            } else {
+                expr::checked(expr::boxed(called), inferred)
+            };
+        }
+        if self.classes.entries[class].enumeration.is_some() {
+            return self.member_by_value(&expr, &[], &[], class);
+        }
+        let (owner, role) = match self.classes.lookup(class, Dunder::Init.into()) {
+            Lookup::Function { owner, role, .. } => (owner, role),
+            Lookup::Instance => return Ok((new(class), self.classes.exact(class))),
+            Lookup::Exception(builtin) => return self.instantiate(class, builtin, &[]),
+            _ => return self.undeclared_class(&expr, inferred),
+        };
+        let Some(sig) = self.method_signature(owner, class, Dunder::Init.into(), role) else {
+            return self.undeclared_class(&expr, inferred);
+        };
+        let label = self.classes.entries[class].name.clone();
+        self.invoke_empty(&expr, sig, &label, &Receiver::New(class))
+    }
+
     pub(in crate::codegen) fn construct(
         &mut self,
         call: CallNode<'_>,
@@ -740,7 +776,7 @@ impl Emitter<'_, '_> {
             let Some(sig) = self.method_signature(owner, meta, Dunder::Call.into(), role) else {
                 return self.undeclared_class(&call, inferred);
             };
-            let label = self.classes.entries[class].statement.name.to_string();
+            let label = self.classes.entries[class].name.clone();
             let receiver = Receiver::This((class_values::program_class(class), RustType::Class));
             let called = self.invoke_on(call, sig, &label, &receiver)?;
             return if called.1 == inferred {
@@ -756,15 +792,15 @@ impl Emitter<'_, '_> {
         }
         let (owner, role) = match self.classes.lookup(class, Dunder::Init.into()) {
             Lookup::Function { owner, role, .. } => (owner, role),
-            Lookup::Instance if call.is_empty_args() => {
-                return Ok((new(class), self.program.classes.exact(class)));
+            Lookup::Instance if call.is_empty() => {
+                return Ok((new(class), self.classes.exact(class)));
             }
             Lookup::Instance => {
-                let name = self.classes.entries[class].statement.name.as_str();
+                let name = self.classes.entries[class].name.as_str();
                 let Some(checks) = self.pass_nothing(call, name, 0)? else {
                     return self.undeclared_class(&call, inferred);
                 };
-                let object = (new(class), self.program.classes.exact(class));
+                let object = (new(class), self.classes.exact(class));
                 return Ok(imports::guarded(Some(checks), object));
             }
             Lookup::Exception(builtin) => {
@@ -776,7 +812,7 @@ impl Emitter<'_, '_> {
         let Some(sig) = self.method_signature(owner, class, Dunder::Init.into(), role) else {
             return self.undeclared_class(&call, inferred);
         };
-        let label = self.classes.entries[class].statement.name.to_string();
+        let label = self.classes.entries[class].name.clone();
         self.invoke_on(call, sig, &label, &Receiver::New(class))
     }
 
@@ -789,7 +825,7 @@ impl Emitter<'_, '_> {
         class: usize,
         mut values: Vec<Typed>,
     ) -> Result<Typed> {
-        let object_ty = self.program.classes.exact(class);
+        let object_ty = self.classes.exact(class);
         let object = if sig.borrowed[0] && sig.params[0] == object_ty {
             receiver.clone()
         } else {

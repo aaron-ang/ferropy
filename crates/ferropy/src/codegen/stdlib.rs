@@ -13,11 +13,11 @@ use super::{
     operands::Operand,
     stored::Passing,
 };
-use crate::hir::dunder::Dunder;
-use crate::hir::resolve::InferredType;
-use crate::hir::span::{Span, Spanned};
-use crate::library::{self, Conversion, Function, Item, Kind, Parameter};
-use crate::rust_type::RustType;
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::library::{self, Conversion, Function, Item, Kind, Parameter};
+use ferropy_hir::query::TypedNode;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::{Span, Spanned};
 
 // The runtime item at `path`, relative to `rt`.
 fn runtime_path(path: &str) -> TokenStream {
@@ -106,14 +106,14 @@ fn returned(called: Typed, inferred: RustType) -> Result<Typed> {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit a call of a function that the runtime provides, guarded by the
     // module that the call reads through. A call that unpacks its arguments
     // binds them as a function value does.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn library_function_call(
         &mut self,
-        node: &(impl Spanned + InferredType),
+        node: &(impl Spanned + Into<TypedNode> + Copy),
         target: &Operand,
         args: Vec<Operand<'_>>,
         keywords: Vec<KeywordArg<'_>>,

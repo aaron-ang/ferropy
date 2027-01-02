@@ -75,6 +75,7 @@ pub(crate) trait Spanned {
         self.span().start()
     }
 
+    #[allow(dead_code)]
     fn end(&self) -> Offset {
         self.span().end()
     }

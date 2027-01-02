@@ -10,13 +10,11 @@ use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::operators::{self, Operation};
 use super::{Emitter, Unsupported};
-use crate::hir::dunder::Dunder;
-use crate::hir::span::Spanned;
-use crate::{
-    analysis::operators as analysis_operators,
-    hir::ops::HirOperator,
-    rust_type::{self, Class, RustType},
-};
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::ops::HirOperator;
+use ferropy_hir::query::OperatorOperation;
+use ferropy_hir::rust_type::{self, Class, RustType};
+use ferropy_hir::span::Spanned;
 
 // A function that folds the items of an iterable into a start with an operator.
 pub(super) struct Fold {
@@ -50,7 +48,7 @@ impl Fold {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit a call of `list`, `tuple`, `any` or `all`.
     pub(super) fn iterable_builtin(
         &mut self,
@@ -233,7 +231,7 @@ impl Emitter<'_, '_> {
             self.iterable_source_operand(iterable, &format_ident!("iterable"), false)?;
         let operation = Operation {
             range: node.range(),
-            kind: analysis_operators::Operation::Binary(fold.operator),
+            kind: OperatorOperation::Binary(fold.operator),
         };
         if !self.keeps_type(operation, start_ty, object, object)
             || !self.keeps_type(operation, object, object, object)

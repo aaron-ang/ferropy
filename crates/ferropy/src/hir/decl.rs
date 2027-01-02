@@ -99,6 +99,7 @@ pub(crate) fn annotation_type(ctx: &Context<'_, '_>, annotation: &Expr) -> Resul
     Ok(RustType::Callable(Callable::intern(params, returns)))
 }
 
+#[allow(dead_code)]
 pub(crate) fn annotation_node_type(
     ctx: &Context<'_, '_>,
     annotation: ExprNode<'_>,

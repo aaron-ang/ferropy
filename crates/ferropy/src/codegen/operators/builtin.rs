@@ -14,16 +14,12 @@ use super::{
     },
     Operand, Operation,
 };
-use crate::{
-    analysis::{
-        operators::{Builtin, Side},
-        ownership::Operations,
-    },
-    hir::ops::HirOperator::{self, Add, Div, FloorDiv, Mod, Mult, Pow, Sub},
-    rust_type::RustType::{self, Bool, Complex, Dict, F64, List},
-};
+use ferropy_hir::ops::HirOperator::{self, Add, Div, FloorDiv, Mod, Mult, Pow, Sub};
+use ferropy_hir::ops::{BuiltinOp as Builtin, Side};
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::rust_type::RustType::{self, Bool, Complex, Dict, F64, List};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit `builtin` on two evaluated operands, each of which the code uses once.
     // An object among them counts repetitions, or gives a list or a dict its
     // items.

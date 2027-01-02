@@ -7,9 +7,8 @@ use super::{
     Emitter, Shared,
     expr::{self, Typed},
 };
-use crate::hir::decl::{HirLiteral, HirModule};
-use crate::hir::resolve::call_free;
-use crate::rust_type::RustType;
+use ferropy_hir::decl::{HirLiteral, HirModule};
+use ferropy_hir::rust_type::RustType;
 
 #[derive(Clone)]
 pub(super) struct Constant {
@@ -36,13 +35,13 @@ fn render_literal(literal: &HirLiteral) -> (TokenStream, TokenStream, RustType) 
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // A Final literal can be constant only if no code can read it before binding.
     pub(super) fn find_constants(&mut self, hir_module: &HirModule) {
         let inert_end = hir_module
             .reachable
             .iter()
-            .take_while(|&&stmt| call_free::inert(self.program, self.module, self.arena.stmt(stmt)))
+            .take_while(|&&stmt| self.frontend.inert(self.module, stmt))
             .count();
         let mut slot = 0;
         for global in &hir_module.globals {

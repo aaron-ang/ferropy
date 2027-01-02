@@ -13,14 +13,15 @@ use super::{
     expr::{self, Typed},
     imports,
 };
-use crate::hir::dunder::Dunder;
-use crate::hir::span::{Offset, Span, Spanned};
-use crate::hir::{
-    nodes::{CallNode, ClassDefNode, FunctionDefNode, NameNode},
+use ferropy_hir::dunder::{Dunder, SpecialAttr};
+use ferropy_hir::rust_type::{Receivers, RustType};
+use ferropy_hir::span::{Offset, Span, Spanned};
+use ferropy_hir::{
+    metadata::ClassBase as Base,
     ops::HirPythonVersion,
-    resolve::{Base, Lookup, Role},
+    query::{HirLookup as Lookup, Role},
+    syntax::{CallNode, ClassDefNode, FunctionDefNode, NameNode},
 };
-use crate::rust_type::{Receivers, RustType};
 
 // A value that the body of a class statement binds.
 pub(super) struct Bound<'c> {
@@ -30,7 +31,7 @@ pub(super) struct Bound<'c> {
     pub(super) ty: RustType,
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Call `__set_name__` on each value of `bound` whose class has that method.
     // The body of the class at `class` bound them. Python takes every value
     // before the first call, and holds them until the class statement ends, so a
@@ -90,7 +91,7 @@ impl Emitter<'_, '_> {
         let Some(receivers) = receivers else {
             return self.check_unnamed(name, *ty).map(|()| None);
         };
-        let mut family = self.program.classes.concrete(receivers).into_iter();
+        let mut family = self.classes.concrete(receivers).into_iter();
         if !family.any(|concrete| self.classes.defined(concrete, Dunder::SetName).is_some()) {
             return Ok(None);
         }
@@ -127,10 +128,11 @@ impl Emitter<'_, '_> {
             receivers,
             |scope, concrete, object| {
                 let nothing = (quote!(()), RustType::None);
-                let Some((definer, def)) = scope.classes.defined(concrete, Dunder::SetName) else {
+                let Some((definer, def)) = scope.classes.defined_fn(concrete, Dunder::SetName)
+                else {
                     return Ok(nothing);
                 };
-                if !scope.accepts_name(definer, FunctionDefNode::from_ast(def), owner) {
+                if !scope.accepts_name(definer, scope.syntax.function_def(def), owner) {
                     return Err(unaccepted());
                 }
                 scope.call_later([owner], &range);
@@ -152,7 +154,7 @@ impl Emitter<'_, '_> {
                     return scope.undeclared_class(&range, RustType::None);
                 };
                 let code = if wraps {
-                    let names = |class: usize| scope.classes.entries[class].statement.name.as_str();
+                    let names = |class: usize| scope.classes.entries[class].name.as_str();
                     let message = format!(
                         "Error calling __set_name__ on '{}' instance '{key}' in '{}'",
                         names(concrete),
@@ -235,7 +237,10 @@ impl Emitter<'_, '_> {
         class: ClassDefNode<'_>,
         body: TokenStream,
     ) -> Result<()> {
-        let index = self.classes.defined_by(&self.model, class.as_ast());
+        let index = self
+            .classes
+            .defined_by(class.handle())
+            .expect("class statement must be registered");
         let name = Dunder::InitSubclass.into();
         let Lookup::Function {
             owner,
@@ -251,10 +256,18 @@ impl Emitter<'_, '_> {
             self.undeclared_class(&class.name_range(), RustType::None)?;
             return Ok(());
         };
-        let call = class.init_subclass_call();
-        let label = format!("{}.{name}", self.classes.entries[owner].statement.name);
-        let (code, _): Typed =
-            self.invoke_on(call.as_node(), sig, &label, &Receiver::Statement(body))?;
+        let keywords: Vec<_> = class
+            .keywords()
+            .filter(|kw| kw.arg() != Some("metaclass"))
+            .collect();
+        let label = format!("{}.{name}", self.classes.entries[owner].name);
+        let (code, _): Typed = self.invoke_keywords(
+            class.name_range().start(),
+            &keywords,
+            sig,
+            &label,
+            &Receiver::Statement(body),
+        )?;
         self.push(code);
         Ok(())
     }
@@ -299,16 +312,18 @@ impl Emitter<'_, '_> {
                 _ => {}
             }
         }
+        let module_attr = SpecialAttr::Module.as_str();
+        let qualname_attr = SpecialAttr::QualName.as_str();
         let mut ns_inserts = Vec::new();
         ns_inserts.push(quote! {
             namespace.set(
-                rt::Value::Str("__module__".to_owned()),
+                rt::Value::Str(#module_attr.to_owned()),
                 rt::Value::Str(#module_name.to_owned()),
             )?;
         });
         ns_inserts.push(quote! {
             namespace.set(
-                rt::Value::Str("__qualname__".to_owned()),
+                rt::Value::Str(#qualname_attr.to_owned()),
                 rt::Value::Str(#cls_name.to_owned()),
             )?;
         });

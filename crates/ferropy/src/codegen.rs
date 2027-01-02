@@ -45,6 +45,7 @@ mod patterns;
 mod projection;
 mod protocols;
 mod recovery;
+mod resolve_view;
 mod scope;
 mod sequence;
 mod sets;
@@ -69,14 +70,14 @@ pub(crate) use crate::emit::{Request, explain, free_threaded, sources};
 
 use self::module::{declare_globals, emit_module, identifiers, reads_functions, runtime_imports};
 use self::state::{Emitter, Shared, Signature};
-use crate::analysis::ownership::Operations;
-use crate::hir::arena::NodeArena;
-use crate::hir::decl::HirProgram;
-use crate::hir::dunder::Dunder;
-use crate::hir::ops::HirPythonVersion;
-use crate::hir::resolve::{Classes, Program};
-use crate::hir::span::{Span, Spanned};
-use crate::syntax;
+use ferropy_hir::decl::HirProgram;
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::frontend::Frontend;
+use ferropy_hir::metadata::ProgramMeta;
+use ferropy_hir::ops::HirPythonVersion;
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::span::{Span, Spanned};
+use ferropy_hir::syntax::SyntaxArena;
 
 // A statement the emitter cannot translate, for a reason the strict gate
 // cannot see: the types of its operands or the names bound before it.
@@ -84,7 +85,7 @@ use crate::syntax;
 pub(crate) struct Unsupported {
     pub(crate) range: Span,
     pub(crate) code: &'static str,
-    pub(crate) construct: syntax::Unsupported,
+    pub(crate) construct: ferropy_hir::Unsupported,
 }
 
 impl Unsupported {
@@ -111,7 +112,7 @@ impl Unsupported {
         anyhow::Error::new(Self {
             range: node.range(),
             code,
-            construct: syntax::Unsupported::new(construct, planned),
+            construct: ferropy_hir::Unsupported::new(construct, planned),
         })
     }
 }
@@ -163,18 +164,28 @@ fn release(version: HirPythonVersion) -> TokenStream {
     quote!(const PYTHON: rt::Python = rt::Python::#release;)
 }
 
-pub(crate) fn emit<'db>(
-    program: &Program<'db>,
-    classes: &Classes<'_, 'db>,
+#[allow(clippy::too_many_lines)]
+pub(crate) fn emit(
+    frontend: &dyn Frontend,
+    program: &ProgramMeta,
     hir: &HirProgram,
-    arena: &NodeArena<'_>,
-    python_version: HirPythonVersion,
+    syntax: &SyntaxArena,
     gated: Vec<Vec<Span>>,
     kind: Crate,
 ) -> Result<Emission> {
+    let classes = &program.classes;
+    let python_version = program.python_version;
     let mut shared = Shared::new(program, classes, gated, kind);
     for index in 0..hir.modules.len() {
-        let mut emitter = Emitter::new(program, index, classes, arena, &mut shared, HashMap::new());
+        let mut emitter = Emitter::new(
+            frontend,
+            program,
+            index,
+            classes,
+            syntax,
+            &mut shared,
+            HashMap::new(),
+        );
         let hir_module = &hir.modules[index];
         if !hir_module.cyclic {
             emitter.find_constants(hir_module);
@@ -191,11 +202,12 @@ pub(crate) fn emit<'db>(
         let mut emitted = Vec::new();
         for index in 0..hir.modules.len() {
             emitted.push(emit_module(
+                frontend,
                 program,
                 index,
                 classes,
                 hir,
-                arena,
+                syntax,
                 &mut shared,
             )?);
         }

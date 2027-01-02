@@ -7,15 +7,12 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 
 use super::{CALL, copy_key, method_key};
-use crate::{
-    codegen::{Shared, Signature, coroutines, expr, stored},
-    hir::{
-        dunder::Dunder,
-        ops::{self, HirPythonVersion},
-        resolve::{Classes, Lookup, Program, Role},
-    },
-    rust_type::RustType,
-};
+use crate::codegen::{Shared, Signature, coroutines, expr, stored};
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::metadata::{ClassTable as Classes, ProgramMeta as Program};
+use ferropy_hir::ops::HirPythonVersion;
+use ferropy_hir::query::{HirLookup as Lookup, Role};
+use ferropy_hir::rust_type::RustType;
 
 // Emit the `derive` hook for a subclass of `BaseExceptionGroup` that overrides
 // `derive`.
@@ -33,7 +30,7 @@ pub(super) fn derive(classes: &Classes, shared: &Shared, index: usize) -> Result
     };
     let owner_class = &classes.entries[owner];
     let key = copy_key(
-        method_key(&owner_class.statement.name, "derive", Role::Method),
+        method_key(&owner_class.name, "derive", Role::Method),
         owner,
         index,
     );
@@ -77,7 +74,7 @@ pub(super) fn hook<'a>(
     index: usize,
     name: Dunder,
 ) -> Option<&'a Signature> {
-    let defining = classes.method_owner(index, name)?;
+    let defining = classes.method_owner(index, name.into())?;
     let owner = &classes.entries[defining];
     let key = method_key(&owner.key, name.into(), Role::Method);
     shared.signatures[owner.module].get(&copy_key(key, defining, index))
@@ -105,7 +102,7 @@ pub(super) fn callable(classes: &Classes, shared: &Shared, index: usize) -> Opti
     if !shared.called.contains(&index) {
         return None;
     }
-    let (defining, _) = classes.defined(index, Dunder::Call)?;
+    let defining = classes.defined(index, Dunder::Call)?;
     let owner = &classes.entries[defining];
     let key = method_key(&owner.key, CALL, Role::Method);
     let global = (owner.module, stored::value_key(&key));
@@ -282,9 +279,7 @@ pub(super) fn conversion(
             });
         }
     }
-    let model = &program.modules[classes.entries[index].module].model;
-    let db = model.db();
-    let python = ops::from_python_version(model.program_file().program(db).python_version(db));
+    let python = program.python_version;
     // `int` uses `__trunc__` last, until Python 3.14.
     let lacks = |dunder| classes.defined(index, dunder).is_none();
     if python < HirPythonVersion::PY314

@@ -6,11 +6,12 @@
 //! without importing `ruff_python_ast` or adding AST methods to the `Frontend`
 //! trait.
 
+use std::collections::HashMap;
+
 use la_arena::Arena;
 
-use crate::expr::{
-    ExprId, HirConversion, HirExpr, HirExprNode, HirFStringPart, HirNumber, HirSingleton,
-};
+use crate::expr::{ExprId, HirConversion, HirExpr, HirExprNode, HirFStringPart};
+pub use crate::expr::{HirNumber, HirSingleton};
 use crate::handles::{
     AliasHandle, AssertHandle, AssignHandle, AttrHandle, AugAssignHandle, AwaitHandle, BinOpHandle,
     BoolOpHandle, BytesHandle, CallHandle, ClassDefHandle, CompareHandle, ComprehensionHandle,
@@ -23,6 +24,7 @@ use crate::handles::{
     WhileHandle, WithHandle, WithItemHandle, YieldFromHandle, YieldHandle,
 };
 use crate::ops::{HirBoolOp, HirCmpOp, HirOperator, HirUnaryOp};
+use crate::query::TypedNode;
 use crate::span::{Offset, Span, Spanned};
 
 /// Owned, `'static` syntax arena populated in lockstep with the frontend's
@@ -31,6 +33,7 @@ use crate::span::{Offset, Span, Spanned};
 pub struct SyntaxArena {
     pub exprs: Vec<ExprData>,
     pub names: Vec<NameData>,
+    pub name_exprs: HashMap<u32, ExprHandle>,
     pub attrs: Vec<AttrData>,
     pub calls: Vec<CallData>,
     pub starred: Vec<StarredData>,
@@ -72,6 +75,8 @@ pub struct SyntaxArena {
     pub strings: Vec<String>,
     pub bytes: Vec<Vec<u8>>,
     pub yield_froms: Vec<ExprHandle>,
+    pub yields: Vec<Option<ExprHandle>>,
+    pub awaits: Vec<ExprHandle>,
 }
 
 /// Lowered syntax payload for an [`ExprHandle`].
@@ -215,7 +220,7 @@ pub struct StarredData {
 #[derive(Clone, Debug)]
 pub struct LambdaData {
     pub posonly_count: usize,
-    pub non_variadic_params: Vec<ParameterHandle>,
+    pub non_variadic_params: Vec<ParamWithDefaultHandle>,
     pub body: ExprHandle,
 }
 
@@ -229,6 +234,7 @@ pub struct FunctionDefData {
     pub parameters: Vec<ParameterHandle>,
     pub all_params: Vec<(ParameterHandle, bool)>,
     pub non_variadic_defaults: Vec<ExprHandle>,
+    pub non_variadic_param_defaults: Vec<Option<ExprHandle>>,
     pub signature_annotations: Vec<ExprHandle>,
     pub setter_annotation: Option<ExprHandle>,
 }
@@ -443,6 +449,11 @@ pub struct AugAssignData {
 #[derive(Clone, Debug, Default)]
 pub enum StmtData {
     Assign(AssignHandle),
+    AnnAssign {
+        target: ExprHandle,
+        annotation: ExprHandle,
+        value: Option<ExprHandle>,
+    },
     FunctionDef(FunctionDefHandle),
     Import(ImportHandle),
     ImportFrom(ImportFromHandle),
@@ -729,6 +740,204 @@ impl SyntaxArena {
             handle,
         }
     }
+
+    #[must_use]
+    pub const fn starred(&self, handle: StarredHandle) -> StarredNode<'_> {
+        StarredNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn lambda(&self, handle: LambdaHandle) -> LambdaNode<'_> {
+        LambdaNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub fn expr_for_name(&self, handle: NameHandle) -> Option<ExprNode<'_>> {
+        self.name_exprs
+            .get(&handle.raw_id())
+            .map(|&expr| ExprNode::new(self, expr))
+    }
+
+    #[must_use]
+    pub const fn list_comp(&self, handle: ListCompHandle) -> ListCompNode<'_> {
+        ListCompNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn set_comp(&self, handle: SetCompHandle) -> SetCompNode<'_> {
+        SetCompNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn dict_comp(&self, handle: DictCompHandle) -> DictCompNode<'_> {
+        DictCompNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn generator(&self, handle: GeneratorHandle) -> GeneratorNode<'_> {
+        GeneratorNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn r#for(&self, handle: ForHandle) -> ForNode<'_> {
+        ForNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn r#while(&self, handle: WhileHandle) -> WhileNode<'_> {
+        WhileNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn raise(&self, handle: RaiseHandle) -> RaiseNode<'_> {
+        RaiseNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn assert(&self, handle: AssertHandle) -> AssertNode<'_> {
+        AssertNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn r#try(&self, handle: TryHandle) -> TryNode<'_> {
+        TryNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn with(&self, handle: WithHandle) -> WithNode<'_> {
+        WithNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn except_handler(&self, handle: ExceptHandlerHandle) -> ExceptHandlerNode<'_> {
+        ExceptHandlerNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn named_expr(&self, handle: NamedExprHandle) -> NamedExprNode<'_> {
+        NamedExprNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn bool_op(&self, handle: BoolOpHandle) -> BoolOpNode<'_> {
+        BoolOpNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn subscript(&self, handle: SubscriptHandle) -> SubscriptNode<'_> {
+        SubscriptNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn assign(&self, handle: AssignHandle) -> AssignNode<'_> {
+        AssignNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub const fn aug_assign(&self, handle: AugAssignHandle) -> AugAssignNode<'_> {
+        AugAssignNode {
+            arena: self,
+            handle,
+        }
+    }
+
+    #[must_use]
+    pub fn string_value(&self, handle: StringHandle) -> &str {
+        &self.strings[handle.raw_id() as usize]
+    }
+
+    #[must_use]
+    pub fn bytes_value(&self, handle: BytesHandle) -> &[u8] {
+        &self.bytes[handle.raw_id() as usize]
+    }
+
+    #[must_use]
+    pub fn yield_from_value(&self, handle: YieldFromHandle) -> ExprNode<'_> {
+        self.expr(self.yield_froms[handle.raw_id() as usize])
+    }
+
+    #[must_use]
+    pub fn yield_value(&self, handle: YieldHandle) -> Option<ExprNode<'_>> {
+        self.yields[handle.raw_id() as usize].map(|e| self.expr(e))
+    }
+
+    #[must_use]
+    pub fn await_value(&self, handle: AwaitHandle) -> ExprNode<'_> {
+        self.expr(self.awaits[handle.raw_id() as usize])
+    }
+
+    /// Return the signed integer literal value of `expr`, if it is one (including unary `+`/`-`).
+    #[must_use]
+    pub fn signed_literal(&self, handle: ExprHandle) -> Option<i64> {
+        let (literal, negative) = match &self.exprs[handle.raw_id() as usize].kind {
+            ExprKind::UnaryOp {
+                op: op @ (HirUnaryOp::USub | HirUnaryOp::UAdd),
+                operand,
+                ..
+            } => (*operand, *op == HirUnaryOp::USub),
+            _ => (handle, false),
+        };
+        let ExprKind::Number(HirNumber::Int { value, text }) =
+            &self.exprs[literal.raw_id() as usize].kind
+        else {
+            return None;
+        };
+        if negative && text.parse::<u64>().ok() == Some(i64::MIN.unsigned_abs()) {
+            return Some(i64::MIN);
+        }
+        value.map(|v| if negative { -v } else { v })
+    }
 }
 
 fn lower_fstring_parts(
@@ -825,6 +1034,103 @@ define_node_view!(SubscriptNode, SubscriptHandle);
 define_node_view!(AssignNode, AssignHandle);
 define_node_view!(AugAssignNode, AugAssignHandle);
 define_node_view!(StmtNode, StmtHandle);
+
+impl<'a> From<&ExprNode<'a>> for ExprNode<'a> {
+    fn from(node: &ExprNode<'a>) -> Self {
+        *node
+    }
+}
+
+impl From<ExprNode<'_>> for TypedNode {
+    fn from(n: ExprNode<'_>) -> Self {
+        Self::Expr(n.handle)
+    }
+}
+impl From<&ExprNode<'_>> for TypedNode {
+    fn from(n: &ExprNode<'_>) -> Self {
+        Self::Expr(n.handle)
+    }
+}
+impl From<NameNode<'_>> for TypedNode {
+    fn from(n: NameNode<'_>) -> Self {
+        Self::Name(n.handle)
+    }
+}
+impl From<&NameNode<'_>> for TypedNode {
+    fn from(n: &NameNode<'_>) -> Self {
+        Self::Name(n.handle)
+    }
+}
+impl From<AttrNode<'_>> for TypedNode {
+    fn from(n: AttrNode<'_>) -> Self {
+        Self::Attr(n.handle)
+    }
+}
+impl From<&AttrNode<'_>> for TypedNode {
+    fn from(n: &AttrNode<'_>) -> Self {
+        Self::Attr(n.handle)
+    }
+}
+impl From<CallNode<'_>> for TypedNode {
+    fn from(n: CallNode<'_>) -> Self {
+        Self::Call(n.handle)
+    }
+}
+impl From<&CallNode<'_>> for TypedNode {
+    fn from(n: &CallNode<'_>) -> Self {
+        Self::Call(n.handle)
+    }
+}
+impl From<LambdaNode<'_>> for TypedNode {
+    fn from(n: LambdaNode<'_>) -> Self {
+        Self::Lambda(n.handle)
+    }
+}
+impl From<&LambdaNode<'_>> for TypedNode {
+    fn from(n: &LambdaNode<'_>) -> Self {
+        Self::Lambda(n.handle)
+    }
+}
+impl From<FunctionDefNode<'_>> for TypedNode {
+    fn from(n: FunctionDefNode<'_>) -> Self {
+        Self::FunctionDef(n.handle)
+    }
+}
+impl From<&FunctionDefNode<'_>> for TypedNode {
+    fn from(n: &FunctionDefNode<'_>) -> Self {
+        Self::FunctionDef(n.handle)
+    }
+}
+impl From<ParamWithDefaultNode<'_>> for TypedNode {
+    fn from(n: ParamWithDefaultNode<'_>) -> Self {
+        Self::ParamWithDefault(n.handle)
+    }
+}
+impl From<&ParamWithDefaultNode<'_>> for TypedNode {
+    fn from(n: &ParamWithDefaultNode<'_>) -> Self {
+        Self::ParamWithDefault(n.handle)
+    }
+}
+impl From<AliasNode<'_>> for TypedNode {
+    fn from(n: AliasNode<'_>) -> Self {
+        Self::Alias(n.handle)
+    }
+}
+impl From<&AliasNode<'_>> for TypedNode {
+    fn from(n: &AliasNode<'_>) -> Self {
+        Self::Alias(n.handle)
+    }
+}
+impl From<ExceptHandlerNode<'_>> for TypedNode {
+    fn from(n: ExceptHandlerNode<'_>) -> Self {
+        Self::ExceptHandler(n.handle)
+    }
+}
+impl From<&ExceptHandlerNode<'_>> for TypedNode {
+    fn from(n: &ExceptHandlerNode<'_>) -> Self {
+        Self::ExceptHandler(n.handle)
+    }
+}
 
 /// Pattern view over [`SyntaxArena`].
 pub enum HirPattern<'a> {
@@ -1033,6 +1339,11 @@ impl<'a> ExprNode<'a> {
     }
 
     #[must_use]
+    pub fn signed_literal(self) -> Option<i64> {
+        self.arena.signed_literal(self.handle)
+    }
+
+    #[must_use]
     pub fn is_call(self) -> bool {
         matches!(self.data().kind, ExprKind::Call(_))
     }
@@ -1142,11 +1453,6 @@ impl<'a> CallNode<'a> {
     }
 
     #[must_use]
-    pub fn is_empty_args(self) -> bool {
-        self.data().args.is_empty()
-    }
-
-    #[must_use]
     pub fn has_keywords(self) -> bool {
         !self.data().keywords.is_empty()
     }
@@ -1176,13 +1482,11 @@ impl<'a> CallNode<'a> {
     }
 
     #[must_use]
-    pub fn single_starred_arg(self) -> Option<ExprNode<'a>> {
+    pub fn single_starred_arg(self) -> Option<StarredNode<'a>> {
         let [arg] = self.data().args.as_slice() else {
             return None;
         };
-        ExprNode::new(self.arena, *arg)
-            .as_starred()
-            .map(StarredNode::value)
+        ExprNode::new(self.arena, *arg).as_starred()
     }
 
     pub fn keywords(self) -> impl Iterator<Item = KeywordNode<'a>> + 'a {
@@ -1214,12 +1518,13 @@ impl<'a> LambdaNode<'a> {
         self.data().posonly_count
     }
 
-    pub fn non_variadic_params(self) -> impl Iterator<Item = ParameterNode<'a>> + 'a {
-        let arena = self.arena;
+    #[must_use]
+    pub fn non_variadic_params(self) -> Vec<ParamWithDefaultNode<'a>> {
         self.data()
             .non_variadic_params
             .iter()
-            .map(move |&h| ParameterNode::new(arena, h))
+            .map(|&h| ParamWithDefaultNode::new(self.arena, h))
+            .collect()
     }
 
     #[must_use]
@@ -1271,12 +1576,13 @@ impl<'a> FunctionDefNode<'a> {
         self.data().returns.map(|h| ExprNode::new(self.arena, h))
     }
 
-    pub fn parameters(self) -> impl Iterator<Item = ParameterNode<'a>> + 'a {
-        let arena = self.arena;
+    #[must_use]
+    pub fn parameters(self) -> Vec<ParameterNode<'a>> {
         self.data()
             .parameters
             .iter()
-            .map(move |&h| ParameterNode::new(arena, h))
+            .map(|&h| ParameterNode::new(self.arena, h))
+            .collect()
     }
 
     pub fn all_params_with_variadic_flag(
@@ -1287,6 +1593,14 @@ impl<'a> FunctionDefNode<'a> {
             .all_params
             .iter()
             .map(move |&(h, variadic)| (ParameterNode::new(arena, h), variadic))
+    }
+
+    pub fn non_variadic_param_defaults(self) -> impl Iterator<Item = Option<ExprNode<'a>>> + 'a {
+        let arena = self.arena;
+        self.data()
+            .non_variadic_param_defaults
+            .iter()
+            .map(move |d| d.map(|h| ExprNode::new(arena, h)))
     }
 
     pub fn signature_annotations(self) -> impl Iterator<Item = ExprNode<'a>> + 'a {
@@ -1622,6 +1936,15 @@ impl<'a> MatchMapNode<'a> {
             .iter()
             .map(|&h| PatternNode::new(self.arena, h))
             .collect()
+    }
+
+    pub fn key_pattern_pairs(self) -> impl Iterator<Item = (ExprNode<'a>, PatternNode<'a>)> + 'a {
+        let arena = self.arena;
+        self.data()
+            .keys
+            .iter()
+            .zip(&self.data().patterns)
+            .map(move |(&k, &p)| (ExprNode::new(arena, k), PatternNode::new(arena, p)))
     }
 
     #[must_use]
@@ -2068,6 +2391,30 @@ impl<'a> StmtNode<'a> {
     }
 
     #[must_use]
+    pub fn is_assignment(self) -> bool {
+        matches!(
+            self.data(),
+            StmtData::Assign(_) | StmtData::AnnAssign { .. }
+        )
+    }
+
+    #[must_use]
+    pub fn as_ann_assign(self) -> Option<(ExprNode<'a>, ExprNode<'a>, Option<ExprNode<'a>>)> {
+        match self.data() {
+            StmtData::AnnAssign {
+                target,
+                annotation,
+                value,
+            } => Some((
+                ExprNode::new(self.arena, *target),
+                ExprNode::new(self.arena, *annotation),
+                value.map(|h| ExprNode::new(self.arena, h)),
+            )),
+            _ => None,
+        }
+    }
+
+    #[must_use]
     pub fn as_assign(self) -> Option<AssignNode<'a>> {
         match self.data() {
             StmtData::Assign(h) => Some(AssignNode::new(self.arena, *h)),
@@ -2105,8 +2452,13 @@ impl<'a> StmtNode<'a> {
     }
 
     #[must_use]
-    pub fn assign_call_args(self) -> Option<Vec<ExprNode<'a>>> {
+    pub fn assign_call_args(self) -> Option<(ExprNode<'a>, Vec<ExprNode<'a>>)> {
         let assign = self.as_assign()?;
-        Some(assign.value().as_call()?.args_vec())
+        let call = assign.value().as_call()?;
+        let args = call
+            .args()
+            .chain(call.keywords().map(KeywordNode::value))
+            .collect();
+        Some((call.func(), args))
     }
 }

@@ -17,9 +17,11 @@ use crate::codegen::{self, Emission, Unsupported};
 use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Rejection, Report};
 use crate::hir::decl::{self, HirProgram};
+use crate::hir::metadata as hir_metadata;
 use crate::hir::ops;
 use crate::hir::resolve::{
     self, File, Module, ModuleName, Program, PythonVersion, Root, SystemPath, SystemPathBuf,
+    frontend::ResolveFrontend,
 };
 use crate::hir::span::{Span, SpanExt};
 use crate::python_version::Environment;
@@ -201,11 +203,14 @@ pub(crate) fn check(program: &Program<'_>, db: &TranspilerDb, kind: Crate) -> Re
         // Emitter rejections report like the gate's. Any other emitter error
         // means the gate missed a construct. ty's warnings show with them.
         let mut report = Report::from_ty_all(program.modules.iter().map(|module| &module.model));
-        let (hir, arena) = decl::lower(program, &classes, kind.is_library());
+        let (hir, mut arena) = decl::lower(program, &classes, kind.is_library());
         let gated = vec![Vec::new(); program.modules.len()];
         let python_version = ops::from_python_version(db.program().python_version(db));
+        let meta = hir_metadata::build(program, &classes, &mut arena, python_version);
+        arena.finalize_syntax();
+        let frontend = ResolveFrontend::new(program, &classes, &arena);
         let Emission { code, rejected, .. } =
-            codegen::emit(program, &classes, &hir, &arena, python_version, gated, kind).context(
+            codegen::emit(&frontend, &meta, &hir, arena.syntax(), gated, kind).context(
                 "internal error: the strict gate accepted a program that the emitter rejects",
             )?;
         if rejected.is_empty() {
@@ -226,7 +231,7 @@ pub(crate) fn check(program: &Program<'_>, db: &TranspilerDb, kind: Crate) -> Re
     {
         return Ok(Checked::Rejected(report, None, None));
     }
-    let (hir, arena) = decl::lower(program, &classes, kind.is_library());
+    let (hir, mut arena) = decl::lower(program, &classes, kind.is_library());
     let gated = program
         .modules
         .iter()
@@ -238,9 +243,12 @@ pub(crate) fn check(program: &Program<'_>, db: &TranspilerDb, kind: Crate) -> Re
         })
         .collect();
     let python_version = ops::from_python_version(db.program().python_version(db));
+    let meta = hir_metadata::build(program, &classes, &mut arena, python_version);
+    arena.finalize_syntax();
+    let frontend = ResolveFrontend::new(program, &classes, &arena);
     let Emission {
         rejected, silenced, ..
-    } = codegen::emit(program, &classes, &hir, &arena, python_version, gated, kind)
+    } = codegen::emit(&frontend, &meta, &hir, arena.syntax(), gated, kind)
         .context("internal error: the emitter failed outside the code the gate rejected")?;
     add(&mut report, rejected);
     Ok(Checked::Rejected(

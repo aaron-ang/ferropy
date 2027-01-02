@@ -10,7 +10,7 @@ use crate::{
         classes::{Member, MemberKind, Role},
         decorators, managers,
     },
-    hir::dunder::Dunder,
+    hir::dunder::{Dunder, SpecialAttr},
     marker,
     rust_type::{self, RustType},
     syntax::{self, Unsupported},
@@ -319,7 +319,7 @@ impl<'a> Validator<'a, '_> {
                     }
                     self.check_method_result(index, member, def, role);
                 }
-                _ if special && !matches!(member.name.as_str(), "__slots__" | "__match_args__") => {
+                _ if special && !SpecialAttr::is_class_binding(&member.name) => {
                     let construct = format!("binding `{}` in a class body", member.name);
                     self.unsupported(member.range, &Unsupported::new(construct, true));
                 }

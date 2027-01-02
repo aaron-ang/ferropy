@@ -18,6 +18,7 @@ use super::span::{Span, SpanExt};
 /// subexpressions (children are stored as leaf nodes carrying their AST
 /// handle). Used when an expression emitter has only a raw `&Expr` without
 /// an enclosing [`HirBody`](super::body::HirBody).
+#[allow(dead_code)]
 pub(crate) fn lower_shallow<'a>(
     nodes_arena: &mut NodeArena<'a>,
     arena: &mut Arena<HirExprNode>,
@@ -59,6 +60,7 @@ pub(crate) fn lower_expr<'a>(
     })
 }
 
+#[allow(dead_code)]
 fn alloc_leaf<'a>(
     nodes_arena: &mut NodeArena<'a>,
     arena: &mut Arena<HirExprNode>,

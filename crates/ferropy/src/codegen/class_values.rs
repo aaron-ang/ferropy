@@ -13,12 +13,13 @@ use super::functions::boundary;
 use super::operands::{CallSite, Operand};
 use super::projection::Consumption;
 use super::{Emitter, Shared, stmt};
-use crate::hir::dunder::Dunder;
-use crate::hir::resolve::{Classes, Lookup, Role};
-use crate::hir::span::Spanned;
-use crate::rust_type::RustType;
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::metadata::ClassTable as Classes;
+use ferropy_hir::query::{HirLookup as Lookup, Role};
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // The class value that `name` reads where it names a class rather than a
     // variable.
     pub(super) fn class_reference(&mut self, name: &Operand) -> Result<Option<Typed>> {
@@ -267,15 +268,15 @@ impl Emitter<'_, '_> {
                 .collect(),
             _ => ty
                 .receivers()
-                .map_or_default(|receivers| self.program.classes.concrete(receivers)),
+                .map_or_default(|receivers| self.classes.concrete(receivers)),
         }
     }
 
     // Emit the function that makes an object of `class` from tagged arguments,
     // as a call of the class through a value passes them.
     pub(super) fn constructor(&mut self, class: usize) -> Result<TokenStream> {
-        let statement = self.classes.entries[class].statement;
-        let (name, at) = (statement.name.as_str(), statement.name.start());
+        let entry = &self.classes.entries[class];
+        let (name, at) = (entry.name.as_str(), entry.name_range.start());
         let new = classes::new(class);
         let init = self.classes.lookup(class, Dunder::Init.into());
         let body = match init {
@@ -335,7 +336,7 @@ impl Emitter<'_, '_> {
                 let object = #new;
             },
         };
-        let object = expr::boxed((quote!(object), self.program.classes.exact(class)));
+        let object = expr::boxed((quote!(object), self.classes.exact(class)));
         let id = constructor_id(class);
         let visibility = self.shared.visibility(self.module);
         if let Some(meta) = self.classes.metaclass(class)

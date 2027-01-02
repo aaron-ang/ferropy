@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use proc_macro2::{Ident, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use syn::Lifetime;
@@ -18,16 +18,15 @@ use super::{
     expr::{self, Typed},
     unwind,
 };
-use crate::hir::{
-    body::{BlockId, HirBody, StmtId},
-    nodes::{
-        ComprehensionNode, DictCompNode, ExprNode, ForNode, GeneratorNode, ListCompNode, NameNode,
-        OwnedNameNode, SetCompNode,
-    },
-    ops::HirPythonVersion,
-    span::{Span, Spanned},
+use ferropy_hir::body::{BlockId, HirBody, StmtId};
+use ferropy_hir::handles::NameHandle;
+use ferropy_hir::ops::HirPythonVersion;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::{Span, Spanned};
+use ferropy_hir::syntax::{
+    ComprehensionNode, DictCompNode, ExprNode, ForNode, GeneratorNode, ListCompNode, NameNode,
+    SetCompNode,
 };
-use crate::rust_type::RustType;
 
 // The names a comprehension's targets bind, which only its own code sees.
 #[derive(Clone)]
@@ -41,7 +40,7 @@ pub(super) struct Frame {
 struct Target {
     name: String,
     // Where the comprehension binds the name.
-    bindings: Vec<OwnedNameNode>,
+    bindings: Vec<NameHandle>,
 }
 
 impl Target {
@@ -68,12 +67,12 @@ impl Frame {
             if let Some(name) = target.as_name() {
                 let known = targets.iter_mut().find(|target| target.name == name.id());
                 if let Some(target) = known {
-                    target.bindings.push(name.to_owned());
+                    target.bindings.push(name.handle());
                     return;
                 }
                 targets.push(Target {
                     name: name.id().to_owned(),
-                    bindings: vec![name.to_owned()],
+                    bindings: vec![name.handle()],
                 });
             } else if let Some(elts) = target.sequence_elts() {
                 for element in elts {
@@ -109,7 +108,7 @@ pub(super) enum Variable {
     Bound(Typed),
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Return the innermost comprehension that binds `name`, if any.
     pub(super) fn frame(&self, name: &str) -> Option<usize> {
         self.comprehensions
@@ -222,7 +221,7 @@ impl Emitter<'_, '_> {
         let generators = comprehension.generators();
         let elt = comprehension.elt();
         let loops = self.building(&generators, &[elt], |scope| {
-            let element = scope.boxed(elt.as_ast())?;
+            let element = scope.boxed(elt)?;
             scope.push(quote!(#result.push(#element);));
             Ok(())
         })?;
@@ -237,7 +236,7 @@ impl Emitter<'_, '_> {
         let generators = comprehension.generators();
         let elt = comprehension.elt();
         let loops = self.building(&generators, &[elt], |scope| {
-            let element = scope.boxed(elt.as_ast())?;
+            let element = scope.boxed(elt)?;
             scope.push(quote!(#result.add(#element)?;));
             Ok(())
         })?;
@@ -252,14 +251,11 @@ impl Emitter<'_, '_> {
         let result = self.result();
         let key = comprehension.key();
         let value_node = comprehension.value();
-        let elements: Vec<_> = key.into_iter().chain([value_node]).collect();
+        let elements = [key, value_node];
         let generators = comprehension.generators();
         let loops = self.building(&generators, &elements, |scope| {
-            let Some(key) = key else {
-                bail!("{}: dict unpacking", scope.location(comprehension.start()));
-            };
-            let key = scope.boxed(key.as_ast())?;
-            let value = scope.boxed(value_node.as_ast())?;
+            let key = scope.boxed(key)?;
+            let value = scope.boxed(value_node)?;
             scope.push(quote!(#result.set(#key, #value)?;));
             Ok(())
         })?;
@@ -285,7 +281,7 @@ impl Emitter<'_, '_> {
         let mut exits = self.exits(hir_body, stmt_id, stmt.has_orelse(), generators.len());
         let label = exits.next.clone();
         let loops = self.comprehension(&generators, label.as_ref(), false, |scope| {
-            let (item, ty) = scope.expr(generator.elt().as_ast())?;
+            let (item, ty) = scope.expr(generator.elt())?;
             let item = stmt::ungroup(item);
             let frame = scope.comprehensions.pop().expect("the generator's frame");
             let body_slice = StmtSlice(stmt.body());
@@ -294,7 +290,7 @@ impl Emitter<'_, '_> {
             let body = scope.loop_body(hir_body, body_slice, body_id, &mut exits, |scope| {
                 if target.is_name() {
                     scope.push(quote!(let item = #item;));
-                    scope.assign_target(target.as_ast(), quote!(item), Source::Typed(ty))
+                    scope.assign_target(target, quote!(item), Source::Typed(ty))
                 } else {
                     let item = expr::boxed((item, ty));
                     scope.push(quote!(let item = #item;));
@@ -339,7 +335,7 @@ impl Emitter<'_, '_> {
             let key = name.id();
             // Module code keeps the variable as module state.
             if self.returns.is_none() && !self.is_global(key) {
-                let ty = self.ty(&name)?;
+                let ty = self.ty(name)?;
                 self.global(self.module, key, ty);
                 self.retry = true;
             }
@@ -374,7 +370,7 @@ impl Emitter<'_, '_> {
                 scope.push(scope.ending());
             }
             scope.generator(&head, None, first, rest, |scope| {
-                let element = scope.boxed(generator.elt().as_ast())?;
+                let element = scope.boxed(generator.elt())?;
                 scope.yield_value(&element, produces);
                 Ok(())
             })
@@ -448,12 +444,12 @@ impl Emitter<'_, '_> {
         let body = self.capture(|scope| {
             scope.bind_head(head)?;
             for condition in generator.ifs() {
-                let test = scope.condition(condition.as_ast())?;
+                let test = scope.condition(condition)?;
                 scope.push(quote!(if !(#test) { return Ok(rt::skipped()); }));
             }
             let items = match rest.split_first() {
                 None => {
-                    let element = scope.boxed(element.as_ast())?;
+                    let element = scope.boxed(element)?;
                     quote!(rt::yielded(#element))
                 }
                 Some((&next, rest)) => {
@@ -584,7 +580,7 @@ impl Emitter<'_, '_> {
             scope.bind_head(head)?;
             for condition in generator.ifs() {
                 let before = scope.bound.clone();
-                tests.push(scope.condition(condition.as_ast())?);
+                tests.push(scope.condition(condition)?);
                 scope.bind_named(&before, condition, Some(true));
             }
             Ok(())

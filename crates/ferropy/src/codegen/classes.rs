@@ -34,17 +34,13 @@ use super::{
     projection::Consumption,
     stmt,
 };
-use crate::{
-    analysis::ownership::Operations,
-    hir::{
-        nodes::{ExprNode, NameNode},
-        resolve::{Lookup, Role, Scope, classes as resolve_classes},
-        span::{Offset, Spanned},
-    },
-    rust_type::{Class, Receivers, RustType, Union},
-};
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::query::{ClassScope as Scope, HirLookup as Lookup, Role};
+use ferropy_hir::rust_type::{Class, Receivers, RustType, Union};
+use ferropy_hir::span::{Offset, Spanned};
+use ferropy_hir::syntax::{ExprNode, NameNode};
 
-pub(super) use crate::hir::decl::method_key;
+pub(super) use ferropy_hir::decl::method_key;
 
 // The method that a call of an object runs.
 pub(super) const CALL: &str = "__call__";
@@ -97,14 +93,14 @@ pub(super) enum ClassGuard {
     Undeclared,
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // The class of the program that `expr` is an instance of, or that it
     // names when the flag is set.
     pub(super) fn class_of<'e>(
         &self,
         expr: impl Into<ExprNode<'e>>,
     ) -> Result<Option<(usize, bool)>> {
-        resolve_classes::class_of(&self.resolve(), expr)
+        self.frontend.class_of(self.ctx(), expr.into().handle())
     }
 
     // Report whether `name` stands in the class that it names.
@@ -122,7 +118,7 @@ impl Emitter<'_, '_> {
         class.is_some_and(|class| {
             let class = &self.classes.entries[class];
             class.module == self.module
-                && class.statement.name.as_str() == name.id()
+                && class.name.as_str() == name.id()
                 && class.statement.range().contains_range(name.range())
         })
     }
@@ -157,7 +153,7 @@ impl Emitter<'_, '_> {
                 guard => guard,
             });
         }
-        if resolve_classes::is_subclass_of(&self.resolve(), expr) {
+        if self.frontend.is_subclass_of(self.ctx(), expr.handle()) {
             return Ok(ClassGuard::Declared(None));
         }
         let Some((class, true)) = self.class_of(expr)? else {
@@ -188,7 +184,7 @@ impl Emitter<'_, '_> {
                 ));
             }
             let own = self.function.as_deref().is_some_and(|enclosing| {
-                class.key == format!("{enclosing}.<locals>.{}", class.statement.name)
+                class.key == format!("{enclosing}.<locals>.{}", class.name)
             });
             if own && !self.bound.contains(name.id()) {
                 return Err(call_ops::unrun(name, verb));
@@ -206,7 +202,7 @@ impl Emitter<'_, '_> {
             return Ok(ClassGuard::Declared(self.guard(name)?));
         } else if let Some(attr) = expr.as_attr() {
             let owner = self.resolve().module_of(attr.value());
-            if owner.is_some_and(|owner| self.program.names_alias(owner, attr.attr())) {
+            if owner.is_some_and(|owner| self.frontend.names_alias(owner, attr.attr())) {
                 return Ok(ClassGuard::Declared(Some(self.attribute_checks(attr)?)));
             }
         }
@@ -284,7 +280,7 @@ impl Emitter<'_, '_> {
         lookup: impl Fn(usize) -> usize,
     ) -> Option<Vec<Callee>> {
         let classes: Vec<_> = if class.extended {
-            self.program.classes.family(class.index).collect()
+            self.classes.family(class.index).collect()
         } else {
             vec![class.index]
         };
@@ -348,7 +344,7 @@ impl Emitter<'_, '_> {
         mut emit: impl FnMut(&mut Self, usize, TokenStream) -> Result<Typed>,
     ) -> Result<Typed> {
         let mut arms = Vec::new();
-        for index in self.program.classes.concrete(Receivers::Union(union)) {
+        for index in self.classes.concrete(Receivers::Union(union)) {
             arms.push((index, emit(self, index, quote!(object))?));
         }
         let ty = arms
@@ -391,7 +387,7 @@ impl Emitter<'_, '_> {
         // Two overrides can have results that share no single type but the one
         // that the class itself gives, so the join starts there.
         let mut ty = None;
-        for concrete in self.program.classes.family(class.index).collect::<Vec<_>>() {
+        for concrete in self.classes.family(class.index).collect::<Vec<_>>() {
             let value = emit(self, concrete, quote!(object))?;
             if concrete == class.index {
                 ty = Some(value.1);
@@ -450,7 +446,7 @@ impl Emitter<'_, '_> {
         expr: impl Into<ExprNode<'e>>,
     ) -> Result<(TokenStream, &'static Class)> {
         let expr = expr.into();
-        let narrowed = self.ty(&expr)?;
+        let narrowed = self.ty(expr)?;
         if let Some(name) = expr.as_name()
             && let Some((place, storage @ RustType::Optional(&RustType::Object(class)))) =
                 self.stored(name)
@@ -468,7 +464,7 @@ impl Emitter<'_, '_> {
     // The union that the object of `expr` is one of, when its type is a union
     // of classes.
     pub(super) fn union_of<'e>(&self, expr: impl Into<ExprNode<'e>>) -> Option<&'static Union> {
-        match self.ty(&expr.into()) {
+        match self.ty(expr.into()) {
             Ok(RustType::Union(union)) => Some(union),
             _ => None,
         }

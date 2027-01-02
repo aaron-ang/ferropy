@@ -11,13 +11,13 @@ use super::{
     Emitter, exceptions,
     expr::{self, Typed},
 };
-use crate::hir::body::{ExprId, HirBody, HirMatchCase};
-use crate::hir::nodes::{
+use ferropy_hir::body::{ExprId, HirBody, HirMatchCase};
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::{Span, Spanned};
+use ferropy_hir::syntax::{
     ExprNode, HirPattern, HirSingleton, MatchClassNode, MatchMapNode, MatchOrNode, MatchSeqNode,
     PatternNode,
 };
-use crate::hir::span::{Span, Spanned};
-use crate::rust_type::RustType;
 
 // A value that a pattern tests: the subject, or an item of a container.
 #[derive(Clone)]
@@ -28,22 +28,22 @@ struct Tested {
     last: bool,
 }
 
-struct Capture<'e> {
-    name: (&'e str, Span),
+struct Capture {
+    name: (String, Span),
     value: Typed,
 }
 
 // What a pattern tests, as operands of `&&`, and the values it captures,
 // which exist once every test passes.
 #[derive(Default)]
-struct Test<'e> {
+struct Test {
     conditions: Vec<TokenStream>,
-    captures: Vec<Capture<'e>>,
+    captures: Vec<Capture>,
     // How many items the conditions name.
     items: usize,
 }
 
-impl Test<'_> {
+impl Test {
     fn item(&mut self) -> Ident {
         let item = format_ident!("item{}", self.items);
         self.items += 1;
@@ -87,12 +87,12 @@ fn structural(pattern: PatternNode<'_>) -> bool {
     match pattern.kind() {
         HirPattern::Sequence(_) | HirPattern::Mapping(_) | HirPattern::Class(_) => true,
         HirPattern::As { pattern, .. } => pattern.is_some_and(structural),
-        HirPattern::Or(or_pat) => or_pat.patterns().any(structural),
+        HirPattern::Or(or_pat) => or_pat.patterns().into_iter().any(structural),
         HirPattern::Value(_) | HirPattern::Singleton(_) | HirPattern::Star => false,
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     pub(super) fn match_statement(
         &mut self,
         hir_body: &HirBody,
@@ -100,19 +100,19 @@ impl Emitter<'_, '_> {
         cases: &[HirMatchCase],
         exhaustive: bool,
     ) -> Result<()> {
-        let subject_expr = self.arena.expr(hir_body.expr(subject_id).ast);
+        let subject_expr = self.syntax.expr(hir_body.expr(subject_id).ast);
         let ty = self.ty(subject_expr)?;
         let scalar = scalar(ty)
             && !cases
                 .iter()
-                .any(|case| structural(PatternNode::from_ast(self.arena.pattern(case.pattern))));
+                .any(|case| structural(self.syntax.pattern(case.pattern)));
         let before = self.bound.clone();
         let (value, ty) = if scalar {
             self.expr_id(hir_body, subject_id)?
         } else {
             (self.boxed(subject_expr)?, RustType::Value)
         };
-        self.bind_named(&before, ExprNode::from_ast(subject_expr), None);
+        self.bind_named(&before, subject_expr, None);
         let subject = Tested {
             place: format_ident!("subject"),
             ty,
@@ -128,11 +128,7 @@ impl Emitter<'_, '_> {
             self.bound.clone_from(&before);
             self.poisoned.clone_from(&poisoned);
             let mut test = Test::default();
-            self.pattern(
-                PatternNode::from_ast(self.arena.pattern(case.pattern)),
-                &subject,
-                &mut test,
-            )?;
+            self.pattern(self.syntax.pattern(case.pattern), &subject, &mut test)?;
             let captures = mem::take(&mut test.captures);
             let bind = self.capture(|scope| scope.bind_captures(captures))?;
             let otherwise = (!code.is_empty()).then(|| quote!(else));
@@ -144,10 +140,10 @@ impl Emitter<'_, '_> {
                     test.conditions.push(quote!({ #bind true }));
                 }
                 if let Some(guard_id) = case.guard {
-                    let guard = self.arena.expr(hir_body.expr(guard_id).ast);
+                    let guard = self.syntax.expr(hir_body.expr(guard_id).ast);
                     let matched = self.bound.clone();
                     test.conditions.push(self.truth(guard)?);
-                    self.bind_named(&matched, ExprNode::from_ast(guard), Some(true));
+                    self.bind_named(&matched, guard, Some(true));
                 }
                 let condition = test.condition();
                 let body = self.block(hir_body, case.body)?;
@@ -181,20 +177,20 @@ impl Emitter<'_, '_> {
         {
             let (value, ty) = match value {
                 (value, RustType::Value | RustType::Union(_)) => {
-                    expr::unbox(value, self.resolve().pattern_capture_type(name, range))?
+                    expr::unbox(value, self.resolve().pattern_capture_type(&name, range))?
                 }
                 value => value,
             };
-            self.bind(name, range, value, ty)?;
+            self.bind(&name, range, value, ty)?;
         }
         Ok(())
     }
 
-    fn pattern<'e>(
+    fn pattern(
         &mut self,
-        pattern: PatternNode<'e>,
+        pattern: PatternNode<'_>,
         tested: &Tested,
-        test: &mut Test<'e>,
+        test: &mut Test,
     ) -> Result<()> {
         let place = &tested.place;
         match pattern.kind() {
@@ -236,7 +232,7 @@ impl Emitter<'_, '_> {
                         quote!(#place.clone())
                     };
                     test.captures.push(Capture {
-                        name,
+                        name: (name.0.to_owned(), name.1),
                         value: (value, tested.ty),
                     });
                 }
@@ -266,10 +262,10 @@ impl Emitter<'_, '_> {
             });
         }
         if ty.is_tagged() {
-            let value = self.boxed(value.as_ast())?;
+            let value = self.boxed(value)?;
             return Ok(quote!(#place.equals(&#value)?));
         }
-        let (value, other) = self.expr(value.as_ast())?;
+        let (value, other) = self.expr(value)?;
         Ok(if *ty == other {
             quote!((#place == #value))
         } else if ty.is_numeric() && other.is_numeric() {
@@ -288,11 +284,11 @@ impl Emitter<'_, '_> {
         })
     }
 
-    fn sequence<'e>(
+    fn sequence(
         &mut self,
-        pattern: MatchSeqNode<'e>,
+        pattern: MatchSeqNode<'_>,
         place: &Ident,
-        test: &mut Test<'e>,
+        test: &mut Test,
     ) -> Result<()> {
         let patterns = pattern.patterns();
         let star = patterns
@@ -316,7 +312,7 @@ impl Emitter<'_, '_> {
             if let Some(name) = patterns[star].capture_name() {
                 let between = test.item();
                 test.captures.push(Capture {
-                    name,
+                    name: (name.to_owned(), patterns[star].range()),
                     value: (quote!(#between), RustType::List),
                 });
                 quote!(let Some((#before, #between, #after)) = rt::patterns::starred(&#place))
@@ -333,17 +329,12 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    fn mapping<'e>(
-        &mut self,
-        pattern: MatchMapNode<'e>,
-        place: &Ident,
-        test: &mut Test<'e>,
-    ) -> Result<()> {
+    fn mapping(&mut self, pattern: MatchMapNode<'_>, place: &Ident, test: &mut Test) -> Result<()> {
         let mut keys = Vec::new();
         let mut items = Vec::new();
         let mut nested = Vec::new();
         for (key, pattern) in pattern.key_pattern_pairs() {
-            keys.push(self.boxed(key.as_ast())?);
+            keys.push(self.boxed(key)?);
             let (item, tested) = test.bind(pattern);
             items.push(item);
             nested.extend(tested.map(|tested| (pattern, tested)));
@@ -353,7 +344,7 @@ impl Emitter<'_, '_> {
             .push(quote!(let Some([#(#items),*]) = rt::patterns::mapping(&#place, &#keys)?));
         if let Some(name) = pattern.rest() {
             test.captures.push(Capture {
-                name,
+                name: (name.0.to_owned(), name.1),
                 value: (quote!(rt::patterns::rest(&#place, &#keys)?), RustType::Dict),
             });
         }
@@ -363,11 +354,11 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    fn class_pattern<'e>(
+    fn class_pattern(
         &mut self,
-        pattern: MatchClassNode<'e>,
+        pattern: MatchClassNode<'_>,
         tested: &Tested,
-        test: &mut Test<'e>,
+        test: &mut Test,
     ) -> Result<()> {
         let place = &tested.place;
         let cls = pattern.cls();
@@ -393,15 +384,16 @@ impl Emitter<'_, '_> {
             // The one positional pattern tests the subject itself.
             return pattern
                 .positionals()
+                .into_iter()
                 .try_for_each(|pattern| self.pattern(pattern, tested, test));
         }
-        let (subject, attributes) = if let Some((index, true)) = self.class_of(cls.as_ast())? {
+        let (subject, attributes) = if let Some((index, true)) = self.class_of(cls)? {
             let mut attributes = self.resolve().class_pattern_attributes(index, pattern)?;
             attributes.retain(|(name, pattern)| {
                 !pattern.is_ignored_wildcard()
                     || !self.resolve().is_plain_class_attribute(index, name)
             });
-            (self.program.classes.object(index), attributes)
+            (self.classes.object(index), attributes)
         } else {
             let attributes = self
                 .resolve()
@@ -443,13 +435,13 @@ impl Emitter<'_, '_> {
 
     // Every alternative captures the same names, so the first that matches
     // passes on its values.
-    fn alternatives<'e>(
+    fn alternatives(
         &mut self,
-        pattern: MatchOrNode<'e>,
+        pattern: MatchOrNode<'_>,
         tested: &Tested,
-        test: &mut Test<'e>,
+        test: &mut Test,
     ) -> Result<()> {
-        let mut names: Vec<(&'e str, Span)> = Vec::new();
+        let mut names: Vec<(String, Span)> = Vec::new();
         let mut branches = TokenStream::new();
         let mut conditions = Vec::new();
         for pattern in pattern.patterns() {
@@ -473,7 +465,7 @@ impl Emitter<'_, '_> {
                 names = alternative
                     .captures
                     .iter()
-                    .map(|capture| capture.name)
+                    .map(|capture| capture.name.clone())
                     .collect();
             }
             let mut captures = alternative.captures;

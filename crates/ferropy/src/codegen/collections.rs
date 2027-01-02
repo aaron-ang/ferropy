@@ -8,10 +8,10 @@ use super::{
     operands::Operand,
     sequence::Sequence,
 };
-use crate::hir::expr::{ExprId, HirExpr};
-use crate::rust_type::RustType::{self, Dict, List, Tuple};
+use ferropy_hir::expr::{ExprId, HirExpr};
+use ferropy_hir::rust_type::RustType::{self, Dict, List, Tuple};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // An index borrows an int local instead of cloning it.
     pub(super) fn index(&mut self, operand: &Operand) -> Result<TokenStream> {
         if let Some(value) = self.read_int_name_operand(operand)? {
@@ -198,9 +198,9 @@ impl Emitter<'_, '_> {
         if ty == Dict {
             return Ok(code);
         }
-        let ast = ctx.expr_node(mapping).as_ast();
+        let ast = ctx.expr_node(mapping);
         Err(Unsupported::operation(
-            ast,
+            &ast,
             format!("`**` unpacking a value of type `{}`", self.python_type(ast)),
         ))
     }

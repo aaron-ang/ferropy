@@ -19,26 +19,18 @@ use super::projection::Consumption;
 use super::stmt::Source;
 use super::stored::Passing;
 use super::{Emitter, Unsupported, sequence::Sequence};
-use crate::hir::dunder::Dunder;
-use crate::hir::span::{Offset, Span, Spanned};
-use crate::{
-    hir::{
-        body::{BlockId, HirBody, StmtId},
-        nodes::{
-            AttrNode, CallNode, ExprNode, ForNode, FunctionDefNode, GeneratorNode, NameNode,
-            OwnedExprNode, StmtNode, StmtSliceNode, SubscriptNode, WhileNode,
-        },
-        ops::HirCmpOp,
-        resolve::{
-            AsyncKind, ExceptionAttribute as Attribute, Form, InferredType, builtins,
-            classes::{self as resolve_classes, BuiltinClass},
-            iteration as resolve_iteration,
-            ordering::{self as resolve_ordering, OrderItems},
-            projection::{self, ContainerKind},
-            recovery as resolve_recovery, types as resolve_types,
-        },
-    },
-    rust_type::{self, Receivers, RustType},
+use ferropy_hir::body::{BlockId, HirBody, StmtId};
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::ops::HirCmpOp;
+use ferropy_hir::query::{
+    AsyncKind, BuiltinClass, ContainerKind, ExceptionAttribute as Attribute, IterForm as Form,
+    OrderSource,
+};
+use ferropy_hir::rust_type::{Receivers, RustType};
+use ferropy_hir::span::{Offset, Span, Spanned};
+use ferropy_hir::syntax::{
+    AttrNode, CallNode, ExprNode, ForNode, FunctionDefNode, NameNode, StmtNode, StmtSliceNode,
+    SubscriptNode, WhileNode,
 };
 
 /// An argument of a builtin function or method.
@@ -128,7 +120,7 @@ impl<'e> Operand<'e> {
         let (Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr)) = self else {
             return None;
         };
-        builtins::signed_literal(expr.as_ast())
+        expr.signed_literal()
     }
 
     pub(super) fn is_constant(&self) -> bool {
@@ -285,12 +277,12 @@ impl<'e> WhileLoopSite<'e> {
 pub(super) enum IterForm<'e> {
     Range,
     Generator,
-    View(Operand<'e>, &'e str),
+    View(Operand<'e>, String),
     Members(Operand<'e>),
     Value,
 }
 
-impl<'db> Emitter<'_, 'db> {
+impl<'a> Emitter<'a> {
     pub(super) fn operand_type(&self, operand: &Operand) -> Result<RustType> {
         match operand {
             Operand::Expr(expr) => self.ty(expr),
@@ -410,7 +402,7 @@ impl<'db> Emitter<'_, 'db> {
     // Report whether a class of the program defines `dunder`.
     pub(super) fn defines(&self, dunder: Dunder) -> bool {
         (0..self.classes.entries.len())
-            .any(|class| self.classes.method_owner(class, dunder).is_some())
+            .any(|class| self.classes.method_owner(class, dunder.into()).is_some())
     }
 
     // As `check_unknown_object`, for an argument that converts to a `float`.
@@ -537,11 +529,11 @@ impl<'db> Emitter<'_, 'db> {
         Ok((ty == RustType::Int).then_some(value))
     }
 
-    pub(super) fn form<'e>(&self, iterable: ExprNode<'e>) -> Form<'e> {
-        resolve_iteration::form(&self.resolve(), iterable.as_ast())
+    pub(super) fn form(&self, iterable: ExprNode<'_>) -> Form {
+        self.frontend.iter_form(self.ctx(), iterable.handle())
     }
 
-    pub(super) fn iter_form_operand<'e>(&self, operand: &Operand<'e>) -> IterForm<'e> {
+    pub(super) fn iter_form_operand(&self, operand: &Operand<'_>) -> IterForm<'a> {
         let Operand::Expr(expr) = operand else {
             return IterForm::Value;
         };
@@ -549,9 +541,9 @@ impl<'db> Emitter<'_, 'db> {
             Form::Range(_) => IterForm::Range,
             Form::Generator(_) => IterForm::Generator,
             Form::View(dict, method) => {
-                IterForm::View(Operand::Expr(ExprNode::from_ast(dict)), method)
+                IterForm::View(Operand::Expr(self.syntax.expr(dict)), method)
             }
-            Form::Members(class) => IterForm::Members(Operand::Expr(ExprNode::from_ast(class))),
+            Form::Members(class) => IterForm::Members(Operand::Expr(self.syntax.expr(class))),
             Form::Value => IterForm::Value,
         }
     }
@@ -563,7 +555,7 @@ impl<'db> Emitter<'_, 'db> {
         let Form::Range(call) = self.form(*expr) else {
             bail!("{}: expected range call", self.location(operand.start()));
         };
-        self.range(CallSite(CallNode::from_ast(call)))
+        self.range(CallSite(self.syntax.call(call)))
     }
 
     pub(super) fn generator_items_operand(&mut self, operand: &Operand) -> Result<TokenStream> {
@@ -579,7 +571,7 @@ impl<'db> Emitter<'_, 'db> {
                 self.location(operand.start())
             );
         };
-        self.generator_items(GeneratorNode::from_ast(generator))
+        self.generator_items(self.syntax.generator(generator))
     }
 
     pub(super) fn iterable_operand(&mut self, operand: &Operand) -> Result<Typed> {
@@ -593,20 +585,20 @@ impl<'db> Emitter<'_, 'db> {
     pub(super) fn item_type_operand(&self, operand: &Operand) -> RustType {
         match operand {
             Operand::Expr(expr) | Operand::Read(_, expr) | Operand::Held(_, expr) => {
-                resolve_iteration::item_type(&self.resolve(), expr.as_ast())
+                self.frontend.iter_item_type(self.ctx(), expr.handle())
             }
             Operand::Value(..) => RustType::Value,
         }
     }
 
-    pub(super) fn operand_form<'e>(&self, operand: &Operand<'e>) -> Form<'e> {
+    pub(super) fn operand_form(&self, operand: &Operand<'_>) -> Form {
         match operand {
             Operand::Expr(expr) => self.form(*expr),
             _ => Form::Value,
         }
     }
 
-    pub(super) fn iterated_operand<'e>(&mut self, operand: &Operand<'e>) -> Result<Iterated<'e>> {
+    pub(super) fn iterated_operand(&mut self, operand: &Operand<'_>) -> Result<Iterated> {
         if matches!(operand, Operand::Expr(_)) {
             return self.iterated(operand);
         }
@@ -642,15 +634,17 @@ impl<'db> Emitter<'_, 'db> {
         else {
             return None;
         };
-        resolve_types::member_objects(&self.resolve(), expr.as_ast())
+        self.frontend.member_objects(self.ctx(), expr.handle())
     }
 
     /// Return the attribute that `function` is if it reads a method of a value
     /// of a built-in type.
     pub(super) fn builtin_method_read<'e>(&self, function: ExprNode<'e>) -> Option<AttrNode<'e>> {
         let attr = function.as_attr()?;
-        let receiver = self.ty(&attr.value()).ok()?;
-        rust_type::builtin_method(&self.model, receiver, attr.as_ast()).then_some(attr)
+        let receiver = self.ty(attr.value()).ok()?;
+        self.frontend
+            .is_builtin_method(self.ctx(), receiver, attr.handle())
+            .then_some(attr)
     }
 
     pub(super) fn builtin_method_target<'e>(
@@ -665,10 +659,10 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn may_hold_enum_operand(&self, operand: &Operand) -> bool {
-        matches!(operand, Operand::Expr(expr) if resolve_classes::may_hold_enum(
-            &self.resolve(),
+        matches!(operand, Operand::Expr(expr) if self.frontend.may_hold_enum(
+            self.ctx(),
             &self.shared.constructed,
-            expr.as_ast(),
+            expr.handle(),
         ))
     }
 
@@ -677,8 +671,7 @@ impl<'db> Emitter<'_, 'db> {
         else {
             return None;
         };
-        let ty = expr.inferred_type(&self.model)?;
-        let (class, true) = self.classes.exact(&self.model, ty, self.class)? else {
+        let (class, true) = self.class_of(*expr).ok()?? else {
             return None;
         };
         let enumeration = &self.classes.entries[class].enumeration;
@@ -743,19 +736,22 @@ impl<'db> Emitter<'_, 'db> {
         left: ExprNode<'_>,
         right: ExprNode<'_>,
     ) -> Result<()> {
-        resolve_ordering::check_ordered_pair(&self.resolve(), op, left.as_ast(), right.as_ast())
+        self.frontend
+            .order_check_pair(self.ctx(), op, left.handle(), right.handle())
             .map_err(ordering::reject)
     }
 
     // Report the field that `annotation` declares if it holds objects whose
     // methods may not accept each other.
     pub(super) fn check_ordered_field(&self, op: HirCmpOp, annotation: ExprNode<'_>) -> Result<()> {
-        resolve_ordering::check_ordered_field(&self.resolve(), op, annotation.as_ast())
+        self.frontend
+            .order_check_field(self.ctx(), op, annotation.handle())
             .map_err(ordering::reject)
     }
 
     pub(super) fn ordering_function(&self, function: ExprNode<'_>) -> Option<&'static str> {
-        resolve_ordering::ordering_function(&self.resolve(), function.as_ast())
+        self.frontend
+            .ordering_function(self.ctx(), function.handle())
     }
 
     pub(super) fn ordering_function_operand(&self, operand: &Operand) -> Option<&'static str> {
@@ -770,22 +766,25 @@ impl<'db> Emitter<'_, 'db> {
         operand: &Operand,
         name: &str,
         args: &[TokenStream],
-        types: &OrderItems<'db>,
+        types: &OrderSource,
     ) -> Result<Typed> {
         self.ordering_value(operand, name, args, types)
     }
 
-    pub(super) fn order_items_from_call_result(&self, call: CallSite<'_>) -> OrderItems<'db> {
-        OrderItems::from_call_result(&self.resolve(), call.0.as_ast())
+    #[allow(clippy::unused_self)]
+    pub(super) fn order_items_from_call_result(&self, call: CallSite<'_>) -> OrderSource {
+        OrderSource::CallResult(call.0.handle())
     }
 
-    pub(super) fn order_items_from_list_operand(&self, receiver: &Operand) -> OrderItems<'db> {
+    #[allow(clippy::unused_self)]
+    pub(super) fn order_items_from_list_operand(&self, receiver: &Operand) -> OrderSource {
         let Operand::Expr(expr) = receiver else {
-            return OrderItems::from_exprs(&self.resolve(), &[]);
+            return OrderSource::Exprs(Vec::new());
         };
-        OrderItems::from_list_expr(&self.resolve(), expr.as_ast())
+        OrderSource::ListExpr(expr.handle())
     }
 
+    #[allow(clippy::unused_self)]
     pub(super) fn order_items_from_iterable_operand(
         &self,
         call: CallSite<'_>,
@@ -793,23 +792,22 @@ impl<'db> Emitter<'_, 'db> {
         name: &str,
         keyed: bool,
         kind: IterKind,
-    ) -> OrderItems<'db> {
+    ) -> OrderSource {
         let Operand::Expr(iterable) = iterable else {
-            return OrderItems::from_exprs(&self.resolve(), &[]);
+            return OrderSource::Exprs(Vec::new());
         };
-        OrderItems::from_iterable(
-            &self.resolve(),
-            call.0.as_ast(),
-            iterable.as_ast(),
-            name,
+        OrderSource::Iterable {
+            call: call.0.handle(),
+            iterable: iterable.handle(),
+            name: name.to_owned(),
             keyed,
             kind,
-        )
+        }
     }
 
     pub(super) fn check_ordered_items(
         &self,
-        items: &OrderItems<'db>,
+        items: &OrderSource,
         call: CallSite<'_>,
         name: &str,
         subject: &Operand,
@@ -817,8 +815,8 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(subject) = subject else {
             return Ok(());
         };
-        items
-            .check_ordered(&self.resolve(), call.0.as_ast(), name, subject.as_ast())
+        self.frontend
+            .order_check_ordered(self.ctx(), items, call.0.handle(), name, subject.handle())
             .map_err(ordering::reject)
     }
 
@@ -842,14 +840,15 @@ impl<'db> Emitter<'_, 'db> {
 
     pub(super) fn orders_builtin_keys_operand(
         &self,
-        items: &OrderItems<'db>,
+        items: &OrderSource,
         key: &Operand,
         returns: RustType,
     ) -> bool {
         let Operand::Expr(key) = key else {
             return true;
         };
-        items.orders_builtin_keys(&self.resolve(), key.as_ast(), returns)
+        self.frontend
+            .order_orders_builtin_keys(self.ctx(), items, key.handle(), returns)
     }
 
     pub(super) fn builtin_key_name(&self, key: &Operand) -> Result<String> {
@@ -878,13 +877,14 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(key) = key else {
             return Ok(());
         };
-        resolve_ordering::check_key_return(&self.resolve(), call.0.as_ast(), key.as_ast(), name)
+        self.frontend
+            .order_check_key_return(self.ctx(), call.0.handle(), key.handle(), name)
             .map_err(ordering::reject)
     }
 
     pub(super) fn check_ordering_value_operand(
         &self,
-        types: &OrderItems<'db>,
+        types: &OrderSource,
         function: &Operand,
         name: &str,
         single: bool,
@@ -892,20 +892,21 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(function) = function else {
             return Ok(());
         };
-        types
-            .check_ordering_value(&self.resolve(), function.as_ast(), name, single)
+        self.frontend
+            .order_check_value(self.ctx(), types, function.handle(), name, single)
             .map_err(ordering::reject)
     }
 
-    pub(super) fn order_items_from_operands(&self, iterables: &[Operand]) -> OrderItems<'db> {
+    #[allow(clippy::unused_self)]
+    pub(super) fn order_items_from_operands(&self, iterables: &[Operand]) -> OrderSource {
         let exprs: Vec<_> = iterables
             .iter()
             .filter_map(|operand| match operand {
-                Operand::Expr(expr) => Some(*expr),
+                Operand::Expr(expr) => Some(expr.handle()),
                 _ => None,
             })
             .collect();
-        self.resolve().order_items_from_nodes(&exprs)
+        OrderSource::Exprs(exprs)
     }
 
     pub(super) fn builtin_value_operand(
@@ -947,16 +948,9 @@ impl<'db> Emitter<'_, 'db> {
         &self,
         def: FunctionDefNode<'d>,
     ) -> Vec<Option<Operand<'d>>> {
-        def.as_ast()
-            .parameters
-            .iter_non_variadic_params()
+        def.non_variadic_param_defaults()
             .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
-            .map(|param| {
-                param
-                    .default
-                    .as_deref()
-                    .map(|expr| Operand::Expr(ExprNode::from_ast(expr)))
-            })
+            .map(|default| default.map(Operand::Expr))
             .collect()
     }
 
@@ -964,8 +958,8 @@ impl<'db> Emitter<'_, 'db> {
     // provides it: that the imports it goes through have bound their names.
     pub(super) fn library_guard(&mut self, function: ExprNode<'_>) -> Result<Option<TokenStream>> {
         if self
-            .program
-            .library_function(self.module, function.as_ast())
+            .frontend
+            .library_function(self.ctx(), function.handle())
             .is_none()
         {
             return Ok(None);
@@ -985,14 +979,16 @@ impl<'db> Emitter<'_, 'db> {
     // Reject a read of `attr` at a type that only a test or an assignment before
     // it gave, since other code can change the attribute.
     pub(super) fn check_attribute(&self, attr: AttrNode<'_>) -> Result<()> {
-        projection::check_attribute(&self.resolve(), attr.as_ast())
+        self.frontend
+            .proj_check_attribute(self.ctx(), attr.handle())
             .map_err(|error| self.projection_error(error))
     }
 
     // Reject the same reads where the code takes a value of any type from `expr`,
     // but ty gives another expression a type that depends on it, as for `type(expr)`.
     pub(super) fn check_origin(&self, expr: ExprNode<'_>) -> Result<()> {
-        projection::check_origin(&self.resolve(), expr.as_ast())
+        self.frontend
+            .proj_check_origin(self.ctx(), expr.handle())
             .map_err(|error| self.projection_error(error))
     }
 
@@ -1001,7 +997,8 @@ impl<'db> Emitter<'_, 'db> {
         receiver: ExprNode<'_>,
         container: RustType,
     ) -> Result<RustType> {
-        projection::mutable_item_type(&self.resolve(), receiver.as_ast(), container)
+        self.frontend
+            .proj_mutable_item_type(self.ctx(), receiver.handle(), container)
             .map_err(|error| self.projection_error(error))
     }
 
@@ -1014,20 +1011,23 @@ impl<'db> Emitter<'_, 'db> {
         inferred: RustType,
     ) -> Result<RustType> {
         let item = item
-            .map(|(sub, consumption)| (sub.as_ast(), matches!(consumption, Consumption::Typed)));
-        projection::union_item_type(&self.resolve(), container.as_ast(), item, inferred)
+            .map(|(sub, consumption)| (sub.handle(), matches!(consumption, Consumption::Typed)));
+        self.frontend
+            .proj_union_item_type(self.ctx(), container.handle(), item, inferred)
             .map_err(|error| self.projection_error(error))
     }
 
     // Reject a read of `item` at a type that only a test or an assignment before
     // it gave.
     pub(super) fn check_item(&self, item: SubscriptNode<'_>) -> Result<()> {
-        projection::check_item(&self.resolve(), item.as_ast())
+        self.frontend
+            .proj_check_item(self.ctx(), item.handle())
             .map_err(|error| self.projection_error(error))
     }
 
     pub(super) fn dict_key_type(&self, receiver: ExprNode<'_>) -> Result<RustType> {
-        projection::dict_key_type(&self.resolve(), receiver.as_ast())
+        self.frontend
+            .proj_dict_key_type(self.ctx(), receiver.handle())
             .map_err(|error| self.projection_error(error))
     }
 
@@ -1037,7 +1037,8 @@ impl<'db> Emitter<'_, 'db> {
         container: ContainerKind,
         position: usize,
     ) -> Result<RustType> {
-        projection::type_argument(&self.resolve(), receiver.as_ast(), container, position)
+        self.frontend
+            .proj_type_argument(self.ctx(), receiver.handle(), container, position)
             .map_err(|error| self.projection_error(error))
     }
 
@@ -1085,10 +1086,10 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     #[allow(clippy::type_complexity)]
-    pub(super) fn async_operation_operand<'e>(
+    pub(super) fn async_operation_operand(
         &self,
-        operand: &Operand<'e>,
-    ) -> Option<(Span, bool, AsyncKind, Operand<'e>, Vec<Operand<'e>>)> {
+        operand: &Operand<'_>,
+    ) -> Option<(Span, bool, AsyncKind, Operand<'a>, Vec<Operand<'a>>)> {
         let Operand::Expr(expr) = operand else {
             return None;
         };
@@ -1116,8 +1117,8 @@ impl<'db> Emitter<'_, 'db> {
             return Ok(None);
         };
         let Some(operation) = self
-            .program
-            .library_function(self.module, call.func().as_ast())
+            .frontend
+            .library_function(self.ctx(), call.func().handle())
             .and_then(|function| function.operation)
         else {
             return Ok(None);
@@ -1189,42 +1190,36 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(expr) = operand else {
             return Vec::new();
         };
-        resolve_recovery::probe_bindings(&self.resolve(), expr.as_ast())
+        self.frontend.probe_bindings(self.ctx(), expr.handle())
     }
 
     pub(super) fn has_partial_types_site(&self, stmt: StmtSite<'_>) -> bool {
-        resolve_recovery::has_partial_types(
-            &self.resolve(),
+        self.frontend.has_partial_types(
+            self.ctx(),
             &self.shared.gated,
             &self.shared.undeclared,
-            stmt.0.as_ast(),
+            stmt.0.handle(),
         )
     }
 
-    pub(super) fn probe_candidates_site<'e>(
+    pub(super) fn probe_candidates_site(
         &self,
-        stmt: StmtSite<'e>,
-    ) -> Vec<(Operand<'e>, bool, Vec<String>)> {
-        resolve_recovery::probe_candidates(
-            &self.resolve(),
-            &self.shared.gated[self.module],
-            stmt.0.as_ast(),
-        )
-        .into_iter()
-        .map(|candidate| {
-            (
-                Operand::Expr(ExprNode::from_ast(candidate.expr)),
-                candidate.condition,
-                candidate.poisoned,
-            )
-        })
-        .collect()
+        stmt: StmtSite<'_>,
+    ) -> Vec<(Operand<'a>, bool, Vec<String>)> {
+        self.frontend
+            .probe_candidates(self.ctx(), &self.shared.gated[self.module], stmt.0.handle())
+            .into_iter()
+            .map(|candidate| {
+                (
+                    Operand::Expr(self.syntax.expr(candidate.expr)),
+                    candidate.condition,
+                    candidate.poisoned,
+                )
+            })
+            .collect()
     }
 
-    pub(super) fn loop_deletions<'e>(
-        &self,
-        body: StmtSlice<'e>,
-    ) -> (HashSet<&'e str>, HashSet<&'e str>) {
+    pub(super) fn loop_deletions(&self, body: StmtSlice<'_>) -> (HashSet<String>, HashSet<String>) {
         self.resolve().loop_deletions(body.0)
     }
 
@@ -1312,8 +1307,10 @@ impl<'db> Emitter<'_, 'db> {
     }
 
     pub(super) fn class_reference_name(&mut self, name: NameNode<'_>) -> Result<Option<Typed>> {
-        let owned = OwnedExprNode::from_name(name);
-        self.class_reference(&Operand::Expr(owned.as_node()))
+        let Some(expr) = self.syntax.expr_for_name(name.handle()) else {
+            return Ok(None);
+        };
+        self.class_reference(&Operand::Expr(expr))
     }
 
     pub(super) fn names_class_parameter_operand(&self, operand: &Operand) -> bool {
@@ -1419,9 +1416,7 @@ impl<'db> Emitter<'_, 'db> {
         let Operand::Expr(expr) = operand else {
             return None;
         };
-        let ty = expr.inferred_type(&self.model)?;
-        self.classes
-            .held(&self.program.classes, &self.model, ty, self.class)
+        self.frontend.held_class(self.ctx(), expr.handle())
     }
 
     pub(super) fn only_inspects<'e>(&mut self, exprs: impl IntoIterator<Item = ExprNode<'e>>) {
@@ -1505,7 +1500,7 @@ impl<'db> Emitter<'_, 'db> {
             return None;
         };
         let attr = expr.as_attr()?;
-        if !matches!(self.ty(&attr.value()), Ok(RustType::Coroutine)) {
+        if !matches!(self.ty(attr.value()), Ok(RustType::Coroutine)) {
             return None;
         }
         Some((attr.range(), Operand::Expr(attr.value()), attr.attr()))

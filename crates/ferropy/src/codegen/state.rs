@@ -11,19 +11,20 @@ use quote::{format_ident, quote};
 use super::comprehensions::Frame;
 use super::expr::{Admitted, Typed};
 use super::loops::Exits;
+use super::resolve_view::ResolveView;
 use super::scope::Local;
 use super::unwind::ActiveFrame;
 use super::{Crate, Unsupported, finals, functions};
-use crate::analysis::ownership::Operations;
-pub(super) use crate::hir::decl::HirParameterKind as Kind;
-use crate::hir::{
-    self,
-    arena::NodeArena,
-    dunder::Dunder,
-    resolve::{self, Classes, InferredType, Module, Program, Rebound, Role, Uses, shared_methods},
-    span::{Offset, Span, Spanned},
-};
-use crate::rust_type::RustType;
+pub(super) use ferropy_hir::decl::HirParameterKind as Kind;
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::frontend::Frontend;
+use ferropy_hir::metadata::{ClassTable, ProgramMeta};
+use ferropy_hir::ops::HirPythonVersion;
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::query::{QueryContext, Role, TypedNode};
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::{Offset, Span};
+use ferropy_hir::syntax::SyntaxArena;
 
 // The tables are shared until written, since each probe for diagnostics works on
 // a copy of the state.
@@ -77,8 +78,8 @@ pub(super) type FunctionKey = (usize, String);
 
 impl Shared {
     pub(super) fn new(
-        program: &Program,
-        classes: &Classes,
+        program: &ProgramMeta,
+        classes: &ClassTable,
         gated: Vec<Vec<Span>>,
         kind: Crate,
     ) -> Self {
@@ -93,11 +94,11 @@ impl Shared {
             undeclared: Rc::default(),
             attributes: Rc::default(),
             inherited: Rc::default(),
-            family_methods: Rc::new(shared_methods::collect(program, classes)),
+            family_methods: Rc::new(program.family_methods.clone()),
             constructed: HashSet::new(),
             mappings: HashSet::new(),
             called: HashSet::new(),
-            stop_iteration: program.modules.iter().any(resolve::names_stop_iteration),
+            stop_iteration: program.stop_iteration,
             next_method: (0..classes.entries.len())
                 .any(|class| classes.defined(class, Dunder::Next).is_some()),
             awaits: Rc::default(),
@@ -307,13 +308,13 @@ impl ClassParameter {
     }
 }
 
-pub(super) struct Emitter<'a, 'db> {
-    pub(super) program: &'a Program<'db>,
+pub(super) struct Emitter<'a> {
+    pub(super) frontend: &'a dyn Frontend,
+    pub(super) program: &'a ProgramMeta,
     pub(super) module: usize,
-    pub(super) model: resolve::Model<'db>,
     pub(super) shared: &'a mut Shared,
-    pub(super) classes: &'a Classes<'a, 'db>,
-    pub(super) arena: &'a NodeArena<'a>,
+    pub(super) classes: &'a ClassTable,
+    pub(super) syntax: &'a SyntaxArena,
     // The class of the objects that the method being emitted runs for, which
     // `Self` means there.
     pub(super) class: Option<usize>,
@@ -327,8 +328,6 @@ pub(super) struct Emitter<'a, 'db> {
     // The expressions whose class value the code around them only compares,
     // tests or names, so that no call reaches the class through it.
     pub(super) uncalled: Rc<HashSet<Span>>,
-    // The types that the values of type `Any` must have where code uses them.
-    pub(super) dynamic: Rc<Uses<'db>>,
     pub(super) functions: Rc<HashMap<String, Signature>>,
     // The keys of the functions defined in the function being emitted and
     // in the functions around it, by name, including those that did not
@@ -406,30 +405,28 @@ pub(super) struct Emitter<'a, 'db> {
     pub(super) early_modules: Rc<HashMap<String, Vec<String>>>,
 }
 
-impl<'a, 'db> Emitter<'a, 'db> {
+impl<'a> Emitter<'a> {
     pub(super) fn new(
-        program: &'a Program<'db>,
+        frontend: &'a dyn Frontend,
+        program: &'a ProgramMeta,
         module: usize,
-        classes: &'a Classes<'a, 'db>,
-        arena: &'a NodeArena<'a>,
+        classes: &'a ClassTable,
+        syntax: &'a SyntaxArena,
         shared: &'a mut Shared,
         functions: HashMap<String, Signature>,
     ) -> Self {
-        let Module { model, parsed, .. } = &program.modules[module];
-        let rebound = Rebound::new(model, parsed);
         Self {
+            frontend,
             program,
             module,
-            model: resolve::module_model(program, module),
             shared,
             classes,
-            arena,
+            syntax,
             class: None,
             defining: None,
             class_body: None,
             class_parameter: None,
             uncalled: Rc::default(),
-            dynamic: Rc::new(resolve::dynamic_uses(program, classes, module)),
             functions: Rc::new(functions),
             nested: HashMap::new(),
             defined: HashSet::new(),
@@ -461,22 +458,26 @@ impl<'a, 'db> Emitter<'a, 'db> {
             silenced: Vec::new(),
             poisoned: HashSet::new(),
             early: Rc::default(),
-            rebound: Rc::new(rebound.globals().map(str::to_owned).collect()),
+            rebound: Rc::new(program.modules[module].rebound_globals.clone()),
             declared: HashSet::new(),
             early_modules: Rc::default(),
         }
     }
-}
 
-impl<'db> Emitter<'_, 'db> {
-    pub(super) fn resolve(&self) -> resolve::Context<'_, 'db> {
-        resolve::Context {
-            program: self.program,
+    pub(super) fn ctx(&self) -> QueryContext {
+        QueryContext {
             module: self.module,
-            model: &self.model,
-            classes: self.classes,
             class: self.class,
             defining: self.defining,
+        }
+    }
+
+    pub(super) fn resolve(&self) -> ResolveView<'a> {
+        ResolveView {
+            frontend: self.frontend,
+            ctx: self.ctx(),
+            syntax: self.syntax,
+            python: self.program.python_version,
         }
     }
 
@@ -484,12 +485,12 @@ impl<'db> Emitter<'_, 'db> {
         self.resolve().location(offset)
     }
 
-    pub(super) fn python(&self) -> hir::ops::HirPythonVersion {
-        self.resolve().python()
+    pub(super) fn python(&self) -> HirPythonVersion {
+        self.program.python_version
     }
 
     pub(super) fn converts_fstring_after_spec(&self) -> bool {
-        self.python() < hir::ops::HirPythonVersion::PY313
+        self.python() < HirPythonVersion::PY313
     }
 
     pub(super) fn push(&mut self, statement: TokenStream) {
@@ -506,7 +507,7 @@ impl<'db> Emitter<'_, 'db> {
         result.map(|()| block)
     }
 
-    pub(super) fn ty(&self, node: &(impl InferredType + Spanned)) -> Result<RustType> {
+    pub(super) fn ty(&self, node: impl Into<TypedNode>) -> Result<RustType> {
         self.resolve().ty(node)
     }
 

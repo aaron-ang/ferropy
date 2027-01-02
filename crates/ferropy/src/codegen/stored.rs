@@ -18,12 +18,10 @@ use super::unpacking::{self, unpacks};
 use super::{
     Emitter, Signature, Unsupported, class_values, classes, comprehensions, enums, imports,
 };
-use crate::hir::nodes::{CallNode, ExprNode, FunctionDefNode, LambdaNode, NameNode};
-use crate::hir::resolve::{
-    FunctionRead, builtin_methods as resolve_methods, types as resolve_types,
-};
-use crate::hir::span::{Offset, Spanned};
-use crate::rust_type::{Class, Receivers, RustType};
+use ferropy_hir::query::FunctionRead;
+use ferropy_hir::rust_type::{Class, Receivers, RustType};
+use ferropy_hir::span::{Offset, Spanned};
+use ferropy_hir::syntax::{CallNode, ExprNode, FunctionDefNode, LambdaNode, NameNode};
 
 // The builtin functions that take one argument of any type and can be stored.
 const BUILTINS: [&str; 5] = ["abs", "ascii", "hash", "len", "repr"];
@@ -143,7 +141,7 @@ impl Passing {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Make the function that `expr` names, or that a lambda defines, a value,
     // or return `None` for any other expression.
     pub(super) fn function_value(&mut self, expr: ExprNode<'_>) -> Result<Option<Typed>> {
@@ -151,12 +149,12 @@ impl Emitter<'_, '_> {
             return self.stored_lambda(lambda).map(Some);
         }
         let is_function_literal = if expr.as_name().is_some() || expr.as_attr().is_some() {
-            resolve_types::is_function_literal(&self.resolve(), expr.as_ast())
+            self.frontend.is_function_literal(self.ctx(), expr.handle())
         } else {
             return Ok(None);
         };
         if let Some(attr) = self.builtin_method_read(expr) {
-            let taken = resolve_methods::argument_types(&self.resolve(), attr.as_ast());
+            let taken = self.frontend.builtin_method_args(self.ctx(), attr.handle());
             return self
                 .stored_builtin_method(&attr, &Operand::from_node(attr.value()), attr.attr(), taken)
                 .map(Some);
@@ -515,7 +513,7 @@ impl Emitter<'_, '_> {
         let object_ty = if self.classes.is_metaclass(class) {
             RustType::Class
         } else {
-            self.program.classes.exact(class)
+            self.classes.exact(class)
         };
         let object = if sig.borrowed[0] && sig.params[0] == object_ty {
             object
@@ -662,8 +660,8 @@ impl Emitter<'_, '_> {
     // same function.
     fn stored_builtin(&mut self, function: ExprNode<'_>) -> Result<Typed> {
         if let Some(runtime) = self
-            .program
-            .library_function(self.module, function.as_ast())
+            .frontend
+            .library_function(self.ctx(), function.handle())
         {
             return self.stored_library(&Operand::from_node(function), runtime);
         }
@@ -703,11 +701,11 @@ impl Emitter<'_, '_> {
             } else {
                 Kind::Positional
             };
-            let ty = self.ty(&parameter)?;
+            let ty = self.ty(parameter)?;
             let default = match parameter.default() {
                 Some(default) => {
                     let wide = boundary(ty);
-                    let code = self.expected(default.as_ast(), wide)?;
+                    let code = self.expected(default, wide)?;
                     Some((held(&mut setup, index, &code), wide))
                 }
                 None => None,
@@ -730,7 +728,7 @@ impl Emitter<'_, '_> {
         self.generating += 1;
         let emitted = self.lambda_scope(lambda, &params, |emitter| {
             let body = lambda.body();
-            let result = emitter.expr(body.as_ast())?;
+            let result = emitter.expr(body)?;
             if result.1 == RustType::Iterable {
                 return Err(unstorable(&body));
             }
@@ -803,8 +801,8 @@ impl Emitter<'_, '_> {
         if self.direct(function)? {
             return Ok(None);
         }
-        if matches!(self.ty(&function), Ok(RustType::WeakRef)) {
-            let (callee, _) = self.borrowed(function.as_ast())?;
+        if matches!(self.ty(function), Ok(RustType::WeakRef)) {
+            let (callee, _) = self.borrowed(function)?;
             if call.is_empty() {
                 return expr::checked(quote!(#callee.call()), inferred).map(Some);
             }
@@ -815,10 +813,10 @@ impl Emitter<'_, '_> {
         }
         // The caller reports a call of any other value, such as an object. A value
         // that is a function or an object has no type of its own.
-        if !matches!(self.ty(&function), Ok(RustType::Function | RustType::Value)) {
+        if !matches!(self.ty(function), Ok(RustType::Function | RustType::Value)) {
             return Ok(None);
         }
-        let callee = match self.borrowed(function.as_ast())? {
+        let callee = match self.borrowed(function)? {
             (code, RustType::Value) => {
                 let value = (quote!(#code.clone()), RustType::Value);
                 self.converted(value, RustType::Function, function.start())?
@@ -858,14 +856,14 @@ impl Emitter<'_, '_> {
     // class holds, boxed as a tagged value.
     fn tagged_value(&mut self, arg: ExprNode<'_>) -> Result<TokenStream> {
         let represented = self.resolve().is_unreachable(arg.range())
-            || matches!(self.ty(&arg), Ok(ty) if ty != RustType::Iterable);
+            || matches!(self.ty(arg), Ok(ty) if ty != RustType::Iterable);
         if !represented {
             return Err(Unsupported::planned(
                 &arg,
                 "passing an `Iterable` to a function that a variable or a container holds",
             ));
         }
-        self.boxed(arg.as_ast())
+        self.boxed(arg)
     }
 
     // Merge the arguments of a call that unpacks, in source order, into `rest`,
@@ -918,7 +916,7 @@ impl Emitter<'_, '_> {
         if args.len() > 1 && self.may_hold_enum(&Operand::from_node(function)) {
             return Err(Unsupported::planned(&function, enums::HELD_CALL));
         }
-        let code = match self.expr(function.as_ast())? {
+        let code = match self.expr(function)? {
             (code, RustType::Function | RustType::Class) => code,
             value @ (_, RustType::Value) => {
                 self.converted(value, RustType::Function, function.start())?

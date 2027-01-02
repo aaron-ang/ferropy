@@ -16,12 +16,11 @@ use super::{
     projection::Consumption,
     sequence::Sequence,
 };
-use crate::hir::span::{Span, Spanned};
-use crate::{
-    analysis::ownership::Operations,
-    hir::{dunder::Dunder, ops::HirOperator},
-    rust_type::{Receivers, RustType},
-};
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::ops::HirOperator;
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::rust_type::{Receivers, RustType};
+use ferropy_hir::span::{Span, Spanned};
 
 // What a subscript selects, and from which container.
 #[derive(Clone, Copy)]
@@ -46,7 +45,7 @@ struct Place {
     key: Typed,
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Read `container[key]`.
     pub(super) fn item(
         &mut self,
@@ -452,7 +451,7 @@ impl Emitter<'_, '_> {
             receivers,
             |scope, concrete, handle| {
                 if scope.classes.defined(concrete, Dunder::GetItem).is_none() {
-                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let name = scope.classes.entries[concrete].name.as_str();
                     let code = quote!(rt::object::no_item::<#inferred>(#name, "item access")?);
                     return Ok((code, inferred));
                 }
@@ -520,7 +519,7 @@ impl Emitter<'_, '_> {
             receivers,
             |scope, concrete, handle| {
                 if scope.classes.defined(concrete, dunder).is_none() {
-                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let name = scope.classes.entries[concrete].name.as_str();
                     let code = quote!({ rt::object::no_item::<()>(#name, #operation)?; });
                     return Ok((code, RustType::None));
                 }

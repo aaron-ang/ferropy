@@ -5,10 +5,11 @@ use proc_macro2::{Ident, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 
 use super::{Crate, Emitter, Shared, Unsupported, declarations};
-use crate::hir::arena::NodeArena;
-use crate::hir::decl::{HirClass, HirFunction, HirProgram};
-use crate::hir::resolve::{Classes, Program};
-use crate::hir::span::{Span, Spanned};
+use ferropy_hir::decl::{HirClass, HirFunction, HirProgram};
+use ferropy_hir::frontend::Frontend;
+use ferropy_hir::metadata::{ClassTable, ProgramMeta};
+use ferropy_hir::span::Span;
+use ferropy_hir::syntax::SyntaxArena;
 
 pub(super) struct Emitted {
     pub(super) items: TokenStream,
@@ -16,18 +17,19 @@ pub(super) struct Emitted {
     pub(super) silenced: Vec<Span>,
 }
 
-pub(super) fn emit_module<'db>(
-    program: &Program<'db>,
+pub(super) fn emit_module(
+    frontend: &dyn Frontend,
+    program: &ProgramMeta,
     index: usize,
-    classes: &Classes<'_, 'db>,
+    classes: &ClassTable,
     hir: &HirProgram,
-    arena: &NodeArena<'_>,
+    syntax: &SyntaxArena,
     shared: &mut Shared,
 ) -> Result<Emitted> {
     let functions = shared.signatures[index].clone();
     let root = index == 0 && shared.kind == Crate::Binary;
     let library = index == 0 && !root;
-    let mut emitter = Emitter::new(program, index, classes, arena, shared, functions);
+    let mut emitter = Emitter::new(frontend, program, index, classes, syntax, shared, functions);
     let hir_module = &hir.modules[index];
     let suite = &hir_module.reachable;
     if !hir_module.cyclic {
@@ -186,8 +188,8 @@ pub(super) fn emit_functions(
 // Emit a function and any wide copy of it, or only check the body of one
 // that did not declare.
 fn emit_function(emitter: &mut Emitter, hir_fn: &HirFunction, key: &str) -> Result<TokenStream> {
-    let def = emitter.arena.function_def(hir_fn.def);
-    let range = (emitter.module, def.name.range());
+    let def = emitter.syntax.function_def(hir_fn.def);
+    let range = (emitter.module, def.name_range());
     if !emitter.functions.contains_key(key) || emitter.shared.undeclared.contains(&range) {
         emitter.scope(|scope| scope.check_body(hir_fn))?;
         return Ok(TokenStream::new());
@@ -197,9 +199,9 @@ fn emit_function(emitter: &mut Emitter, hir_fn: &HirFunction, key: &str) -> Resu
         items.extend(emitter.scope(|scope| scope.wide_function(hir_fn, key))?);
     }
     let sig = &emitter.functions[key];
-    if sig.stored && key == def.name.as_str() {
+    if sig.stored && key == def.name() {
         let sig = sig.clone();
-        items.extend(emitter.scope(|scope| scope.value_item(sig.clone(), &def.name))?);
+        items.extend(emitter.scope(|scope| scope.value_item(sig.clone(), &def.name_range()))?);
     }
     Ok(items)
 }

@@ -10,15 +10,15 @@ use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::state::Kind;
 use super::{Emitter, Unsupported, projection::Consumption, sets, unpacking};
-use crate::hir::{
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::{
     builtins,
     ops::HirPythonVersion,
-    resolve::builtin_methods::{ParameterKind, Taken},
+    query::{ParameterKind, Taken},
     span::Spanned,
 };
-use crate::rust_type::RustType;
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     /// Call the method `name` of `receiver`, whose Python type is `python`,
     /// with arguments that are already evaluated, as a call of it does.
     pub(super) fn builtin_method(

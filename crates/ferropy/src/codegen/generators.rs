@@ -10,15 +10,12 @@ use super::{
     operands::Operand,
     stmt::ungroup,
 };
-use crate::hir::ops::HirPythonVersion;
-use crate::hir::span::Spanned;
-use crate::{
-    hir::resolve::types as resolve_types,
-    hir::resolve::{ExceptionAttribute as Attribute, InferredType},
-    rust_type::RustType,
-};
+use ferropy_hir::ops::HirPythonVersion;
+use ferropy_hir::query::{ExceptionAttribute as Attribute, TypedNode};
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     pub(super) fn yield_item(&mut self, value: Option<&Operand>) -> Result<()> {
         let item = self.yielded(value)?;
         self.yield_value(&item, self.produces);
@@ -62,7 +59,7 @@ impl Emitter<'_, '_> {
     // the conversion rejects.
     pub(super) fn sent(
         &mut self,
-        node: &impl InferredType,
+        node: impl Into<TypedNode> + Copy,
         value: Option<&Operand>,
         inferred: RustType,
     ) -> Result<Typed> {
@@ -79,7 +76,7 @@ impl Emitter<'_, '_> {
     // The value of a `yield from`, which is what the subgenerator returns.
     pub(super) fn delegated(
         &mut self,
-        node: &impl InferredType,
+        node: impl Into<TypedNode> + Copy,
         value: &Operand,
         inferred: RustType,
     ) -> Result<Typed> {
@@ -93,10 +90,12 @@ impl Emitter<'_, '_> {
     pub(super) fn resumed(
         &self,
         value: TokenStream,
-        node: &impl InferredType,
+        node: impl Into<TypedNode> + Copy,
         inferred: RustType,
     ) -> Result<Typed> {
-        let admitted = resolve_types::admitted_excluding_none(&self.resolve(), node)
+        let admitted = self
+            .frontend
+            .admitted(self.ctx(), node.into(), true)
             .map(expr::render_admitted);
         expr::conforming(value, inferred, admitted.as_ref())
     }

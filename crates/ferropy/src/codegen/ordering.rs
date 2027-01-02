@@ -7,11 +7,12 @@ use quote::{format_ident, quote};
 
 use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
+use super::iteration::KindExt;
 use super::operands::{CallSite, Operand};
 use super::{Emitter, Unsupported};
-use crate::hir::resolve::ordering::{OrderItems, OrderRejection};
-use crate::hir::span::Spanned;
-use crate::rust_type::RustType;
+use ferropy_hir::query::{OrderRejection, OrderSource};
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
 
 // The keyword arguments of an ordering call. A `key` of `None` is no key.
 #[derive(Default)]
@@ -43,7 +44,7 @@ pub(super) fn reject(rejection: OrderRejection) -> anyhow::Error {
     }
 }
 
-impl<'db> Emitter<'_, 'db> {
+impl Emitter<'_> {
     // Emit `min` or `max` over one iterable, with an optional default, or
     // over two or more arguments.
     pub(super) fn extreme(
@@ -183,10 +184,17 @@ impl<'db> Emitter<'_, 'db> {
         iterable: &Operand,
         name: &str,
         keyed: bool,
-    ) -> Result<(TokenStream, TokenStream, OrderItems<'db>)> {
+    ) -> Result<(TokenStream, TokenStream, OrderSource)> {
         let iterated = self.iterated(iterable)?;
-        let types =
-            self.order_items_from_iterable_operand(call, iterable, name, keyed, iterated.kind);
+        let is_dict_items = iterated.kind.is_dict_items();
+        let types = self.order_items_from_iterable_operand(
+            call,
+            iterable,
+            name,
+            keyed,
+            iterated.kind.clone(),
+        );
+        let held = iterated.held();
         let place = iterated.kind.handle(&format_ident!("values"));
         let Some(pass) = self.pass(iterated.kind, place)? else {
             let python = self
@@ -200,8 +208,12 @@ impl<'db> Emitter<'_, 'db> {
         if !keyed {
             self.check_ordered_items(&types, call, name, iterable)?;
         }
-        let types = types.without_dict_items(iterated.kind);
-        Ok((iterated.held(), pass.values(), types))
+        let types = if is_dict_items {
+            OrderSource::Unknown
+        } else {
+            types
+        };
+        Ok((held, pass.values(), types))
     }
 
     // Emit the `reverse` keyword argument, which defaults to `False`.
@@ -244,12 +256,12 @@ impl<'db> Emitter<'_, 'db> {
         call: CallSite<'_>,
         key: Option<&Operand>,
         name: &str,
-        items: &OrderItems<'db>,
+        items: &OrderSource,
     ) -> Result<(TokenStream, Option<TokenStream>)> {
         let Some(key) = key else {
             return Ok((TokenStream::new(), None));
         };
-        let item = items.joined_rust_type(&self.resolve());
+        let item = self.frontend.order_joined_rust_type(self.ctx(), items);
         if let Some(function) = self.ordering_function_operand(key) {
             let value = &[quote!(item.clone())];
             let value = expr::boxed(self.ordering_value(key, function, value, items)?);
@@ -278,7 +290,7 @@ impl<'db> Emitter<'_, 'db> {
         function: &Operand,
         name: &str,
         args: &[TokenStream],
-        types: &OrderItems<'db>,
+        types: &OrderSource,
     ) -> Result<Typed> {
         let single = args.len() == 1;
         self.check_ordering_value_operand(types, function, name, single)?;

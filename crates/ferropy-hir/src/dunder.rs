@@ -432,3 +432,50 @@ impl Dunder {
         }
     }
 }
+
+/// A special class or instance attribute handled by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Display, EnumString, IntoStaticStr)]
+#[expect(
+    missing_docs,
+    reason = "variant names directly mirror the serialized Python attribute names"
+)]
+pub enum SpecialAttr {
+    #[strum(serialize = "__dict__")]
+    Dict,
+    #[strum(serialize = "__weakref__")]
+    WeakRef,
+    #[strum(serialize = "__slots__")]
+    Slots,
+    #[strum(serialize = "__match_args__")]
+    MatchArgs,
+    #[strum(serialize = "__name__")]
+    Name,
+    #[strum(serialize = "__module__")]
+    Module,
+    #[strum(serialize = "__qualname__")]
+    QualName,
+    #[strum(serialize = "__callback__")]
+    Callback,
+}
+
+impl SpecialAttr {
+    /// The Python attribute name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+
+    /// Report whether `name` is a special attribute bound directly in a class body
+    /// (`__slots__` or `__match_args__`).
+    #[must_use]
+    pub fn is_class_binding(name: &str) -> bool {
+        matches!(name.parse(), Ok(Self::Slots | Self::MatchArgs))
+    }
+
+    /// Report whether `name` is a runtime-managed `__slots__` entry
+    /// (`__dict__` or `__weakref__`).
+    #[must_use]
+    pub fn is_slot_builtin(name: &str) -> bool {
+        matches!(name.parse(), Ok(Self::Dict | Self::WeakRef))
+    }
+}

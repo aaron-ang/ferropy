@@ -13,11 +13,11 @@ use super::{
     stmt::Source,
     unwind,
 };
-use crate::analysis::ownership::Operations;
-use crate::hir::body::{BlockId, HirBody, StmtId};
-use crate::hir::dunder::Dunder;
-use crate::hir::span::Spanned;
-use crate::rust_type::RustType::{self, Int, List};
+use ferropy_hir::body::{BlockId, HirBody, StmtId};
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::rust_type::RustType::{self, Int, List};
+use ferropy_hir::span::Spanned;
 
 // How an `async for` or async comprehension awaits its next item.
 enum Awaited {
@@ -155,7 +155,7 @@ impl Head<'_> {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Find the labels that the exits of a loop need, when it emits `loops`
     // nested Rust loops for `body`.
     pub(super) fn exits(

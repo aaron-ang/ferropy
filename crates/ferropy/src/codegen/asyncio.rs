@@ -11,15 +11,17 @@ use super::{
     expr::{self, Typed},
     operands::Operand,
 };
-use crate::hir::span::Spanned;
-use crate::{hir::resolve::InferredType, library::Operation, rust_type::RustType};
+use ferropy_hir::library::Operation;
+use ferropy_hir::query::TypedNode;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     /// Emit a call of the function `operation` whose result no `await` takes at
     /// once.
     pub(super) fn asyncio_call(
         &mut self,
-        node: &(impl Spanned + InferredType),
+        node: &(impl Spanned + Into<TypedNode> + Copy),
         args: &[Operand],
         keywords: &[KeywordArg<'_>],
         operation: Operation,
@@ -29,7 +31,7 @@ impl Emitter<'_, '_> {
             Operation::Run => {
                 let coroutine = self.scheduled(node, args, keywords, "asyncio.run")?;
                 let result = quote!(rt::asyncio::run(#coroutine)?);
-                self.resumed(result, node, inferred)?
+                self.resumed(result, *node, inferred)?
             }
             Operation::CreateTask => {
                 let coroutine = self.scheduled(node, args, keywords, "asyncio.create_task")?;
@@ -153,7 +155,7 @@ impl Emitter<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn future_method(
         &mut self,
-        call_node: &(impl Spanned + InferredType),
+        call_node: &(impl Spanned + Into<TypedNode> + Copy),
         attr_node: &impl Spanned,
         receiver: &Operand,
         name: &str,
@@ -180,7 +182,7 @@ impl Emitter<'_, '_> {
             ("done", None) => (quote!(#future.is_done()), RustType::Bool),
             ("result", None) => {
                 let result = quote!(#future.result()?);
-                self.resumed(result, call_node, inferred)?
+                self.resumed(result, *call_node, inferred)?
             }
             ("exception", None) => (quote!(#future.exception()?), RustType::Exception.optional()),
             _ => return Err(coroutines::unknown_method(attr_node, name, "future")),

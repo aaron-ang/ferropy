@@ -12,13 +12,12 @@ use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
 use super::operands::{CallSite, Operand};
 use super::{Emitter, Unsupported, enums, iteration};
-use crate::hir::dunder::Dunder;
-use crate::hir::nodes::{CallNode, ExprNode};
-use crate::hir::resolve::Form;
-use crate::hir::span::Spanned;
-use crate::rust_type::RustType;
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::query::IterForm as Form;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit a call of one of the lazy builtins. Python evaluates the arguments,
     // then the keywords, and then each builtin calls `iter` on its iterables
     // in order. `enumerate` converts its start before the `iter` call, since an
@@ -204,13 +203,13 @@ impl Emitter<'_, '_> {
         match self.operand_form(iterable) {
             Form::Range(call) => {
                 let (sequence, start, end, step) =
-                    self.range_parts(CallSite(CallNode::from_ast(call)))?;
+                    self.range_parts(CallSite(self.syntax.call(call)))?;
                 let code = sequence.block(quote!(rt::lazy::reversed_range(#start, #end, #step)));
                 return Ok((code, RustType::Generator));
             }
             Form::View(dict, method) => {
-                let (dict, _) = self.borrowed(dict)?;
-                let view = iteration::view(method);
+                let (dict, _) = self.borrowed(self.syntax.expr(dict))?;
+                let view = iteration::view(&method);
                 let code = quote!(rt::lazy::reversed_view(&#dict, #view));
                 return Ok((code, RustType::Generator));
             }
@@ -218,7 +217,7 @@ impl Emitter<'_, '_> {
         }
         let (code, ty) = match self.operand_form(iterable) {
             Form::Members(class) => (
-                self.enum_members(&Operand::Expr(ExprNode::from_ast(class)))?,
+                self.enum_members(&Operand::Expr(self.syntax.expr(class)))?,
                 RustType::Tuple,
             ),
             _ => self.value_operand(iterable)?,

@@ -25,6 +25,7 @@ use crate::{
         decorators, exceptions as exception_analysis,
     },
     hir::dunder::Dunder,
+    hir::dunder::SpecialAttr,
     syntax::{self, Unsupported},
 };
 
@@ -218,7 +219,7 @@ impl<'a> Validator<'a, '_> {
         let Some(slots) = classes.entries[index]
             .members
             .iter()
-            .find(|member| member.name == "__slots__")
+            .find(|member| member.name == SpecialAttr::Slots.as_str())
         else {
             return;
         };
@@ -233,7 +234,7 @@ impl<'a> Validator<'a, '_> {
                 self.unsupported(slots.range, &Unsupported::new(construct, false));
             } else if name.starts_with("__")
                 && name.ends_with("__")
-                && !matches!(name.as_str(), "__dict__" | "__weakref__")
+                && !SpecialAttr::is_slot_builtin(&name)
             {
                 // The slot hides the method of that name in the classes after it.
                 let construct = format!("`__slots__` with the special name `{name}`");
@@ -260,14 +261,14 @@ impl<'a> Validator<'a, '_> {
             Stmt::Assign(assign) if let [Expr::Name(name)] = assign.targets.as_slice() => {
                 let enumeration = self.classes.entries[index].enumeration.as_ref();
                 let numbered = enumeration.is_some_and(|found| found.numbers(name));
-                if &name.id != "__slots__" && !numbered {
+                if name.id != SpecialAttr::Slots.as_str() && !numbered {
                     self.visit_stmt(stmt);
                 }
             }
             Stmt::AnnAssign(assign) if let Expr::Name(name) = assign.target.as_ref() => {
                 if assign.value.is_none() {
                     self.visit_annotation(&assign.annotation);
-                } else if &name.id != "__slots__" {
+                } else if name.id != SpecialAttr::Slots.as_str() {
                     self.visit_stmt(stmt);
                 }
             }
