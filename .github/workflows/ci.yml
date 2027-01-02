@@ -83,25 +83,36 @@ jobs:
         run: cargo nextest run --locked --all-features
       - name: Run doctests
         run: cargo test --locked --all-features --doc
+
+  optimized:
+    needs: configuration
+    runs-on: ubuntu-latest
+    env:
+      INSTA_UPDATE: "no"
+      FERROPY_OPTIMIZED: "1"
+      FERROPY_TEST_PYTHON: ${{ needs.configuration.outputs.default-python }}
+    steps:
+      - name: Keep line ends as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+        with:
+          python: ${{ needs.configuration.outputs.python-install }}
+          default-python: ${{ needs.configuration.outputs.default-python }}
+      - uses: ./.github/actions/setup-rust
+        with:
+          tools: nextest
       - name: Build the optimized runtime's tests
-        if: matrix.os == 'ubuntu-latest'
         run: cargo nextest run -p ferropy-runtime --locked --all-features --release --no-run
       - name: Verify optimized runtime
-        if: matrix.os == 'ubuntu-latest'
         run: cargo nextest run -p ferropy-runtime --locked --all-features --release
       - name: Build the tests of optimized programs
-        if: matrix.os == 'ubuntu-latest'
-        env: &optimized
-          FERROPY_OPTIMIZED: "1"
-          FERROPY_TEST_PYTHON: ${{ needs.configuration.outputs.default-python }}
         run: cargo nextest run --locked --all-features --test codegen --no-run
       - name: Prepare the shared optimized builds
-        if: matrix.os == 'ubuntu-latest'
-        env: *optimized
         run: cargo nextest run --locked --all-features --test codegen prepare
       - name: Verify optimized programs and snapshots
-        if: matrix.os == 'ubuntu-latest'
-        env: *optimized
         run: cargo nextest run --locked --all-features --test codegen
 
   embedded:
