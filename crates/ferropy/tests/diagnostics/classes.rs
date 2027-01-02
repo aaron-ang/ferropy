@@ -3,28 +3,56 @@ use indoc::indoc;
 use crate::report;
 
 #[test]
-fn local_class_rejections() {
+fn classes_defined_in_functions() {
     let errors = report(indoc! {"
+        from dataclasses import dataclass
+
+
+        class Base:
+            def value(self) -> int:
+                return 0
+
+
+        def make(n: int) -> Base:
+            class Derived(Base):
+                size = n
+
+                def value(self, extra: int = n) -> int:
+                    return self.size + extra
+
+            return Derived()
+
+
+        def run(n: int) -> int:
+            class Stop(Exception):
+                pass
+
+            if n == 0:
+                raise Stop
+            try:
+                return run(n - 1)
+            except Stop:
+                return n
+
+
+        def pair() -> object:
+            @dataclass
+            class Pair:
+                a: int = 1
+
+            return Pair()
+
+
         def in_block(flag: bool) -> None:
             if flag:
                 class Hidden:
                     pass
 
 
-        def capturing(n: int) -> int:
-            class Adder:
-                def add(self, x: int) -> int:
-                    return x + n
-
-            return Adder().add(1)
-
-
-        def redefined() -> None:
-            class Dup:
-                pass
-
-            class Dup:
-                pass
+        def outer() -> None:
+            def inner() -> None:
+                class Nested:
+                    pass
 
 
         class Outer:
@@ -33,10 +61,12 @@ fn local_class_rejections() {
                     pass
     "});
     insta::assert_snapshot!(errors, @"
-    input.py:3:15: error[unsupported-syntax] class defined in a block is not supported yet
-    input.py:10:24: error[unsupported-syntax] method of a local class capturing `n` is not supported
-    input.py:19:11: error[unsupported-syntax] redefinition of `Dup` is not supported
-    input.py:25:15: error[unsupported-syntax] class defined in a method is not supported yet
+    input.py:10:11: error[unsupported-syntax] class defined in a function is not supported yet
+    input.py:20:11: error[unsupported-syntax] class defined in a function is not supported yet
+    input.py:33:11: error[unsupported-syntax] class defined in a function is not supported yet
+    input.py:41:15: error[unsupported-syntax] class defined in a block is not supported yet
+    input.py:47:15: error[unsupported-syntax] class defined in a function is not supported yet
+    input.py:53:15: error[unsupported-syntax] class defined in a function is not supported yet
     ");
 }
 

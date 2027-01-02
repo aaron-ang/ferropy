@@ -1292,33 +1292,6 @@ fn dataclass_slots_beside_set_name() {
 }
 
 #[test]
-fn dataclass_inheritance_in_a_function() {
-    let errors = report(indoc! {"
-        from dataclasses import dataclass
-
-
-        @dataclass
-        class Base:
-            a: int
-
-
-        def make(n: int) -> Base:
-            @dataclass
-            class Item(Base):
-                b: int = n
-
-            class Plain(Item):
-                pass
-
-            return Plain(1)
-    "});
-    insta::assert_snapshot!(errors, @"
-    input.py:11:11: error[unsupported-syntax] inheritance with a dataclass in a function is not supported yet
-    input.py:14:11: error[unsupported-syntax] inheritance with a dataclass in a function is not supported yet
-    ");
-}
-
-#[test]
 fn dataclass_fields_and_descriptors() {
     let errors = report(indoc! {"
         from dataclasses import dataclass
@@ -1351,46 +1324,6 @@ fn dataclass_fields_and_descriptors() {
     input.py:15:5: error[unsupported-syntax] `a` as a dataclass field and another kind of attribute is not supported
     input.py:20:5: error[unsupported-syntax] `a` as a dataclass field and another kind of attribute is not supported
     input.py:24:7: error[unsupported-syntax] `a` as a dataclass field and another kind of attribute is not supported
-    ");
-}
-
-#[test]
-fn dataclass_field_options_in_a_function() {
-    let errors = report(indoc! {"
-        from __future__ import annotations
-        from dataclasses import dataclass, field
-
-
-        def make() -> int:
-            return 7
-
-
-        def local() -> None:
-            from dataclasses import KW_ONLY, InitVar
-            from typing import ClassVar
-
-            @dataclass
-            class First:
-                x: InitVar[int]
-
-            @dataclass
-            class Second:
-                x: ClassVar[int] = 1
-
-            @dataclass
-            class Third:
-                _: KW_ONLY
-                x: int
-
-            @dataclass
-            class Fourth:
-                x: int = field(init=False, default_factory=make)
-    "});
-    insta::assert_snapshot!(errors, @"
-    input.py:15:12: error[unsupported-syntax] `field`, `InitVar`, `ClassVar` or `KW_ONLY` for a dataclass in a function is not supported yet
-    input.py:19:12: error[unsupported-syntax] `field`, `InitVar`, `ClassVar` or `KW_ONLY` for a dataclass in a function is not supported yet
-    input.py:23:12: error[unsupported-syntax] `field`, `InitVar`, `ClassVar` or `KW_ONLY` for a dataclass in a function is not supported yet
-    input.py:28:18: error[unsupported-syntax] `field`, `InitVar`, `ClassVar` or `KW_ONLY` for a dataclass in a function is not supported yet
     ");
 }
 

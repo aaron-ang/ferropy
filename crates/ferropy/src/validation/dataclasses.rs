@@ -16,7 +16,7 @@ use crate::{
     analysis::{
         self,
         aliases::InferredType,
-        classes::{Action, Base, Lookup, MemberKind, Role, Scope},
+        classes::{Action, Base, Lookup, MemberKind, Role},
         dataclasses::{self, Dataclass, Default, Field},
         enums,
     },
@@ -54,16 +54,6 @@ impl<'a, 'db> Validator<'a, 'db> {
         if let Some(dataclass) = &entry.dataclass {
             for (range, construct) in &dataclass.problems {
                 self.unsupported(*range, construct);
-            }
-            // The decorator looks up a postponed annotation among the module's names,
-            // not those of the function. Every run of the class statement has its own
-            // factories and class attributes, which the emitter does not keep apart.
-            if entry.scope == Scope::Function
-                && let Some(range) = dataclass.special
-            {
-                let construct = "`field`, `InitVar`, `ClassVar` or `KW_ONLY` for a dataclass \
-                                 in a function";
-                self.unsupported(range, &Unsupported::new(construct, true));
             }
         }
         if let Some(construct) = self.dataclass_bases(index) {
@@ -139,13 +129,6 @@ impl<'a, 'db> Validator<'a, 'db> {
         };
         if line.len() > 1 && line.iter().any(partial) {
             let construct = "inheritance with a dataclass that has `slots=True` or `init=False`";
-            return Some(Unsupported::new(construct, true));
-        }
-        // Each run of the function makes new classes, with their own defaults, whose
-        // objects are not equal to those of an earlier run.
-        let local = |&class: &usize| classes.entries[class].scope == Scope::Function;
-        if line.len() > 1 && line.iter().any(local) {
-            let construct = "inheritance with a dataclass in a function";
             return Some(Unsupported::new(construct, true));
         }
         let mut bases = line[1..].iter().filter_map(|&class| dataclass(class));

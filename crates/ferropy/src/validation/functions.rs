@@ -9,11 +9,7 @@ use super::imports::{imported, imports};
 use super::{Validator, classes};
 use crate::hir::dunder::Dunder;
 use crate::{
-    analysis::{
-        self,
-        classes::{Role, Scope},
-        closure, decorators, unwinding,
-    },
+    analysis::{self, classes::Role, closure, decorators, unwinding},
     marker,
     syntax::{self, Unsupported},
 };
@@ -221,21 +217,6 @@ impl<'a> Validator<'a, '_> {
                 }
             }
             self.supers.extend(supers.found);
-        }
-        if self
-            .class
-            .is_some_and(|class| matches!(self.classes.entries[class].scope, Scope::Function))
-        {
-            for free in closure::free_names(self.model, self.parsed, def) {
-                if free.binder.is_some()
-                    && !self
-                        .program
-                        .names_class_statically(self.module, &Expr::Name(free.name.clone()))
-                {
-                    let construct = format!("method of a local class capturing `{}`", free.name.id);
-                    self.unsupported(free.name.range(), &Unsupported::new(construct, false));
-                }
-            }
         }
         let in_method = mem::replace(&mut self.in_method, true);
         self.enclosing.push((def, HashSet::new()));
