@@ -792,7 +792,7 @@ impl Emitter<'_> {
         }
         let (owner, role) = match self.classes.lookup(class, Dunder::Init.into()) {
             Lookup::Function { owner, role, .. } => (owner, role),
-            Lookup::Instance if call.is_empty_args() => {
+            Lookup::Instance if call.is_empty() => {
                 return Ok((new(class), self.classes.exact(class)));
             }
             Lookup::Instance => {

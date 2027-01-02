@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::dunder::Dunder;
+use crate::dunder::{Dunder, SpecialAttr};
 use crate::handles::{ClassDefHandle, ExprHandle, FunctionDefHandle};
 use crate::ops::HirPythonVersion;
 use crate::query::{
@@ -107,10 +107,11 @@ impl ClassEnum {
         self.variants.iter().find(|variant| variant.name == name)
     }
 
-    /// Return all variants of this enumeration.
-    #[must_use]
-    pub fn members(&self) -> &[EnumVariant] {
-        &self.variants
+    /// Return the canonical members of this enumeration, excluding aliases.
+    pub fn members(&self) -> impl Iterator<Item = &EnumVariant> {
+        self.variants
+            .iter()
+            .filter(|variant| variant.alias.is_none())
     }
 }
 
@@ -140,7 +141,7 @@ pub struct ClassEntry {
     pub holds_undeclared: bool,
     pub weakrefable: bool,
     pub undeclared_slots: Vec<String>,
-    pub declared_slots: HashSet<String>,
+    pub declared_slots: Option<HashSet<String>>,
     pub names: Vec<String>,
     pub mapping: Option<bool>,
     pub line: Vec<usize>,
@@ -155,6 +156,7 @@ pub struct ClassTable {
     pub entries: Vec<ClassEntry>,
     pub homes: HashMap<String, HashMap<usize, usize>>,
     pub replaced_methods: HashSet<(usize, String)>,
+    pub exception_members: HashMap<&'static str, HashSet<String>>,
     pub compares: bool,
     pub finalizes: bool,
     pub formats: bool,
@@ -317,19 +319,30 @@ impl ClassTable {
         &self.entries[class].undeclared_slots
     }
 
-    /// Report whether `class` has a declared slot for `name`.
+    /// Report whether instances of `class` can hold an attribute `name`.
     #[must_use]
     pub fn has_slot(&self, class: usize, name: &str) -> bool {
-        self.entries[class].declared_slots.contains(name)
+        self.entries[class].line.iter().any(|&ancestor| {
+            self.entries[ancestor]
+                .declared_slots
+                .as_ref()
+                .is_none_or(|slots| {
+                    slots.contains(name) || slots.contains(SpecialAttr::Dict.as_str())
+                })
+        })
     }
 
-    /// Report whether `class` declares attribute `name`.
+    /// Report whether instances of `class` have a `__dict__` slot for arbitrary attributes.
+    #[must_use]
+    pub fn has_dict(&self, class: usize) -> bool {
+        self.has_slot(class, SpecialAttr::Dict.as_str())
+    }
+
+    /// Report whether the program declares or assigns the attribute `name` of
+    /// the instances of `class`, other than with `setattr`.
     #[must_use]
     pub fn declares(&self, class: usize, name: &str) -> bool {
-        self.entries[class]
-            .members
-            .iter()
-            .any(|member| member.name == name && matches!(member.kind, HirMemberKind::Declaration))
+        self.entries[class].names.iter().any(|n| n == name)
     }
 
     /// Return the attribute names stored on instances of `class`.
@@ -420,7 +433,11 @@ impl ClassTable {
     #[must_use]
     pub fn method_owner(&self, class: usize, name: &str) -> Option<usize> {
         match self.lookup(class, name) {
-            HirLookup::Function { owner, .. } => Some(owner),
+            HirLookup::Function {
+                owner,
+                role: Role::Method,
+                ..
+            } => Some(owner),
             _ => None,
         }
     }
@@ -428,25 +445,24 @@ impl ClassTable {
     /// Look up attribute `name` on `class` along its MRO.
     #[must_use]
     pub fn lookup(&self, class: usize, name: &str) -> HirLookup {
-        let Some(order) = self.entries[class].mro.as_deref() else {
-            return HirLookup::Other;
-        };
+        let order = self.entries[class].mro.as_deref().unwrap_or_default();
         self.lookup_in(class, order, name)
     }
 
     /// Look up attribute `name` on `class` strictly after `after` in its MRO (for `super()`).
     #[must_use]
     pub fn lookup_after(&self, class: usize, after: usize, name: &str) -> HirLookup {
-        let Some(order) = self.entries[class].mro.as_deref() else {
-            return HirLookup::Other;
-        };
-        let Some(pos) = order
-            .iter()
-            .position(|&base| base == ClassBase::Class(after))
-        else {
-            return HirLookup::Other;
-        };
-        self.lookup_in(class, &order[pos + 1..], name)
+        let order = self.entries[class]
+            .mro
+            .as_deref()
+            .and_then(|order| {
+                let pos = order
+                    .iter()
+                    .position(|&base| base == ClassBase::Class(after))?;
+                Some(&order[pos + 1..])
+            })
+            .unwrap_or_default();
+        self.lookup_in(class, order, name)
     }
 
     /// Look up attribute `name` on `class`'s metaclass, if it has one.
@@ -454,7 +470,7 @@ impl ClassTable {
     pub fn lookup_metaclass(&self, class: usize, name: &str) -> Option<(usize, HirLookup)> {
         let meta = self.entries[class].metaclass?;
         let lookup = self.lookup(meta, name);
-        (!matches!(lookup, HirLookup::Other)).then_some((meta, lookup))
+        (!matches!(lookup, HirLookup::Instance)).then_some((meta, lookup))
     }
 
     /// Return the class index defined by `handle`, if any.
@@ -493,63 +509,85 @@ impl ClassTable {
         })
     }
 
+    fn exception_defines(&self, builtin: &'static str, name: &str) -> bool {
+        self.exception_members
+            .get(builtin)
+            .is_some_and(|members| members.contains(name))
+    }
+
     fn lookup_in(&self, concrete: usize, order: &[ClassBase], name: &str) -> HirLookup {
-        let instance = self.entries[concrete].names.iter().any(|n| n == name);
+        let mut found = None;
         for &base in order {
-            match base {
-                ClassBase::Class(owner) => {
-                    let entry = &self.entries[owner];
-                    if let Some(&descriptor) = entry.descriptors.get(name) {
-                        return HirLookup::Descriptor(Descriptor {
-                            instance: instance && (!descriptor.is_data() || !descriptor.has_get),
-                            ..descriptor
-                        });
-                    }
-                    if let Some(member) = entry
-                        .members
-                        .iter()
-                        .rev()
-                        .find(|member| member.name == name)
-                    {
-                        match member.kind {
-                            HirMemberKind::Function(
-                                _,
-                                Role::Getter | Role::Setter | Role::Deleter,
-                            ) => {
-                                return HirLookup::Property { owner };
-                            }
-                            HirMemberKind::Function(def, role) => {
-                                return HirLookup::Function {
-                                    owner,
-                                    def: Some(def),
-                                    role,
-                                };
-                            }
-                            HirMemberKind::Value(_) => {
-                                return HirLookup::Value { owner, instance };
-                            }
-                            HirMemberKind::Declaration => {}
-                            HirMemberKind::Other => return HirLookup::Other,
-                        }
-                    }
-                    if let Ok(dunder) = name.parse::<Dunder>()
-                        && self.generates(owner, dunder)
-                    {
-                        return HirLookup::Function {
-                            owner,
-                            def: None,
-                            role: Role::Method,
-                        };
-                    }
-                }
-                ClassBase::Exception(exc) => return HirLookup::Exception(exc),
-                ClassBase::External | ClassBase::Unknown => return HirLookup::Other,
+            let owner = match base {
+                ClassBase::Class(owner) => owner,
+                ClassBase::Exception(exc) if !self.exception_defines(exc, name) => continue,
+                _ => break,
+            };
+            let bindings: Vec<_> = self.entries[owner]
+                .members
+                .iter()
+                .filter(|member| {
+                    member.name == name && !matches!(member.kind, HirMemberKind::Declaration)
+                })
+                .collect();
+            let generated = name
+                .parse::<Dunder>()
+                .is_ok_and(|dunder| self.generates(owner, dunder));
+            if !bindings.is_empty() || generated {
+                found = Some((owner, bindings));
+                break;
             }
         }
-        if instance {
-            HirLookup::Instance
-        } else {
-            HirLookup::Other
+        let Some((owner, members)) = found else {
+            let builtin = order.iter().find_map(|&base| match base {
+                ClassBase::Exception(exc) if self.exception_defines(exc, name) => Some(exc),
+                _ => None,
+            });
+            return match builtin {
+                Some(exc) => HirLookup::Exception(exc),
+                None => HirLookup::Instance,
+            };
+        };
+        let accessor = |member: &&ClassMember| {
+            matches!(
+                member.kind,
+                HirMemberKind::Function(_, Role::Getter | Role::Setter | Role::Deleter)
+            )
+        };
+        let instance = self.entries[concrete].names.iter().any(|n| n == name);
+        match members.as_slice() {
+            [] => HirLookup::Function {
+                owner,
+                def: None,
+                role: Role::Method,
+            },
+            members if members.iter().all(accessor) => HirLookup::Property { owner },
+            [
+                ClassMember {
+                    kind: HirMemberKind::Function(def, role),
+                    ..
+                },
+            ] => HirLookup::Function {
+                owner,
+                def: Some(*def),
+                role: *role,
+            },
+            [
+                ClassMember {
+                    kind: HirMemberKind::Value(_),
+                    ..
+                },
+            ] => {
+                if let Some(&descriptor) = self.entries[owner].descriptors.get(name) {
+                    HirLookup::Descriptor(Descriptor {
+                        instance: (!descriptor.is_data() || !descriptor.has_get) && instance,
+                        ..descriptor
+                    })
+                } else {
+                    HirLookup::Value { owner, instance }
+                }
+            }
+            _ => HirLookup::Other,
         }
     }
 }

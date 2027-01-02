@@ -219,7 +219,7 @@ impl Emitter<'_> {
             arms.extend(quote!(#name => { #code }));
         }
         let open = self.classes.holds_undeclared(concrete)
-            && (access != Access::Set || self.classes.has_slot(concrete, "__dict__"));
+            && (access != Access::Set || self.classes.has_dict(concrete));
         let other =
             self.access_undeclared(node, access, (concrete, object), &quote!(name), open)?;
         Ok(quote!(match name.as_str() { #arms name => { #other } }))
@@ -422,7 +422,7 @@ impl Emitter<'_> {
         if access == Access::Has {
             return Ok(quote!(!#description.lacks(#name)?));
         }
-        if access == Access::Set && self.classes.has_slot(concrete, "__dict__") {
+        if access == Access::Set && self.classes.has_dict(concrete) {
             return Err(Unsupported::planned(
                 node,
                 "`setattr` of an object whose class is not known",

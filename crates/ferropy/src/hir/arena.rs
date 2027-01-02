@@ -973,10 +973,7 @@ impl<'a> NodeArena<'a> {
                 }
                 InterpolatedStringElement::Interpolation(field) => SyntaxFStringPart::Field {
                     expr: self.intern_expr(&field.expression),
-                    debug_text: field
-                        .debug_text
-                        .as_ref()
-                        .map(|d| format!("{}{}", d.leading(), d.trailing())),
+                    debug_text: field.debug_text.as_ref().map(|d| d.as_str().to_owned()),
                     conversion: match field.conversion {
                         ConversionFlag::None => HirConversion::None,
                         ConversionFlag::Str => HirConversion::Str,

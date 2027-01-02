@@ -209,7 +209,7 @@ impl Emitter<'_> {
             self.check_ordered_items(&types, call, name, iterable)?;
         }
         let types = if is_dict_items {
-            OrderSource::WithoutDictItems(Box::new(types))
+            OrderSource::Unknown
         } else {
             types
         };

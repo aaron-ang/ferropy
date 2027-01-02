@@ -490,7 +490,8 @@ pub enum OrderSource {
         keyed: bool,
         kind: IterKind,
     },
-    WithoutDictItems(Box<OrderSource>),
+    /// Drop key-only types (for `dict.items()` passed to a `key` function, which receives tuples).
+    Unknown,
 }
 
 /// Context passed to every frontend semantic query.
@@ -584,23 +585,17 @@ pub fn iter_boundary(ty: RustType) -> RustType {
 #[must_use]
 pub fn proj_storage(ty: RustType) -> RustType {
     match ty {
-        RustType::Int => RustType::Number,
         RustType::Optional(inner) => proj_storage(*inner).optional(),
+        ty if ty.is_numeric() => RustType::Number,
         other => other,
     }
 }
 
-/// Report whether `available` covers every value of `inferred`.
+/// Report whether a read as `inferred` takes every value of type `available`.
 #[must_use]
 pub fn proj_covers(inferred: RustType, available: RustType) -> bool {
-    if inferred == available || available == RustType::Value {
-        return true;
-    }
-    match (inferred, available) {
-        (RustType::Bool | RustType::Int, RustType::Number)
-        | (RustType::None, RustType::Optional(_)) => true,
-        (RustType::Optional(a), RustType::Optional(b)) => proj_covers(*a, *b),
-        (other, RustType::Optional(b)) => proj_covers(other, *b),
-        _ => false,
-    }
+    let inferred_storage = proj_storage(inferred);
+    // Every value that ty lets an item hold is one an iterable takes.
+    inferred == RustType::Iterable
+        || inferred_storage.join(proj_storage(available)) == inferred_storage
 }

@@ -134,10 +134,7 @@ impl<'a, 'db> ResolveFrontend<'a, 'db> {
                     kind_ref,
                 )
             }
-            OrderSource::WithoutDictItems(inner) => {
-                let items = self.eval_order_source(ctx, inner);
-                items.without_dict_items(iteration::IterKind::Items)
-            }
+            OrderSource::Unknown => ordering::OrderItems::unknown(),
         }
     }
 }

@@ -920,20 +920,23 @@ impl SyntaxArena {
     /// Return the signed integer literal value of `expr`, if it is one (including unary `+`/`-`).
     #[must_use]
     pub fn signed_literal(&self, handle: ExprHandle) -> Option<i64> {
-        match &self.exprs[handle.raw_id() as usize].kind {
-            ExprKind::Number(HirNumber::Int { value, .. }) => *value,
+        let (literal, negative) = match &self.exprs[handle.raw_id() as usize].kind {
             ExprKind::UnaryOp {
-                op: HirUnaryOp::UAdd,
+                op: op @ (HirUnaryOp::USub | HirUnaryOp::UAdd),
                 operand,
                 ..
-            } => self.signed_literal(*operand),
-            ExprKind::UnaryOp {
-                op: HirUnaryOp::USub,
-                operand,
-                ..
-            } => self.signed_literal(*operand).and_then(i64::checked_neg),
-            _ => None,
+            } => (*operand, *op == HirUnaryOp::USub),
+            _ => (handle, false),
+        };
+        let ExprKind::Number(HirNumber::Int { value, text }) =
+            &self.exprs[literal.raw_id() as usize].kind
+        else {
+            return None;
+        };
+        if negative && text.parse::<u64>().ok() == Some(i64::MIN.unsigned_abs()) {
+            return Some(i64::MIN);
         }
+        value.map(|v| if negative { -v } else { v })
     }
 }
 
@@ -1447,11 +1450,6 @@ impl<'a> CallNode<'a> {
     #[must_use]
     pub fn is_empty(self) -> bool {
         self.data().args.is_empty() && self.data().keywords.is_empty()
-    }
-
-    #[must_use]
-    pub fn is_empty_args(self) -> bool {
-        self.data().args.is_empty()
     }
 
     #[must_use]
@@ -2457,6 +2455,10 @@ impl<'a> StmtNode<'a> {
     pub fn assign_call_args(self) -> Option<(ExprNode<'a>, Vec<ExprNode<'a>>)> {
         let assign = self.as_assign()?;
         let call = assign.value().as_call()?;
-        Some((call.func(), call.args_vec()))
+        let args = call
+            .args()
+            .chain(call.keywords().map(KeywordNode::value))
+            .collect();
+        Some((call.func(), args))
     }
 }

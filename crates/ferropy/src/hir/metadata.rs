@@ -156,8 +156,9 @@ fn build_classes<'a>(
                 }
             }
 
-            let declared_slots: HashSet<String> =
-                classes.slots(index).into_iter().flatten().collect();
+            let declared_slots: Option<HashSet<String>> = classes
+                .slots(index)
+                .map(|slots| slots.into_iter().collect());
 
             ClassEntry {
                 module: class.module,
@@ -197,6 +198,7 @@ fn build_classes<'a>(
         entries,
         homes: classes.homes_table().clone(),
         replaced_methods: classes.replaced_methods_set().clone(),
+        exception_members: classes.exception_members(),
         compares: classes.compares(),
         finalizes: classes.finalizes(),
         formats: classes.formats(),

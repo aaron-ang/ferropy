@@ -244,6 +244,7 @@ pub(crate) fn check(program: &Program<'_>, db: &TranspilerDb, kind: Crate) -> Re
         .collect();
     let python_version = ops::from_python_version(db.program().python_version(db));
     let meta = hir_metadata::build(program, &classes, &mut arena, python_version);
+    arena.finalize_syntax();
     let frontend = ResolveFrontend::new(program, &classes, &arena);
     let Emission {
         rejected, silenced, ..
