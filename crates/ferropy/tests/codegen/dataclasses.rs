@@ -76,22 +76,44 @@ fn generic_dataclasses_inherit() {
     "#});
 }
 
-// Each class in a chain takes the fields of every class before it.
+// Each class inherits from every class before it.
 #[test]
 fn deep_inheritance() {
-    let mut source = "from dataclasses import dataclass\n".to_owned();
-    for index in 0..40 {
-        let base = match index {
-            0 => String::new(),
-            _ => format!("(C{})", index - 1),
-        };
+    for decorator in ["", "@dataclass\n"] {
+        let mut source = "from dataclasses import dataclass\n".to_owned();
+        for index in 0..40 {
+            let base = match index {
+                0 => String::new(),
+                _ => format!("(C{})", index - 1),
+            };
+            write!(
+                source,
+                "\n\n{decorator}class C{index}{base}:\n    x{index}: int = {index}\n"
+            )
+            .unwrap();
+        }
+        source += "\n\nprint(C39().x0, C39().x39, C20().x20)\n";
+        if !decorator.is_empty() {
+            source += "print(C39(5), C39() == C39(), C20())\n";
+        }
+        differential::compare(source.as_str());
+    }
+}
+
+// Each pair of classes has the same base, and the next class has both.
+#[test]
+fn repeated_diamonds() {
+    let mut source = "class C0:\n    x: int = 0\n".to_owned();
+    for index in 1..=25 {
+        let base = index - 1;
         write!(
             source,
-            "\n\n@dataclass\nclass C{index}{base}:\n    x{index}: int = {index}\n"
+            "\n\nclass L{index}(C{base}):\n    pass\n\n\nclass R{index}(C{base}):\n    \
+             x = {index}\n\n\nclass C{index}(L{index}, R{index}):\n    pass\n"
         )
         .unwrap();
     }
-    source += "\n\nprint(C39(5), C39() == C39(), C20())\n";
+    source += "\n\nprint(C25().x, C1().x)\n";
     differential::compare(source.as_str());
 }
 

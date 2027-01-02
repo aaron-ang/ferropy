@@ -2,7 +2,7 @@
 //! what their bodies bind, and every place that sets an attribute.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
     iter, mem, ptr, slice,
 };
 
@@ -123,6 +123,9 @@ pub(crate) struct Classes<'a, 'db> {
     index: HashMap<(File, TextSize), usize>,
     // The method resolution order of each class.
     orders: Vec<Option<Vec<Base<'db>>>>,
+    // The dataclass fields of each class, as the class that declares each and its
+    // position there.
+    fields: Vec<Vec<(usize, usize)>>,
     // The built-in exceptions that bases name, and those they inherit from.
     exceptions: HashMap<&'static str, Builtin>,
     // For each attribute name, the classes that bind it or whose instances
@@ -142,6 +145,9 @@ pub(crate) struct Classes<'a, 'db> {
     // Whether dropping a generator or a coroutine can run code of the program.
     drops_suspended: bool,
 }
+
+// The resolution orders found so far, by class.
+type Orders<'db> = HashMap<usize, Option<Vec<Base<'db>>>>;
 
 /// One class statement.
 pub(crate) struct Class<'a, 'db> {
@@ -315,6 +321,7 @@ impl<'a, 'db> Classes<'a, 'db> {
             entries: Vec::new(),
             index: HashMap::new(),
             orders: Vec::new(),
+            fields: Vec::new(),
             exceptions: HashMap::new(),
             homes: HashMap::new(),
             descriptors: HashMap::new(),
@@ -359,11 +366,13 @@ impl<'a, 'db> Classes<'a, 'db> {
             };
             resolver.visit_body(loaded.parsed.suite());
         }
+        let mut known = HashMap::new();
         found.orders = (0..found.entries.len())
-            .map(|class| found.linearized(class))
+            .map(|class| found.linearized(class, &mut known))
             .collect();
         found.resolve_metaclasses(program);
         found.resolve_descriptors(program);
+        found.collect_fields();
         for assigned in assigned {
             let model = &program.modules[assigned.assignment.module].model;
             for (class, on_class) in found.assigned(model, assigned.object, assigned.enclosing) {
@@ -600,8 +609,8 @@ impl<'a, 'db> Classes<'a, 'db> {
         self.orders[class].as_deref()
     }
 
-    fn linearized(&self, class: usize) -> Option<Vec<Base<'db>>> {
-        let order = self.linearize(class, &mut Vec::new())?;
+    fn linearized(&self, class: usize, known: &mut Orders<'db>) -> Option<Vec<Base<'db>>> {
+        let order = self.linearize(class, known)?;
         let external = order
             .iter()
             .filter(|base| matches!(base, Base::External(_)))
@@ -609,18 +618,25 @@ impl<'a, 'db> Classes<'a, 'db> {
         (external <= 1).then_some(order)
     }
 
-    // The C3 linearization that `type` computes.
-    fn linearize(&self, class: usize, visiting: &mut Vec<usize>) -> Option<Vec<Base<'db>>> {
-        // Modules that import each other can name each other's classes.
-        if visiting.contains(&class) {
-            return None;
+    // The C3 linearization that `type` computes, which `known` keeps.
+    fn linearize(&self, class: usize, known: &mut Orders<'db>) -> Option<Vec<Base<'db>>> {
+        if let Some(order) = known.get(&class) {
+            return order.clone();
         }
-        visiting.push(class);
+        // Modules that import each other can name each other's classes. A class that
+        // inherits from itself has no order.
+        known.insert(class, None);
+        let order = self.merged(class, known);
+        known.insert(class, order.clone());
+        order
+    }
+
+    fn merged(&self, class: usize, known: &mut Orders<'db>) -> Option<Vec<Base<'db>>> {
         let bases = &self.entries[class].bases;
         let mut orders = Vec::new();
         for &base in bases {
             orders.push(match base {
-                Base::Class(base) => self.linearize(base, visiting)?,
+                Base::Class(base) => self.linearize(base, known)?,
                 Base::Exception(name) => {
                     iter::successors(Some(name), |name| self.exceptions[name].base)
                         .map(Base::Exception)
@@ -630,7 +646,6 @@ impl<'a, 'db> Classes<'a, 'db> {
                 Base::Unknown => return None,
             });
         }
-        visiting.pop();
         orders.push(bases.clone());
         let mut merged = vec![Base::Class(class)];
         loop {
@@ -858,26 +873,47 @@ impl<'a, 'db> Classes<'a, 'db> {
     /// keeps its first position. A class without a decorator has the fields of the
     /// first dataclass it inherits from.
     pub(crate) fn described_fields(&self, class: usize) -> Vec<&Field<'a>> {
-        // Each class comes before its bases in the order, so this finds their fields
-        // first.
-        let mut known: HashMap<usize, Vec<&Field<'a>>> = HashMap::new();
-        for class in self.line(class).into_iter().rev() {
-            let bases = &self.line(class)[1..];
-            let mut fields: Vec<&Field<'a>> = Vec::new();
-            if let Some(dataclass) = &self.entries[class].dataclass {
-                let inherited = bases.iter().rev().flat_map(|base| &known[base]).copied();
-                for field in inherited.chain(&dataclass.own) {
-                    match fields.iter_mut().find(|known| known.name == field.name) {
-                        Some(known) => *known = field,
-                        None => fields.push(field),
+        let fields = self.fields[class].iter();
+        fields
+            .filter_map(|&(owner, position)| {
+                let dataclass = self.entries[owner].dataclass.as_ref()?;
+                Some(&dataclass.own[position])
+            })
+            .collect()
+    }
+
+    // Find the fields of every class, from the resolution orders.
+    fn collect_fields(&mut self) {
+        self.fields = vec![Vec::new(); self.entries.len()];
+        // The order of a class is longer than those of its bases.
+        let mut classes: Vec<_> = (0..self.entries.len()).collect();
+        classes.sort_by_cached_key(|&class| self.line(class).len());
+        for class in classes {
+            self.fields[class] = if let Some(dataclass) = &self.entries[class].dataclass {
+                let name = |(owner, position): (usize, usize)| {
+                    let owner = self.entries[owner].dataclass.as_ref();
+                    owner.map(|owner| &owner.own[position].name)
+                };
+                let line = self.line(class);
+                let inherited = line[1..].iter().rev().flat_map(|&base| &self.fields[base]);
+                let own = (0..dataclass.own.len()).map(|position| (class, position));
+                let mut fields: Vec<(usize, usize)> = Vec::new();
+                let mut places = HashMap::new();
+                for field in inherited.copied().chain(own) {
+                    match places.entry(name(field)) {
+                        Entry::Occupied(place) => fields[*place.get()] = field,
+                        Entry::Vacant(place) => {
+                            place.insert(fields.len());
+                            fields.push(field);
+                        }
                     }
                 }
-            } else if let Some(base) = self.dataclass_base(class) {
-                fields.clone_from(&known[&base]);
-            }
-            known.insert(class, fields);
+                fields
+            } else {
+                let base = self.dataclass_base(class);
+                base.map_or_else(Vec::new, |base| self.fields[base].clone())
+            };
         }
-        known.remove(&class).unwrap_or_default()
     }
 
     /// The first dataclass that `class` inherits from.
