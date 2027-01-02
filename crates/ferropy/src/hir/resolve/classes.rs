@@ -24,7 +24,7 @@ pub(crate) fn class_of<'e>(
     ctx: &Context<'_, '_>,
     expr: impl Into<ExprNode<'e>>,
 ) -> Result<Option<(usize, bool)>> {
-    let expr = expr.into().as_ast();
+    let expr = expr.into().0;
     let ty = expr.inferred_type(ctx.model).ok_or_else(|| {
         anyhow!(
             "{}: missing type",
@@ -44,7 +44,7 @@ pub(crate) fn class_of<'e>(
 
 /// Report whether `expr`'s inferred type is `type[T]` (`SubclassOf`).
 pub(crate) fn is_subclass_of<'e>(ctx: &Context<'_, '_>, expr: impl Into<ExprNode<'e>>) -> bool {
-    let expr = expr.into().as_ast();
+    let expr = expr.into().0;
     matches!(expr.inferred_type(ctx.model), Some(Type::SubclassOf(_)))
 }
 

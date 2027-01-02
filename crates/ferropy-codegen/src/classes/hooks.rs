@@ -7,7 +7,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 
 use super::{CALL, copy_key, method_key};
-use crate::codegen::{Shared, Signature, coroutines, expr, stored};
+use crate::{Shared, Signature, coroutines, expr, stored};
 use ferropy_hir::dunder::Dunder;
 use ferropy_hir::metadata::{ClassTable as Classes, ProgramMeta as Program};
 use ferropy_hir::ops::HirPythonVersion;

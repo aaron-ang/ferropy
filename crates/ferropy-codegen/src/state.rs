@@ -477,7 +477,6 @@ impl<'a> Emitter<'a> {
             frontend: self.frontend,
             ctx: self.ctx(),
             syntax: self.syntax,
-            python: self.program.python_version,
         }
     }
 

@@ -21,11 +21,9 @@ use ferropy_hir::handles::{
 pub(crate) use ferropy_hir::span::{Offset, Span};
 
 use super::nodes::{
-    AliasNode, AssertNode, AssignNode, AttrNode, AugAssignNode, BoolOpNode, CallNode, ClassDefNode,
-    ComprehensionNode, DecoratorNode, DictCompNode, ExceptHandlerNode, ExprNode, FunctionDefNode,
-    GeneratorNode, ImportFromNode, KeywordNode, LambdaNode, ListCompNode, NameNode, NamedExprNode,
-    OwnedNameNode, ParamWithDefaultNode, ParameterNode, PatternNode, RaiseNode, SetCompNode,
-    StarredNode, StmtNode, SubscriptNode, TryNode, WhileNode, WithNode,
+    AliasNode, AssertNode, AttrNode, CallNode, ComprehensionNode, DecoratorNode, ExceptHandlerNode,
+    ExprNode, FunctionDefNode, ImportFromNode, LambdaNode, NameNode, OwnedNameNode,
+    ParamWithDefaultNode, PatternNode, StmtNode, TryNode, WithNode,
 };
 
 /// Conversions between [`Offset`] and `ruff_text_size::TextSize`.
@@ -74,11 +72,6 @@ pub(crate) trait Spanned {
     fn start(&self) -> Offset {
         self.span().start()
     }
-
-    #[allow(dead_code)]
-    fn end(&self) -> Offset {
-        self.span().end()
-    }
 }
 
 impl Spanned for Span {
@@ -120,33 +113,18 @@ impl_spanned_ranged!(
     NameNode<'_>,
     AttrNode<'_>,
     CallNode<'_>,
-    StarredNode<'_>,
     LambdaNode<'_>,
     FunctionDefNode<'_>,
-    ParameterNode<'_>,
     ParamWithDefaultNode<'_>,
-    KeywordNode<'_>,
     ComprehensionNode<'_>,
-    ListCompNode<'_>,
-    SetCompNode<'_>,
-    DictCompNode<'_>,
-    GeneratorNode<'_>,
     PatternNode<'_>,
     ImportFromNode<'_>,
     AliasNode<'_>,
-    RaiseNode<'_>,
     AssertNode<'_>,
     TryNode<'_>,
     WithNode<'_>,
     DecoratorNode<'_>,
     ExceptHandlerNode<'_>,
-    ClassDefNode<'_>,
-    NamedExprNode<'_>,
-    BoolOpNode<'_>,
-    SubscriptNode<'_>,
-    AssignNode<'_>,
-    AugAssignNode<'_>,
-    WhileNode<'_>,
     StmtNode<'_>,
 );
 

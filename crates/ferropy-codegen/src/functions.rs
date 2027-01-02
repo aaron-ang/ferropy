@@ -203,20 +203,8 @@ impl Emitter<'_> {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn emit_function(
-        &mut self,
-        hir_fn: &HirFunction,
-        sig: &Signature,
-        id: &Ident,
-        params: &[RustType],
-        returns: RustType,
-    ) -> Result<TokenStream> {
-        let def = self.syntax.function_def(hir_fn.def);
-        self.class_parameter = match (
-            self.implicit_parameter(def),
-            def.parameters().into_iter().next(),
-        ) {
+    fn bind_class_parameter(&mut self, def: FunctionDefNode<'_>) {
+        self.class_parameter = match (self.implicit_parameter(def), def.parameters().next()) {
             (Implicit::Class, Some(param)) => {
                 let param_name = param.name();
                 self.bound.insert(param_name.to_owned());
@@ -227,6 +215,18 @@ impl Emitter<'_> {
             }
             _ => None,
         };
+    }
+
+    fn emit_function(
+        &mut self,
+        hir_fn: &HirFunction,
+        sig: &Signature,
+        id: &Ident,
+        params: &[RustType],
+        returns: RustType,
+    ) -> Result<TokenStream> {
+        let def = self.syntax.function_def(hir_fn.def);
+        self.bind_class_parameter(def);
         let names = self.parameter_names(def, sig);
         let shared = self.shared_locals(&sig.name);
         self.cells.extend(shared);
@@ -375,7 +375,6 @@ impl Emitter<'_> {
             })
             .chain(
                 def.parameters()
-                    .into_iter()
                     .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
                     .map(|param| param.name().to_owned()),
             )

@@ -58,7 +58,11 @@ To inspect local variables in a debugger, use
 ## Repository layout
 
 - `crates/ferropy` is the compiler: the command-line tool, the strict gate,
-  and the Rust emitter.
+  and the ty and ruff frontend.
+- `crates/ferropy-hir` defines the frontend-agnostic intermediate representation
+  and query traits shared between the frontend and the emitter.
+- `crates/ferropy-codegen` is the Rust emitter. It reads the program through
+  `ferropy-hir` and must not depend on ty or ruff.
 - `crates/ferropy-runtime` is the runtime that compiled programs link. It must
   never depend on ty, ruff, salsa or PyO3.
 - `crates/xtask` holds repository tasks. Run them with `cargo xtask`.

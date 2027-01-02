@@ -230,7 +230,7 @@ impl Emitter<'_> {
     }
 
     pub(super) fn function_definition(&mut self, def: FunctionDefNode<'_>) -> Result<()> {
-        self.check_markers(&def.decorators())?;
+        self.check_markers(def.decorators())?;
         // An overload signature defines nothing: the implementation after it does.
         if self.resolve().is_overload_def(def) {
             for default in def.non_variadic_defaults() {
@@ -581,7 +581,7 @@ impl Emitter<'_> {
 
 impl Emitter<'_> {
     fn assignment(&mut self, assign: AssignNode<'_>) -> Result<()> {
-        let targets = assign.targets();
+        let targets: Vec<_> = assign.targets().collect();
         let value = assign.value();
         let [target] = targets.as_slice() else {
             return self.chained_assignment(&targets, value);

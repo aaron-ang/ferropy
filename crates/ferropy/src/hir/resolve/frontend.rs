@@ -43,7 +43,7 @@ use crate::hir::decl as hir_decl;
 use crate::hir::nodes::{
     AliasNode, AssertNode, AttrNode, CallNode, ComprehensionNode, DecoratorNode, ExceptHandlerNode,
     ExprNode, FunctionDefNode, ImportFromNode, LambdaNode, MatchClassNode, NameNode, OwnedNameNode,
-    ParamWithDefaultNode, PatternNode, StmtNode, StmtSliceNode, TryNode, WithItemNode, WithNode,
+    ParamWithDefaultNode, PatternNode, StmtNode, StmtSliceNode, TryNode, WithNode,
 };
 use crate::hir::span::SpanExt;
 use crate::library;
@@ -51,7 +51,6 @@ use crate::program;
 use crate::rust_type;
 
 /// Concrete `ty`/`ruff` implementation of [`ferropy_hir::frontend::Frontend`].
-#[allow(dead_code)]
 pub(crate) struct ResolveFrontend<'a, 'db> {
     program: &'a Program<'db>,
     classes: &'a Classes<'a, 'db>,
@@ -60,7 +59,6 @@ pub(crate) struct ResolveFrontend<'a, 'db> {
     dynamic: Vec<Uses<'db>>,
 }
 
-#[allow(dead_code)]
 impl<'a, 'db> ResolveFrontend<'a, 'db> {
     pub(crate) fn new(
         program: &'a Program<'db>,
@@ -123,7 +121,7 @@ impl<'a, 'db> ResolveFrontend<'a, 'db> {
                     IterKind::Range => iteration::IterKind::Range,
                     IterKind::View(v) => iteration::IterKind::View(v.as_str()),
                     IterKind::Items => iteration::IterKind::Items,
-                    IterKind::Typed(ty, range) => iteration::IterKind::Typed(*ty, *range),
+                    IterKind::Typed(ty, _) => iteration::IterKind::Typed(*ty),
                 };
                 ordering::OrderItems::from_iterable(
                     ctx,
@@ -139,7 +137,6 @@ impl<'a, 'db> ResolveFrontend<'a, 'db> {
     }
 }
 
-#[allow(dead_code)]
 fn convert_source(source: program::Source) -> Source {
     match source {
         program::Source::Inert => Source::Inert,
@@ -153,7 +150,6 @@ fn convert_source(source: program::Source) -> Source {
     }
 }
 
-#[allow(dead_code)]
 fn convert_function_read(read: program::FunctionRead) -> FunctionRead {
     match read {
         program::FunctionRead::Direct => FunctionRead::Direct,
@@ -878,12 +874,8 @@ impl ScopeQueries for ResolveFrontend<'_, '_> {
         statement: WithHandle,
         rest: &[WithItemHandle],
     ) -> bool {
-        let items: Vec<_> = rest
-            .iter()
-            .map(|&h| WithItemNode(self.arena.with_item(h)))
-            .collect();
         self.ctx(ctx)
-            .with_diverges_within(WithNode(self.arena.with(statement)), &items)
+            .with_diverges_within(WithNode(self.arena.with(statement)), rest.len())
     }
 
     fn manager_suppresses(&self, ctx: QueryContext, expr: ExprHandle, is_async: bool) -> bool {

@@ -5,7 +5,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{description, narrow};
-use crate::codegen::{
+use crate::{
     Emitter, class_values,
     expr::{self, Typed},
     projection::Consumption,
@@ -105,7 +105,7 @@ impl Emitter<'_> {
     }
 
     // Write to a user-defined descriptor on an instance of `concrete`.
-    pub(in crate::codegen) fn write_descriptor(
+    pub(crate) fn write_descriptor(
         &mut self,
         node: &impl Spanned,
         object: &TokenStream,
@@ -147,7 +147,7 @@ impl Emitter<'_> {
     }
 
     // Delete a user-defined descriptor attribute on an instance of `concrete`.
-    pub(in crate::codegen) fn delete_descriptor(
+    pub(crate) fn delete_descriptor(
         &mut self,
         node: &impl Spanned,
         object: &TokenStream,

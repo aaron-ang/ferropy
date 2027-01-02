@@ -117,7 +117,10 @@ impl ClassEnum {
 
 /// Precomputed metadata for one class in [`ClassTable`].
 #[derive(Clone, Debug)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "stores independent precomputed class traits (abstract, builtin, exception, metaclass, etc.)"
+)]
 pub struct ClassEntry {
     pub module: usize,
     pub statement: ClassDefHandle,
@@ -151,7 +154,10 @@ pub struct ClassEntry {
 /// Frontend-independent class table replacing direct reads of `analysis::Classes`
 /// and `rust_type::ClassTable` in code generation.
 #[derive(Clone, Debug, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "stores independent whole-program class flags precomputed once during analysis"
+)]
 pub struct ClassTable {
     pub entries: Vec<ClassEntry>,
     pub homes: HashMap<String, HashMap<usize, usize>>,

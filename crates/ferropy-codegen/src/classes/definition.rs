@@ -8,7 +8,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{CALL, ClassGuard, copy_key, method_key};
-use crate::codegen::{
+use crate::{
     Emitter, Mismatch, Unsupported,
     class_hooks::Bound,
     dataclasses::Given,
@@ -30,7 +30,7 @@ impl Emitter<'_> {
     // Read a name in a class body that the body binds, or return `None` for
     // any other name. Only the body's own code sees its names, so a lambda
     // or comprehension in it reads past them.
-    pub(in crate::codegen) fn class_name(&mut self, name: NameNode<'_>) -> Result<Option<Typed>> {
+    pub(crate) fn class_name(&mut self, name: NameNode<'_>) -> Result<Option<Typed>> {
         let Some(class) = self.class_body else {
             return Ok(None);
         };
@@ -71,13 +71,13 @@ impl Emitter<'_> {
 
     // Run a class statement: bind what its body binds, in order, then its
     // name.
-    pub(in crate::codegen) fn class_definition(&mut self, class: ClassDefNode<'_>) -> Result<()> {
+    pub(crate) fn class_definition(&mut self, class: ClassDefNode<'_>) -> Result<()> {
         let index = self
             .classes
             .defined_by(class.handle())
             .expect("class statement must be registered");
         // Record each rejection and go on, so one run reports them all.
-        if let Err(error) = self.check_markers(&class.decorators()) {
+        if let Err(error) = self.check_markers(class.decorators()) {
             self.rejected.push(error.downcast()?);
         }
         self.check_library_names(index)?;
@@ -134,7 +134,7 @@ impl Emitter<'_> {
         }
         let assign_target = stmt
             .as_assign()
-            .and_then(|assign| assign.targets().first().map(Spanned::range));
+            .and_then(|assign| assign.targets().next().map(|target| target.range()));
         if self.member_statement(class, assign_target)? {
             return Ok(None);
         }
@@ -147,7 +147,7 @@ impl Emitter<'_> {
             if self.resolve().is_overload_def(def) {
                 return self.function_definition(def).map(|()| None);
             }
-            self.check_markers(&def.decorators())?;
+            self.check_markers(def.decorators())?;
             let (name, role) = self.resolve().method_role_of(class, def);
             let owner = &self.classes.entries[class].key;
             let key = method_key(owner, &name, role);
@@ -162,9 +162,10 @@ impl Emitter<'_> {
                 .store_method_value(class, def, &name, role)
                 .map(|()| None);
         } else if let Some(assign) = stmt.as_assign()
-            && let [target] = assign.targets().as_slice()
+            && assign.targets().len() == 1
+            && let Some(target) = assign.targets().next()
         {
-            (*target, Operand::from_node(assign.value()))
+            (target, Operand::from_node(assign.value()))
         } else if let Some((target, _, value)) = stmt.as_ann_assign() {
             match value {
                 Some(value) => match field {
@@ -357,7 +358,7 @@ impl Emitter<'_> {
 
     // Emit the copies of a method that code calls for subclasses of the
     // class `owner` that defines it.
-    pub(in crate::codegen) fn inherited(
+    pub(crate) fn inherited(
         &mut self,
         owner: usize,
         hir_fn: &HirFunction,

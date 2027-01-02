@@ -84,10 +84,10 @@ impl Emitter<'_> {
                 }
             }
             [first, _, ..] if keywords.default.is_none() => {
-                let items = self.order_items_from_operands(args);
+                let items = Self::order_items_from_operands(args);
                 let (setup, key) = self.key(call, keywords.key.as_ref(), name, &items)?;
                 if key.is_none() {
-                    let result = self.order_items_from_call_result(call);
+                    let result = Self::order_items_from_call_result(call);
                     self.check_ordered_items(&result, call, name, first)?;
                 }
                 let mut values = Vec::new();
@@ -154,7 +154,7 @@ impl Emitter<'_> {
             bail!("{}: invalid `list.sort` call", self.location(call.start()));
         }
         let keywords = self.order_keywords(keywords, &["reverse", "key"])?;
-        let items = self.order_items_from_list_operand(receiver);
+        let items = Self::order_items_from_list_operand(receiver);
         let (setup, key) = self.key(call, keywords.key.as_ref(), "list.sort", &items)?;
         if key.is_none() {
             self.check_ordered_items(&items, call, "list.sort", receiver)?;
@@ -187,7 +187,7 @@ impl Emitter<'_> {
     ) -> Result<(TokenStream, TokenStream, OrderSource)> {
         let iterated = self.iterated(iterable)?;
         let is_dict_items = iterated.kind.is_dict_items();
-        let types = self.order_items_from_iterable_operand(
+        let types = Self::order_items_from_iterable_operand(
             call,
             iterable,
             name,
@@ -306,6 +306,3 @@ impl Emitter<'_> {
         Ok((quote!(rt::order::#order(#values)?), RustType::Value))
     }
 }
-
-#[cfg(test)]
-mod tests;

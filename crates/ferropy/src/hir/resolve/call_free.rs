@@ -14,11 +14,6 @@ use crate::hir::dunder::Dunder;
 use crate::program::Program;
 use crate::syntax;
 
-#[allow(dead_code)]
-pub(crate) fn is_assignment(stmt: &Stmt) -> bool {
-    matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_))
-}
-
 // Report whether a top-level statement runs no code that can read the
 // module's names. An imported module cannot reach this one: the gate
 // rejects imports of the entry module and eager import cycles. The emitter

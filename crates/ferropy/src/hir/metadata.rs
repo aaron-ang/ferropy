@@ -21,7 +21,6 @@ use super::span::SpanExt;
 use crate::analysis::{dataclasses, enums};
 
 /// Build a `'static` [`ProgramMeta`] snapshot from `program` and `classes`.
-#[allow(dead_code)]
 pub(crate) fn build<'a>(
     program: &'a Program<'_>,
     classes: &Classes<'a, '_>,

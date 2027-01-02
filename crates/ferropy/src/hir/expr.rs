@@ -14,30 +14,6 @@ use super::ops;
 use super::resolve::Context;
 use super::span::{Span, SpanExt};
 
-/// Lower `expr` into `arena` one level deep without recursing into child
-/// subexpressions (children are stored as leaf nodes carrying their AST
-/// handle). Used when an expression emitter has only a raw `&Expr` without
-/// an enclosing [`HirBody`](super::body::HirBody).
-#[allow(dead_code)]
-pub(crate) fn lower_shallow<'a>(
-    nodes_arena: &mut NodeArena<'a>,
-    arena: &mut Arena<HirExprNode>,
-    expr: &'a Expr,
-) -> ExprId {
-    let kind = lower_kind(
-        nodes_arena,
-        arena,
-        expr,
-        &mut |nodes_arena, arena, child| alloc_leaf(nodes_arena, arena, child),
-    );
-    arena.alloc(HirExprNode {
-        range: Span::from_text_range(expr.range()),
-        ty: None,
-        kind,
-        ast: nodes_arena.intern_expr(expr),
-    })
-}
-
 /// Recursively lower `expr` and its subexpressions into `arena`.
 pub(crate) fn lower_expr<'a>(
     ctx: &Context<'_, '_>,
@@ -57,20 +33,6 @@ pub(crate) fn lower_expr<'a>(
         ty,
         kind,
         ast: nodes_arena.intern_expr(expr),
-    })
-}
-
-#[allow(dead_code)]
-fn alloc_leaf<'a>(
-    nodes_arena: &mut NodeArena<'a>,
-    arena: &mut Arena<HirExprNode>,
-    child: &'a Expr,
-) -> ExprId {
-    arena.alloc(HirExprNode {
-        range: Span::from_text_range(child.range()),
-        ty: None,
-        kind: HirExpr::Unsupported,
-        ast: nodes_arena.intern_expr(child),
     })
 }
 

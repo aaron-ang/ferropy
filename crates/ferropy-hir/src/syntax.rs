@@ -1518,13 +1518,14 @@ impl<'a> LambdaNode<'a> {
         self.data().posonly_count
     }
 
-    #[must_use]
-    pub fn non_variadic_params(self) -> Vec<ParamWithDefaultNode<'a>> {
+    pub fn non_variadic_params(
+        self,
+    ) -> impl ExactSizeIterator<Item = ParamWithDefaultNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.data()
             .non_variadic_params
             .iter()
-            .map(|&h| ParamWithDefaultNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| ParamWithDefaultNode::new(arena, h))
     }
 
     #[must_use]
@@ -1538,22 +1539,24 @@ impl<'a> FunctionDefNode<'a> {
         &self.arena.function_defs[self.handle.raw_id() as usize]
     }
 
-    #[must_use]
-    pub fn decorators(self) -> Vec<DecoratorNode<'a>> {
+    pub fn decorators(
+        self,
+    ) -> impl ExactSizeIterator<Item = DecoratorNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.data()
             .decorators
             .iter()
-            .map(|&h| DecoratorNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| DecoratorNode::new(arena, h))
     }
 
-    #[must_use]
-    pub fn non_variadic_defaults(self) -> Vec<ExprNode<'a>> {
+    pub fn non_variadic_defaults(
+        self,
+    ) -> impl ExactSizeIterator<Item = ExprNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.data()
             .non_variadic_defaults
             .iter()
-            .map(|&h| ExprNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| ExprNode::new(arena, h))
     }
 
     #[must_use]
@@ -1576,13 +1579,14 @@ impl<'a> FunctionDefNode<'a> {
         self.data().returns.map(|h| ExprNode::new(self.arena, h))
     }
 
-    #[must_use]
-    pub fn parameters(self) -> Vec<ParameterNode<'a>> {
+    pub fn parameters(
+        self,
+    ) -> impl ExactSizeIterator<Item = ParameterNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.data()
             .parameters
             .iter()
-            .map(|&h| ParameterNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| ParameterNode::new(arena, h))
     }
 
     pub fn all_params_with_variadic_flag(
@@ -1963,13 +1967,14 @@ impl<'a> MatchClassNode<'a> {
         ExprNode::new(self.arena, self.data().cls)
     }
 
-    #[must_use]
-    pub fn positionals(self) -> Vec<PatternNode<'a>> {
+    pub fn positionals(
+        self,
+    ) -> impl ExactSizeIterator<Item = PatternNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.data()
             .positionals
             .iter()
-            .map(|&h| PatternNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| PatternNode::new(arena, h))
     }
 
     pub fn all_argument_patterns(self) -> impl Iterator<Item = PatternNode<'a>> + 'a {
@@ -1992,13 +1997,14 @@ impl<'a> MatchClassNode<'a> {
 }
 
 impl<'a> MatchOrNode<'a> {
-    #[must_use]
-    pub fn patterns(self) -> Vec<PatternNode<'a>> {
+    pub fn patterns(
+        self,
+    ) -> impl ExactSizeIterator<Item = PatternNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.arena.match_ors[self.handle.raw_id() as usize]
             .patterns
             .iter()
-            .map(|&h| PatternNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| PatternNode::new(arena, h))
     }
 }
 
@@ -2022,13 +2028,12 @@ impl<'a> ImportFromNode<'a> {
         self.data().is_lazy
     }
 
-    #[must_use]
-    pub fn names(self) -> Vec<AliasNode<'a>> {
+    pub fn names(self) -> impl ExactSizeIterator<Item = AliasNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.data()
             .names
             .iter()
-            .map(|&h| AliasNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| AliasNode::new(arena, h))
     }
 }
 
@@ -2190,13 +2195,12 @@ impl<'a> ImportNode<'a> {
         self.data().is_lazy
     }
 
-    #[must_use]
-    pub fn names(self) -> Vec<AliasNode<'a>> {
+    pub fn names(self) -> impl ExactSizeIterator<Item = AliasNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.data()
             .names
             .iter()
-            .map(|&h| AliasNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| AliasNode::new(arena, h))
     }
 }
 
@@ -2241,31 +2245,30 @@ impl<'a> ClassDefNode<'a> {
         self.data().name_range
     }
 
-    #[must_use]
-    pub fn bases(self) -> Vec<ExprNode<'a>> {
+    pub fn bases(self) -> impl ExactSizeIterator<Item = ExprNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.data()
             .bases
             .iter()
-            .map(|&h| ExprNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| ExprNode::new(arena, h))
     }
 
-    #[must_use]
-    pub fn decorators(self) -> Vec<DecoratorNode<'a>> {
+    pub fn decorators(
+        self,
+    ) -> impl ExactSizeIterator<Item = DecoratorNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.data()
             .decorators
             .iter()
-            .map(|&h| DecoratorNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| DecoratorNode::new(arena, h))
     }
 
-    #[must_use]
-    pub fn body(self) -> Vec<StmtNode<'a>> {
+    pub fn body(self) -> impl ExactSizeIterator<Item = StmtNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.data()
             .body
             .iter()
-            .map(|&h| StmtNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| StmtNode::new(arena, h))
     }
 
     pub fn keywords(self) -> impl Iterator<Item = KeywordNode<'a>> + 'a {
@@ -2349,13 +2352,12 @@ impl<'a> AssignNode<'a> {
         &self.arena.assigns[self.handle.raw_id() as usize]
     }
 
-    #[must_use]
-    pub fn targets(self) -> Vec<ExprNode<'a>> {
+    pub fn targets(self) -> impl ExactSizeIterator<Item = ExprNode<'a>> + DoubleEndedIterator + 'a {
+        let arena = self.arena;
         self.data()
             .targets
             .iter()
-            .map(|&h| ExprNode::new(self.arena, h))
-            .collect()
+            .map(move |&h| ExprNode::new(arena, h))
     }
 
     #[must_use]

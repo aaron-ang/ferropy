@@ -10,7 +10,6 @@ use crate::analysis::{
     enums::Enumeration,
     iterables::{self, Form},
 };
-use crate::hir::span::Span;
 use crate::rust_type::RustType;
 
 /// How an evaluated iterable starts a pass.
@@ -21,7 +20,7 @@ pub(crate) enum IterKind<'e> {
     View(&'e str),
     /// The items of a generator expression that its consumer iterates.
     Items,
-    Typed(RustType, #[allow(dead_code)] Span),
+    Typed(RustType),
 }
 
 /// The type that holds any argument an annotation admits, such as a `bool`

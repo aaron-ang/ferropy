@@ -16,6 +16,7 @@ clap = "4"
 datafrog = "2"
 etcetera = "0.11"
 ferropy = { path = "crates/ferropy" }
+ferropy-codegen = { path = "crates/ferropy-codegen" }
 ferropy-cpython = { path = "crates/ferropy-cpython" }
 ferropy-hir = { path = "crates/ferropy-hir" }
 ferropy-host = { path = "crates/ferropy-host" }
@@ -27,7 +28,10 @@ la-arena = "0.3"
 libsui = "0.16"
 object = { version = "0.41", default-features = false }
 polonius-engine = "0.13"
+prettyplease = { version = "0.3", features = ["verbatim"] }
 proc-macro2 = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark-to-cmark = "23"
 pyo3 = { version = "=0.30.1", default-features = false }
 pyo3-build-config = "=0.30.1"
 quote = "1"

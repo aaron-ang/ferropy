@@ -989,6 +989,7 @@ dependencies = [
  "ctrlc",
  "dunce",
  "etcetera",
+ "ferropy-codegen",
  "ferropy-hir",
  "fs-mistrust",
  "hex",
@@ -1004,8 +1005,6 @@ dependencies = [
  "petgraph",
  "prettyplease",
  "proc-macro2",
- "pulldown-cmark",
- "pulldown-cmark-to-cmark",
  "quote",
  "ruff_db",
  "ruff_diagnostics",
@@ -1056,6 +1055,23 @@ dependencies = [
  "ruff_db",
  "ruff_python_ast",
  "tempfile",
+]
+
+[[package]]
+name = "ferropy-codegen"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ferropy-hir",
+ "indoc",
+ "la-arena",
+ "prettyplease",
+ "proc-macro2",
+ "pulldown-cmark",
+ "pulldown-cmark-to-cmark",
+ "quote",
+ "strum",
+ "syn 3.0.10",
 ]
 
 [[package]]

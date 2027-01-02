@@ -736,3 +736,6 @@ pub(crate) fn free_threaded(
     })?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests;
