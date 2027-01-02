@@ -53,49 +53,9 @@ pub(crate) struct HirModule<'a> {
     pub(crate) globals: Vec<HirGlobal<'a>>,
 }
 
-/// Execution kind of a lowered function or method.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HirFunctionKind {
-    Sync,
-    Async { resists_exit: bool },
-    Generator,
-    AsyncGenerator,
-}
-
-impl HirFunctionKind {
-    pub(crate) fn is_async(self) -> bool {
-        matches!(self, Self::Async { .. } | Self::AsyncGenerator)
-    }
-
-    pub(crate) fn yields(self) -> bool {
-        matches!(self, Self::Generator | Self::AsyncGenerator)
-    }
-
-    pub(crate) fn coroutine_resists_exit(self) -> Option<bool> {
-        match self {
-            Self::Async { resists_exit } => Some(resists_exit),
-            _ => None,
-        }
-    }
-}
-
-/// How a call can pass a parameter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HirParameterKind {
-    PositionalOnly,
-    Positional,
-    KeywordOnly,
-    /// `*args`, which holds the other positional arguments.
-    Variadic,
-    /// `**kwargs`, which holds the other keyword arguments.
-    Keywords,
-}
-
-impl HirParameterKind {
-    pub(crate) fn is_variadic(self) -> bool {
-        matches!(self, Self::Variadic | Self::Keywords)
-    }
-}
+pub(crate) use ferropy_hir::decl::{
+    HirClassRole, HirFunctionKind, HirLiteral, HirParameterKind, held_type, method_key, nested_key,
+};
 
 /// A lowered parameter of a function or method.
 #[derive(Clone)]
@@ -157,15 +117,6 @@ impl<'a> HirFunction<'a> {
 }
 
 /// Semantic role of a lowered class declaration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HirClassRole {
-    Plain,
-    Dataclass { frozen: bool, slots: bool },
-    Enum,
-    Exception,
-    Metaclass,
-}
-
 /// A lowered class field declaration (dataclass field or annotated class attribute).
 #[derive(Clone, Debug)]
 #[allow(dead_code)] // Typed declaration metadata for lowered classes.
@@ -198,15 +149,6 @@ pub(crate) struct HirClass<'a> {
     /// Original AST node for the class declaration.
     #[allow(dead_code)]
     pub(crate) statement: &'a StmtClassDef,
-}
-
-/// A compile-time constant literal for a `Final` module global.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum HirLiteral {
-    Int(i64),
-    Float(f64),
-    Bool(bool),
-    String(String),
 }
 
 /// A module-level global binding or `Final` constant.
@@ -288,22 +230,6 @@ impl<'a> HirProgram<'a> {
     }
 }
 
-/// The key of a function in the body of `class`, whose signature the class's
-/// module holds. Each accessor of a property has its own.
-pub(crate) fn method_key(class: &str, name: &str, role: Role) -> String {
-    match role {
-        Role::Setter => format!("{class}.{name}.setter"),
-        Role::Deleter => format!("{class}.{name}.deleter"),
-        _ => format!("{class}.{name}"),
-    }
-}
-
-/// The key of a function defined in the function with key `outer`, which no
-/// Python name can spell.
-pub(crate) fn nested_key(outer: &str, name: &str) -> String {
-    format!("{outer}.<locals>.{name}")
-}
-
 /// The kind of the parameter at `index` among those that are not variadic.
 pub(crate) fn parameter_kind(parameters: &Parameters, index: usize) -> HirParameterKind {
     if index < parameters.posonlyargs.len() {
@@ -337,14 +263,6 @@ pub(crate) fn annotation_node_type(
     annotation: ExprNode<'_>,
 ) -> Result<RustType> {
     annotation_type(ctx, annotation.0)
-}
-
-/// Lower a parameter type that outlives the call (default, generator, coroutine).
-pub(crate) fn held_type(ty: RustType) -> RustType {
-    match ty {
-        RustType::Callable(_) => RustType::Function,
-        other => other,
-    }
 }
 
 /// Extract and dedent a function's docstring, if its first statement is a string literal.

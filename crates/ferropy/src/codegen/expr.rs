@@ -853,7 +853,7 @@ impl Emitter<'_, '_> {
             None => self.ty(node.ast)?,
         };
         let code = match &node.kind {
-            HirExpr::Number(n) => return Ok(literal(&HirNumber::from_ast(&n.value))),
+            HirExpr::Number(n) => return Ok(literal(n)),
             HirExpr::Bool(value) => quote!(#value),
             HirExpr::String(s) => {
                 let value = s.value.to_str();
