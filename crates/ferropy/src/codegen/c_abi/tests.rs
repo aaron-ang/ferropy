@@ -131,42 +131,42 @@ fn omitted_arguments_read_their_defaults_after_conversion() {
             return text * count
     "})
     .unwrap();
-    let wrapper = code.split_once("fn ferropy_finance_label(").unwrap().1;
+    let wrapper = code.split_once("fn ferropy_finance_label(\n").unwrap().1;
     insta::assert_snapshot!(wrapper.split("\n    }\n").next().unwrap(), @r#"
-            r#given_text: bool,
-            r#text: *const ::std::ffi::c_char,
-            r#text_length: usize,
-            r#given_count: bool,
-            r#count: i64,
-            result: *mut AbiString,
-            error: *mut AbiError,
-        ) -> u32 {
-            self::discard();
-            unsafe {
-                self::invoke(
-                    result,
-                    error,
-                    || -> Result<String, Failure> {
-                        let __value0 = if r#given_text {
-                            Some(unsafe { self::text("text", r#text, r#text_length) }?)
-                        } else {
-                            None
-                        };
-                        super::r#label(
-                                match __value0 {
-                                    Some(present) => present,
-                                    None => super::m0::default_0_0().map_err(Failure::Python)?,
-                                },
-                                if r#given_count {
-                                    super::rt::PyNumber::Int(super::rt::PyInt::from(r#count))
-                                } else {
-                                    super::m0::default_0_1().map_err(Failure::Python)?
-                                },
-                            )
-                            .map_err(Failure::Python)
-                    },
-                )
-            }
+        r#given_text: bool,
+        r#text: *const ::std::ffi::c_char,
+        r#text_length: usize,
+        r#given_count: bool,
+        r#count: i64,
+        result: *mut AbiString,
+        error: *mut AbiError,
+    ) -> u32 {
+        self::discard();
+        unsafe {
+            self::invoke(
+                result,
+                error,
+                || -> Result<String, Failure> {
+                    let __value0 = if r#given_text {
+                        Some(unsafe { self::text("text", r#text, r#text_length) }?)
+                    } else {
+                        None
+                    };
+                    super::r#label(
+                            match __value0 {
+                                Some(present) => present,
+                                None => super::m0::default_0_0().map_err(Failure::Python)?,
+                            },
+                            if r#given_count {
+                                super::rt::PyNumber::Int(super::rt::PyInt::from(r#count))
+                            } else {
+                                super::m0::default_0_1().map_err(Failure::Python)?
+                            },
+                        )
+                        .map_err(Failure::Python)
+                },
+            )
+        }
     "#);
 }
 
