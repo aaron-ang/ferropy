@@ -15,7 +15,11 @@ use ty_module_resolver::ModuleName;
 
 use super::super::{EMBEDDED, Target, disk};
 use super::super::{native::Extension, record::Index};
-use super::{Import, Search, archive_name, compiled, locate::Found, module_name};
+use super::{
+    Import, Location, Search, archive_name, bundled_name, compiled,
+    locate::{Found, Place},
+    module_name,
+};
 
 impl Search<'_> {
     // Reach the extension module that provides a module, or reject what
@@ -36,7 +40,7 @@ impl Search<'_> {
                 let path = SystemPathBuf::from_path_buf(path)
                     .map_err(|path| anyhow!("{} is not valid UTF-8", path.display()))?;
                 let archived = archive_name(&path, &root)?;
-                self.reach(path.clone(), archived.clone(), &root, origin);
+                self.reach(path.clone(), archived.clone(), &root, origin)?;
                 self.extensions
                     .push((path, archived, root, origin, deferred));
                 return Ok(());
@@ -219,7 +223,7 @@ impl Search<'_> {
     // libraries the archive holds tell, unless only imports in functions
     // lead to it. The modules that `native` adds by walking a distribution
     // are not checked, since no import is known to reach them.
-    pub(super) fn check(&mut self, files: &BTreeMap<String, PathBuf>) -> Result<()> {
+    pub(super) fn check(&mut self, files: &BTreeMap<(Location, String), PathBuf>) -> Result<()> {
         let Some(target) = self.described.get() else {
             return Ok(());
         };
@@ -268,6 +272,7 @@ impl Search<'_> {
             if let Some(winner) = winner
                 && let Ok(root) = dunce::canonicalize(winner.as_std_path())
                 && root != index.root(owner)
+                && !self.spans(&module_name, found.as_ref(), index.root(owner))
             {
                 return Ok(true);
             }
@@ -275,9 +280,21 @@ impl Search<'_> {
         Ok(false)
     }
 
+    // Whether the package `name`, which `found` provides, extends its
+    // `__path__` over the entry `root` of `sys.path`.
+    fn spans(&self, name: &ModuleName, found: Option<&Found>, root: &Path) -> bool {
+        let Some(Found::Source { path, .. }) = found else {
+            return false;
+        };
+        self.portions(name, path).iter().any(|portion| {
+            matches!(portion, Place::Directory { root: entry, .. }
+                if dunce::canonicalize(entry).is_ok_and(|entry| entry == root))
+        })
+    }
+
     // Keep the file that an import resolved to when distributions record
     // conflicting archive paths.
-    pub(super) fn files(&self, index: &Index) -> Result<BTreeMap<String, PathBuf>> {
+    pub(super) fn files(&self, index: &Index) -> Result<BTreeMap<(Location, String), PathBuf>> {
         let mut files = BTreeMap::new();
         let mut owners = self.required.clone();
         for (path, name, _) in &self.reached {
@@ -289,9 +306,10 @@ impl Search<'_> {
             }
         }
         for owner in owners {
+            let location = self.location(index.root(owner))?;
             for (path, name) in index.files(owner)? {
                 if !self.shadowed(index, owner, &name)? {
-                    files.entry(name).or_insert(path);
+                    files.entry(bundled_name(location, name)).or_insert(path);
                 }
             }
         }

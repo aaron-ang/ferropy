@@ -27,7 +27,9 @@ use ty_python_semantic::Db;
 
 use self::locate::{Found, Place};
 use super::record::Index;
-use super::{EMBEDDED, Installed, StandardLibrary, Target, archived, disk, resolve, source, top};
+use super::{
+    EMBEDDED, Installed, Location, StandardLibrary, Target, archived, disk, resolve, source, top,
+};
 use crate::analysis::Model;
 use crate::analysis::dead::Dead;
 use crate::diagnostics::{self, Report};
@@ -68,9 +70,6 @@ pub(crate) fn installed(
     decode: &dyn Fn(&SystemPath) -> Result<Option<String>>,
     report: &mut Report,
 ) -> Result<Installed> {
-    let tops = own_packages(db, root, program);
-    let outside =
-        |top: &str| !tops.contains(top) && !sys::is_known_standard_library(python.minor, top);
     let entry = program[0]
         .0
         .model
@@ -134,7 +133,6 @@ pub(crate) fn installed(
         queue: VecDeque::new(),
         seen: HashMap::new(),
         reached: Vec::new(),
-        local: HashSet::new(),
         syntax: HashSet::new(),
         extensions: Vec::new(),
         imported: 0,
@@ -155,47 +153,29 @@ pub(crate) fn installed(
         program[0].0.model.file(),
         python_version::project_name(entry)?.as_ref(),
     )?;
-    // The program's own modules and the standard library win over installed
-    // files of the same top-level name, so extension modules load without
-    // those.
-    files.retain(|name, _| {
-        let directory = name.split('/').next().unwrap_or_default();
-        directory == "ferropy-licenses"
-            || directory.ends_with(".dist-info")
-            || name != "__main__.py" && (search.local.contains(name) || outside(top(name)))
+    // The entry file runs as `__main__.py`. The standard library wins over
+    // installed files of the same top-level name, so extension modules load
+    // without those.
+    files.retain(|(location, name), _| match location {
+        Location::Program => name != "__main__.py",
+        Location::Site(_) => {
+            let directory = name.split('/').next().unwrap_or_default();
+            directory.ends_with(".dist-info")
+                || !sys::is_known_standard_library(python.minor, top(name))
+        }
+        Location::Licenses => true,
     });
     search.check(&files)?;
     let files = if search.report(report) || files.is_empty() && search.namespaces.is_empty() {
         Vec::new()
     } else {
-        archived(files, &search.namespaces, outside)
+        archived(files, &search.namespaces)
     };
     Ok(Installed {
         files,
         standard_library,
         warnings: search.warnings,
     })
-}
-
-fn own_packages(
-    db: &dyn Db,
-    root: &SystemPath,
-    program: &[(&program::Module, bool)],
-) -> BTreeSet<String> {
-    program
-        .iter()
-        .filter_map(|(module, _)| {
-            let relative = module
-                .model
-                .file()
-                .path(db)
-                .as_system_path()?
-                .strip_prefix(root)
-                .ok()?;
-            let top = relative.components().next()?.as_str();
-            Some(top.trim_end_matches(".py").to_owned())
-        })
-        .collect()
 }
 
 struct Search<'db> {
@@ -217,8 +197,7 @@ struct Search<'db> {
     queue: VecDeque<Import>,
     // Track deferred reachability separately for doctest and ordinary origins.
     seen: HashMap<(ModuleName, bool), bool>,
-    reached: Vec<(SystemPathBuf, String, usize)>,
-    local: HashSet<String>,
+    reached: Vec<(SystemPathBuf, (Location, String), usize)>,
     syntax: HashSet<File>,
     extensions: Vec<(SystemPathBuf, String, SystemPathBuf, usize, bool)>,
     // How many of `extensions` the program's imports reach, before the
@@ -226,7 +205,8 @@ struct Search<'db> {
     imported: usize,
     // The distributions that compiled code may import.
     required: BTreeSet<usize>,
-    namespaces: BTreeSet<String>,
+    // The directories that packages without one `__init__` span.
+    namespaces: BTreeSet<(Location, String)>,
     // The top-level names of the standard library modules reached.
     standard_library: BTreeSet<String>,
     rejected: Vec<(usize, String)>,
@@ -295,7 +275,7 @@ impl Search<'_> {
         sites: &[SystemPathBuf],
         entry: File,
         project: Option<&PackageName>,
-    ) -> Result<BTreeMap<String, PathBuf>> {
+    ) -> Result<BTreeMap<(Location, String), PathBuf>> {
         if self.reached.is_empty() && project.is_none() {
             return Ok(BTreeMap::new());
         }
@@ -308,8 +288,13 @@ impl Search<'_> {
         let mut files = self.files(&index)?;
         if let Some(project) = project {
             if let Some(number) = index.find(project) {
+                let location = self.location(index.root(number))?;
                 let metadata = index.metadata(number)?;
-                files.extend(metadata.into_iter().map(|(path, name)| (name, path)));
+                files.extend(
+                    metadata
+                        .into_iter()
+                        .map(|(path, name)| (bundled_name(location, name), path)),
+                );
             } else if self.reads_metadata() {
                 self.warnings.push(format!(
                     "the program's project `{project}` is not installed, so the binary lacks the \
@@ -337,11 +322,64 @@ impl Search<'_> {
         archived: String,
         root: &SystemPath,
         origin: usize,
-    ) {
-        if root == self.root {
-            self.local.insert(archived.clone());
+    ) -> Result<()> {
+        let location = self.location(root.as_std_path())?;
+        self.reached.push((path, (location, archived), origin));
+        Ok(())
+    }
+
+    // The archive's directory for the files of `root`, an entry of
+    // `sys.path`. Entries keep their own directories so that packages span
+    // them as they do for the interpreter.
+    fn location(&self, root: &Path) -> Result<Location> {
+        let roots = || {
+            self.path.iter().enumerate().filter_map(|(number, place)| {
+                if let Place::Directory { root, .. } = place {
+                    Some((number, root))
+                } else {
+                    None
+                }
+            })
+        };
+        let (number, entry) = roots()
+            .find(|(_, entry)| entry.as_std_path() == root)
+            .or_else(|| {
+                roots().find(|(_, entry)| {
+                    dunce::canonicalize(entry).is_ok_and(|entry| entry.as_path() == root)
+                })
+            })
+            .with_context(|| format!("{} is not on the search path", root.display()))?;
+        Ok(
+            if entry.as_path() == self.root || self.embedded_roots.contains(entry) {
+                Location::Program
+            } else {
+                Location::Site(number)
+            },
+        )
+    }
+
+    // Take the portions of the package `name`, whose `__init__` is `path`, if
+    // it extends its `__path__` over several entries of `sys.path`.
+    fn extended(&mut self, name: &ModuleName, path: &SystemPath, origin: usize) -> Result<()> {
+        let portions = self.portions(name, path);
+        if portions.len() < 2 {
+            return Ok(());
         }
-        self.reached.push((path, archived, origin));
+        for portion in portions {
+            let Place::Directory { path, root } = portion else {
+                continue;
+            };
+            let location = self.location(root.as_std_path())?;
+            self.namespaces
+                .insert((location, name.as_str().replace('.', "/")));
+            // `pkg_resources` passes over a portion without `__init__`.
+            let init = path.join("__init__.py");
+            if location != Location::Program && disk::is_file(init.as_std_path())? {
+                let archived = archive_name(&init, &root)?;
+                self.reach(init, archived, &root, origin)?;
+            }
+        }
+        Ok(())
     }
 
     // Follow the imports of the program's modules, of their doctest examples
@@ -461,7 +499,7 @@ impl Search<'_> {
                 && Report::invalid_syntax(&model).is_some()
                 && let Ok(archived) = archive_name(path, self.root)
             {
-                self.reach(path.to_path_buf(), archived, self.root, origin);
+                self.reach(path.to_path_buf(), archived, self.root, origin)?;
                 continue;
             }
             if self.queues(&name, true, self.origins[origin].doctest) {
@@ -647,6 +685,7 @@ impl Search<'_> {
         if let Some(Found::Source { path, root }) = &found
             && (local || self.embedded_roots.contains(root))
         {
+            self.extended(name, path, origin)?;
             let bundled = files::system_path_to_file(db, path)
                 .ok()
                 .and_then(|file| self.program.get(&file))
@@ -670,9 +709,18 @@ impl Search<'_> {
             return Ok(());
         }
         match found {
-            Some(Found::Source { path, root }) => self.source(import, &path, &root)?,
-            Some(Found::Namespace(_)) => {
-                self.namespaces.insert(name.as_str().replace('.', "/"));
+            Some(Found::Source { path, root }) => {
+                self.extended(name, &path, origin)?;
+                self.source(import, &path, &root)?;
+            }
+            Some(Found::Namespace(portions)) => {
+                for portion in portions {
+                    if let Place::Directory { root, .. } = portion {
+                        let location = self.location(root.as_std_path())?;
+                        self.namespaces
+                            .insert((location, name.as_str().replace('.', "/")));
+                    }
+                }
             }
             Some(found) => self.provide(found, name, origin, deferred)?,
             None if included && !installed => self.unknown.push(origin),
@@ -692,7 +740,7 @@ impl Search<'_> {
         let source = files::system_path_to_file(self.db, path)
             .with_context(|| format!("cannot read {path}"))?;
         if !self.program.contains_key(&source) {
-            self.reach(path.to_path_buf(), archive_name(path, root)?, root, origin);
+            self.reach(path.to_path_buf(), archive_name(path, root)?, root, origin)?;
         }
         if root == self.root && !self.origins[origin].doctest {
             self.syntax.insert(source);
@@ -748,6 +796,14 @@ impl Search<'_> {
 fn compiled(name: &str, stem: &str) -> bool {
     let extension = Path::new(name).extension().and_then(OsStr::to_str);
     matches!(extension, Some("so" | "pyd")) && name.split('.').next() == Some(stem)
+}
+
+// Distributions list copies of their licenses below `ferropy-licenses/`.
+fn bundled_name(location: Location, name: String) -> (Location, String) {
+    match name.strip_prefix("ferropy-licenses/") {
+        Some(license) => (Location::Licenses, license.to_owned()),
+        None => (location, name),
+    }
 }
 
 fn archive_name(path: &SystemPath, root: &SystemPath) -> Result<String> {

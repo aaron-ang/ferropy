@@ -3,7 +3,6 @@
 
 use std::{
     collections::{BTreeSet, HashSet},
-    path::PathBuf,
     slice,
 };
 
@@ -271,9 +270,8 @@ pub struct Sources {
     pub root: SystemPathBuf,
     /// The entry file, then each module under `root` that it imports.
     pub modules: Vec<SystemPathBuf>,
-    /// Files of installed distributions with their archive names. A name
-    /// ending in a slash is a directory.
-    pub files: Vec<(PathBuf, String)>,
+    /// Files of installed distributions.
+    pub(crate) files: Vec<third_party::Bundled>,
     /// The top-level names of the standard library modules it imports, itself
     /// or through installed distributions.
     pub(crate) standard_library: BTreeSet<String>,

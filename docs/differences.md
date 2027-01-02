@@ -84,7 +84,8 @@ Python installation:
 
 - `sys.argv[0]` and `sys.executable` point to the binary; `sys.path[0]` points
   to the unpacked `program/` directory, and the working directory is not on
-  `sys.path`.
+  `sys.path`. Each `sys.path` entry with bundled packages, such as
+  `site-packages`, becomes a directory of its own after the standard library.
 - `PYTHONHOME`, `PYTHONPLATLIBDIR`, `PYTHONPATH`, and user site-packages are
   ignored. Other interpreter flags (such as `PYTHONWARNINGS`, `PYTHONUTF8`,
   `PYTHONDONTWRITEBYTECODE`) follow CPython.

@@ -5,22 +5,62 @@ pub use include::DataInclude;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Result, bail};
 
-use crate::{codegen::Sources, third_party};
+use self::paths::Name;
+use crate::{
+    codegen::Sources,
+    third_party::{self, Location},
+};
 
 pub(super) const LICENSES: &str = "ferropy-licenses/";
 
-pub(super) fn archive_name(prefix: &str, name: &str) -> String {
-    if name.starts_with(LICENSES) {
-        name.to_owned()
-    } else {
-        format!("{prefix}{name}")
+pub(super) fn archive_name(prefix: &str, location: Location, name: &str) -> String {
+    match location {
+        Location::Program => format!("{prefix}{name}"),
+        Location::Site(number) => format!("{}/{number}/{name}", layout::SITES),
+        Location::Licenses => format!("{LICENSES}{name}"),
     }
+}
+
+// Where the archive holds the added file `archive`, or the added directory if it
+// ends with a slash: where the program finds it relative to the entry module
+// and, in a directory of an installed package, in each part of the package,
+// since any of them may read it. `directories` are those without added data.
+fn destinations(
+    sources: &Sources,
+    prefix: &str,
+    directories: &BTreeSet<Name>,
+    archive: String,
+    module: bool,
+) -> Vec<String> {
+    let Some(name) = archive.strip_prefix(prefix) else {
+        return vec![archive];
+    };
+    let mut locations: BTreeSet<_> = sources.files.iter().map(|file| file.location).collect();
+    locations.remove(&Location::Licenses);
+    locations.insert(Location::Program);
+    let mut holders = BTreeSet::new();
+    paths::parents(name, |parent| {
+        if holders.is_empty() {
+            holders.extend(locations.iter().copied().filter(|&location| {
+                directories.contains(&paths::key(&archive_name(prefix, location, parent)))
+            }));
+        }
+    });
+    // A module in the program's directory would hide the package.
+    if holders.is_empty() || !module {
+        holders.insert(Location::Program);
+    }
+    holders
+        .into_iter()
+        .map(|location| archive_name(prefix, location, name))
+        .collect()
 }
 
 #[path = "../../host/src/layout.rs"]
@@ -64,19 +104,20 @@ impl Resources {
     // not bundle in its place.
     fn warn_left_out(
         &self,
-        extensions: Vec<(String, Option<String>)>,
+        extensions: Vec<(String, Option<(Location, String)>)>,
         sources: &Sources,
     ) -> Result<()> {
         for (name, destination) in extensions {
-            let destination = destination.as_deref().map(paths::normalize).transpose()?;
-            if destination.is_some_and(|destination| {
-                self.files.contains_key(&destination)
+            if let Some((location, destination)) = destination {
+                let destination = paths::normalize(&destination)?;
+                if self.files.contains_key(&destination)
                     || sources
                         .files
                         .iter()
-                        .any(|(_, bundled)| *bundled == destination)
-            }) {
-                continue;
+                        .any(|file| file.location == location && file.name == destination)
+                {
+                    continue;
+                }
             }
             eprintln!(
                 "warning: --data-from-wheel leaves out `{name}`, a compiled extension module; \
@@ -107,37 +148,86 @@ pub(super) fn check(includes: &[DataInclude], wheels: &[PathBuf]) -> Result<()> 
     Ok(())
 }
 
-pub(super) fn collect(
+fn has_module_suffix(name: &str) -> bool {
+    matches!(
+        Path::new(name).extension().and_then(OsStr::to_str),
+        Some("py" | "pyc" | "so" | "pyd")
+    )
+}
+
+fn is_module(name: &str, contents: &[u8]) -> bool {
+    let compiled = matches!(
+        Path::new(name).extension().and_then(OsStr::to_str),
+        Some("so" | "pyd")
+    );
+    has_module_suffix(name) && (!compiled || third_party::is_extension(name, contents))
+}
+
+// The path that the file `name` imports as, if its name is a module's, and
+// whether it initializes a package.
+fn import_path(name: &str) -> Option<(&str, bool)> {
+    if !has_module_suffix(name) {
+        return None;
+    }
+    let start = name.rfind('/').map_or(0, |slash| slash + 1);
+    let path = &name[..start + name[start..].find('.')?];
+    Some(match path.strip_suffix("/__init__") {
+        Some(package) => (package, true),
+        None => (path, false),
+    })
+}
+
+// Reject an added file that differs from an installed one of the same name, and
+// an added module that would hide an installed module or a part of a package.
+// CPython takes a shared library for a module by its name alone. `archives` is
+// where the file goes.
+fn check_added(
     sources: &Sources,
-    includes: &[DataInclude],
-    wheels: &[PathBuf],
-) -> Result<Resources> {
-    let mut resources = Resources::default();
-    let mut licenses = BTreeMap::new();
-    for include in includes {
-        include::collect(include, &mut resources)?;
-    }
-    for wheel in wheels {
-        let selection = third_party::wheel_resources(wheel, sources)?;
-        resources.depth = resources.depth.max(selection.depth);
-        resources.warn_left_out(selection.extensions, sources)?;
-        for (name, contents) in selection.licenses {
-            let name = paths::normalize(&name)?;
-            if let Some(previous) = licenses.insert(name.clone(), contents.clone())
-                && previous != contents
-            {
-                bail!("more than one license maps to `{name}`");
+    prefix: &str,
+    archive: &str,
+    archives: &[String],
+    contents: &[u8],
+) -> Result<()> {
+    let Some(name) = archive.strip_prefix(prefix) else {
+        return Ok(());
+    };
+    let added = import_path(name);
+    for file in &sources.files {
+        if file.location == Location::Licenses {
+            continue;
+        }
+        let conflict = if paths::key(&file.name) == paths::key(name) {
+            // A second copy of a module would hide the installed one, which
+            // may read files beside it.
+            let moved =
+                added.is_some() && archives != [archive_name(prefix, file.location, &file.name)];
+            moved || fs::read(&file.path)? != contents
+        } else if let Some((path, initializer)) = added {
+            let path = paths::key(path);
+            let mut same =
+                import_path(&file.name).is_some_and(|(other, _)| paths::key(other) == path);
+            if !initializer {
+                paths::parents(&file.name, |parent| same |= paths::key(parent) == path);
             }
-        }
-        for (name, contents) in selection.files {
-            resources.add(&name, contents)?;
+            same
+        } else {
+            false
+        };
+        if conflict {
+            bail!(
+                "data destination `{name}` conflicts with the bundled file `{}`",
+                file.name
+            );
         }
     }
-    resources.root = Some(paths::program_root(
-        sources.root.as_std_path(),
-        resources.depth,
-    )?);
-    let prefix = resources.prefix();
+    if archives.len() > 1 && added.is_some_and(|(_, initializer)| initializer) {
+        bail!("data destination `{name}` would hide the other directories of its package");
+    }
+    Ok(())
+}
+
+// The files and directories that the archive holds without the added data.
+fn bundled(sources: &Sources, prefix: &str) -> Result<(BTreeSet<Name>, BTreeSet<Name>)> {
     let mut files = BTreeSet::from([format!("{prefix}__main__.py")]);
     for module in &sources.modules {
         let relative = module
@@ -156,8 +246,8 @@ pub(super) fn collect(
         sources
             .files
             .iter()
-            .filter(|(_, name)| !name.ends_with('/'))
-            .map(|(_, name)| archive_name(&prefix, name)),
+            .filter(|file| !file.name.ends_with('/'))
+            .map(|file| archive_name(prefix, file.location, &file.name)),
     );
     let mut directories = BTreeSet::new();
     for file in &files {
@@ -165,20 +255,66 @@ pub(super) fn collect(
             directories.insert(parent.to_owned());
         });
     }
-    directories.extend(
-        sources
-            .files
-            .iter()
-            .filter(|(_, name)| name.ends_with('/'))
-            .map(|(_, name)| archive_name(&prefix, name.trim_end_matches('/'))),
-    );
-    let mut files = files.iter().map(|name| paths::key(name)).collect();
-    let mut directories = directories.iter().map(|name| paths::key(name)).collect();
+    for file in sources.files.iter().filter(|file| file.name.ends_with('/')) {
+        let name = archive_name(prefix, file.location, &file.name);
+        paths::parents(&name, |parent| {
+            directories.insert(parent.to_owned());
+        });
+    }
+    let keys = |names: BTreeSet<String>| names.iter().map(|name| paths::key(name)).collect();
+    Ok((keys(files), keys(directories)))
+}
+
+pub(super) fn collect(
+    sources: &Sources,
+    includes: &[DataInclude],
+    wheels: &[PathBuf],
+) -> Result<Resources> {
+    let mut resources = Resources::default();
+    let mut licenses = BTreeMap::new();
+    let mut placed = BTreeMap::new();
+    for include in includes {
+        include::collect(include, &mut resources)?;
+    }
+    for wheel in wheels {
+        let selection = third_party::wheel_resources(wheel, sources)?;
+        resources.depth = resources.depth.max(selection.depth);
+        resources.warn_left_out(selection.extensions, sources)?;
+        for (name, contents) in selection.licenses {
+            let name = paths::normalize(&name)?;
+            if let Some(previous) = licenses.insert(name.clone(), contents.clone())
+                && previous != contents
+            {
+                bail!("more than one license maps to `{name}`");
+            }
+        }
+        for (location, name, contents) in selection.files {
+            let name = if location == Location::Program {
+                resources.location(&name)?
+            } else {
+                paths::normalize(&name)?
+            };
+            if placed.insert((location, name.clone()), contents).is_some() {
+                bail!("more than one data file maps to `{name}`");
+            }
+        }
+    }
+    resources.root = Some(paths::program_root(
+        sources.root.as_std_path(),
+        resources.depth,
+    )?);
+    let prefix = resources.prefix();
+    let (mut files, mut directories) = bundled(sources, &prefix)?;
+    let installed = directories.clone();
     let mut mapped_directories = BTreeSet::new();
     for name in resources.directories {
         let archive = paths::normalize(&format!("{prefix}{name}"))?;
-        paths::reserve(&mut files, &mut directories, &archive, true)?;
-        mapped_directories.insert(format!("{archive}/"));
+        let archive = format!("{archive}/");
+        for archive in destinations(sources, &prefix, &installed, archive, false) {
+            let name = archive.trim_end_matches('/');
+            paths::reserve(&mut files, &mut directories, name, true)?;
+            mapped_directories.insert(archive);
+        }
     }
     let mut mapped = BTreeMap::new();
     let mut program_files = BTreeMap::new();
@@ -187,17 +323,33 @@ pub(super) fn collect(
         if !archive.starts_with(&format!("{}/", layout::PROGRAM)) {
             bail!("data destination `{name}` lies outside the program");
         }
-        if program_files.insert(archive.clone(), contents).is_some() {
-            bail!("more than one data file maps to `{archive}`");
+        let module = is_module(&archive, &contents);
+        let archives = destinations(sources, &prefix, &installed, archive.clone(), module);
+        check_added(sources, &prefix, &archive, &archives, &contents)?;
+        for archive in archives {
+            if program_files
+                .insert(archive.clone(), contents.clone())
+                .is_some()
+            {
+                bail!("more than one data file maps to `{archive}`");
+            }
+        }
+    }
+    for ((location, name), contents) in placed {
+        let archive = paths::normalize(&archive_name(&prefix, location, &name))?;
+        if let Some(previous) = program_files.insert(archive, contents.clone())
+            && (location == Location::Program || previous != contents)
+        {
+            bail!("more than one data file maps to `{name}`");
         }
     }
     program_files.extend(licenses);
     for (archive, contents) in program_files {
-        if let Some((path, _)) = sources
+        if let Some(file) = sources
             .files
             .iter()
-            .find(|(_, existing)| archive_name(&prefix, existing) == archive)
-            && fs::read(path)? == contents
+            .find(|file| archive_name(&prefix, file.location, &file.name) == archive)
+            && fs::read(&file.path)? == contents
         {
             continue;
         }

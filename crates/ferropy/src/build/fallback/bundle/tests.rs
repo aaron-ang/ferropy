@@ -14,6 +14,7 @@ use zip::ZipArchive;
 use crate::{
     build::{fallback::distribution::Python, resources::Resources},
     codegen::Sources,
+    third_party::{Bundled, Location},
 };
 
 // Lay out a static `CPython` build with one standard library module and a
@@ -203,11 +204,19 @@ fn embedded_modules_replace_duplicate_installed_files() {
         modules: vec![root.join("main.py")],
         root,
         files: vec![
-            (PathBuf::new(), "ferropy/".to_owned()),
-            (installed.clone(), "ferropy/__init__.py".to_owned()),
-            (installed.clone(), "ferropy/helper.py".to_owned()),
-            (installed, "ferropy-licenses/NOTICE.txt".to_owned()),
-        ],
+            (PathBuf::new(), Location::Program, "ferropy/"),
+            (installed.clone(), Location::Program, "ferropy/__init__.py"),
+            (installed.clone(), Location::Program, "ferropy/helper.py"),
+            (installed.clone(), Location::Site(0), "ferropy/__init__.py"),
+            (installed, Location::Licenses, "NOTICE.txt"),
+        ]
+        .into_iter()
+        .map(|(path, location, name)| Bundled {
+            path,
+            location,
+            name: name.to_owned(),
+        })
+        .collect(),
         standard_library: BTreeSet::new(),
         embedded: vec![
             ("ferropy/__init__.py", "embedded\n"),
@@ -237,6 +246,7 @@ fn embedded_modules_replace_duplicate_installed_files() {
     for (name, expected) in [
         ("program/ferropy-licenses/NOTICE.txt", "embedded license\n"),
         ("ferropy-licenses/NOTICE.txt", "installed\n"),
+        ("site/0/ferropy/__init__.py", "installed\n"),
     ] {
         let mut text = String::new();
         archive

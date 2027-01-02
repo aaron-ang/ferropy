@@ -59,8 +59,11 @@ ferropy build --add-data words.txt=. --add-data assets=localpkg/assets app.py
 ```
 
 `SOURCE` is read relative to the working directory and copied into `DEST`
-relative to the entry module (parent paths like `../..` are supported).
-Symlinks and destinations that overwrite bundled files are rejected.
+relative to the entry module (parent paths like `../..` are supported). If
+`DEST` is in an installed package, each installed directory of the package gets a
+copy, and Python modules go only there unless the program has `DEST` too.
+Symlinks, destinations that overwrite or hide bundled files, and an `__init__.py`
+for a package with several directories are rejected.
 
 ## Platform compatibility
 

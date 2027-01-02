@@ -6,16 +6,17 @@ use zip::ZipArchive;
 mod placement;
 
 use self::placement::Placement;
-use super::{native, record};
+use super::{Location, native, record};
 use crate::codegen::Sources;
 
 pub(crate) struct Selection {
     pub(crate) depth: usize,
-    pub(crate) files: Vec<(String, Vec<u8>)>,
+    /// Each file with its directory in the archive and its path there.
+    pub(crate) files: Vec<(Location, String, Vec<u8>)>,
     pub(crate) licenses: Vec<(String, Vec<u8>)>,
     /// The compiled extension modules left out, each with its place in the
     /// program unless that is ambiguous.
-    pub(crate) extensions: Vec<(String, Option<String>)>,
+    pub(crate) extensions: Vec<(String, Option<(Location, String)>)>,
 }
 
 pub(crate) fn resources(path: &Path, sources: &Sources) -> Result<Selection> {
@@ -97,7 +98,8 @@ fn read(path: &Path, sources: &Sources) -> Result<Selection> {
             let project = info.split('-').next().unwrap_or_default();
             licenses.push((format!("ferropy-licenses/{project}/{license}"), contents));
         } else {
-            files.push((placement.destination(name)?, contents));
+            let (location, destination) = placement.destination(name)?;
+            files.push((location, destination, contents));
         }
     }
     Ok(Selection {

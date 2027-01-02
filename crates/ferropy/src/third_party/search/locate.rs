@@ -256,7 +256,7 @@ impl Search<'_> {
     // The directories of the package `name`, whose `__init__` is `path` and
     // may extend `__path__` over several entries of `sys.path`, as `pkgutil`
     // and `pkg_resources` do and as ty recognizes.
-    fn portions(&self, name: &ModuleName, path: &SystemPath) -> Vec<Place> {
+    pub(super) fn portions(&self, name: &ModuleName, path: &SystemPath) -> Vec<Place> {
         let directories =
             ty_module_resolver::resolve_real_module_confident(self.db, self.resolver, name)
                 .filter(|module| {

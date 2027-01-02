@@ -5,13 +5,14 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-use crate::codegen::Sources;
+use crate::{codegen::Sources, third_party::Location};
 
 use super::installed_name;
 
 pub(super) struct Placement {
     pub(super) depth: usize,
-    directories: BTreeMap<String, BTreeSet<String>>,
+    // Where the archive has the files of each directory of the wheel.
+    directories: BTreeMap<String, BTreeSet<(Location, String)>>,
 }
 
 impl Placement {
@@ -29,11 +30,8 @@ impl Placement {
             sources
                 .files
                 .iter()
-                .filter(|(path, name)| {
-                    path.strip_prefix(&sources.root)
-                        .is_ok_and(|relative| relative == Path::new(name))
-                })
-                .map(|(path, _)| path.as_path()),
+                .filter(|file| file.location == Location::Program && !file.name.ends_with('/'))
+                .map(|file| file.path.as_path()),
         );
         for module in paths {
             let matched = names
@@ -59,14 +57,24 @@ impl Placement {
                 .context("a source path is not UTF-8")?
                 .replace('\\', "/");
             placement.add(
+                Location::Program,
                 name.rsplit_once('/').map_or("", |(parent, _)| parent),
                 local.rsplit_once('/').map_or("", |(parent, _)| parent),
             );
         }
-        for (_, name) in &sources.files {
-            if !name.ends_with('/') && names.contains(&name.as_str()) {
+        for file in &sources.files {
+            let name = file.name.as_str();
+            // An editable install has its metadata apart from its source.
+            let metadata = name
+                .split_once('/')
+                .is_some_and(|(top, _)| top.ends_with(".dist-info"));
+            if file.location != Location::Licenses
+                && !metadata
+                && !name.ends_with('/')
+                && names.contains(&name)
+            {
                 let directory = name.rsplit_once('/').map_or("", |(parent, _)| parent);
-                placement.add(directory, directory);
+                placement.add(file.location, directory, directory);
             }
         }
         if placement.directories.is_empty() {
@@ -78,14 +86,14 @@ impl Placement {
         Ok(placement)
     }
 
-    fn add(&mut self, source: &str, destination: &str) {
+    fn add(&mut self, location: Location, source: &str, destination: &str) {
         let mut source = source.to_owned();
         let mut destination = destination.to_owned();
         loop {
             self.directories
                 .entry(source.clone())
                 .or_default()
-                .insert(destination.clone());
+                .insert((location, destination.clone()));
             if source.is_empty() {
                 break;
             }
@@ -106,7 +114,7 @@ impl Placement {
         }
     }
 
-    pub(super) fn destination(&self, name: &str) -> Result<String> {
+    pub(super) fn destination(&self, name: &str) -> Result<(Location, String)> {
         let matched = self
             .directories
             .iter()
@@ -120,18 +128,20 @@ impl Placement {
             })
             .max_by_key(|(length, _, _)| *length);
         let Some((_, destinations, relative)) = matched else {
-            return Ok(format!("{}{name}", "../".repeat(self.depth)));
+            let name = format!("{}{name}", "../".repeat(self.depth));
+            return Ok((Location::Program, name));
         };
         if destinations.len() != 1 {
             bail!(
                 "wheel resource `{name}` has more than one possible bundled directory; leave out this wheel and add its resources with --add-data SOURCE=DEST"
             );
         }
-        let destination = destinations.first().unwrap();
-        Ok(if destination.is_empty() {
+        let (location, destination) = destinations.first().unwrap();
+        let name = if destination.is_empty() {
             relative.to_owned()
         } else {
             format!("{destination}/{relative}")
-        })
+        };
+        Ok((*location, name))
     }
 }

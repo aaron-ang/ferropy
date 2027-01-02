@@ -24,7 +24,7 @@ fn normalizes_paths_that_differ() {
         (format!("{run}/program/helper.py"), "<library>/helper.py"),
         ("/c/sorts/helper.py".to_owned(), "<library>/helper.py"),
         (
-            format!("{run}/program/requests/api.py"),
+            format!("{run}/site/1/requests/api.py"),
             "<library>/requests/api.py",
         ),
         (

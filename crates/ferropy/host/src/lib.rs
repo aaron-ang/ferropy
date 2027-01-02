@@ -3,8 +3,9 @@
 //! ferropy stores two zip archives in a section of the program's binary. The
 //! first holds the standard library laid out as in a `CPython` installation.
 //! The second holds the entry file as `__main__.py` in its bundled directory,
-//! the other modules and installed distributions. The host unpacks both
-//! archives into the cache and starts `CPython` there. It runs the entry
+//! the other modules, and the installed distributions in one directory for
+//! each entry of `sys.path` they come from. The host unpacks both archives
+//! into the cache and starts `CPython` there. It runs the entry
 //! file as `python <file>` runs a script, or runs a
 //! worker of `multiprocessing` or IDLE as `python -c` does.
 //!
@@ -110,6 +111,11 @@ pub fn main(functions: &[Function]) -> ExitCode {
     // before any other call into it or any other thread.
     unsafe {
         initialize(&exe, &program, &dir.home, &args, worker);
+        let py = Python::assume_attached();
+        if let Err(error) = add_sites(py, &dir.run) {
+            error.print(py);
+            process::exit(1);
+        }
         attach(&program, functions);
         // `os.environ` copied the environment during startup, so only the
         // processes the program starts see the token and cache path.
@@ -152,6 +158,20 @@ fn ensure_program_path(py: Python<'_>, program: &OsStr) -> PyResult<()> {
     let sys = py.import("sys")?;
     if sys.getattr("flags")?.getattr("safe_path")?.is_truthy()? {
         sys.getattr("path")?.call_method1("insert", (0, program))?;
+    }
+    Ok(())
+}
+
+// Workers add the entries too, as `site` does in every interpreter.
+fn add_sites(py: Python<'_>, run: &Path) -> PyResult<()> {
+    let path = py.import("sys")?.getattr("path")?;
+    let sites = run.join(layout::SITES);
+    for number in 0_usize.. {
+        let site = sites.join(number.to_string());
+        if !site.is_dir() {
+            break;
+        }
+        path.call_method1("append", (site.into_os_string(),))?;
     }
     Ok(())
 }

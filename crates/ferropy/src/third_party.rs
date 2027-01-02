@@ -43,16 +43,41 @@ use ty_module_resolver::{
 use crate::analysis::Model;
 use crate::program;
 
-pub(crate) use self::{native::Target, record::without_local_paths, search::installed};
+pub(crate) use self::{
+    native::{Target, is_extension},
+    record::without_local_paths,
+    search::installed,
+};
 pub(crate) use wheel::{check as check_wheel, resources as wheel_resources};
 
 const EMBEDDED: &str = "in a program that runs in the embedded interpreter";
 
+/// A directory of the archive that holds bundled files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Location {
+    /// The program's directory, first on `sys.path`.
+    Program,
+    /// The directory of an entry of `sys.path` after the standard library,
+    /// by its order among those with bundled files.
+    Site(usize),
+    /// The licenses of the code in the binary.
+    Licenses,
+}
+
+/// A file or directory that the archive takes from the Python environment.
+#[derive(Debug)]
+pub(crate) struct Bundled {
+    /// The file to read, or an empty path for a directory.
+    pub(crate) path: PathBuf,
+    pub(crate) location: Location,
+    /// The path in `location`. One ending in a slash is a directory.
+    pub(crate) name: String,
+}
+
 /// What the program's imports need besides its own modules.
 pub(crate) struct Installed {
-    /// The files of installed distributions, with their archive names. A
-    /// name ending in a slash is a directory.
-    pub(crate) files: Vec<(PathBuf, String)>,
+    /// The files of installed distributions.
+    pub(crate) files: Vec<Bundled>,
     /// The top-level names of the standard library modules they reach.
     pub(crate) standard_library: BTreeSet<String>,
     /// What the archive may lack, as messages.
@@ -152,26 +177,39 @@ fn resolve<'db>(
     })
 }
 
+// Add the directories of `files` and `namespaces`, and number the entries of
+// `sys.path` that hold any of them from zero.
 fn archived(
-    mut files: BTreeMap<String, PathBuf>,
-    namespaces: &BTreeSet<String>,
-    outside: impl Fn(&str) -> bool,
-) -> Vec<(PathBuf, String)> {
-    let mut directories = BTreeSet::new();
-    for name in files.keys().chain(namespaces) {
+    mut files: BTreeMap<(Location, String), PathBuf>,
+    namespaces: &BTreeSet<(Location, String)>,
+) -> Vec<Bundled> {
+    let mut directories: BTreeSet<_> = namespaces
+        .iter()
+        .map(|(location, name)| (*location, format!("{name}/")))
+        .collect();
+    for (location, name) in files.keys().chain(namespaces) {
         let mut parent = name.as_str();
         while let Some((above, _)) = parent.rsplit_once('/') {
-            directories.insert(format!("{above}/"));
+            directories.insert((*location, format!("{above}/")));
             parent = above;
         }
     }
-    for namespace in namespaces {
-        if outside(top(namespace)) {
-            directories.insert(format!("{namespace}/"));
-        }
-    }
-    files.extend(directories.into_iter().map(|name| (name, PathBuf::new())));
-    files.into_iter().map(|(name, path)| (path, name)).collect()
+    files.extend(directories.into_iter().map(|key| (key, PathBuf::new())));
+    let used: BTreeSet<_> = files.keys().map(|(location, _)| *location).collect();
+    let numbers: BTreeMap<_, _> = used
+        .into_iter()
+        .filter(|location| matches!(location, Location::Site(_)))
+        .enumerate()
+        .map(|(number, location)| (location, Location::Site(number)))
+        .collect();
+    files
+        .into_iter()
+        .map(|((location, name), path)| Bundled {
+            path,
+            location: numbers.get(&location).copied().unwrap_or(location),
+            name,
+        })
+        .collect()
 }
 
 fn top(name: &str) -> &str {

@@ -15,7 +15,7 @@ use object::{File, Object as _};
 use serde_json::Value;
 
 use super::{bundle::MISSING, tk};
-use crate::build;
+use crate::{build, third_party::Bundled};
 
 /// A file the binary loads.
 pub(super) struct Library {
@@ -33,11 +33,7 @@ pub(super) struct Library {
 ///
 /// Returns an error if a directory of the build or an archived DLL cannot
 /// be read.
-pub(super) fn list(
-    python: &Path,
-    metadata: &Value,
-    files: &[(PathBuf, String)],
-) -> Result<Vec<Library>> {
+pub(super) fn list(python: &Path, metadata: &Value, files: &[Bundled]) -> Result<Vec<Library>> {
     let Some(shared) = shared(python, metadata)? else {
         return Ok(Vec::new());
     };
@@ -108,9 +104,9 @@ fn runtime(shared: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
 
 // The lowercase names of the DLLs that the extension modules and DLLs
 // among `files` import.
-fn imported(files: &[(PathBuf, String)]) -> Result<HashSet<OsString>> {
+fn imported(files: &[Bundled]) -> Result<HashSet<OsString>> {
     let mut names = HashSet::new();
-    for (path, _) in files {
+    for Bundled { path, .. } in files {
         let library = path.extension().is_some_and(|extension| {
             extension.eq_ignore_ascii_case("pyd") || extension.eq_ignore_ascii_case("dll")
         });

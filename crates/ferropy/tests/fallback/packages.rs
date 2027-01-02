@@ -11,8 +11,8 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 use crate::support::{self, per_release};
 
 use super::common::{
-    assert_same, build, native, other_release, rejected, run, suffix, try_build, try_build_with,
-    unpacked, venv,
+    START_METHODS, assert_same, build, native, other_release, rejected, run, suffix, try_build,
+    try_build_with, unpacked, venv,
 };
 
 per_release!(free_threaded:
@@ -24,6 +24,7 @@ per_release!(free_threaded:
     deferred_encoded_imports_bundle_dependencies,
     unknown_coding_cookie_preserves_runtime_failure,
     preserves_site_packages_order,
+    spans_site_packages,
 );
 
 per_release!(default:
@@ -303,11 +304,11 @@ fn bundles_installed_packages(python: &str) {
     for entry in [
         "ferropy-licenses/tinypkg/LICENSE",
         "ferropy-licenses/tinydep/LICENSE",
-        &format!("program/mixed/mod{}", suffix("3.10")),
+        &format!("site/0/mixed/mod{}", suffix("3.10")),
     ] {
         assert!(archived.iter().any(|name| name == entry), "{entry}");
     }
-    for entry in ["program/unused.py", "program/tinyns/b.py"] {
+    for entry in ["site/0/unused.py", "site/0/tinyns/b.py"] {
         assert!(!archived.iter().any(|name| name == entry), "{entry}");
     }
 }
@@ -412,7 +413,7 @@ fn imports_only_what_runs(python: &str) {
     let [(_, archived)] = &unpacked(&cache)[..] else {
         panic!("{python}: the binary unpacks into more than one directory");
     };
-    assert!(archived.iter().any(|name| name == "program/heavy.py"));
+    assert!(archived.iter().any(|name| name == "site/0/heavy.py"));
 }
 
 fn deferred_imports_preserve_runtime_results(python: &str) {
@@ -590,7 +591,7 @@ fn deferred_encoded_imports_bundle_dependencies(python: &str) {
     let [(root, _)] = &unpacked(&cache)[..] else {
         panic!("{python}: expected one unpacked program");
     };
-    assert_eq!(fs::read(root.join("program/latin.py")).unwrap(), source);
+    assert_eq!(fs::read(root.join("site/0/latin.py")).unwrap(), source);
 }
 
 fn unknown_coding_cookie_preserves_runtime_failure(python: &str) {
@@ -638,13 +639,13 @@ fn unknown_coding_cookie_preserves_runtime_failure(python: &str) {
         panic!("{python}: expected one unpacked program");
     };
     assert_eq!(
-        fs::read(root.join("program/unknown_cookie.py")).unwrap(),
+        fs::read(root.join("site/0/unknown_cookie.py")).unwrap(),
         source
     );
     assert!(
         !archived
             .iter()
-            .any(|name| name == "program/cookie_dependency.py"),
+            .any(|name| name == "site/0/cookie_dependency.py"),
         "{python}: followed imports in malformed source: {archived:?}"
     );
 }
@@ -1157,4 +1158,101 @@ fn preserves_site_packages_order(python: &str) {
         .env("PYTHONPATH", env::join_paths([&early, &late]).unwrap())
         .arg("input.py"));
     assert_same(python, &actual, &expected);
+}
+
+// Packages span the entries of `sys.path` that they span in CPython, unless
+// a regular package comes first.
+fn spans_site_packages(python: &str) {
+    let dir = support::test_dir();
+    let sites = layered_venv(&dir, python);
+    let (own, [early, late]) = (dir.to_path_buf(), &sites);
+    let extend = "__path__ = __import__('pkgutil').extend_path(__path__, __name__)\n";
+    for (root, name, source) in [
+        (&own, "spread/own.py", "VALUE = 1\n"),
+        (early, "spread/first.py", "VALUE = 2\n"),
+        (late, "spread/second.py", "VALUE = 3\n"),
+        (early, "shared/left.py", "VALUE = 20\n"),
+        (late, "shared/right.py", "VALUE = 22\n"),
+        (early, "regular/__init__.py", ""),
+        (late, "regular/extra.py", ""),
+        (early, "extended/__init__.py", extend),
+        (early, "extended/left.py", "VALUE = 'left'\n"),
+        (late, "extended/__init__.py", extend),
+        (late, "extended/right.py", "VALUE = 'right'\n"),
+        (&own, "mine/__init__.py", extend),
+        (late, "mine/theirs.py", "VALUE = 'theirs'\n"),
+        (
+            late,
+            "email.late-1.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: email.late\nVersion: 1.0\n",
+        ),
+        (
+            late,
+            "email.late-1.0.dist-info/RECORD",
+            "shared/right.py,,\nshared/data.txt,,\nregular/extra.py,,\n\
+             extended/__init__.py,,\nextended/right.py,,\n\
+             email.late-1.0.dist-info/METADATA,,\nemail.late-1.0.dist-info/RECORD,,\n",
+        ),
+        (late, "shared/data.txt", "data\n"),
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    let program = indoc! {"
+        import importlib.metadata
+        import multiprocessing
+        import sys
+        from importlib.resources import files
+        from importlib.util import find_spec
+
+        import extended.left
+        import extended.right
+        import mine.theirs
+        import regular
+        import shared.left
+        import shared.right
+        import spread.first
+        import spread.own
+        import spread.second
+
+        def untyped(x):
+            return x
+
+        def total(queue):
+            import shared.left
+            import shared.right
+            queue.put((shared.left.VALUE + shared.right.VALUE, len(shared.__path__)))
+
+        if __name__ == '__main__':
+            for package in (spread, shared, regular, extended, mine):
+                print(package.__name__, untyped(len(package.__path__)))
+            print(spread.own.VALUE, spread.first.VALUE, spread.second.VALUE)
+            print(extended.left.VALUE, extended.right.VALUE, mine.theirs.VALUE)
+            print(find_spec('regular.extra'))
+            print(files('shared').joinpath('data.txt').read_text().strip())
+            listed = importlib.metadata.files('email.late')
+            print([str(file) for file in listed if file.name == 'right.py' and file.locate().exists()])
+            for method in sys.argv[1:]:
+                context = multiprocessing.get_context(method)
+                queue = context.Queue()
+                worker = context.Process(target=total, args=(queue,))
+                worker.start()
+                print(method, *queue.get())
+                worker.join()
+    "};
+    let binary = build(&dir, [("app.py", program)], python);
+    let expected = run(support::cpython(python)
+        .current_dir(&dir)
+        .env("PYTHONPATH", env::join_paths(&sites).unwrap())
+        .arg("app.py")
+        .args(START_METHODS));
+    assert!(expected.status.success(), "{python}: {expected:?}");
+    for safe in [false, true] {
+        let mut command = native(&binary);
+        if safe {
+            command.env("PYTHONSAFEPATH", "1");
+        }
+        assert_same(python, &run(command.args(START_METHODS)), &expected);
+    }
 }

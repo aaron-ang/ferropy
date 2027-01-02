@@ -3,7 +3,10 @@ use std::{collections::BTreeSet, fs::File, io::Write as _, path::Path};
 use ruff_db::system::SystemPathBuf;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-use crate::codegen::Sources;
+use crate::{
+    codegen::Sources,
+    third_party::{Bundled, Location},
+};
 
 fn sources(root: &Path) -> Sources {
     let root = SystemPathBuf::from_path_buf(root.to_path_buf()).unwrap();
@@ -26,6 +29,7 @@ fn resources(path: &Path) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
         selection
             .files
             .into_iter()
+            .map(|(_, name, contents)| (name, contents))
             .chain(selection.licenses)
             .collect()
     })
@@ -127,12 +131,58 @@ fn maps_backend_source_roots_below_the_entry_directory() {
     assert_eq!(placement.depth, 0);
     assert_eq!(
         placement.destination("pkg/data.txt").unwrap(),
-        "src../pkg/data.txt"
+        (Location::Program, "src../pkg/data.txt".to_owned())
     );
     assert_eq!(
         placement.destination("shared.txt").unwrap(),
-        "src../shared.txt"
+        (Location::Program, "src../shared.txt".to_owned())
     );
+}
+
+#[test]
+fn places_resources_only_where_one_location_has_the_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sources = sources(dir.path());
+    sources.root = sources.root.join("own");
+    sources.modules = vec![sources.root.join("cli.py")];
+    sources.files = [
+        (0, "demo-1.0.dist-info/METADATA"),
+        (0, "alpha/__init__.py"),
+        (0, "pkg/__init__.py"),
+        (1, "beta/__init__.py"),
+        (1, "pkg/__init__.py"),
+        (1, "pkg/right.py"),
+    ]
+    .into_iter()
+    .map(|(site, name)| Bundled {
+        path: dir.path().join(name),
+        location: Location::Site(site),
+        name: name.to_owned(),
+    })
+    .collect();
+    let placement = |entries: &[&str]| {
+        let entries: Vec<_> = entries.iter().map(|&entry| entry.to_owned()).collect();
+        super::placement::Placement::new(&entries, "demo.data/", &sources).unwrap()
+    };
+    let editable = placement(&["own/cli.py", "demo-1.0.dist-info/METADATA"]);
+    assert_eq!(
+        editable.destination("shared.txt").unwrap(),
+        (Location::Program, "../shared.txt".to_owned())
+    );
+    let installed = placement(&[
+        "alpha/__init__.py",
+        "beta/__init__.py",
+        "pkg/__init__.py",
+        "pkg/right.py",
+    ]);
+    assert_eq!(
+        installed.destination("beta/data.txt").unwrap(),
+        (Location::Site(1), "beta/data.txt".to_owned())
+    );
+    for ambiguous in ["pkg/data.txt", "shared.txt"] {
+        let error = installed.destination(ambiguous).unwrap_err().to_string();
+        assert!(error.contains("more than one possible"), "{error}");
+    }
 }
 
 #[test]
@@ -162,7 +212,7 @@ fn ignores_redundant_parts_of_recorded_paths() {
         );
     wheel(&path, &entries, &record);
     let selection = super::resources(&path, &sources).unwrap();
-    let names: Vec<_> = selection.files.iter().map(|(name, _)| name).collect();
+    let names: Vec<_> = selection.files.iter().map(|(_, name, _)| name).collect();
     assert_eq!(names, ["src/pkg/a.txt", "src/pkg/b.txt", "src/pkg/c.txt"]);
 }
 

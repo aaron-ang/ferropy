@@ -12,7 +12,7 @@ use super::super::{Search, locate};
 use crate::{
     analysis::{self, Purpose},
     testing,
-    third_party::{Target, record::Index},
+    third_party::{Location, Target, record::Index},
 };
 
 const FILES: &[(&str, &str)] = &[
@@ -99,21 +99,20 @@ fn distribution_files_preserve_search_path_precedence() {
         origins: Vec::new(),
         queue: VecDeque::new(),
         seen: HashMap::new(),
-        local: HashSet::new(),
         syntax: HashSet::new(),
         reached: vec![
             (
                 SystemPath::from_std_path(&roots[0].join("first.py"))
                     .unwrap()
                     .to_path_buf(),
-                "first.py".into(),
+                (Location::Site(1), "first.py".into()),
                 0,
             ),
             (
                 SystemPath::from_std_path(&roots[1].join("last.py"))
                     .unwrap()
                     .to_path_buf(),
-                "last.py".into(),
+                (Location::Site(2), "last.py".into()),
                 0,
             ),
         ],
@@ -127,15 +126,17 @@ fn distribution_files_preserve_search_path_precedence() {
         warnings: Vec::new(),
     };
     let files = search.files(&index).unwrap();
-    assert!(!files.contains_key("mod.so"));
-    assert!(!files.contains_key("local.so"));
-    assert!(!files.contains_key("pkg/extra.py"));
-    assert!(!files.contains_key("pkg/__init__.py"));
-    assert!(!files.contains_key("blocked/old.py"));
-    assert!(files.contains_key("ns/first.py"));
-    assert!(files.contains_key("ns/second.py"));
-    assert_eq!(fs::read_to_string(&files["first.py"]).unwrap(), "");
-    assert!(files.contains_key("last.py"));
+    let early = |name: &str| (Location::Site(1), name.to_owned());
+    let late = |name: &str| (Location::Site(2), name.to_owned());
+    assert!(!files.contains_key(&late("mod.so")));
+    assert!(!files.contains_key(&late("local.so")));
+    assert!(!files.contains_key(&late("pkg/extra.py")));
+    assert!(!files.contains_key(&late("pkg/__init__.py")));
+    assert!(!files.contains_key(&early("blocked/old.py")));
+    assert!(files.contains_key(&early("ns/first.py")));
+    assert!(files.contains_key(&late("ns/second.py")));
+    assert_eq!(fs::read_to_string(&files[&early("first.py")]).unwrap(), "");
+    assert!(files.contains_key(&late("last.py")));
 
     testing::write(&root, NATIVE);
     let native = Target::new(
@@ -152,8 +153,8 @@ fn distribution_files_preserve_search_path_precedence() {
     search.located.take();
     let index = Index::read(&roots).unwrap();
     let files = search.files(&index).unwrap();
-    assert!(files.contains_key("native.so"));
-    assert!(files.contains_key("nativepkg/__init__.so"));
-    assert!(!files.contains_key("native.abi3.so"));
-    assert!(!files.contains_key("nativepkg/extra.py"));
+    assert!(files.contains_key(&early("native.so")));
+    assert!(files.contains_key(&early("nativepkg/__init__.so")));
+    assert!(!files.contains_key(&late("native.abi3.so")));
+    assert!(!files.contains_key(&late("nativepkg/extra.py")));
 }

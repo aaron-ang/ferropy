@@ -219,11 +219,16 @@ fn paths(
         paths.extend([
             // The binary runs the program as `__main__.py` in the archive's
             // `program` directory, which also holds it under its own name
-            // for programs that import it, beside the modules it bundles.
+            // for programs that import it, beside its other modules.
             (format!("{program}/__main__.py"), PROGRAM),
             (format!("{program}/{name}"), PROGRAM),
             (format!("{program}/"), LIBRARY),
         ]);
+        // Each entry of `sys.path` with bundled packages has a directory.
+        let sites = unpacked.join("site");
+        paths.extend(
+            (0..=libraries.len()).map(|number| (format!("{}/{number}/", sites.display()), LIBRARY)),
+        );
     }
     if let Some(home) = home {
         let stdlib = home.join("lib").join(format!("python{python}"));

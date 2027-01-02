@@ -470,7 +470,7 @@ impl Target {
 /// compiled extension module, for any platform and release: whether it
 /// exports a function that initializes the module `name` imports as. Other
 /// shared libraries, such as those that `ctypes` loads, do not.
-pub(super) fn is_extension(name: &str, data: &[u8]) -> bool {
+pub(crate) fn is_extension(name: &str, data: &[u8]) -> bool {
     let Some(module) = module(name) else {
         return false;
     };

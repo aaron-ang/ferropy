@@ -4,6 +4,8 @@ use std::{
 };
 
 pub(crate) const PROGRAM: &str = "program";
+/// The directory with one numbered directory for each other entry of `sys.path`.
+pub(crate) const SITES: &str = "site";
 pub(crate) const LOCATION: &str = ".ferropy-program";
 
 pub(crate) fn program(dir: &Path) -> io::Result<PathBuf> {

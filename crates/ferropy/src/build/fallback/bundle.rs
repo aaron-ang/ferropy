@@ -1,7 +1,8 @@
 //! Write the zip archives that the host unpacks and runs: the program's
-//! modules and the installed distributions it imports in `program/`, the
-//! standard library where a `CPython` installation keeps it and the licenses
-//! of the code in the binary. The entry directory comes first on `sys.path`, so no
+//! modules in `program/`, the installed distributions it imports in `site/`,
+//! with a directory for each entry of `sys.path` they come from, the standard
+//! library where a `CPython` installation keeps it and the licenses of the
+//! code in the binary. The entry directory comes first on `sys.path`, so no
 //! module of the program shares a directory with the standard library.
 
 use std::{
@@ -18,7 +19,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 use super::{distribution::Python, libraries, tk};
 use crate::build::resources::{self, LICENSES, Resources, layout};
 use crate::codegen::Sources;
-use crate::third_party;
+use crate::third_party::{self, Location};
 
 /// Standard library packages the archive leaves out: `CPython`'s test suite
 /// would double every binary.
@@ -67,16 +68,17 @@ pub(super) fn archive(sources: &Sources, resources: &Resources) -> Result<Vec<u8
     for directory in &directories {
         zip.directory(directory)?;
     }
-    for (path, name) in &sources.files {
-        if !name.starts_with(LICENSES)
+    for file in &sources.files {
+        if file.location == Location::Program
             && sources
                 .embedded
                 .iter()
-                .any(|(embedded, _)| embedded == name)
+                .any(|(embedded, _)| *embedded == file.name)
         {
             continue;
         }
-        let name = resources::archive_name(&prefix, name);
+        let path = &file.path;
+        let name = resources::archive_name(&prefix, file.location, &file.name);
         if name.ends_with('/') {
             if !directories.contains(&name) {
                 zip.directory(&name)?;
