@@ -61,7 +61,10 @@ pub fn runtime_args() -> &'static [String] {
             "-p",
             "ferropy-runtime",
         ]);
-        let mut args = vec![format!("--edition={}", ferropy::RUST_EDITION)];
+        let mut args = vec![
+            format!("--edition={}", ferropy::RUST_EDITION),
+            "-Ccodegen-units=1".to_owned(),
+        ];
         if optimized() {
             cargo.arg("--release");
             args.push("-Copt-level=3".to_owned());

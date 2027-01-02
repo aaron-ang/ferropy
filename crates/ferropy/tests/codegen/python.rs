@@ -1379,13 +1379,15 @@ fn bundled_import_order(python: &str) {
     )
     .unwrap();
     let earlier = run("earlier");
-    insta::assert_snapshot!(missing, @"
-    before entry helpers
-    1 bundled
-    bundled True
-    ");
-    insta::assert_snapshot!(disk, @"2 disk True");
-    insta::assert_snapshot!(earlier, @"3 other");
+    insta::allow_duplicates! {
+        insta::assert_snapshot!(missing, @"
+        before entry helpers
+        1 bundled
+        bundled True
+        ");
+        insta::assert_snapshot!(disk, @"2 disk True");
+        insta::assert_snapshot!(earlier, @"3 other");
+    }
 }
 
 fn caller_source(name: &str) -> &'static str {
