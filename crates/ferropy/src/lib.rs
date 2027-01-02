@@ -11,6 +11,7 @@ mod config;
 mod cpython;
 pub mod db;
 pub mod diagnostics;
+mod emit;
 mod exports;
 mod hir;
 mod library;

@@ -14,7 +14,6 @@ use super::{
     stored::Passing,
 };
 use crate::hir::dunder::Dunder;
-use crate::hir::ops;
 use crate::hir::resolve::InferredType;
 use crate::hir::span::{Span, Spanned};
 use crate::library::{self, Conversion, Function, Item, Kind, Parameter};
@@ -319,8 +318,7 @@ impl Emitter<'_, '_> {
         let guard = self.library_guard_operand(callee)?;
         let (module, name) = (function.module, function.name);
         let python = self.python();
-        let available =
-            |parameter: &&Parameter| ops::from_python_version(parameter.since) <= python;
+        let available = |parameter: &&Parameter| parameter.since <= python;
         let count = function.parameters.iter().filter(available).count();
         let declared = function
             .parameters

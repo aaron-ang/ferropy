@@ -10,6 +10,7 @@ use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::Type;
 
 use super::{Function, Item, Kind, MODULES};
+use crate::hir::ops;
 use crate::{
     PYTHON_RELEASES,
     analysis::{self, Model, aliases::InferredType},
@@ -235,7 +236,7 @@ fn listed(
     function
         .parameters
         .iter()
-        .filter(|parameter| parameter.since <= version)
+        .filter(|parameter| parameter.since <= ops::from_python_version(version))
         .enumerate()
         .map(|(index, parameter)| {
             let renamed = declared.get(index).filter(|shape| {
