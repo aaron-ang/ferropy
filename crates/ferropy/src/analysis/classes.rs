@@ -179,16 +179,7 @@ pub(crate) struct Reflection {
     pub(crate) direct: bool,
 }
 
-/// Where a class statement runs.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Scope {
-    /// A statement of the module itself.
-    Module,
-    /// A block of the module, such as an `if`, which may not run.
-    Block,
-    Class,
-    Function,
-}
+pub(crate) use ferropy_hir::query::ClassScope as Scope;
 
 /// A class in another class's bases or resolution order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,18 +267,7 @@ pub(crate) enum Lookup<'a> {
     Other,
 }
 
-/// What reading a function in a class body as an attribute returns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Role {
-    Method,
-    Static,
-    Class,
-    Getter,
-    Setter,
-    Deleter,
-    /// The value that the function's decorators return.
-    Decorated,
-}
+pub(crate) use ferropy_hir::query::Role;
 
 /// Code that sets, declares or deletes an attribute.
 #[derive(Clone, Debug)]

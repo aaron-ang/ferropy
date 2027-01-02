@@ -9,6 +9,7 @@ pub mod dunder;
 pub mod library;
 pub mod ops;
 pub mod ownership;
+pub mod query;
 pub mod rust_type;
 pub mod span;
 

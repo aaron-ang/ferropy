@@ -12,25 +12,7 @@ use crate::hir::dunder::Dunder;
 use crate::hir::span::{Span, SpanExt};
 use crate::rust_type::{self, Receivers, RustType, Union};
 
-/// What an annotation admits when its native representation holds other values too.
-#[derive(Clone)]
-pub(crate) enum Admitted {
-    /// A `float`, or a number that stands for one.
-    Real,
-    /// Instances of these classes.
-    Classes(Vec<AdmittedClass>),
-}
-
-/// A class entry admitted by an annotation check.
-#[derive(Clone)]
-pub(crate) enum AdmittedClass {
-    Builtin(&'static str),
-    DictViews,
-    Callable(Vec<usize>),
-    Future { task: bool },
-    Program(usize),
-    Exception(&'static str),
-}
+pub(crate) use ferropy_hir::query::{Admitted, AdmittedClass};
 
 pub(crate) fn admitted(ctx: &Context<'_, '_>, annotation: &Expr) -> Option<Admitted> {
     admitted_type(ctx, annotation.inferred_type(ctx.model)?)

@@ -155,33 +155,7 @@ pub(crate) fn nearest(model: &Model, ty: Type) -> Option<&'static str> {
     hierarchy(model, ty, &mut HashMap::new())
 }
 
-/// An attribute of every exception, or of every one of a built-in class, that
-/// the emitter translates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Attribute {
-    Args,
-    Cause,
-    Code,
-    // The `value` of a `StopIteration`.
-    Value,
-    // Only groups have these, and they can only be read.
-    Message,
-    Exceptions,
-}
-
-impl Attribute {
-    pub(crate) fn named(name: &str) -> Option<Self> {
-        match name {
-            "args" => Some(Self::Args),
-            "__cause__" => Some(Self::Cause),
-            "code" => Some(Self::Code),
-            "value" => Some(Self::Value),
-            "message" => Some(Self::Message),
-            "exceptions" => Some(Self::Exceptions),
-            _ => None,
-        }
-    }
-}
+pub(crate) use ferropy_hir::query::ExceptionAttribute as Attribute;
 
 /// Report whether `name` is a method that only exception groups have, which
 /// the emitter translates.

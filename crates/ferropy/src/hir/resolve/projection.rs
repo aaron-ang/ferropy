@@ -10,30 +10,15 @@ use crate::analysis::{self, aliases::InferredType, narrowing};
 use crate::hir::span::{Offset, OffsetExt, Span, SpanExt};
 use crate::rust_type::{self, RustType};
 
-/// A built-in generic container kind whose type argument codegen queries.
-#[derive(Clone, Copy)]
-pub(crate) enum ContainerKind {
-    List,
-    Dict,
-    Set,
-    FrozenSet,
-}
+pub(crate) use ferropy_hir::query::{ContainerKind, ProjectionError};
 
-impl ContainerKind {
-    fn known_class(self) -> KnownClass {
-        match self {
-            Self::List => KnownClass::List,
-            Self::Dict => KnownClass::Dict,
-            Self::Set => KnownClass::Set,
-            Self::FrozenSet => KnownClass::FrozenSet,
-        }
+fn known_class(kind: ContainerKind) -> KnownClass {
+    match kind {
+        ContainerKind::List => KnownClass::List,
+        ContainerKind::Dict => KnownClass::Dict,
+        ContainerKind::Set => KnownClass::Set,
+        ContainerKind::FrozenSet => KnownClass::FrozenSet,
     }
-}
-
-/// Failure when resolving a container item or attribute projection.
-pub(crate) enum ProjectionError {
-    MissingType(Offset),
-    Unsupported { range: Span, construct: String },
 }
 
 pub(crate) fn storage(ty: RustType) -> RustType {
@@ -155,7 +140,7 @@ pub(crate) fn type_argument(
     if position == 1 && rust_type::is_param_spec_attribute(db, ty) {
         return Ok(RustType::Value);
     }
-    let Some(specialization) = rust_type::specialization(db, &env, ty, container.known_class())
+    let Some(specialization) = rust_type::specialization(db, &env, ty, known_class(container))
     else {
         return Ok(RustType::Value);
     };

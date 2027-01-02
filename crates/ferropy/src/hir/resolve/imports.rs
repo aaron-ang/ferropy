@@ -89,18 +89,7 @@ pub(crate) fn early_bindings(
     (early, early_modules)
 }
 
-/// A strict-gate rejection discovered while resolving import semantics.
-pub(crate) struct ImportRejection {
-    pub(crate) range: Span,
-    pub(crate) construct: String,
-}
-
-/// Resolution plan for a single alias in a `from ... import ...` statement.
-pub(crate) struct ImportFromAliasPlan {
-    pub(crate) marker: bool,
-    pub(crate) type_name: bool,
-    pub(crate) needs_check: bool,
-}
+pub(crate) use ferropy_hir::query::{ImportFromAliasPlan, ImportRejection};
 
 /// Resolve an alias in `import` from `source`, checking block-bound and
 /// cyclic re-export restrictions. `stores_value` reports whether the current

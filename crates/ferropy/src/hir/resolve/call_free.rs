@@ -143,14 +143,7 @@ fn plain_annotation(expr: &Expr) -> bool {
     CallFree::check(expr, Reads::Annotation)
 }
 
-// What an expression may read besides literals and displays.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reads {
-    None,
-    // Reading a name raises at worst and calls no function.
-    Names,
-    Annotation,
-}
+pub(crate) use ferropy_hir::query::Reads;
 
 struct CallFree {
     reads: Reads,

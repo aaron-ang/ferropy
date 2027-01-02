@@ -7,14 +7,7 @@ use super::aliases::InferredType;
 use crate::analysis::Model;
 use crate::rust_type::{self, RustType};
 
-/// What a call does to an asynchronous iterator.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Next,
-    Send,
-    Throw,
-    Close,
-}
+pub(crate) use ferropy_hir::query::AsyncKind as Kind;
 
 /// A call of `anext` or of a method of an asynchronous generator, whose result
 /// the program must await.
