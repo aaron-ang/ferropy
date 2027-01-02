@@ -56,7 +56,9 @@ pub struct ClassMember {
 /// Pure dataclass metadata for a class decorated with `@dataclass`.
 #[derive(Clone, Debug)]
 pub struct ClassDataclass {
-    pub fields: Vec<DataclassField>,
+    /// The fields that the class's own body declares. [`ClassTable::fields`] adds
+    /// those of the base classes.
+    pub own: Vec<DataclassField>,
     pub frozen: bool,
     pub slots: bool,
     pub generated: Vec<Dunder>,
@@ -68,21 +70,6 @@ impl ClassDataclass {
     #[must_use]
     pub fn generates(&self, name: Dunder) -> bool {
         self.generated.contains(&name)
-    }
-
-    /// Return the field named `name`, if any.
-    #[must_use]
-    pub fn field(&self, name: &str) -> Option<&DataclassField> {
-        self.fields.iter().find(|field| field.name == name)
-    }
-
-    /// Return the fields that `__init__` accepts as parameters (positional
-    /// fields first, then keyword-only fields).
-    pub fn parameters(&self) -> impl Iterator<Item = &DataclassField> {
-        self.fields
-            .iter()
-            .filter(|field| !field.keyword_only)
-            .chain(self.fields.iter().filter(|field| field.keyword_only))
     }
 }
 
@@ -132,6 +119,9 @@ pub struct ClassEntry {
     pub mro: Option<Vec<ClassBase>>,
     pub members: Vec<ClassMember>,
     pub dataclass: Option<ClassDataclass>,
+    /// The dataclass fields of the class, also those that it inherits, in order:
+    /// the class that declares each and the position among its own fields.
+    pub fields: Vec<(usize, usize)>,
     pub enumeration: Option<ClassEnum>,
     pub family: Vec<usize>,
     pub object_type: RustType,
@@ -413,6 +403,36 @@ impl ClassTable {
                 .enumeration
                 .as_ref()
                 .is_some_and(|en| en.generates(dunder))
+    }
+
+    /// Return the dataclass fields of `class` in order, also those that it
+    /// inherits and those that only `__init__` takes.
+    #[must_use]
+    pub fn described_fields(&self, class: usize) -> Vec<&DataclassField> {
+        let fields = self.entries[class].fields.iter();
+        fields
+            .filter_map(|&(owner, position)| {
+                self.entries[owner].dataclass.as_ref()?.own.get(position)
+            })
+            .collect()
+    }
+
+    /// Return the dataclass fields that the objects of `class` hold, in order.
+    #[must_use]
+    pub fn fields(&self, class: usize) -> Vec<&DataclassField> {
+        let mut fields = self.described_fields(class);
+        fields.retain(|field| !field.init_only);
+        fields
+    }
+
+    /// Return the fields that the generated `__init__` of `class` takes, in the
+    /// order of its parameters.
+    #[must_use]
+    pub fn field_parameters(&self, class: usize) -> Vec<&DataclassField> {
+        let mut fields = self.described_fields(class);
+        fields.retain(|field| field.init);
+        fields.sort_by_key(|field| field.keyword_only);
+        fields
     }
 
     /// Return the class that defines special method `dunder` on `class`, if any.

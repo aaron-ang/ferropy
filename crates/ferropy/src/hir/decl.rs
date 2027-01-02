@@ -237,7 +237,7 @@ fn lower_class<'a>(
         .collect();
 
     let fields = if let Some(dc) = &entry.dataclass {
-        dc.fields
+        dc.own
             .iter()
             .map(|field| HirField {
                 name: field.name.clone(),

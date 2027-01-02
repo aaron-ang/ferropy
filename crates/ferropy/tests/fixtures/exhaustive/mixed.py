@@ -25,6 +25,7 @@ if sys.version_info >= (3, 12):
 
 import bytes_methods
 import dataclass_constructors
+import dataclass_inheritance
 import dataclass_objects
 import dataclass_order
 import endings

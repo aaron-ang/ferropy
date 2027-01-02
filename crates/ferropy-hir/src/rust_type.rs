@@ -2,7 +2,12 @@
 
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::{error::Error, fmt, hash::Hash, iter};
+use std::{
+    error::Error,
+    fmt,
+    hash::{Hash, Hasher},
+    iter, ptr,
+};
 
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
@@ -81,7 +86,7 @@ pub enum RustType {
 }
 
 /// A class that the program defines.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug)]
 pub struct Class {
     /// The position of the class among the program's classes.
     pub index: usize,
@@ -96,6 +101,33 @@ pub struct Class {
     pub exception: bool,
     /// Whether the class inherits from `type` (is a metaclass).
     pub metaclass: bool,
+}
+
+// Each of the bases, which list their own, is the one shared copy. Following the
+// references would take time exponential in the depth of the hierarchy.
+impl PartialEq for Class {
+    fn eq(&self, other: &Self) -> bool {
+        let own = |class: &Self| {
+            (
+                class.index,
+                class.extended,
+                class.exception,
+                class.metaclass,
+            )
+        };
+        own(self) == own(other)
+            && self.name == other.name
+            && self.bases.len() == other.bases.len()
+            && iter::zip(&self.bases, &other.bases).all(|(&base, &other)| ptr::eq(base, other))
+    }
+}
+
+impl Eq for Class {}
+
+impl Hash for Class {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.index, &self.name, self.bases.len(), self.extended).hash(state);
+    }
 }
 
 impl Class {

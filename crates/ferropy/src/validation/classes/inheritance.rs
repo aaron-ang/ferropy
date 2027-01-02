@@ -149,14 +149,21 @@ impl<'db> Validator<'_, 'db> {
     pub(super) fn check_siblings(&mut self, index: usize, class: &StmtClassDef) {
         let classes = self.classes;
         let line = classes.line(index);
-        let related = |a: usize, b: usize| classes.line(a).contains(&b);
+        // Each of them inherits from everything that its own base classes do.
+        let bases = classes.entries[index].bases.iter();
+        let bases: Vec<HashSet<usize>> = bases
+            .filter_map(|base| match base {
+                Base::Class(base) => Some(classes.line(*base).into_iter().collect()),
+                _ => None,
+            })
+            .collect();
         let mut reported = HashSet::new();
         for (position, &first) in line.iter().enumerate().skip(1) {
             for &second in &line[position + 1..] {
                 // A base class that inherits from both has the same conflict.
-                if line[1..]
+                if bases
                     .iter()
-                    .any(|&base| related(base, first) && related(base, second))
+                    .any(|line| line.contains(&first) && line.contains(&second))
                 {
                     continue;
                 }
@@ -241,18 +248,32 @@ impl<'db> Validator<'_, 'db> {
 
     // The type that `class` gives `ty`, a type variable of its base class `base`.
     fn argument(&self, class: usize, base: usize, ty: Type<'db>) -> Option<Type<'db>> {
+        self.argument_through(class, base, ty, &mut HashSet::new())
+    }
+
+    // Several classes can share a base class, so `failed` has those that gave no type.
+    fn argument_through(
+        &self,
+        class: usize,
+        base: usize,
+        ty: Type<'db>,
+        failed: &mut HashSet<usize>,
+    ) -> Option<Type<'db>> {
+        if failed.contains(&class) {
+            return None;
+        }
         let entry = &self.classes.entries[class];
         let model = &self.program.modules[entry.module].model;
         let named = entry.statement.bases().iter();
         let named = named.filter(|expr| !generic_base(model, expr));
-        entry.bases.iter().zip(named).find_map(|(parent, expr)| {
+        let found = entry.bases.iter().zip(named).find_map(|(parent, expr)| {
             let &Base::Class(parent) = parent else {
                 return None;
             };
             let ty = if parent == base {
                 ty
             } else {
-                self.argument(parent, base, ty)?
+                self.argument_through(parent, base, ty, failed)?
             };
             let Type::TypeVar(variable) = ty else {
                 return Some(ty);
@@ -267,7 +288,11 @@ impl<'db> Validator<'_, 'db> {
                 _ => return None,
             };
             argument.inferred_type(model)
-        })
+        });
+        if found.is_none() {
+            failed.insert(class);
+        }
+        found
     }
 
     // The type variables of `class`, in the order of its type arguments.
@@ -322,6 +347,12 @@ impl<'db> Validator<'_, 'db> {
             return None;
         }
         let model = &self.program.modules[entry.module].model;
+        // For a field in a slot, ty gives the type of the class's own attribute.
+        if let Some(field) = self.classes.slot_field(class, name)
+            && field.owner == class
+        {
+            return field.annotation.inferred_type(model);
+        }
         let members = entry.statement.inferred_type(model)?;
         list_members::all_members(self.model.db(), &self.environment, members)
             .into_iter()

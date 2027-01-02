@@ -3,7 +3,7 @@
 use std::slice;
 
 use ruff_python_ast::{
-    Expr, Stmt, StmtClassDef,
+    Expr, Stmt, StmtClassDef, StmtFunctionDef,
     visitor::{self, Visitor},
 };
 use ruff_text_size::{Ranged, TextRange};
@@ -16,7 +16,7 @@ use crate::{
     analysis::{
         self,
         aliases::InferredType,
-        classes::{Action, Lookup, MemberKind, Role},
+        classes::{Action, Base, Lookup, MemberKind, Role, Scope},
         dataclasses::{self, Dataclass, Default, Field},
         enums,
     },
@@ -50,25 +50,34 @@ impl<'a, 'db> Validator<'a, 'db> {
     pub(super) fn check_dataclass(&mut self, index: usize, class: &StmtClassDef) {
         let classes = self.classes;
         let entry = &classes.entries[index];
-        let inherits = classes.line(index)[1..]
-            .iter()
-            .any(|&base| classes.entries[base].dataclass.is_some());
-        if inherits {
-            let construct = "class that inherits from a dataclass";
-            self.unsupported(class.name.range(), &Unsupported::new(construct, true));
-        }
         self.check_post_init(index);
+        if let Some(dataclass) = &entry.dataclass {
+            for (range, construct) in &dataclass.problems {
+                self.unsupported(*range, construct);
+            }
+            // The decorator looks up a postponed annotation among the module's names,
+            // not those of the function. Every run of the class statement has its own
+            // factories and class attributes, which the emitter does not keep apart.
+            if entry.scope == Scope::Function
+                && let Some(range) = dataclass.special
+            {
+                let construct = "`field`, `InitVar`, `ClassVar` or `KW_ONLY` for a dataclass \
+                                 in a function";
+                self.unsupported(range, &Unsupported::new(construct, true));
+            }
+        }
+        if let Some(construct) = self.dataclass_bases(index) {
+            self.unsupported(class.name.range(), &construct);
+            return;
+        }
+        self.check_inherited_fields(index);
+        if let Lookup::Function { def: None, .. } = classes.lookup(index, Dunder::Init.into()) {
+            self.check_factories(index);
+        }
         let Some(dataclass) = &entry.dataclass else {
             return;
         };
-        for (range, construct) in &dataclass.problems {
-            self.unsupported(*range, construct);
-        }
-        if !entry.bases.is_empty() && !inherits {
-            let construct = "dataclass with a base class";
-            self.unsupported(class.name.range(), &Unsupported::new(construct, true));
-        }
-        for call in dataclass.fields.iter().filter_map(|field| field.call) {
+        for call in dataclass.own.iter().filter_map(|field| field.call) {
             let construct = if classes.slots(index).is_some() && !dataclass.slots {
                 // The class attribute that `field` gives conflicts with the slot.
                 "`field` in a class with `__slots__`"
@@ -79,21 +88,193 @@ impl<'a, 'db> Validator<'a, 'db> {
             };
             self.unsupported(call.range(), &Unsupported::new(construct, false));
         }
-        for field in &dataclass.fields {
+        for field in classes.fields(index) {
+            if dataclass.slots && !field.init && matches!(field.default, Default::Value(_)) {
+                let construct =
+                    "`field` with `init=False` and a `default` in a dataclass with `slots`";
+                let range = self.field_range(index, field);
+                self.unsupported(range, &Unsupported::new(construct, true));
+            }
             if !classes.has_slot(index, &field.name) {
                 let construct = format!(
                     "dataclass field `{}`, which `__slots__` leaves out,",
                     field.name
                 );
-                self.unsupported(field.target.range(), &Unsupported::new(construct, false));
+                let range = self.field_range(index, field);
+                self.unsupported(range, &Unsupported::new(construct, false));
             }
         }
         self.check_frozen(index);
         self.check_added_slots(index);
         self.check_defaults(dataclass);
-        self.check_docstring(index, class, dataclass);
-        if classes.generates(index, Dunder::Init.into()) {
-            self.check_factories(index, dataclass);
+        self.check_docstring(index, class);
+    }
+
+    // Find what the emitter cannot do with the bases of the class at `index`, if
+    // it or one of them is a dataclass.
+    fn dataclass_bases(&self, index: usize) -> Option<Unsupported> {
+        let classes = self.classes;
+        let line = classes.line(index);
+        let dataclass = |class: usize| classes.entries[class].dataclass.as_ref();
+        if line.iter().all(|&class| dataclass(class).is_none()) {
+            return None;
+        }
+        if dataclass(index).is_some() && classes.metaclass(index).is_some() {
+            // Its methods run before the decorator, which also finds its attributes.
+            let construct = "dataclass with a metaclass";
+            return Some(Unsupported::new(construct, true));
+        }
+        let external = line.iter().any(|&class| {
+            let mut bases = classes.entries[class].bases.iter();
+            bases.any(|base| !matches!(base, Base::Class(_)))
+        });
+        if external {
+            let construct = "dataclass with a base class from outside the program";
+            return Some(Unsupported::new(construct, true));
+        }
+        // An object of such a class can lack a field that a base class or the default
+        // gives a value, and native code would find that value.
+        let partial = |&class: &usize| {
+            dataclass(class).is_some_and(|dataclass| dataclass.slots || dataclass.no_init)
+        };
+        if line.len() > 1 && line.iter().any(partial) {
+            let construct = "inheritance with a dataclass that has `slots=True` or `init=False`";
+            return Some(Unsupported::new(construct, true));
+        }
+        // Each run of the function makes new classes, with their own defaults, whose
+        // objects are not equal to those of an earlier run.
+        let local = |&class: &usize| classes.entries[class].scope == Scope::Function;
+        if line.len() > 1 && line.iter().any(local) {
+            let construct = "inheritance with a dataclass in a function";
+            return Some(Unsupported::new(construct, true));
+        }
+        let mut bases = line[1..].iter().filter_map(|&class| dataclass(class));
+        let Some(own) = dataclass(index) else {
+            let construct = "class that inherits from a dataclass with `frozen` and is not one";
+            return bases
+                .any(|base| base.frozen)
+                .then(|| Unsupported::new(construct, true));
+        };
+        if bases.any(|base| base.frozen != own.frozen) {
+            let construct = "dataclass whose `frozen` differs from that of a base class";
+            return Some(Unsupported::new(construct, false));
+        }
+        // ty checks such code against the base class, whose objects can change.
+        let changed = |&base: &usize| {
+            dataclass(base).is_none() && !classes.entries[base].assignments.is_empty()
+        };
+        if own.frozen && line[1..].iter().any(changed) {
+            let construct = "frozen dataclass with a base class whose attributes code assigns";
+            return Some(Unsupported::new(construct, true));
+        }
+        let handwritten = |&class: &usize| {
+            dataclass(class).is_some() && !classes.generates(class, Dunder::Init.into())
+        };
+        if line[1..].iter().any(handwritten) {
+            let construct =
+                "dataclass with a base class that is one without a generated `__init__`";
+            return Some(Unsupported::new(construct, true));
+        }
+        if !matches!(
+            classes.lookup_after(index, index, "__init_subclass__"),
+            Lookup::Instance
+        ) {
+            // It runs before the decorator, and sees and changes what that reads.
+            let construct = "dataclass that inherits an `__init_subclass__`";
+            return Some(Unsupported::new(construct, true));
+        }
+        None
+    }
+
+    // The place to report `field` of the class at `index`, which a base class in
+    // another module can declare.
+    fn field_range(&self, index: usize, field: &Field) -> TextRange {
+        if field.owner == index {
+            field.target.range()
+        } else {
+            self.classes.entries[index].statement.name.range()
+        }
+    }
+
+    // The module of the class that declares `field`.
+    fn field_model(&self, field: &Field) -> &'a Model<'db> {
+        &self.program.modules[self.classes.entries[field.owner].module].model
+    }
+
+    // Check how the fields of the class at `index` meet those and the other
+    // attributes of its base classes.
+    fn check_inherited_fields(&mut self, index: usize) {
+        let classes = self.classes;
+        let line = classes.line(index);
+        let entry = &classes.entries[index];
+        let fields = classes.described_fields(index);
+        let declares = |class: usize, name: &str| {
+            let dataclass = classes.entries[class].dataclass.as_ref();
+            dataclass.is_some_and(|dataclass| dataclass.own.iter().any(|own| own.name == name))
+        };
+        // Python also gives a `ClassVar` a place among the fields, which it takes
+        // from a base class or keeps for a derived one.
+        let hides = |class: usize, name: &str| {
+            let entry = &classes.entries[class];
+            entry.dataclass.is_some()
+                && !declares(class, name)
+                && entry.statement.body.iter().any(|stmt| {
+                    matches!(stmt, Stmt::AnnAssign(assign)
+                        if matches!(assign.target.as_ref(), Expr::Name(target)
+                            if target.id.as_str() == name))
+                })
+        };
+        for field in &fields {
+            let lookup = classes.lookup(index, &field.name);
+            let construct = if !matches!(lookup, Lookup::Instance | Lookup::Value { .. }) {
+                "a dataclass field and another kind of attribute"
+            } else if entry.dataclass.is_some()
+                && line.iter().find(|&&class| declares(class, &field.name)) != Some(&field.owner)
+            {
+                // Python takes the field that the first base class inherits, which
+                // another base class declares again. ty takes the new one.
+                "a dataclass field that several base classes declare"
+            } else if line.iter().any(|&class| hides(class, &field.name)) {
+                "a dataclass field and an annotated name that is none"
+            } else if field.owner != index {
+                continue;
+            } else if line[1..].iter().any(|&base| {
+                let mut known = classes.described_fields(base).into_iter();
+                known.any(|known| known.name == field.name && known.init_only != field.init_only)
+            }) {
+                "both a dataclass field and an `InitVar`"
+            } else if matches!(field.default, Default::Required)
+                && line[1..].iter().any(|&base| {
+                    let mut members = classes.entries[base].members.iter();
+                    members.any(|member| {
+                        member.name == field.name && !matches!(member.kind, MemberKind::Declaration)
+                    })
+                })
+            {
+                // The decorator takes the attribute of the base for the default.
+                "a dataclass field without a default and a value in a base class"
+            } else {
+                continue;
+            };
+            let construct = format!("`{}` as {construct}", field.name);
+            let range = self.field_range(index, field);
+            self.unsupported(range, &Unsupported::new(construct, false));
+        }
+        if !classes.generates(index, Dunder::Init.into()) {
+            return;
+        }
+        let mut defaults = false;
+        for field in classes.field_parameters(index) {
+            if field.keyword_only {
+                break;
+            }
+            let required = matches!(field.default, Default::Required);
+            if required && defaults {
+                let construct = "dataclass field without a default after one with a default";
+                let range = self.field_range(index, field);
+                self.unsupported(range, &Unsupported::new(construct, false));
+            }
+            defaults |= !required;
         }
     }
 
@@ -137,7 +318,7 @@ impl<'a, 'db> Validator<'a, 'db> {
             let construct = "`super` or `__class__` in a dataclass with `slots`";
             self.unsupported(range, &Unsupported::new(construct, false));
         }
-        for field in &dataclass.fields {
+        for field in &dataclass.own {
             let Default::Value(value) = field.default else {
                 continue;
             };
@@ -158,7 +339,52 @@ impl<'a, 'db> Validator<'a, 'db> {
     }
 
     fn check_post_init(&mut self, index: usize) {
-        let entry = &self.classes.entries[index];
+        let classes = self.classes;
+        let entry = &classes.entries[index];
+        if (entry.dataclass.is_some() || classes.dataclass_base(index).is_some())
+            && let Some((owner, def)) = classes.defined(index, Dunder::PostInit)
+        {
+            // The decorator decides whether the `__init__` that it makes calls one.
+            if !classes.generates(index, Dunder::Init.into())
+                && let Some(base) = classes.dataclass_base(index)
+                && classes
+                    .defined(base, Dunder::PostInit)
+                    .map(|(owner, _)| owner)
+                    != Some(owner)
+            {
+                let construct = "`__post_init__` in a class that inherits the generated \
+                                 `__init__` of a class without it";
+                let range = entry.statement.name.range();
+                self.unsupported(range, &Unsupported::new(construct, false));
+                return;
+            }
+            let given = classes.described_fields(index).into_iter();
+            let given = given.filter(|field| field.init_only).count();
+            let parameters = &def.parameters;
+            let positional = parameters
+                .posonlyargs
+                .iter()
+                .chain(&parameters.args)
+                .skip(1);
+            let (required, optional): (Vec<_>, Vec<_>) =
+                positional.partition(|parameter| parameter.default.is_none());
+            let accepted = required.len() <= given
+                && (parameters.vararg.is_some() || given <= required.len() + optional.len())
+                && parameters
+                    .kwonlyargs
+                    .iter()
+                    .all(|parameter| parameter.default.is_some());
+            if !accepted {
+                let range = if owner == index {
+                    def.name.range()
+                } else {
+                    entry.statement.name.range()
+                };
+                let construct =
+                    "`__post_init__` whose parameters do not match the `InitVar` fields";
+                self.unsupported(range, &Unsupported::new(construct, false));
+            }
+        }
         for member in &entry.members {
             if entry.dataclass.is_none()
                 && member.dunder == Some(Dunder::PostInit)
@@ -170,9 +396,10 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
-    // `dataclass` raises for a default whose class is not hashable.
+    // `dataclass` raises for a default whose class is not hashable, except that
+    // of an `InitVar`.
     fn check_defaults(&mut self, dataclass: &Dataclass) {
-        for field in &dataclass.fields {
+        for field in dataclass.own.iter().filter(|field| !field.init_only) {
             let Default::Value(value) = field.default else {
                 continue;
             };
@@ -203,12 +430,13 @@ impl<'a, 'db> Validator<'a, 'db> {
     // runs. `__set_name__` can replace the one that the body gives it.
     fn default_type(&self, field: &Field, value: &Expr) -> Option<Type<'db>> {
         let declared = self.classes.names_values();
-        if declared { field.annotation } else { value }.inferred_type(self.model)
+        let expr = if declared { field.annotation } else { value };
+        expr.inferred_type(self.field_model(field))
     }
 
     // `dataclass` makes a docstring from the signature of a class that has none,
     // which formats the defaults.
-    fn check_docstring(&mut self, index: usize, class: &StmtClassDef, dataclass: &Dataclass) {
+    fn check_docstring(&mut self, index: usize, class: &StmtClassDef) {
         let docstring = class.body.first().is_some_and(|stmt| {
             let text = stmt.as_expr_stmt().map(|stmt| stmt.value.as_ref());
             matches!(text, Some(Expr::StringLiteral(text)) if !text.value.is_empty())
@@ -216,24 +444,29 @@ impl<'a, 'db> Validator<'a, 'db> {
         if docstring {
             return;
         }
-        let mut defaults: Vec<(TextRange, Option<Type>)> = Vec::new();
-        if self.classes.generates(index, Dunder::Init.into()) {
-            for field in &dataclass.fields {
-                if let Default::Value(value) = field.default {
-                    defaults.push((value.range(), self.default_type(field, value)));
-                }
-            }
-        }
-        for member in &self.classes.entries[index].members {
-            if member.dunder == Some(Dunder::Init)
-                && let MemberKind::Function(def, _) = member.kind
-            {
-                let parameters = def.parameters.iter_non_variadic_params();
-                let values = parameters.filter_map(|parameter| parameter.default.as_deref());
-                defaults
-                    .extend(values.map(|value| (value.range(), value.inferred_type(self.model))));
-            }
-        }
+        let Lookup::Function { def, .. } = self.classes.lookup(index, Dunder::Init.into()) else {
+            return;
+        };
+        let defaults: Vec<(TextRange, Option<Type>)> = if let Some(def) = def {
+            let parameters = def.parameters.iter_non_variadic_params();
+            parameters
+                .filter_map(|parameter| parameter.default.as_deref())
+                .map(|value| (value.range(), value.inferred_type(self.model)))
+                .collect()
+        } else {
+            let fields = self.classes.field_parameters(index).into_iter();
+            fields
+                .filter_map(|field| match field.default {
+                    Default::Value(value) if field.owner == index => {
+                        Some((value.range(), self.default_type(field, value)))
+                    }
+                    Default::Value(value) => {
+                        Some((class.name.range(), self.default_type(field, value)))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
         for (range, ty) in defaults {
             if ty.is_some_and(|ty| !self.formats_without_code(ty)) {
                 let construct =
@@ -297,28 +530,70 @@ impl<'a, 'db> Validator<'a, 'db> {
         }
     }
 
+    // The fields of the class at `index` whose `default_factory` can run code.
+    fn running_factories(&self, index: usize) -> Vec<&Field<'a>> {
+        let mut fields = self.classes.fields(index);
+        fields.retain(|field| {
+            matches!(field.default, Default::Factory(factory)
+                if dataclasses::container(self.field_model(field), factory).is_none())
+        });
+        fields
+    }
+
+    // Check a call of `super().__init__` in `method` of `class`, which can find an
+    // `__init__` that `dataclass` generates.
+    pub(super) fn super_init_error(
+        &self,
+        class: usize,
+        method: &StmtFunctionDef,
+    ) -> Option<Unsupported> {
+        let init = Dunder::Init.into();
+        let family = self.program.classes.family(class);
+        let generated: Vec<_> = family
+            .filter_map(
+                |concrete| match self.classes.lookup_after(concrete, class, init) {
+                    Lookup::Function {
+                        owner, def: None, ..
+                    } => Some(owner),
+                    _ => None,
+                },
+            )
+            .collect();
+        // The generated method would call the `__post_init__` of the object's class,
+        // also where Python does not.
+        if !generated.is_empty() && method.name.as_str() != init {
+            let construct = "`super` call of a generated `__init__` outside an `__init__`";
+            return Some(Unsupported::new(construct, true));
+        }
+        // A factory that raises would leave an object that holds some of its fields.
+        let runs = |&owner: &usize| !self.running_factories(owner).is_empty();
+        generated.iter().any(runs).then(|| {
+            let construct = "`super` call of a generated `__init__` with a `default_factory` \
+                             that runs code";
+            Unsupported::new(construct, true)
+        })
+    }
+
     // The emitter calls each factory where a call passes the argument, before
     // the object exists.
-    fn check_factories(&mut self, index: usize, dataclass: &Dataclass) {
-        let runs = |field: &&Field| {
-            matches!(field.default, Default::Factory(factory)
-                if dataclasses::container(self.model, factory).is_none())
-        };
-        let called: Vec<_> = dataclass.fields.iter().filter(runs).collect();
+    fn check_factories(&mut self, index: usize) {
+        let called = self.running_factories(index);
+        // `__init__` itself calls a factory whose field is no parameter.
+        let order = |field: &Field| (!field.init, field.init && field.keyword_only);
         let mut constructs = Vec::new();
         if self.classes.finalizer(index).is_some() {
             constructs.extend(called.first().map(|field| {
                 let construct = "`default_factory` that runs code in a class with a `__del__`";
-                (field.target.range(), construct)
+                (self.field_range(index, field), construct)
             }));
         }
         let unordered = called
             .windows(2)
-            .find(|pair| pair[0].keyword_only && !pair[1].keyword_only);
+            .find(|pair| order(pair[0]) > order(pair[1]));
         constructs.extend(unordered.map(|pair| {
-            let construct = "`default_factory` that runs code for a keyword-only field before \
-                             one for a positional field";
-            (pair[0].target.range(), construct)
+            let construct = "`default_factory` that runs code for a keyword-only field or one \
+                             with `init=False` before one for another field";
+            (self.field_range(index, pair[0]), construct)
         }));
         for (range, construct) in constructs {
             self.unsupported(range, &Unsupported::new(construct, true));
@@ -349,7 +624,7 @@ impl<'a, 'db> Validator<'a, 'db> {
         let Some(assign) = stmt.as_ann_assign_stmt() else {
             return false;
         };
-        let mut fields = dataclass.fields.iter().filter(|field| field.call.is_some());
+        let mut fields = dataclass.own.iter().filter(|field| field.call.is_some());
         let Some(field) = fields.find(|field| field.target.range() == assign.target.range()) else {
             return false;
         };

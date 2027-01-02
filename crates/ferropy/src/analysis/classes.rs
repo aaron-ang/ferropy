@@ -2,7 +2,7 @@
 //! what their bodies bind, and every place that sets an attribute.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
     iter, mem, ptr, slice,
 };
 
@@ -24,7 +24,7 @@ use crate::{
     analysis::{
         self,
         aliases::{self, InferredType},
-        dataclasses::{Dataclass, Field},
+        dataclasses::{Dataclass, Default, Field},
         enums::{self, Enumeration},
         exceptions::{self, Builtin},
     },
@@ -123,6 +123,9 @@ pub(crate) struct Classes<'a, 'db> {
     index: HashMap<(File, TextSize), usize>,
     // The method resolution order of each class.
     orders: Vec<Option<Vec<Base<'db>>>>,
+    // The dataclass fields of each class, as the class that declares each and its
+    // position there.
+    fields: Vec<Vec<(usize, usize)>>,
     // The built-in exceptions that bases name, and those they inherit from.
     exceptions: HashMap<&'static str, Builtin>,
     // For each attribute name, the classes that bind it or whose instances
@@ -142,6 +145,9 @@ pub(crate) struct Classes<'a, 'db> {
     // Whether dropping a generator or a coroutine can run code of the program.
     drops_suspended: bool,
 }
+
+// The resolution orders found so far, by class.
+type Orders<'db> = HashMap<usize, Option<Vec<Base<'db>>>>;
 
 /// One class statement.
 pub(crate) struct Class<'a, 'db> {
@@ -315,6 +321,7 @@ impl<'a, 'db> Classes<'a, 'db> {
             entries: Vec::new(),
             index: HashMap::new(),
             orders: Vec::new(),
+            fields: Vec::new(),
             exceptions: HashMap::new(),
             homes: HashMap::new(),
             descriptors: HashMap::new(),
@@ -359,11 +366,13 @@ impl<'a, 'db> Classes<'a, 'db> {
             };
             resolver.visit_body(loaded.parsed.suite());
         }
+        let mut known = HashMap::new();
         found.orders = (0..found.entries.len())
-            .map(|class| found.linearized(class))
+            .map(|class| found.linearized(class, &mut known))
             .collect();
         found.resolve_metaclasses(program);
         found.resolve_descriptors(program);
+        found.collect_fields();
         for assigned in assigned {
             let model = &program.modules[assigned.assignment.module].model;
             for (class, on_class) in found.assigned(model, assigned.object, assigned.enclosing) {
@@ -600,8 +609,8 @@ impl<'a, 'db> Classes<'a, 'db> {
         self.orders[class].as_deref()
     }
 
-    fn linearized(&self, class: usize) -> Option<Vec<Base<'db>>> {
-        let order = self.linearize(class, &mut Vec::new())?;
+    fn linearized(&self, class: usize, known: &mut Orders<'db>) -> Option<Vec<Base<'db>>> {
+        let order = self.linearize(class, known)?;
         let external = order
             .iter()
             .filter(|base| matches!(base, Base::External(_)))
@@ -609,18 +618,25 @@ impl<'a, 'db> Classes<'a, 'db> {
         (external <= 1).then_some(order)
     }
 
-    // The C3 linearization that `type` computes.
-    fn linearize(&self, class: usize, visiting: &mut Vec<usize>) -> Option<Vec<Base<'db>>> {
-        // Modules that import each other can name each other's classes.
-        if visiting.contains(&class) {
-            return None;
+    // The C3 linearization that `type` computes, which `known` keeps.
+    fn linearize(&self, class: usize, known: &mut Orders<'db>) -> Option<Vec<Base<'db>>> {
+        if let Some(order) = known.get(&class) {
+            return order.clone();
         }
-        visiting.push(class);
+        // Modules that import each other can name each other's classes. A class that
+        // inherits from itself has no order.
+        known.insert(class, None);
+        let order = self.merged(class, known);
+        known.insert(class, order.clone());
+        order
+    }
+
+    fn merged(&self, class: usize, known: &mut Orders<'db>) -> Option<Vec<Base<'db>>> {
         let bases = &self.entries[class].bases;
         let mut orders = Vec::new();
         for &base in bases {
             orders.push(match base {
-                Base::Class(base) => self.linearize(base, visiting)?,
+                Base::Class(base) => self.linearize(base, known)?,
                 Base::Exception(name) => {
                     iter::successors(Some(name), |name| self.exceptions[name].base)
                         .map(Base::Exception)
@@ -630,7 +646,6 @@ impl<'a, 'db> Classes<'a, 'db> {
                 Base::Unknown => return None,
             });
         }
-        visiting.pop();
         orders.push(bases.clone());
         let mut merged = vec![Base::Class(class)];
         loop {
@@ -838,13 +853,93 @@ impl<'a, 'db> Classes<'a, 'db> {
         })
     }
 
+    /// Report whether attribute lookup on `class` visits `first` no later than
+    /// `second`.
+    pub(crate) fn precedes(&self, class: usize, first: usize, second: usize) -> bool {
+        let line = self.line(class);
+        let position = |class| line.iter().position(|&other| other == class);
+        position(first) <= position(second)
+    }
+
+    /// The fields that the objects of the dataclass `class` hold, in order.
+    pub(crate) fn fields(&self, class: usize) -> Vec<&Field<'a>> {
+        let mut fields = self.described_fields(class);
+        fields.retain(|field| !field.init_only);
+        fields
+    }
+
+    /// The fields of `class`, also those that only `__init__` takes: those that its
+    /// base classes give it and then its own. A field that a body declares again
+    /// keeps its first position. A class without a decorator has the fields of the
+    /// first dataclass it inherits from.
+    pub(crate) fn described_fields(&self, class: usize) -> Vec<&Field<'a>> {
+        let fields = self.fields[class].iter();
+        fields
+            .filter_map(|&(owner, position)| {
+                let dataclass = self.entries[owner].dataclass.as_ref()?;
+                Some(&dataclass.own[position])
+            })
+            .collect()
+    }
+
+    // Find the fields of every class, from the resolution orders.
+    fn collect_fields(&mut self) {
+        self.fields = vec![Vec::new(); self.entries.len()];
+        // The order of a class is longer than those of its bases.
+        let mut classes: Vec<_> = (0..self.entries.len()).collect();
+        classes.sort_by_cached_key(|&class| self.line(class).len());
+        for class in classes {
+            self.fields[class] = if let Some(dataclass) = &self.entries[class].dataclass {
+                let name = |(owner, position): (usize, usize)| {
+                    let owner = self.entries[owner].dataclass.as_ref();
+                    owner.map(|owner| &owner.own[position].name)
+                };
+                let line = self.line(class);
+                let inherited = line[1..].iter().rev().flat_map(|&base| &self.fields[base]);
+                let own = (0..dataclass.own.len()).map(|position| (class, position));
+                let mut fields: Vec<(usize, usize)> = Vec::new();
+                let mut places = HashMap::new();
+                for field in inherited.copied().chain(own) {
+                    match places.entry(name(field)) {
+                        Entry::Occupied(place) => fields[*place.get()] = field,
+                        Entry::Vacant(place) => {
+                            place.insert(fields.len());
+                            fields.push(field);
+                        }
+                    }
+                }
+                fields
+            } else {
+                let base = self.dataclass_base(class);
+                base.map_or_else(Vec::new, |base| self.fields[base].clone())
+            };
+        }
+    }
+
+    /// The first dataclass that `class` inherits from.
+    pub(crate) fn dataclass_base(&self, class: usize) -> Option<usize> {
+        let mut bases = self.line(class).into_iter().skip(1);
+        bases.find(|&base| self.entries[base].dataclass.is_some())
+    }
+
+    /// The fields of `class` that its `__init__` takes, in the order of the
+    /// parameters.
+    pub(crate) fn field_parameters(&self, class: usize) -> Vec<&Field<'a>> {
+        let mut fields = self.described_fields(class);
+        fields.retain(|field| field.init);
+        fields.sort_by_key(|field| field.keyword_only);
+        fields
+    }
+
     /// The field `name` of the dataclass `class`, if its generated `__init__`
     /// sets it.
     pub(crate) fn initialized_field(&self, class: usize, name: &str) -> Option<&Field<'a>> {
-        let dataclass = self.entries[class].dataclass.as_ref()?;
-        let mut fields = dataclass.fields.iter();
+        if !self.generates(class, "__init__") {
+            return None;
+        }
+        let mut fields = self.fields(class).into_iter();
         let field = fields.find(|field| field.name == name)?;
-        self.generates(class, "__init__").then_some(field)
+        (field.init || matches!(field.default, Default::Factory(_))).then_some(field)
     }
 
     // Report whether code assigns the attribute `name` of an instance of `class`.
@@ -880,7 +975,7 @@ impl<'a, 'db> Classes<'a, 'db> {
         if let Some(dataclass) = &self.entries[class].dataclass
             && dataclass.slots
         {
-            let fields = dataclass.fields.iter();
+            let fields = dataclass.own.iter().filter(|field| !field.init_only);
             return Some(fields.map(|field| field.name.clone()).collect());
         }
         let value = self.entries[class]
@@ -908,9 +1003,10 @@ impl<'a, 'db> Classes<'a, 'db> {
 
     /// The field `name` of `class`, if `dataclass` makes a slot for it.
     pub(crate) fn slot_field(&self, class: usize, name: &str) -> Option<&Field<'a>> {
-        let dataclass = self.entries[class].dataclass.as_ref()?;
-        let mut fields = dataclass.fields.iter().filter(|_| dataclass.slots);
-        fields.find(|field| field.name == name)
+        let mut fields = self.fields(class).into_iter();
+        let field = fields.find(|field| field.name == name)?;
+        let dataclass = self.entries[field.owner].dataclass.as_ref()?;
+        dataclass.slots.then_some(field)
     }
 
     /// Report whether instances of `class` can hold an attribute `name`.
@@ -1453,7 +1549,7 @@ impl<'a> Visitor<'a> for Resolver<'_, 'a, '_> {
                 };
                 body.visit_body(&class.body);
                 let mut members = body.members;
-                let dataclass = Dataclass::read(self.model, class, &mut members);
+                let dataclass = Dataclass::read(self.model, position, class, &mut members);
                 let enumeration = Enumeration::read(self.model, class, &members);
                 if enumeration.is_some() {
                     bases.clear();

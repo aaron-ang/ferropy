@@ -26,6 +26,7 @@ use crate::{
         self,
         aliases::{self, InferredType},
         classes::{Classes, Lookup, Role},
+        dataclasses::Field,
         decorators,
     },
     program::{Module, Program},
@@ -290,20 +291,21 @@ impl<'a, 'db> Finder<'a, 'db> {
     // Check the arguments of a call that makes an object of the dataclass
     // `owner` against its fields.
     fn fields(&mut self, owner: usize, arguments: &Arguments) {
-        let class = &self.classes.entries[owner];
-        let Some(dataclass) = &class.dataclass else {
-            return;
+        let declared = |field: &Field| {
+            let module = self.classes.entries[field.owner].module;
+            let model = &self.program.modules[module].model;
+            field.annotation.inferred_type(model)
         };
-        let model = &self.program.modules[class.module].model;
-        let positional = arguments.args.iter().zip(dataclass.positional());
-        for (value, field) in positional {
-            self.check(value, field.annotation.inferred_type(model));
+        let fields = self.classes.field_parameters(owner);
+        let positional = fields.iter().filter(|field| !field.keyword_only);
+        for (value, field) in arguments.args.iter().zip(positional) {
+            self.check(value, declared(field));
         }
         for keyword in &arguments.keywords {
             let name = keyword.arg.as_deref();
-            let mut fields = dataclass.fields.iter();
+            let mut fields = fields.iter();
             if let Some(field) = fields.find(|field| Some(field.name.as_str()) == name) {
-                self.check(&keyword.value, field.annotation.inferred_type(model));
+                self.check(&keyword.value, declared(field));
             }
         }
     }
