@@ -2,7 +2,7 @@
 //! borrowed `&'a ruff_python_ast::*` references without exposing AST types or
 //! lifetimes to code generation.
 
-use std::{cell::RefCell, collections::HashMap, ptr};
+use std::{cell::RefCell, collections::HashMap, hash::Hash, ptr};
 
 use ferropy_hir::handles::{
     AliasHandle, AssertHandle, AssignHandle, AttrHandle, AugAssignHandle, AwaitHandle, BinOpHandle,
@@ -30,12 +30,12 @@ use ruff_text_size::Ranged;
 
 use super::span::SpanExt;
 
-struct Slot<T> {
+struct Slot<T, K = usize> {
     items: Vec<T>,
-    index: HashMap<usize, u32>,
+    index: HashMap<K, u32>,
 }
 
-impl<T> Default for Slot<T> {
+impl<T, K> Default for Slot<T, K> {
     fn default() -> Self {
         Self {
             items: Vec::new(),
@@ -44,8 +44,8 @@ impl<T> Default for Slot<T> {
     }
 }
 
-impl<T: Copy> Slot<T> {
-    fn intern(&mut self, key: usize, item: T) -> u32 {
+impl<T: Copy, K: Eq + Hash> Slot<T, K> {
+    fn intern(&mut self, key: K, item: T) -> u32 {
         if let Some(&id) = self.index.get(&key) {
             return id;
         }
@@ -81,7 +81,7 @@ pub(crate) struct NodeArena<'a> {
     generators: RefCell<Slot<&'a ExprGenerator>>,
     fors: RefCell<Slot<&'a StmtFor>>,
     whiles: RefCell<Slot<&'a StmtWhile>>,
-    stmt_slices: RefCell<Slot<&'a [Stmt]>>,
+    stmt_slices: RefCell<Slot<&'a [Stmt], (usize, usize)>>,
     patterns: RefCell<Slot<&'a Pattern>>,
     match_seqs: RefCell<Slot<&'a PatternMatchSequence>>,
     match_maps: RefCell<Slot<&'a PatternMatchMapping>>,
@@ -342,7 +342,7 @@ impl<'a> NodeArena<'a> {
             ),
             _ => Span::new(Offset::new(0), Offset::new(0)),
         };
-        let key = stmts.as_ptr().addr() ^ stmts.len().rotate_left(16);
+        let key = (stmts.as_ptr().addr(), stmts.len());
         let id = self.stmt_slices.borrow_mut().intern(key, stmts);
         StmtSliceHandle::from_raw(id, range)
     }
