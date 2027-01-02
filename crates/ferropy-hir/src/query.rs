@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use crate::dunder::Dunder;
 use crate::handles::{
-    CallHandle, ClassDefHandle, ExprHandle, FunctionDefHandle, GeneratorHandle, NameHandle,
+    AliasHandle, AttrHandle, CallHandle, ClassDefHandle, ExceptHandlerHandle, ExprHandle,
+    FunctionDefHandle, GeneratorHandle, LambdaHandle, NameHandle, ParamWithDefaultHandle,
 };
 use crate::library::Function;
 use crate::ops::{HirCmpOp, HirOperator, Side};
@@ -395,4 +396,108 @@ pub struct QueryContext {
     pub module: usize,
     pub class: Option<usize>,
     pub defining: Option<usize>,
+}
+
+/// Any syntax node whose inferred Python type codegen can query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypedNode {
+    Expr(ExprHandle),
+    Name(NameHandle),
+    Attr(AttrHandle),
+    Call(CallHandle),
+    Lambda(LambdaHandle),
+    FunctionDef(FunctionDefHandle),
+    ParamWithDefault(ParamWithDefaultHandle),
+    Alias(AliasHandle),
+    ExceptHandler(ExceptHandlerHandle),
+}
+
+impl From<ExprHandle> for TypedNode {
+    fn from(h: ExprHandle) -> Self {
+        Self::Expr(h)
+    }
+}
+impl From<NameHandle> for TypedNode {
+    fn from(h: NameHandle) -> Self {
+        Self::Name(h)
+    }
+}
+impl From<AttrHandle> for TypedNode {
+    fn from(h: AttrHandle) -> Self {
+        Self::Attr(h)
+    }
+}
+impl From<CallHandle> for TypedNode {
+    fn from(h: CallHandle) -> Self {
+        Self::Call(h)
+    }
+}
+impl From<LambdaHandle> for TypedNode {
+    fn from(h: LambdaHandle) -> Self {
+        Self::Lambda(h)
+    }
+}
+impl From<FunctionDefHandle> for TypedNode {
+    fn from(h: FunctionDefHandle) -> Self {
+        Self::FunctionDef(h)
+    }
+}
+impl From<ParamWithDefaultHandle> for TypedNode {
+    fn from(h: ParamWithDefaultHandle) -> Self {
+        Self::ParamWithDefault(h)
+    }
+}
+impl From<AliasHandle> for TypedNode {
+    fn from(h: AliasHandle) -> Self {
+        Self::Alias(h)
+    }
+}
+impl From<ExceptHandlerHandle> for TypedNode {
+    fn from(h: ExceptHandlerHandle) -> Self {
+        Self::ExceptHandler(h)
+    }
+}
+
+/// Independent diagnostic probe candidate inside a rejected statement.
+#[derive(Clone, Debug)]
+pub struct HirProbeCandidate {
+    pub expr: ExprHandle,
+    pub condition: bool,
+    pub poisoned: Vec<String>,
+}
+
+/// The type that holds any argument an annotation admits, such as a `bool`
+/// for `int`.
+#[must_use]
+pub fn iter_boundary(ty: RustType) -> RustType {
+    match ty {
+        RustType::Int => RustType::Number,
+        RustType::Optional(inner) => iter_boundary(*inner).optional(),
+        other => other,
+    }
+}
+
+/// The storage type for a projected container element.
+#[must_use]
+pub fn proj_storage(ty: RustType) -> RustType {
+    match ty {
+        RustType::Int => RustType::Number,
+        RustType::Optional(inner) => proj_storage(*inner).optional(),
+        other => other,
+    }
+}
+
+/// Report whether `available` covers every value of `inferred`.
+#[must_use]
+pub fn proj_covers(inferred: RustType, available: RustType) -> bool {
+    if inferred == available || available == RustType::Value {
+        return true;
+    }
+    match (inferred, available) {
+        (RustType::Bool | RustType::Int, RustType::Number)
+        | (RustType::None, RustType::Optional(_)) => true,
+        (RustType::Optional(a), RustType::Optional(b)) => proj_covers(*a, *b),
+        (other, RustType::Optional(b)) => proj_covers(other, *b),
+        _ => false,
+    }
 }

@@ -8,6 +8,7 @@ pub(crate) mod call_free;
 pub(crate) mod captures;
 pub(crate) mod classes;
 pub(crate) mod exceptions;
+pub(crate) mod frontend;
 pub(crate) mod imports;
 pub(crate) mod iteration;
 pub(crate) mod ordering;
