@@ -22,6 +22,7 @@ use super::{
     body::{BlockId, ExprId, HirBody, HirExpr, HirExprStmtKind, HirStmt, StmtId},
     expr::HirFStringPart,
     ops::HirBoolOp,
+    span::SpanExt,
 };
 use crate::analysis::ownership::{Access, Action, Body, Event, UNKNOWN_OBJECT};
 

@@ -14,7 +14,7 @@ use crate::analysis::{
     exceptions,
 };
 use crate::hir::nodes::ExprNode;
-use crate::hir::span::Offset;
+use crate::hir::span::{Offset, OffsetExt};
 
 /// A built-in class or built-in exception class named by an expression.
 pub(crate) enum BuiltinClass {

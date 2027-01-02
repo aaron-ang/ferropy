@@ -1,4 +1,4 @@
-use crate::hir::span::{Offset, Span, Spanned};
+use crate::hir::span::{Offset, Span, SpanExt, Spanned};
 
 use crate::codegen::{defaults::takes_given, operands::Operand};
 use crate::diagnostics::Report;

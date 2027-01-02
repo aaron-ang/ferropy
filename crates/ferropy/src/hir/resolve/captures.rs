@@ -7,7 +7,7 @@ use ruff_text_size::Ranged;
 use super::Context;
 use crate::analysis::{self, closure};
 use crate::hir::decl::{self, HirFunction};
-use crate::hir::span::Offset;
+use crate::hir::span::{Offset, OffsetExt};
 use crate::program::FunctionRead;
 use crate::rust_type::RustType;
 

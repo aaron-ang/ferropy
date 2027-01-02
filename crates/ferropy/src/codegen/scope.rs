@@ -17,7 +17,7 @@ use super::{
     functions, stmt, unwind,
 };
 use crate::analysis::ownership::Operations;
-use crate::hir::span::{Span, Spanned};
+use crate::hir::span::{Span, SpanExt, Spanned};
 use crate::hir::{
     nodes::{ExprNode, LambdaNode, NameNode, NamedExprNode},
     resolve,

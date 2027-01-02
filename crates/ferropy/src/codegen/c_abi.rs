@@ -9,6 +9,7 @@ use crate::db::TranspilerDb;
 use crate::diagnostics::{OutputFormat, Report};
 use crate::hir::resolve::Program;
 use crate::hir::resolve::SystemPath;
+use crate::hir::span::SpanExt;
 use crate::units;
 
 pub(crate) fn emit(

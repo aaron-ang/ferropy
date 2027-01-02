@@ -12,7 +12,7 @@ use super::{
     stdlib, stmt,
 };
 use crate::analysis::ownership::Operations;
-use crate::hir::span::{Offset, Span, Spanned};
+use crate::hir::span::{Offset, Span, SpanExt, Spanned};
 use crate::hir::{
     body::{ExprId, HirBody},
     expr::{self as hir_expr, HirExpr, HirExprNode},

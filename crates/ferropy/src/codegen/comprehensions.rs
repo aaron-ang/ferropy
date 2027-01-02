@@ -25,7 +25,7 @@ use crate::hir::{
         OwnedNameNode, SetCompNode,
     },
     ops::HirPythonVersion,
-    span::{Span, Spanned},
+    span::{Span, SpanExt, Spanned},
 };
 use crate::rust_type::RustType;
 

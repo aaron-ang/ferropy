@@ -80,7 +80,7 @@ use crate::hir::dunder::Dunder;
 use crate::hir::resolve::{
     self, File, Module, ModuleName, Program, PythonVersion, Root, SystemPath, SystemPathBuf,
 };
-use crate::hir::span::{Span, Spanned};
+use crate::hir::span::{Span, SpanExt, Spanned};
 use crate::python_version::Environment;
 use crate::{Release, analysis, cpython, marker, syntax, third_party, units, validation};
 

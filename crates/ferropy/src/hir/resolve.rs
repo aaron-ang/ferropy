@@ -38,8 +38,8 @@ use super::nodes::{
     FunctionDefNode, GeneratorNode, ImportFromNode, LambdaNode, MatchClassNode, NameNode,
     OwnedNameNode, PatternNode, StmtNode, StmtSliceNode, TryNode, WithItemNode, WithNode,
 };
-use super::ops::HirPythonVersion;
-use super::span::{Offset, Span, Spanned};
+use super::ops::{self, HirPythonVersion};
+use super::span::{Offset, OffsetExt, Span, SpanExt, Spanned};
 
 pub(crate) use crate::analysis::aliases::InferredType;
 pub(crate) use crate::analysis::asynchronous::Kind as AsyncKind;
@@ -199,11 +199,7 @@ impl<'a, 'db> Context<'a, 'db> {
 
     pub(crate) fn python(&self) -> HirPythonVersion {
         let db = self.model.db();
-        self.model
-            .program_file()
-            .program(db)
-            .python_version(db)
-            .into()
+        ops::from_python_version(self.model.program_file().program(db).python_version(db))
     }
 
     pub(crate) fn python_type<'e>(&self, expr: impl Into<ExprRef<'e>>) -> String {

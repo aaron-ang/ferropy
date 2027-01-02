@@ -8,7 +8,8 @@ use crate::rust_type::RustType;
 /// A Python built-in function, type, or constant that the transpiler handles
 /// by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Display, EnumString, IntoStaticStr)]
-pub(crate) enum Builtin {
+#[allow(missing_docs)]
+pub enum Builtin {
     #[strum(serialize = "abs")]
     Abs,
     #[strum(serialize = "aiter")]
@@ -141,12 +142,14 @@ pub(crate) enum Builtin {
 
 impl Builtin {
     /// Python name of this built-in (e.g. `"print"`).
-    pub(crate) fn as_str(self) -> &'static str {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
         self.into()
     }
 
     /// Report whether this built-in returns a lazy iterator over its inputs.
-    pub(crate) const fn is_lazy(self) -> bool {
+    #[must_use]
+    pub const fn is_lazy(self) -> bool {
         matches!(
             self,
             Self::Enumerate | Self::Zip | Self::Map | Self::Filter | Self::Reversed
@@ -155,17 +158,20 @@ impl Builtin {
 
     /// Report whether this built-in keeps a generator or range lazily
     /// (`iter`, `next`, or a lazy iterator constructor).
-    pub(crate) const fn takes_lazily(self) -> bool {
+    #[must_use]
+    pub const fn takes_lazily(self) -> bool {
         matches!(self, Self::Iter | Self::Next) || self.is_lazy()
     }
 
     /// Report whether this built-in orders its items (`min`, `max`, `sorted`).
-    pub(crate) const fn is_ordering(self) -> bool {
+    #[must_use]
+    pub const fn is_ordering(self) -> bool {
         matches!(self, Self::Min | Self::Max | Self::Sorted)
     }
 
     /// Report whether this built-in consumes an iterable argument eagerly.
-    pub(crate) const fn consumes_iterable(self) -> bool {
+    #[must_use]
+    pub const fn consumes_iterable(self) -> bool {
         matches!(
             self,
             Self::Set
@@ -180,12 +186,14 @@ impl Builtin {
     }
 
     /// Report whether the emitter spreads starred arguments into this built-in.
-    pub(crate) const fn spreads_starred(self) -> bool {
+    #[must_use]
+    pub const fn spreads_starred(self) -> bool {
         matches!(self, Self::Zip | Self::Map | Self::Print)
     }
 }
 
-pub(crate) const STR_METHODS: &[&str] = &[
+/// Supported Python `str` methods handled by the native emitter.
+pub const STR_METHODS: &[&str] = &[
     "find",
     "rfind",
     "index",
@@ -233,34 +241,40 @@ pub(crate) const STR_METHODS: &[&str] = &[
 ];
 
 /// Report whether `name` is a class method provided by `bytes`.
-pub(crate) fn is_bytes_class_method_name(name: &str) -> bool {
+#[must_use]
+pub fn is_bytes_class_method_name(name: &str) -> bool {
     matches!(name, "fromhex" | "maketrans")
 }
 
 /// Report whether `name` is a class method provided by `str`.
-pub(crate) fn is_str_class_method_name(name: &str) -> bool {
+#[must_use]
+pub fn is_str_class_method_name(name: &str) -> bool {
     name == "maketrans"
 }
 
 /// Report whether `name` is a class method provided by `dict`.
-pub(crate) fn is_dict_class_method_name(name: &str) -> bool {
+#[must_use]
+pub fn is_dict_class_method_name(name: &str) -> bool {
     name == "fromkeys"
 }
 
 /// Report whether the emitter handles `name` as a `bytes` method (including
 /// `str.encode`) on a receiver of type `receiver`.
-pub(crate) fn bytes_method(receiver: RustType, name: &str) -> bool {
+#[must_use]
+pub fn bytes_method(receiver: RustType, name: &str) -> bool {
     receiver == RustType::Bytes || (receiver, name) == (RustType::String, "encode")
 }
 
 /// Report whether the emitter handles `name` as a `str` method on a receiver
 /// of type `receiver`.
-pub(crate) fn str_method(receiver: RustType, name: &str) -> bool {
+#[must_use]
+pub fn str_method(receiver: RustType, name: &str) -> bool {
     receiver == RustType::String && STR_METHODS.contains(&name)
 }
 
 /// Report whether `name` on a set receiver takes any number of iterables.
-pub(crate) fn set_variadic(receiver: RustType, name: &str) -> bool {
+#[must_use]
+pub fn set_variadic(receiver: RustType, name: &str) -> bool {
     match name {
         "union" | "difference" | "intersection" => receiver.is_set(),
         "update" | "difference_update" | "intersection_update" => receiver == RustType::Set,
@@ -269,7 +283,8 @@ pub(crate) fn set_variadic(receiver: RustType, name: &str) -> bool {
 }
 
 /// Report whether `name` on a set receiver consumes iterable arguments.
-pub(crate) fn set_consumes_iterable(receiver: RustType, name: &str) -> bool {
+#[must_use]
+pub fn set_consumes_iterable(receiver: RustType, name: &str) -> bool {
     set_variadic(receiver, name)
         || (receiver.is_set()
             && matches!(
@@ -285,7 +300,8 @@ pub(crate) fn set_consumes_iterable(receiver: RustType, name: &str) -> bool {
 /// The parameters that a call can name of `bytes`, `pow` or `round` (for
 /// `None`), or of a method of `receiver`. `ty` reports the names that only
 /// take a positional argument.
-pub(crate) fn method_parameters(
+#[must_use]
+pub fn method_parameters(
     receiver: Option<RustType>,
     method: &str,
 ) -> Option<&'static [&'static str]> {

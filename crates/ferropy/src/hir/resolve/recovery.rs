@@ -10,7 +10,7 @@ use ruff_text_size::{Ranged, TextRange};
 use ty_python_core::definition::DefinitionKind;
 use ty_python_semantic::types::Type;
 
-use crate::hir::span::Span;
+use crate::hir::span::{self, Span, SpanExt};
 
 use super::{Context, types};
 use crate::analysis::{self, aliases::InferredType, named};
@@ -18,7 +18,10 @@ use crate::rust_type::{self, RustType};
 
 /// Report whether `node` lacks a complete native type representation for
 /// diagnostic recovery.
-pub(crate) fn is_incomplete(ctx: &Context<'_, '_>, node: &(impl InferredType + Ranged)) -> bool {
+pub(crate) fn is_incomplete(
+    ctx: &Context<'_, '_>,
+    node: &(impl InferredType + span::Spanned),
+) -> bool {
     match node.inferred_type(ctx.model) {
         Some(Type::FunctionLiteral(_) | Type::ModuleLiteral(_) | Type::ClassLiteral(_)) => false,
         _ => ctx.ty(node).is_err(),

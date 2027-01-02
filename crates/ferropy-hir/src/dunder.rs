@@ -4,7 +4,8 @@ use strum::{Display, EnumIter, EnumString, IntoStaticStr};
 
 /// A special method that the program can define.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Display, EnumString, EnumIter, IntoStaticStr)]
-pub(crate) enum Dunder {
+#[allow(missing_docs)]
+pub enum Dunder {
     #[strum(serialize = "__new__")]
     New,
     #[strum(serialize = "__init__")]
@@ -182,66 +183,33 @@ pub(crate) enum Dunder {
 /// What a method does, which the predicates of [`Dunder`] answer for.
 #[derive(Clone, Copy)]
 enum Kind {
-    /// `__init__`, and `__post_init__`, which the `__init__` of a dataclass
-    /// calls.
     Init,
     Del,
-    /// `__repr__` and `__str__`, which convert an object to text.
     Text,
-    /// `__eq__` and `__ne__`, which the runtime calls and which can return
-    /// `NotImplemented`.
     Eq,
     Hash,
-    /// `__lt__`, `__le__`, `__gt__` and `__ge__`, which can return
-    /// `NotImplemented`.
     Ordering,
-    /// A method of a binary operator, which can return `NotImplemented`.
     Binary,
-    /// A method of an augmented assignment, which can return `NotImplemented`.
     InPlace,
-    /// A method that a unary operator or `abs` calls, which takes no other operand.
     Unary,
-    /// `__bool__` and `__len__`, which the runtime calls to test an object's truth,
-    /// and which the emitter calls for `len` and `bool`.
     Truth,
-    /// `__contains__`, which the `in` operator calls with the needle.
     Contains,
-    /// `__getitem__`, `__setitem__` and `__delitem__`, which an item access
-    /// calls with the key, and `__setitem__` also with the value. The runtime
-    /// calls `__getitem__` to iterate over a sequence.
     Item,
-    /// `__index__`, which an index, a slice bound or a repeat count calls to
-    /// take an object as an integer.
     Index,
-    /// `__int__`, `__float__`, `__floor__`, `__ceil__` and `__trunc__`, which
-    /// `int()`, `float()` and the functions of `math` call on an object.
     Convert,
-    /// `__round__`, which `round()` calls with the optional number of digits.
     Round,
-    /// `__format__`, which an f-string field and `format()` call with the spec,
-    /// and which the runtime calls for an object it formats.
     Format,
-    /// `__iter__`, `__next__` and `__reversed__`, which a loop, a conversion,
-    /// `reversed` or the runtime calls to take the items of an object.
     Iteration,
-    /// `__call__`, which a call of an object calls with the arguments of the call.
     Call,
-    /// `__enter__` and `__exit__`, which a `with` statement calls, their
-    /// `async` counterparts, `__aiter__` and `__anext__`, which an `async for`
-    /// loop calls, and `__await__`, which an `await` calls.
     Context,
-    /// `__init_subclass__`, which a class statement calls on the parent of the
-    /// new class, and `__set_name__`, which it calls on the values that the body
-    /// binds.
     Definition,
-    /// `__get__`, `__set__` and `__delete__`, which the descriptor protocol
-    /// calls on a class attribute.
     Descriptor,
 }
 
 impl Dunder {
     /// Python name of this special method (e.g. `"__init__"`).
-    pub(crate) fn as_str(self) -> &'static str {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
         self.into()
     }
 
@@ -315,7 +283,8 @@ impl Dunder {
     }
 
     /// Report whether the method converts an object to text.
-    pub(crate) fn converts_to_text(self) -> bool {
+    #[must_use]
+    pub fn converts_to_text(self) -> bool {
         match self.kind() {
             Kind::Text => true,
             Kind::Init
@@ -343,7 +312,8 @@ impl Dunder {
 
     /// Report whether the method can return `NotImplemented`, so that Python
     /// then tries the other operand or the reflected method.
-    pub(crate) fn can_defer(self) -> bool {
+    #[must_use]
+    pub fn can_defer(self) -> bool {
         match self.kind() {
             Kind::Eq | Kind::Ordering | Kind::Binary | Kind::InPlace => true,
             Kind::Init
@@ -367,7 +337,8 @@ impl Dunder {
     }
 
     /// Report whether the runtime calls the method on an object.
-    pub(crate) fn called_by_runtime(self) -> bool {
+    #[must_use]
+    pub fn called_by_runtime(self) -> bool {
         match self.kind() {
             Kind::Item => self == Self::GetItem,
             Kind::Context => matches!(self, Self::Await | Self::AIter | Self::ANext),
@@ -394,18 +365,21 @@ impl Dunder {
     }
 
     /// Report whether a `with` statement calls the method to leave its body.
-    pub(crate) fn exits(self) -> bool {
+    #[must_use]
+    pub fn exits(self) -> bool {
         matches!(self, Self::Exit | Self::AExit)
     }
 
     /// Report whether Python awaits the result of the method.
-    pub(crate) fn awaited(self) -> bool {
+    #[must_use]
+    pub fn awaited(self) -> bool {
         matches!(self, Self::AEnter | Self::AExit | Self::ANext)
     }
 
     /// The methods that a `with` or, if `is_async`, an `async with` statement
     /// calls to enter and to leave its body.
-    pub(crate) fn managers(is_async: bool) -> (Self, Self) {
+    #[must_use]
+    pub fn managers(is_async: bool) -> (Self, Self) {
         if is_async {
             (Self::AEnter, Self::AExit)
         } else {
@@ -415,7 +389,8 @@ impl Dunder {
 
     /// The methods that a `for` or, if `is_async`, an `async for` loop calls to
     /// start a pass and to take each item.
-    pub(crate) fn iterators(is_async: bool) -> (Self, Self) {
+    #[must_use]
+    pub fn iterators(is_async: bool) -> (Self, Self) {
         if is_async {
             (Self::AIter, Self::ANext)
         } else {
@@ -425,7 +400,8 @@ impl Dunder {
 
     /// The number of positional parameters that Python passes to the method,
     /// or `None` when the call site decides.
-    pub(crate) fn positional_parameters(self) -> Option<usize> {
+    #[must_use]
+    pub fn positional_parameters(self) -> Option<usize> {
         if matches!(self, Self::SetItem | Self::SetName | Self::Set) {
             return Some(3);
         }
