@@ -8,15 +8,13 @@ use super::arguments::KeywordArg;
 use super::expr::{self, Typed};
 use super::operands::Operand;
 use super::{Emitter, Unsupported, classes, state::Shared};
-use crate::hir::span::{Span, Spanned};
-use crate::{
-    analysis::ownership::Operations,
-    hir::resolve::{Lookup, Role},
-    rust_type::{
-        Receivers,
-        RustType::{self, Dict, List},
-    },
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::query::{HirLookup as Lookup, Role};
+use ferropy_hir::rust_type::{
+    Receivers,
+    RustType::{self, Dict, List},
 };
+use ferropy_hir::span::{Span, Spanned};
 
 // The name of the function that adds the entries of an object of `class` to a
 // dict.
@@ -38,7 +36,7 @@ pub(super) fn merge_hook(shared: &Shared, module: usize, class: usize) -> Option
     })
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit a method that changes or copies a list, whose receiver `value` has
     // the type `ty`. Return `None` for any other method. A method that returns
     // nothing has the type `None`, and a copy has the type of its receiver.
@@ -175,7 +173,7 @@ impl Emitter<'_, '_> {
     // value that gives its entries another way.
     fn mapping_receivers(&self, ty: RustType) -> Option<Receivers> {
         ty.receivers().filter(|&receivers| {
-            let classes = self.program.classes.concrete(receivers);
+            let classes = self.classes.concrete(receivers);
             let mut classes = classes.into_iter();
             classes.all(|class| self.classes.mapping(class) == Some(true))
         })
@@ -203,7 +201,7 @@ impl Emitter<'_, '_> {
                     return scope.undeclared_class(&range, List);
                 };
                 if signature.needs_arguments() {
-                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                    let name = scope.classes.entries[concrete].name.as_str();
                     return Ok((quote!(rt::object::refused(#name, "keys")?), List));
                 }
                 let keys =
@@ -241,9 +239,9 @@ impl Emitter<'_, '_> {
         let id = merger_id(class);
         let instance = classes::path(class);
         let body = if self.classes.mapping(class) == Some(true) {
-            let receivers = self.program.classes.exact(class).receivers();
+            let receivers = self.classes.exact(class).receivers();
             let receivers = receivers.expect("the type of an object of a class");
-            let range = self.classes.entries[class].statement.name.range();
+            let range = self.classes.entries[class].name_range;
             let (keys, item) = self.mapping_entries(range, receivers)?;
             quote!({ let target = object.clone(); receiver.update_mapping(#keys, #item) })
         } else {

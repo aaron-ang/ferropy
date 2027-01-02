@@ -2,11 +2,9 @@ use indoc::indoc;
 use ruff_db::system::SystemPath;
 
 use super::*;
-use crate::analysis::{
-    self, Purpose,
-    classes::Classes,
-    ownership::{self, Action},
-};
+use ferropy_hir::ownership::{self, Action};
+
+use crate::analysis::{self, Purpose, classes::Classes};
 use crate::hir::{
     body::HirStmt,
     decl,

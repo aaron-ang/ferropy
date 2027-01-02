@@ -13,18 +13,15 @@ use super::{
     operands::Operand,
     state::{Capture, Coroutine},
 };
-pub(super) use crate::hir::decl::nested_key;
-use crate::hir::decl::{HirClass, HirClassRole, HirFunction, HirParameter, HirProgram};
-use crate::hir::dunder::Dunder;
-use crate::hir::nodes::{ExprNode, FunctionDefNode, StmtNode};
-use crate::hir::resolve::{
-    Lookup, Role,
-    call_free::{self, Reads, call_free},
-};
-use crate::hir::span::{Offset, Span, Spanned};
-use crate::rust_type::RustType;
+use ferropy_hir::decl::HirParameterKind;
+pub(super) use ferropy_hir::decl::nested_key;
+use ferropy_hir::decl::{HirClass, HirClassRole, HirFunction, HirParameter, HirProgram};
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::query::{HirLookup as Lookup, Reads, Role};
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::{Offset, Span, Spanned};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     pub(super) fn declare_all(&mut self, hir: &HirProgram, module_index: usize) -> Result<()> {
         let hir_module = &hir.modules[module_index];
         let mut last_effect = Offset::default();
@@ -39,16 +36,20 @@ impl Emitter<'_, '_> {
         let mut class_cursor = 0;
         let mut fn_cursor = 0;
         for (stmt_index, &stmt_handle) in hir_module.reachable.iter().enumerate() {
-            let stmt = self.arena.stmt(stmt_handle);
+            let stmt = self.syntax.stmt(stmt_handle);
             // Replacing a global can drop a value, which runs code.
-            let names = self.resolve().stored_names(StmtNode::from_ast(stmt));
+            let names = self.resolve().stored_names(stmt);
             let drops = self.classes.finalizes()
-                && call_free::is_assignment(stmt)
+                && stmt.is_assignment()
                 && names
                     .iter()
-                    .any(|name| stored.contains(name) || self.rebound.contains(*name));
+                    .any(|name| stored.contains(name) || self.rebound.contains(name));
             stored.extend(names);
-            if drops || !call_free(self.program, self.classes, self.module, stmt, false, reads) {
+            if drops
+                || !self
+                    .frontend
+                    .call_free(self.module, stmt_handle, false, reads)
+            {
                 last_effect = stmt_handle.end();
             }
             while let Some(&class_index) = hir_module.classes.get(class_cursor)
@@ -62,7 +63,7 @@ impl Emitter<'_, '_> {
             {
                 let key = hir_fn.key.clone();
                 let declared = self.declare(hir_fn, key, None, last_effect);
-                let name_range = self.arena.function_def(hir_fn.def).name.range();
+                let name_range = self.syntax.function_def(hir_fn.def).name_range();
                 if self.undeclared(name_range, declared)? {
                     self.declare_nested(&mut vec![hir_fn], &hir_fn.nested)?;
                 }
@@ -93,7 +94,7 @@ impl Emitter<'_, '_> {
             names: Vec::new(),
             class_parameter: None,
             defaults: Vec::new(),
-            returns: self.program.classes.object(index),
+            returns: self.classes.object(index),
             needs_wide: false,
             stored: false,
             coroutine: None,
@@ -102,17 +103,17 @@ impl Emitter<'_, '_> {
         // Each class that inherits a method has its own copy, whose `self` has
         // the type of that class's objects, unless the method is shared across
         // the family via `&E{index}`.
-        for concrete in self.program.classes.family(index).collect::<Vec<_>>() {
+        for concrete in self.classes.family(index).collect::<Vec<_>>() {
             self.in_class(index, concrete, |scope| {
                 for method in &hir_class.methods {
-                    let def = scope.arena.function_def(method.def);
-                    let (name, role) = scope.classes.role_of(index, def);
+                    let def = scope.syntax.function_def(method.def);
+                    let (name, role) = scope.classes.role_of(index, method.def, def.name());
                     if concrete != index && scope.is_shared_method(index, &name, role) {
                         continue;
                     }
                     let key = classes::copy_key(method.key.clone(), index, concrete);
                     let declared = scope.declare(method, key, None, last_effect);
-                    scope.undeclared(def.name.range(), declared)?;
+                    scope.undeclared(def.name_range(), declared)?;
                 }
                 Ok::<_, anyhow::Error>(())
             })?;
@@ -120,7 +121,7 @@ impl Emitter<'_, '_> {
         self.declare_generated(index, last_effect)?;
         // The runtime calls these copies, which no code names.
         for name in Dunder::iter().filter(|name| name.called_by_runtime()) {
-            if let Some(owner) = self.classes.method_owner(index, name)
+            if let Some(owner) = self.classes.method_owner(index, name.into())
                 && owner != index
             {
                 let owner_class = &self.classes.entries[owner];
@@ -138,7 +139,7 @@ impl Emitter<'_, '_> {
             && owner != index
         {
             let owner_class = &self.classes.entries[owner];
-            let key = classes::method_key(&owner_class.statement.name, "derive", Role::Method);
+            let key = classes::method_key(&owner_class.name, "derive", Role::Method);
             let key = classes::copy_key(key, owner, index);
             Rc::make_mut(&mut self.shared.inherited).insert((owner_class.module, key));
         }
@@ -159,7 +160,7 @@ impl Emitter<'_, '_> {
             let declared = self
                 .captures(chain, nested)
                 .and_then(|captures| self.declare(nested, key, Some(captures), Offset::default()));
-            let name_range = self.arena.function_def(nested.def).name.range();
+            let name_range = self.syntax.function_def(nested.def).name_range();
             if self.undeclared(name_range, declared)? {
                 chain.push(nested);
                 self.declare_nested(chain, &nested.nested)?;
@@ -185,19 +186,17 @@ impl Emitter<'_, '_> {
     // Report whether the emitter supports the kind of function `hir_fn` is. A
     // decorated module-level function must be `top`, which the gate ensures.
     fn translates(&self, hir_fn: &HirFunction, top: bool, nested: bool) -> bool {
-        let def = self.arena.function_def(hir_fn.def);
-        let args = &def.parameters;
+        let def = self.syntax.function_def(hir_fn.def);
         match hir_fn.role {
             None => top || nested || !hir_fn.decorated,
             Some(Role::Static) => true,
-            Some(Role::Decorated)
-                if self
-                    .resolve()
-                    .is_descriptor_def(FunctionDefNode::from_ast(def)) =>
-            {
-                false
-            }
-            Some(_) => !args.posonlyargs.is_empty() || !args.args.is_empty(),
+            Some(Role::Decorated) if self.resolve().is_descriptor_def(def) => false,
+            Some(_) => hir_fn.params.iter().any(|param| {
+                matches!(
+                    param.kind,
+                    HirParameterKind::PositionalOnly | HirParameterKind::Positional
+                )
+            }),
         }
     }
 
@@ -205,20 +204,18 @@ impl Emitter<'_, '_> {
         if self.classes.is_metaclass(class) {
             RustType::Class
         } else if self.defining.is_some_and(|owner| {
+            let def = self.syntax.function_def(hir_fn.def);
             hir_fn.role == Some(Role::Method)
                 && class == owner
                 && self.is_shared_method(
                     owner,
-                    &self
-                        .classes
-                        .role_of(owner, self.arena.function_def(hir_fn.def))
-                        .0,
+                    &self.classes.role_of(owner, hir_fn.def, def.name()).0,
                     Role::Method,
                 )
         }) {
-            self.program.classes.object(class)
+            self.classes.object(class)
         } else {
-            self.program.classes.exact(class)
+            self.classes.exact(class)
         }
     }
 
@@ -234,7 +231,7 @@ impl Emitter<'_, '_> {
                 self.location(hir_fn.def.start())
             )
         })?;
-        let annotation = self.arena.expr(annotation);
+        let annotation = self.syntax.expr(annotation);
         if same_class && let Some(lowered_ty) = param.ty {
             return Ok((lowered_ty, param.admitted.clone().map(render_admitted)));
         }
@@ -307,7 +304,7 @@ impl Emitter<'_, '_> {
             let default = if let Some(default) = param.default {
                 let captures = nested.then_some(&mut captures);
                 let local = default_key(classes::original(&key), &param.name);
-                let default = Operand::Expr(ExprNode::from_ast(self.arena.expr(default)));
+                let default = Operand::Expr(self.syntax.expr(default));
                 Some(self.declare_default(&default, &mut ty, local, captures)?)
             } else {
                 None
@@ -325,7 +322,7 @@ impl Emitter<'_, '_> {
         let annotation = hir_fn
             .returns
             .annotation
-            .map(|ann| ExprNode::from_ast(self.arena.expr(ann)))
+            .map(|ann| self.syntax.expr(ann))
             .ok_or_else(|| anyhow!("{}: unannotated return", self.location(def.start())))?;
         // The first definition keeps its signature, which its body emits with.
         if self.functions.contains_key(&key) {
@@ -334,11 +331,7 @@ impl Emitter<'_, '_> {
         let returns = if same_class && let Some(lowered_returns) = hir_fn.returns.ty {
             lowered_returns
         } else {
-            self.declared_result(
-                FunctionDefNode::from_ast(self.arena.function_def(def)),
-                annotation,
-                role,
-            )?
+            self.declared_result(self.syntax.function_def(def), annotation, role)?
         };
         let coroutine = hir_fn
             .kind

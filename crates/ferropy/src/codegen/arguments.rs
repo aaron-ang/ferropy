@@ -6,9 +6,9 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{Emitter, operands::Operand, sequence::Sequence};
-use crate::hir::builtins;
-use crate::hir::span::Offset;
-use crate::rust_type::RustType;
+use ferropy_hir::builtins;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Offset;
 
 /// A lowered keyword argument passed to a builtin function or method.
 pub(super) struct KeywordArg<'e> {
@@ -66,7 +66,7 @@ impl<'e> Arguments<'e> {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Match a call's arguments to the parameters of `method`, as `parameters`
     // takes it. Python evaluates them, and `receiver` before them, in the
     // order the call has them. Once all are evaluated, the `__index__` of an

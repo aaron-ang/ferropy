@@ -1,7 +1,7 @@
 //! Binary operators. Python calls the methods of the operands in the order that
-//! [`operators::Operation::attempts`] gives, and tries the next one only when a
+//! [`OperatorOperation::attempts`] gives, and tries the next one only when a
 //! method returns `NotImplemented`. Values of built-in types have no method that
-//! the program defines, so [`operators::Operation::builtin`] names the operation
+//! the program defines, so [`OperatorOperation::builtin`] names the operation
 //! for them, which generated code calls directly.
 
 mod builtin;
@@ -16,17 +16,12 @@ use super::{
     functions,
     operands::Operand as CallOperand,
 };
-use crate::{
-    analysis::operators::{self, Builtin},
-    hir::{
-        body::ExprId,
-        dunder::Dunder,
-        ops::{self as hir_ops, HirCmpOp, HirOperator},
-        resolve::Role,
-        span::Span,
-    },
-    rust_type::{Receivers, RustType},
-};
+use ferropy_hir::body::ExprId;
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::ops::{self as hir_ops, BuiltinOp as Builtin, HirCmpOp, HirOperator, Side};
+use ferropy_hir::query::{OperatorOperation, Role};
+use ferropy_hir::rust_type::{Receivers, RustType};
+use ferropy_hir::span::Span;
 
 // An operand of a binary operator and the name of its type in messages.
 #[derive(Clone)]
@@ -60,21 +55,21 @@ impl Operand {
 #[derive(Clone, Copy)]
 pub(super) struct Operation {
     pub(super) range: Span,
-    pub(super) kind: operators::Operation,
+    pub(super) kind: OperatorOperation,
 }
 
 impl Operation {
     // The operator as Python writes it in a message.
     fn symbol(self) -> String {
         match self.kind {
-            operators::Operation::Binary(op) => op.as_str().to_owned(),
-            operators::Operation::Augmented(op) => format!("{}=", op.as_str()),
-            operators::Operation::Ordering(op) => op.as_str().to_owned(),
+            OperatorOperation::Binary(op) => op.as_str().to_owned(),
+            OperatorOperation::Augmented(op) => format!("{}=", op.as_str()),
+            OperatorOperation::Ordering(op) => op.as_str().to_owned(),
         }
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit a binary operation whose value has the type `inferred`.
     pub(super) fn binary(
         &mut self,
@@ -89,7 +84,7 @@ impl Emitter<'_, '_> {
         let right = self.expr_in(ctx, right_id)?;
         let operation = Operation {
             range,
-            kind: operators::Operation::Binary(op),
+            kind: OperatorOperation::Binary(op),
         };
         let left = self.operator_operand(&CallOperand::from_node(ctx.expr_node(left_id)), left);
         let right = self.operator_operand(&CallOperand::from_node(ctx.expr_node(right_id)), right);
@@ -108,11 +103,11 @@ impl Emitter<'_, '_> {
         let right = self.augmented_right(value, op, left.1)?;
         let operation = Operation {
             range: target.range().cover(value.range()),
-            kind: operators::Operation::Augmented(op),
+            kind: OperatorOperation::Augmented(op),
         };
         // A method can return an instance of a subclass of the target's class.
         let result = match left.1 {
-            RustType::Object(class) => self.program.classes.object(class.index),
+            RustType::Object(class) => self.classes.object(class.index),
             ty => ty,
         };
         let left = self.operator_operand(target, left);
@@ -172,8 +167,7 @@ impl Emitter<'_, '_> {
             return self.builtin_operation(operation, builtin, left, right);
         }
         let object = left.ty.receivers().is_some() || right.ty.receivers().is_some();
-        if let operators::Operation::Binary(op) | operators::Operation::Augmented(op) =
-            operation.kind
+        if let OperatorOperation::Binary(op) | OperatorOperation::Augmented(op) = operation.kind
             && (!object || hir_ops::formats_text(op, left.ty))
         {
             return Err(Unsupported::operation(
@@ -252,7 +246,7 @@ impl Emitter<'_, '_> {
     ) -> Result<Typed> {
         let operation = Operation {
             range,
-            kind: operators::Operation::Ordering(op),
+            kind: OperatorOperation::Ordering(op),
         };
         self.operator_methods(operation, left, right, RustType::Bool)
     }
@@ -277,10 +271,8 @@ impl Emitter<'_, '_> {
             &code,
             receivers,
             |scope, concrete, handle| {
-                let Some(attempt) =
-                    operators::unary_attempt(scope.program, scope.classes, dunder, concrete)
-                else {
-                    let name = scope.classes.entries[concrete].statement.name.as_str();
+                let Some(attempt) = scope.frontend.unary_operator_attempt(dunder, concrete) else {
+                    let name = scope.classes.entries[concrete].name.as_str();
                     return Ok((
                         quote!(rt::object::bad_operand::<#result>(#label, #name)?),
                         result,
@@ -329,7 +321,7 @@ impl Emitter<'_, '_> {
                 let left = Operand {
                     code,
                     ty: scope.program.classes.exact(concrete),
-                    name: scope.classes.entries[concrete].statement.name.to_string(),
+                    name: scope.classes.entries[concrete].name.clone(),
                     described: None,
                     range: None,
                     signed_literal: None,
@@ -360,7 +352,7 @@ impl Emitter<'_, '_> {
                 let right = Operand {
                     code: handle,
                     ty: scope.program.classes.exact(concrete),
-                    name: scope.classes.entries[concrete].statement.name.to_string(),
+                    name: scope.classes.entries[concrete].name.clone(),
                     described: None,
                     range: None,
                     signed_literal: None,
@@ -386,15 +378,15 @@ impl Emitter<'_, '_> {
             _ => None,
         };
         let (left_class, right_class) = (class(left), class(right));
-        let attempts = operation
-            .kind
-            .attempts(self.program, self.classes, left_class, right_class);
+        let attempts = self
+            .frontend
+            .operator_attempts(operation.kind, left_class, right_class);
         let range = operation.range;
         let mut calls = Vec::new();
         for attempt in &attempts {
             let (receiver, other) = match attempt.side {
-                operators::Side::Left => (left, right),
-                operators::Side::Right => (right, left),
+                Side::Left => (left, right),
+                Side::Right => (right, left),
             };
             let name: &str = attempt.dunder.into();
             let Some(sig) =
@@ -463,11 +455,7 @@ impl Emitter<'_, '_> {
         let mut attempts = Vec::new();
         for &left in &lefts {
             for &right in &rights {
-                attempts.extend(
-                    operation
-                        .kind
-                        .attempts(self.program, self.classes, left, right),
-                );
+                attempts.extend(self.frontend.operator_attempts(operation.kind, left, right));
             }
         }
         attempts.into_iter().all(|attempt| {
@@ -493,7 +481,7 @@ impl Emitter<'_, '_> {
         ty.receivers().map_or_else(
             || vec![None],
             |receivers| {
-                let classes = self.program.classes.concrete(receivers);
+                let classes = self.classes.concrete(receivers);
                 classes.into_iter().map(Some).collect()
             },
         )
@@ -508,7 +496,7 @@ impl Emitter<'_, '_> {
     ) -> TokenStream {
         let symbol = operation.symbol();
         let (left, right) = (left.name.as_str(), right.name.as_str());
-        if matches!(operation.kind, operators::Operation::Ordering(_)) {
+        if matches!(operation.kind, OperatorOperation::Ordering(_)) {
             quote!(rt::object::unordered::<#result>(#symbol, #left, #right)?)
         } else {
             quote!(rt::object::unsupported_operands::<#result>(#symbol, #left, #right)?)

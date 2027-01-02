@@ -28,6 +28,7 @@ pub(crate) use ferropy_hir::query::OrderRejection;
 pub(crate) struct OrderItems<'db>(Option<Vec<Type<'db>>>);
 
 impl<'db> OrderItems<'db> {
+    #[allow(dead_code)]
     pub(crate) fn from_exprs(ctx: &Context<'_, 'db>, exprs: &[Expr]) -> Self {
         Self(
             exprs

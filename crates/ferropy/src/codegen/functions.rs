@@ -11,20 +11,20 @@ use super::{
     Emitter, Signature, class_values::program_class, classes, expr, operands::Operand,
     scope::Storage, state::ClassParameter,
 };
-use crate::hir::dunder::Dunder;
-use crate::hir::span::Spanned;
-use crate::hir::{
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
+use ferropy_hir::{
     builtins::Builtin,
     decl::{self, HirFunction},
-    nodes::{ExprNode, FunctionDefNode},
-    resolve::{Role, iteration},
+    query::{Role, iter_boundary},
+    syntax::{ExprNode, FunctionDefNode},
 };
-use crate::rust_type::RustType;
 
 // The type that holds any argument an annotation admits, such as a `bool`
 // for `int`. An annotation never coerces the argument.
 pub(super) fn boundary(ty: RustType) -> RustType {
-    iteration::boundary(ty)
+    iter_boundary(ty)
 }
 
 // The type of a parameter that keeps the function it receives, instead of
@@ -42,10 +42,10 @@ pub(super) enum Implicit {
     Object(RustType),
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Poison unusable parameters so checking can continue after signature failure.
     pub(super) fn check_body(&mut self, hir_fn: &HirFunction) -> Result<TokenStream> {
-        let def = FunctionDefNode::from_ast(self.arena.function_def(hir_fn.def));
+        let def = self.syntax.function_def(hir_fn.def);
         for free in self.resolve().function_free_names(def) {
             self.poison(&free);
         }
@@ -69,7 +69,7 @@ impl Emitter<'_, '_> {
                 _ => {}
             }
             let annotation = param.annotation().filter(|_| !is_variadic);
-            match annotation.map(|annotation| self.ty(&annotation)) {
+            match annotation.map(|annotation| self.ty(annotation)) {
                 Some(Ok(ty)) => self.bind_parameter(param.name(), boundary(ty)),
                 _ => self.poison(param.name()),
             }
@@ -92,7 +92,7 @@ impl Emitter<'_, '_> {
         if self.resolve().is_never(annotation) {
             return Ok(RustType::None);
         }
-        self.ty(&annotation)
+        self.ty(annotation)
     }
 
     // A method that can return `NotImplemented` returns `None` for it.
@@ -123,9 +123,9 @@ impl Emitter<'_, '_> {
             Role::Method
                 if class == defining && self.is_shared_method(defining, def.name(), role) =>
             {
-                Implicit::Object(self.program.classes.object(class))
+                Implicit::Object(self.classes.object(class))
             }
-            _ => Implicit::Object(self.program.classes.exact(class)),
+            _ => Implicit::Object(self.classes.exact(class)),
         }
     }
 
@@ -203,6 +203,7 @@ impl Emitter<'_, '_> {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn emit_function(
         &mut self,
         hir_fn: &HirFunction,
@@ -211,8 +212,11 @@ impl Emitter<'_, '_> {
         params: &[RustType],
         returns: RustType,
     ) -> Result<TokenStream> {
-        let def = FunctionDefNode::from_ast(self.arena.function_def(hir_fn.def));
-        self.class_parameter = match (self.implicit_parameter(def), def.parameters().next()) {
+        let def = self.syntax.function_def(hir_fn.def);
+        self.class_parameter = match (
+            self.implicit_parameter(def),
+            def.parameters().into_iter().next(),
+        ) {
             (Implicit::Class, Some(param)) => {
                 let param_name = param.name();
                 self.bound.insert(param_name.to_owned());
@@ -371,6 +375,7 @@ impl Emitter<'_, '_> {
             })
             .chain(
                 def.parameters()
+                    .into_iter()
                     .skip(usize::from(self.implicit_parameter(def) == Implicit::Class))
                     .map(|param| param.name().to_owned()),
             )
@@ -423,7 +428,7 @@ impl Emitter<'_, '_> {
         let value = if target == RustType::Iterable {
             self.iterable(&Operand::from_node(expr))?
         } else {
-            self.expr(expr.as_ast())?
+            self.expr(expr)?
         };
         let wide = boundary(target);
         if wide != target && target.join(value.1) != target {

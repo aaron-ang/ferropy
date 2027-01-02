@@ -13,11 +13,11 @@ use super::{
     state::Kind,
     stmt,
 };
-use crate::hir::nodes::{CallNode, ExprNode, KeywordNode};
-use crate::hir::span::{Offset, Spanned};
-use crate::rust_type::{Receivers, RustType};
+use ferropy_hir::rust_type::{Receivers, RustType};
+use ferropy_hir::span::{Offset, Spanned};
+use ferropy_hir::syntax::{CallNode, ExprNode, KeywordNode};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit `emit` for each class that `selector` can find through `value`, an
     // object or a class, given the class and the handle of the object.
     pub(super) fn select(
@@ -109,7 +109,7 @@ impl Emitter<'_, '_> {
             return Ok((quote!(unreachable!()), targets[0].sig.returns));
         };
         let mut statements = Sequence::default();
-        let object = statements.hold_code(self.stable(object.as_ast()), "object", value);
+        let object = statements.hold_code(self.stable(object), "object", value);
         if unpacks(call) {
             let (code, ty) =
                 self.unpack_dispatched(call, (&object, selector), targets, &bindings)?;
@@ -203,15 +203,14 @@ impl Emitter<'_, '_> {
             else {
                 // The methods take the argument as different types, so it has
                 // its own type, which each method converts.
-                let (code, ty) = self.expr(arg.as_ast())?;
+                let (code, ty) = self.expr(arg)?;
                 let value = (statements.bind(&format!("a{position}"), code), ty);
                 values.push((index, arg, true, value));
                 continue;
             };
             let (setup, value) = self.argument(&sig, index, arg)?;
             statements.run(setup);
-            let value =
-                statements.hold_operand(self.stable(arg.as_ast()), &format!("a{position}"), value);
+            let value = statements.hold_operand(self.stable(arg), &format!("a{position}"), value);
             values.push((index, arg, true, value));
         }
         Ok(values)
@@ -274,7 +273,7 @@ impl Emitter<'_, '_> {
         let mut statements = Vec::new();
         for step in steps(call, sig, bound) {
             if let Step::Pass(_, arg) = step {
-                let (code, _) = self.expr(arg.as_ast())?;
+                let (code, _) = self.expr(arg)?;
                 statements.push(quote!(let _ = #code;));
             } else {
                 statements.extend(self.gather(step, &mut Items::default())?);

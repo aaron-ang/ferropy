@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Opaque HIR node handles over parsed Python syntax.
 //!
 //! `codegen/` operates on these handles without importing `ruff_python_ast`

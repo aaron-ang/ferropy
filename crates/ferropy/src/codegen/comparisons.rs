@@ -5,20 +5,20 @@ use quote::quote;
 use super::expr::{ExprContext, comparator, discard, number, supports_comparison};
 use super::sequence::Sequence;
 use super::{Emitter, Unsupported, operands::Operand};
-use crate::hir::dunder::Dunder;
-use crate::hir::span::Span;
-use crate::hir::{expr::ExprId, ops::HirCmpOp};
-use crate::rust_type::RustType::{self, Dict, List, Tuple};
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::rust_type::RustType::{self, Dict, List, Tuple};
+use ferropy_hir::span::Span;
+use ferropy_hir::{expr::ExprId, ops::HirCmpOp};
 
 #[derive(Clone, Copy)]
-struct Comparison<'b, 'a> {
-    ctx: ExprContext<'b, 'a>,
+struct Comparison<'b> {
+    ctx: ExprContext<'b>,
     range: Span,
     ops: &'b [HirCmpOp],
     operands: &'b [ExprId],
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     pub(super) fn comparison(
         &mut self,
         ctx: ExprContext,
@@ -106,13 +106,13 @@ impl Emitter<'_, '_> {
     // operand that code can read again in place does not need.
     fn held<'e>(
         &mut self,
-        ctx: ExprContext<'_, 'e>,
+        ctx: ExprContext<'e>,
         index: usize,
         id: ExprId,
     ) -> Result<(Operand<'e>, Sequence)> {
         let mut sequence = Sequence::default();
         let node = ctx.expr_node(id);
-        if self.stable(node.as_ast()) {
+        if self.stable(node) {
             return Ok((Operand::Expr(node), sequence));
         }
         let (code, ty) = self.expr_in(ctx, id)?;
@@ -254,7 +254,7 @@ impl Emitter<'_, '_> {
         matches!(ty, RustType::Object(class)
             if [Dunder::Eq, Dunder::Ne]
                 .into_iter()
-                .any(|name| self.classes.method_owner(class.index, name).is_some()))
+                .any(|name| self.classes.method_owner(class.index, name.into()).is_some()))
     }
 
     fn dict_view_comparison(

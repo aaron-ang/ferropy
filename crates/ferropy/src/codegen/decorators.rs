@@ -5,10 +5,10 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use super::{Emitter, Unsupported, expr, operands::Operand, stmt, stored};
-use crate::hir::span::Span;
-use crate::rust_type::RustType;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Span;
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Run a def that has decorators, as Python does: evaluate the decorator
     // expressions top to bottom, then the defaults, then make the function,
     // then call the decorators bottom to top. The last call returns the value

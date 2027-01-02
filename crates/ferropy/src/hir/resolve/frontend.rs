@@ -9,6 +9,7 @@ use std::{
 use anyhow::Result;
 use ferropy_hir::builtins::Builtin;
 use ferropy_hir::decl::{HirFunction, HirModule};
+use ferropy_hir::dunder::Dunder;
 use ferropy_hir::frontend::{
     ClassAndPatternQueries, CollectionQueries, ScopeQueries, SymbolQueries, TypeQueries,
 };
@@ -38,13 +39,16 @@ use crate::analysis::{
     aliases::InferredType, closure, iterables::Form, operators as analysis_operators,
 };
 use crate::hir::arena::NodeArena;
+use crate::hir::decl as hir_decl;
 use crate::hir::nodes::{
     AliasNode, AssertNode, AttrNode, CallNode, ComprehensionNode, DecoratorNode, ExceptHandlerNode,
     ExprNode, FunctionDefNode, ImportFromNode, LambdaNode, MatchClassNode, NameNode, OwnedNameNode,
     ParamWithDefaultNode, PatternNode, StmtNode, StmtSliceNode, TryNode, WithItemNode, WithNode,
 };
 use crate::hir::span::SpanExt;
+use crate::library;
 use crate::program;
+use crate::rust_type;
 
 /// Concrete `ty`/`ruff` implementation of [`ferropy_hir::frontend::Frontend`].
 #[allow(dead_code)]
@@ -179,9 +183,23 @@ impl TypeQueries for ResolveFrontend<'_, '_> {
         }
     }
 
-    fn python_type(&self, ctx: QueryContext, expr: ExprHandle) -> String {
-        self.ctx(ctx)
-            .python_type_node(ExprNode(self.arena.expr(expr)))
+    fn annotation_type(&self, ctx: QueryContext, annotation: ExprHandle) -> Result<RustType> {
+        hir_decl::annotation_type(&self.ctx(ctx), self.arena.expr(annotation))
+    }
+
+    fn python_type(&self, ctx: QueryContext, node: TypedNode) -> String {
+        let c = self.ctx(ctx);
+        match node {
+            TypedNode::Expr(h) => c.python_type_node(ExprNode(self.arena.expr(h))),
+            TypedNode::Name(h) => c.python_type(self.arena.name(h)),
+            TypedNode::Attr(h) => c.python_type(self.arena.attr(h)),
+            TypedNode::Call(h) => c.python_type(self.arena.call(h)),
+            TypedNode::Lambda(h) => c.python_type(self.arena.lambda(h)),
+            TypedNode::FunctionDef(_)
+            | TypedNode::ParamWithDefault(_)
+            | TypedNode::Alias(_)
+            | TypedNode::ExceptHandler(_) => unreachable!("python_type only queried on exprs"),
+        }
     }
 
     fn is_never(&self, ctx: QueryContext, expr: ExprHandle) -> bool {
@@ -419,6 +437,14 @@ impl SymbolQueries for ResolveFrontend<'_, '_> {
     fn library_function(&self, ctx: QueryContext, func: ExprHandle) -> Option<&'static Function> {
         self.ctx(ctx)
             .library_function(ExprNode(self.arena.expr(func)))
+    }
+
+    fn library_module_of(&self, ctx: QueryContext, expr: ExprHandle) -> Option<String> {
+        library::module_of(&self.models[ctx.module], self.arena.expr(expr))
+    }
+
+    fn is_builtin_method(&self, ctx: QueryContext, receiver: RustType, attr: AttrHandle) -> bool {
+        rust_type::builtin_method(&self.models[ctx.module], receiver, self.arena.attr(attr))
     }
 
     fn async_operation(
@@ -1089,6 +1115,20 @@ impl ClassAndPatternQueries for ResolveFrontend<'_, '_> {
                 defers: a.defers,
             })
             .collect()
+    }
+
+    fn unary_operator_attempt(&self, dunder: Dunder, concrete: usize) -> Option<OperatorAttempt> {
+        analysis_operators::unary_attempt(self.program, self.classes, dunder, concrete).map(|a| {
+            OperatorAttempt {
+                side: a.side,
+                dunder: a.dunder,
+                owner: a.owner,
+                def: a.def.and_then(|d| self.arena.find_function_def(d)),
+                concrete: a.concrete,
+                other: a.other,
+                defers: a.defers,
+            }
+        })
     }
 
     fn pattern_capture_type(&self, ctx: QueryContext, name: &str, range: Span) -> RustType {

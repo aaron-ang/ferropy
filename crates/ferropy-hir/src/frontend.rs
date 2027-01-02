@@ -12,6 +12,7 @@ use anyhow::Result;
 
 use crate::builtins::Builtin;
 use crate::decl::{HirFunction, HirModule};
+use crate::dunder::Dunder;
 use crate::handles::{
     AliasHandle, AssertHandle, AttrHandle, CallHandle, ComprehensionHandle, DecoratorHandle,
     ExprHandle, FunctionDefHandle, GeneratorHandle, ImportFromHandle, LambdaHandle,
@@ -36,7 +37,13 @@ pub trait TypeQueries {
     /// # Errors
     /// Returns an error if `ty` cannot infer a supported native type for `node`.
     fn ty(&self, ctx: QueryContext, node: TypedNode) -> Result<RustType>;
-    fn python_type(&self, ctx: QueryContext, expr: ExprHandle) -> String;
+    /// Lower a parameter annotation to its native [`RustType`], preserving
+    /// borrowed `Callable` signatures.
+    ///
+    /// # Errors
+    /// Returns an error if the annotation type is unsupported.
+    fn annotation_type(&self, ctx: QueryContext, annotation: ExprHandle) -> Result<RustType>;
+    fn python_type(&self, ctx: QueryContext, node: TypedNode) -> String;
     fn is_never(&self, ctx: QueryContext, expr: ExprHandle) -> bool;
     fn is_valued_type(&self, name: &str) -> bool;
     fn holds_only_objects(&self, ctx: QueryContext, expr: ExprHandle) -> bool;
@@ -100,6 +107,8 @@ pub trait SymbolQueries {
     fn names_alias(&self, module: usize, name: &str) -> bool;
     fn binding_callable_name(&self, module: usize, name: &str) -> Option<(usize, String)>;
     fn library_function(&self, ctx: QueryContext, func: ExprHandle) -> Option<&'static Function>;
+    fn library_module_of(&self, ctx: QueryContext, expr: ExprHandle) -> Option<String>;
+    fn is_builtin_method(&self, ctx: QueryContext, receiver: RustType, attr: AttrHandle) -> bool;
     fn async_operation(
         &self,
         ctx: QueryContext,
@@ -365,6 +374,7 @@ pub trait ClassAndPatternQueries {
         left: Option<usize>,
         right: Option<usize>,
     ) -> Vec<OperatorAttempt>;
+    fn unary_operator_attempt(&self, dunder: Dunder, concrete: usize) -> Option<OperatorAttempt>;
 
     fn pattern_capture_type(&self, ctx: QueryContext, name: &str, range: Span) -> RustType;
     fn pattern_captures(&self, ctx: QueryContext, pattern: PatternHandle) -> Vec<(String, Span)>;

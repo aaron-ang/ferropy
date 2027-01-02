@@ -12,17 +12,12 @@ use super::{
     Emitter, Unsupported, classes, expr, expr::Typed, functions, operands::Operand,
     projection::Consumption, stmt,
 };
-use crate::hir::dunder::Dunder;
-use crate::hir::span::{Offset, Spanned};
-use crate::{
-    analysis::ownership::Operations,
-    hir::{
-        nodes::FunctionDefNode,
-        resolve::{Lookup, MemberKind, Role, types as resolve_types},
-    },
-    rust_type::{Class, Receivers, RustType},
-    syntax,
-};
+use ferropy_hir as syntax;
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::query::{HirLookup as Lookup, HirMemberKind as MemberKind, Role};
+use ferropy_hir::rust_type::{Class, Receivers, RustType};
+use ferropy_hir::span::{Offset, Spanned};
 
 // The names that `object` defines for every object, with the `__module__` that
 // a class statement sets.
@@ -81,7 +76,7 @@ impl Access {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit a call of the builtin for `access` with an object, a name and, for
     // `setattr`, a value or, for `getattr`, a default.
     pub(super) fn reflect(
@@ -178,7 +173,7 @@ impl Emitter<'_, '_> {
                 }
             }
         };
-        let mut concrete = self.program.classes.concrete(receivers).into_iter();
+        let mut concrete = self.classes.concrete(receivers).into_iter();
         if concrete.any(|class| !self.classes.exceptions(class).is_empty()) {
             return Err(Unsupported::planned(
                 &object.range(),
@@ -196,8 +191,8 @@ impl Emitter<'_, '_> {
         (concrete, object): (usize, &TokenStream),
     ) -> Result<TokenStream> {
         let mut arms = TokenStream::new();
-        let mut names = self.classes.names(concrete);
-        names.extend(self.classes.undeclared_slots(concrete));
+        let mut names = self.classes.names(concrete).to_vec();
+        names.extend(self.classes.undeclared_slots(concrete).iter().cloned());
         for name in names {
             // The runtime reports the special names that no arm handles.
             if syntax::special_name(&name) && access != Access::Has {
@@ -252,7 +247,7 @@ impl Emitter<'_, '_> {
             return self.access_undeclared(node, access, (concrete, object), &quote!(#name), open);
         }
         if access == Access::Get {
-            let RustType::Object(class) = self.program.classes.exact(concrete) else {
+            let RustType::Object(class) = self.classes.exact(concrete) else {
                 unreachable!("a class has objects");
             };
             let consumption = Consumption::Tagged;
@@ -267,7 +262,7 @@ impl Emitter<'_, '_> {
                 return self.reflect_property(node, access, (concrete, object), owner, name);
             }
             (Lookup::Descriptor(_), Access::Has) => {
-                let RustType::Object(class) = self.program.classes.exact(concrete) else {
+                let RustType::Object(class) = self.classes.exact(concrete) else {
                     unreachable!("a class has objects");
                 };
                 let (read, _) = self.read_member(
@@ -336,7 +331,9 @@ impl Emitter<'_, '_> {
     // The field that holds the attribute `name` of the objects of the class
     // `concrete`, with the code that converts the tagged `value` to its type.
     fn access_field(&mut self, concrete: usize, name: &str) -> Result<(Ident, TokenStream)> {
-        let (ty, admitted) = resolve_types::held_attribute_type(&self.resolve(), concrete, name)?;
+        let (ty, admitted) = self
+            .frontend
+            .held_attribute_type(self.ctx(), concrete, name)?;
         let ty = functions::held(ty);
         let admitted = admitted.map(expr::render_admitted);
         let value = expr::conforming(quote!(value), ty, admitted.as_ref())?;
@@ -379,7 +376,7 @@ impl Emitter<'_, '_> {
             return Ok(self.undeclared_class(node, access.result())?.0);
         };
         let values = if access == Access::Set {
-            let admitted = self.setter_admitted(FunctionDefNode::from_ast(def));
+            let admitted = self.setter_admitted(self.syntax.function_def(def));
             vec![expr::conforming(
                 quote!(value),
                 sig.params[1],

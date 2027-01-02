@@ -194,9 +194,22 @@ macro_rules! impl_syntax_slot {
 }
 
 impl<'a> NodeArena<'a> {
-    #[allow(dead_code)]
     pub(crate) fn syntax(&self) -> &SyntaxArena {
         &self.syntax
+    }
+
+    pub(crate) fn finalize_syntax(&mut self) {
+        if self.syntax.name_exprs.is_empty() {
+            for (idx, data) in self.syntax.exprs.iter().enumerate() {
+                if let ExprKind::Name(name) = data.kind {
+                    let raw = u32::try_from(idx).expect("arena index fits in u32");
+                    let span = Span::from_text_range(self.exprs.get(raw).range());
+                    self.syntax
+                        .name_exprs
+                        .insert(name.raw_id(), ExprHandle::from_raw(raw, span));
+                }
+            }
+        }
     }
 
     impl_syntax_slot!(
@@ -289,6 +302,7 @@ impl<'a> NodeArena<'a> {
             parameters: Vec::new(),
             all_params: Vec::new(),
             non_variadic_defaults: Vec::new(),
+            non_variadic_param_defaults: Vec::new(),
             signature_annotations: Vec::new(),
             setter_annotation: None,
         },
@@ -757,8 +771,26 @@ impl<'a> NodeArena<'a> {
     impl_arena_slot!(tuples, intern_tuple, tuple, ExprTuple, TupleHandle);
     impl_arena_slot!(sets, intern_set, set, ExprSet, SetHandle);
     impl_arena_slot!(dicts, intern_dict, dict, ExprDict, DictHandle);
-    impl_arena_slot!(awaits, intern_await, r#await, ExprAwait, AwaitHandle);
-    impl_arena_slot!(yields, intern_yield, r#yield, ExprYield, YieldHandle);
+    impl_syntax_slot!(
+        awaits,
+        intern_await,
+        r#await,
+        find_await,
+        ExprAwait,
+        AwaitHandle,
+        ExprHandle::from_raw(0, Span::new(Offset::new(0), Offset::new(0))),
+        lower_await
+    );
+    impl_syntax_slot!(
+        yields,
+        intern_yield,
+        r#yield,
+        find_yield,
+        ExprYield,
+        YieldHandle,
+        None,
+        lower_yield
+    );
     impl_syntax_slot!(
         yield_froms,
         intern_yield_from,
@@ -1005,7 +1037,7 @@ impl<'a> NodeArena<'a> {
                 params.posonlyargs.len(),
                 params
                     .iter_non_variadic_params()
-                    .map(|p| self.intern_parameter(&p.parameter))
+                    .map(|p| self.intern_param_with_default(p))
                     .collect(),
             ),
             None => (0, Vec::new()),
@@ -1045,6 +1077,11 @@ impl<'a> NodeArena<'a> {
             .iter_non_variadic_params()
             .filter_map(|p| p.default.as_deref().map(|d| self.intern_expr(d)))
             .collect();
+        let non_variadic_param_defaults = def
+            .parameters
+            .iter_non_variadic_params()
+            .map(|p| p.default.as_deref().map(|d| self.intern_expr(d)))
+            .collect();
         let p = &def.parameters;
         let signature_annotations = [&p.args, &p.posonlyargs]
             .into_iter()
@@ -1072,6 +1109,7 @@ impl<'a> NodeArena<'a> {
             parameters,
             all_params,
             non_variadic_defaults,
+            non_variadic_param_defaults,
             signature_annotations,
             setter_annotation,
         }
@@ -1423,6 +1461,11 @@ impl<'a> NodeArena<'a> {
     fn lower_stmt(&mut self, stmt: &'a Stmt) -> StmtData {
         match stmt {
             Stmt::Assign(a) => StmtData::Assign(self.intern_assign(a)),
+            Stmt::AnnAssign(ann) => StmtData::AnnAssign {
+                target: self.intern_expr(&ann.target),
+                annotation: self.intern_expr(&ann.annotation),
+                value: ann.value.as_deref().map(|v| self.intern_expr(v)),
+            },
             Stmt::FunctionDef(f) => StmtData::FunctionDef(self.intern_function_def(f)),
             Stmt::Import(i) => StmtData::Import(self.intern_import(i)),
             Stmt::ImportFrom(i) => StmtData::ImportFrom(self.intern_import_from(i)),
@@ -1430,6 +1473,14 @@ impl<'a> NodeArena<'a> {
             Stmt::Expr(e) if e.value.is_string_literal_expr() => StmtData::StringExpr,
             _ => StmtData::Other,
         }
+    }
+
+    fn lower_await(&mut self, awaited: &'a ExprAwait) -> ExprHandle {
+        self.intern_expr(&awaited.value)
+    }
+
+    fn lower_yield(&mut self, yielded: &'a ExprYield) -> Option<ExprHandle> {
+        yielded.value.as_deref().map(|e| self.intern_expr(e))
     }
 
     fn lower_yield_from(&mut self, yf: &'a ExprYieldFrom) -> ExprHandle {

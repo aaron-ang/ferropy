@@ -7,10 +7,10 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{Emitter, Unsupported, expr::Typed, operands::Operand};
-use crate::hir::span::Spanned;
-use crate::rust_type::RustType;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit `int()`, `int(value)` or `int(text, base)` as a `PyInt`. Only `str`
     // and `bytes` take a base.
     pub(super) fn int_call(

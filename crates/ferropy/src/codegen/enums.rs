@@ -14,22 +14,21 @@ use super::{
     operands::Operand,
     stmt,
 };
-use crate::hir::dunder::Dunder;
-use crate::hir::span::{Span, Spanned};
-use crate::{
-    hir::resolve::{Classes, EnumGiven as Given, Enumeration},
-    rust_type::{Class, RustType},
-};
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::metadata::{ClassEnum as Enumeration, ClassTable as Classes};
+use ferropy_hir::query::EnumGiven as Given;
+use ferropy_hir::rust_type::{Class, RustType};
+use ferropy_hir::span::{Span, Spanned};
 
 // A call through a value that `EnumType.__call__` can take in its own way.
 pub(super) const HELD_CALL: &str =
     "calling a value that can be an enum with anything but one positional argument";
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // The type of the members of the class that `target` gives.
     pub(super) fn member_type(&self, target: &Operand) -> Option<RustType> {
         let class = self.enumeration_class_operand(target)?;
-        Some(self.program.classes.exact(class))
+        Some(self.classes.exact(class))
     }
 
     // The code that evaluates `target`, which gives the class of an enumeration.
@@ -49,11 +48,11 @@ impl Emitter<'_, '_> {
 
     // The globals that hold the members of `class`.
     fn member_places(&mut self, class: usize) -> Vec<TokenStream> {
-        let object = self.program.classes.exact(class);
+        let object = self.classes.exact(class);
         let enumeration = self.classes.entries[class].enumeration.as_ref();
         let members = enumeration.into_iter().flat_map(Enumeration::members);
         members
-            .map(|member| self.class_value(class, member.name, object).0)
+            .map(|member| self.class_value(class, &member.name, object).0)
             .collect()
     }
 
@@ -92,15 +91,15 @@ impl Emitter<'_, '_> {
             return Ok(None);
         };
         let evaluated = self.evaluated_class(target)?;
-        let object = self.program.classes.exact(class);
+        let object = self.classes.exact(class);
         let enumeration = self.classes.entries[class].enumeration.as_ref();
         let variants = enumeration.map_or(&[][..], |found| &found.variants);
         let names: Vec<_> = variants
             .iter()
             .map(|variant| {
                 let (name, place) = (
-                    variant.name,
-                    self.class_value(class, variant.name, object).0,
+                    variant.name.as_str(),
+                    self.class_value(class, &variant.name, object).0,
                 );
                 quote!((#name, &#place))
             })
@@ -136,7 +135,7 @@ impl Emitter<'_, '_> {
         }
         let value = self.boxed_operand(value)?;
         let found = self.found_by_value(class, &quote!(value));
-        let object = self.program.classes.exact(class);
+        let object = self.classes.exact(class);
         Ok((quote!({ let value = #value; #found }), object))
     }
 
@@ -171,10 +170,10 @@ impl Emitter<'_, '_> {
     pub(super) fn found_by_value(&mut self, class: usize, value: &TokenStream) -> TokenStream {
         let enumeration = self.classes.entries[class].enumeration.as_ref();
         let variants = enumeration.map_or(&[][..], |found| &found.variants);
-        let object = self.program.classes.exact(class);
+        let object = self.classes.exact(class);
         let names: Vec<_> = variants
             .iter()
-            .map(|variant| self.class_value(class, variant.name, object).0)
+            .map(|variant| self.class_value(class, &variant.name, object).0)
             .collect();
         let members = self.member_places(class);
         let read = self.member_attribute(class, "value", &quote!(member));
@@ -208,7 +207,7 @@ impl Emitter<'_, '_> {
             .map(|member| match member.value {
                 Given::Auto(_) => RustType::Int,
                 // The gate reports a value without a type.
-                Given::Expr(value) => self.ty(value).unwrap_or(RustType::Value),
+                Given::Expr(value) => self.ty(self.syntax.expr(value)).unwrap_or(RustType::Value),
             })
             .reduce(RustType::join)
             .unwrap_or(RustType::Value)
@@ -228,38 +227,41 @@ impl Emitter<'_, '_> {
             return Ok(false);
         };
         let mut variants = enumeration.variants.iter();
-        let Some(variant) = variants.find(|variant| target_range == variant.target.range()) else {
+        let Some(variant) =
+            variants.find(|variant| target_range == self.syntax.name(variant.target).range())
+        else {
             return Ok(true);
         };
+        let target = self.syntax.name(variant.target);
         let value = match variant.value {
-            Given::Expr(value) => self.expr(value)?,
+            Given::Expr(value) => self.expr(self.syntax.expr(value))?,
             Given::Auto(value) => {
                 let value = i64::try_from(value)?;
                 (quote!(PyInt::from(#value)), RustType::Int)
             }
         };
-        let object = self.program.classes.exact(class);
+        let object = self.classes.exact(class);
         if let Some(first) = variant.alias {
-            let first = enumeration.variants[first].name;
+            let first = enumeration.variants[first].name.as_str();
             let (place, _) = self.class_value(class, first, object);
             let value = stmt::ungroup(value.0);
             self.push(quote!(let _ = #value;));
             let member = (quote!(rt::Global::get(&#place)), object);
-            self.write_class(variant.target, class, variant.name, member)?;
+            self.write_class(&target, class, &variant.name, member)?;
             return Ok(true);
         }
         let ty = self.value_type(class);
         let (value_slot, storage) = self.attribute_storage(class, "value", ty);
-        let value = stmt::ungroup(self.converted(value, storage, variant.target.start())?);
+        let value = stmt::ungroup(self.converted(value, storage, target.start())?);
         let (name_slot, _) = self.attribute_storage(class, "name", RustType::String);
-        let (new, name) = (classes::new(class), variant.name);
+        let (new, name) = (classes::new(class), variant.name.as_str());
         let member = quote!({
             let member = #new;
             member.#name_slot.set(#name.to_owned());
             member.#value_slot.set(#value);
             member
         });
-        self.write_class(variant.target, class, variant.name, (member, object))?;
+        self.write_class(&target, class, &variant.name, (member, object))?;
         Ok(true)
     }
 

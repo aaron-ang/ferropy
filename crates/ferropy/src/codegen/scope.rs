@@ -16,13 +16,10 @@ use super::{
     expr::{self, Typed, casts},
     functions, stmt, unwind,
 };
-use crate::analysis::ownership::Operations;
-use crate::hir::span::{Span, Spanned};
-use crate::hir::{
-    nodes::{ExprNode, LambdaNode, NameNode, NamedExprNode},
-    resolve,
-};
-use crate::rust_type::RustType;
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::{Span, Spanned};
+use ferropy_hir::syntax::{ExprNode, LambdaNode, NameNode, NamedExprNode};
 
 // How code reads a module-level name kept as state, which decides the
 // exception Python raises while the name is unbound.
@@ -209,7 +206,7 @@ pub(super) struct LambdaScope {
     pub(super) locals: TokenStream,
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Re-emit when local storage widens. Each retry ascends a finite type lattice.
     pub(super) fn scope(
         &mut self,
@@ -246,12 +243,7 @@ impl Emitter<'_, '_> {
         outcome: Option<bool>,
     ) {
         self.bound.clone_from(before);
-        let names: Vec<_> = self
-            .resolve()
-            .named_bound(expr, outcome)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let names = self.resolve().named_bound(expr, outcome);
         self.bound.extend(names);
     }
 
@@ -263,7 +255,7 @@ impl Emitter<'_, '_> {
                 self.location(named.start())
             );
         };
-        let (value, ty) = self.expr(named.value().as_ast())?;
+        let (value, ty) = self.expr(named.value())?;
         let value = stmt::ungroup(value);
         let assigned = if ty.is_copy() {
             quote!(value)
@@ -314,8 +306,9 @@ impl Emitter<'_, '_> {
         emit: impl Fn(&mut Self) -> Result<T>,
     ) -> Result<(T, LambdaScope)> {
         let targets = self.resolve().lambda_walrus_targets(lambda);
-        let mut walrus_names = Vec::new();
-        for &name in &targets {
+        let mut walrus_names: Vec<&str> = Vec::new();
+        for name in &targets {
+            let name = name.as_str();
             if !params.iter().any(|&(param, _)| param == name) && !walrus_names.contains(&name) {
                 walrus_names.push(name);
             }
@@ -337,10 +330,7 @@ impl Emitter<'_, '_> {
             saved_widened.push((name, self.widened.remove(name)));
             self.lambda_locals.push((name.to_owned(), depth));
         }
-        let outer_rebinding = mem::replace(
-            &mut self.rebinding,
-            targets.iter().copied().map(str::to_owned).collect(),
-        );
+        let outer_rebinding = mem::replace(&mut self.rebinding, targets.iter().cloned().collect());
         let rejected = self.rejected.len();
         let silenced = self.silenced.len();
 
@@ -563,7 +553,7 @@ impl Emitter<'_, '_> {
             let Variable::Bound((place, storage)) = variable else {
                 return Err(unbound(name));
             };
-            let narrowed = self.ty(&name)?;
+            let narrowed = self.ty(name)?;
             if !holds(storage, narrowed) {
                 bail!(
                     "{}: `{key}` narrowed to {narrowed}",
@@ -593,7 +583,7 @@ impl Emitter<'_, '_> {
         // The gate rejected the read. Continue with ty's type to collect
         // further rejections.
         if !parameter && self.resolve().reads_alias_name(name) {
-            return Ok((quote!(unreachable!()), self.ty(&name)?));
+            return Ok((quote!(unreachable!()), self.ty(name)?));
         }
         // A lambda's parameter is a local, even in module code.
         let function = parameter || self.returns.is_some();
@@ -607,7 +597,7 @@ impl Emitter<'_, '_> {
         };
         if !parameter && state && !self.poisoned.contains(key) {
             self.check_builtin_fallback(name)?;
-            let narrowed = self.ty(&name)?;
+            let narrowed = self.ty(name)?;
             return self.read_global(self.module, key, narrowed, Access::Name);
         }
         // A stored generator's step checks a shared variable when it runs.
@@ -615,7 +605,7 @@ impl Emitter<'_, '_> {
         if !self.bound.contains(key) && !live {
             return Err(unbound(name));
         }
-        let narrowed = self.ty(&name)?;
+        let narrowed = self.ty(name)?;
         // Continue with ty's type to collect further rejections.
         if self.poisoned.contains(key) {
             return Ok((quote!(unreachable!()), narrowed));
@@ -686,7 +676,7 @@ impl Emitter<'_, '_> {
     // that the name is module-level and read in a function.
     pub(super) fn check_builtin_fallback(&self, name: NameNode<'_>) -> Result<()> {
         let key = name.id();
-        if self.early.contains(key) || !resolve::is_python_builtin(key, self.python().minor) {
+        if self.early.contains(key) || !self.frontend.is_python_builtin(key, self.python().minor) {
             return Ok(());
         }
         Err(Unsupported::unbound(
@@ -1003,7 +993,7 @@ impl Emitter<'_, '_> {
         }
         // Python reads the builtin again once the module's name is gone.
         if (global || self.returns.is_none())
-            && resolve::is_python_builtin(key, self.python().minor)
+            && self.frontend.is_python_builtin(key, self.python().minor)
         {
             return Err(Unsupported::operation(
                 &name,
@@ -1047,16 +1037,16 @@ impl Emitter<'_, '_> {
         let Some((id, RustType::String)) = self.stored(name) else {
             return Ok(false);
         };
-        if self.ty(&left)? != RustType::String || self.ty(&right)? != RustType::String {
+        if self.ty(left)? != RustType::String || self.ty(right)? != RustType::String {
             return Ok(false);
         }
         // Reading the local itself borrows it, which the append cannot.
         let text = match right.as_name() {
             Some(other) if other.id() == name.id() => {
-                let (value, _) = self.expr(right.as_ast())?;
+                let (value, _) = self.expr(right)?;
                 quote!(&#value)
             }
-            _ => self.text(right.as_ast())?,
+            _ => self.text(right)?,
         };
         self.locals
             .get_mut(key)

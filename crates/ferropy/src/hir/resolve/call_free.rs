@@ -14,6 +14,7 @@ use crate::hir::dunder::Dunder;
 use crate::program::Program;
 use crate::syntax;
 
+#[allow(dead_code)]
 pub(crate) fn is_assignment(stmt: &Stmt) -> bool {
     matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_))
 }

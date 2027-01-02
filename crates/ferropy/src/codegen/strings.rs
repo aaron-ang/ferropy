@@ -8,10 +8,10 @@ use quote::{format_ident, quote};
 use super::arguments::{Arguments, KeywordArg};
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, operands::Operand, sequence::Sequence};
-use crate::hir::span::Spanned;
-use crate::rust_type::RustType;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit `str.maketrans` with one dict, or with two or three strings.
     pub(super) fn str_maketrans(
         &mut self,

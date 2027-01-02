@@ -5,18 +5,18 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::{description, narrow};
-use crate::{
-    codegen::{
-        Emitter, class_values,
-        expr::{self, Typed},
-        projection::Consumption,
-        stmt,
-    },
-    hir::{dunder::Dunder, resolve::Descriptor, span::Spanned},
-    rust_type::{Class, RustType},
+use crate::codegen::{
+    Emitter, class_values,
+    expr::{self, Typed},
+    projection::Consumption,
+    stmt,
 };
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::query::Descriptor;
+use ferropy_hir::rust_type::{Class, RustType};
+use ferropy_hir::span::Spanned;
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Read a user-defined descriptor through an instance, respecting Python's
     // descriptor protocol: data descriptors with `__get__` override instance
     // storage; non-data descriptors (and data descriptors without `__get__`)
@@ -30,16 +30,13 @@ impl Emitter<'_, '_> {
         narrowed: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let desc_ty = self.program.classes.exact(desc.class);
+        let desc_ty = self.classes.exact(desc.class);
         let (desc_expr, _) =
             self.read_class_value(desc.owner, name, desc_ty, Consumption::Typed)?;
         let fallback = if desc.has_get {
             self.call_later([class.index], node);
             let desc_var = quote!(desc);
-            let instance = (
-                quote!(#receiver.clone()),
-                self.program.classes.exact(class.index),
-            );
+            let instance = (quote!(#receiver.clone()), self.classes.exact(class.index));
             let owner_cls = (class_values::program_class(class.index), RustType::Class);
             let Some((call, call_ty)) = self.method_call(
                 node.range(),
@@ -80,7 +77,7 @@ impl Emitter<'_, '_> {
         narrowed: RustType,
         consumption: Consumption,
     ) -> Result<Typed> {
-        let desc_ty = self.program.classes.exact(desc.class);
+        let desc_ty = self.classes.exact(desc.class);
         let (desc_expr, _) =
             self.read_class_value(desc.owner, name, desc_ty, Consumption::Typed)?;
         if !desc.has_get {
@@ -118,14 +115,11 @@ impl Emitter<'_, '_> {
         value: Typed,
     ) -> Result<Typed> {
         if desc.has_set {
-            let desc_ty = self.program.classes.exact(desc.class);
+            let desc_ty = self.classes.exact(desc.class);
             let (desc_expr, _) =
                 self.read_class_value(desc.owner, name, desc_ty, Consumption::Typed)?;
             let desc_var = quote!(desc);
-            let instance = (
-                quote!(#object.clone()),
-                self.program.classes.exact(concrete),
-            );
+            let instance = (quote!(#object.clone()), self.classes.exact(concrete));
             let Some((call, _)) = self.method_call(
                 node.range(),
                 Dunder::Set,
@@ -138,7 +132,7 @@ impl Emitter<'_, '_> {
             };
             Ok((quote!({ let desc = #desc_expr; #call; }), RustType::None))
         } else if desc.is_data() {
-            let class_name = self.classes.entries[concrete].statement.name.as_str();
+            let class_name = self.classes.entries[concrete].name.as_str();
             let message = format!("attribute '{name}' of '{class_name}' objects is not writable");
             let error = quote!(rt::Exception::raised(
                 rt::ExceptionKind::AttributeError,
@@ -162,14 +156,11 @@ impl Emitter<'_, '_> {
         desc: Descriptor,
     ) -> Result<Typed> {
         if desc.has_delete {
-            let desc_ty = self.program.classes.exact(desc.class);
+            let desc_ty = self.classes.exact(desc.class);
             let (desc_expr, _) =
                 self.read_class_value(desc.owner, name, desc_ty, Consumption::Typed)?;
             let desc_var = quote!(desc);
-            let instance = (
-                quote!(#object.clone()),
-                self.program.classes.exact(concrete),
-            );
+            let instance = (quote!(#object.clone()), self.classes.exact(concrete));
             let Some((call, _)) = self.method_call(
                 node.range(),
                 Dunder::Delete,
@@ -182,7 +173,7 @@ impl Emitter<'_, '_> {
             };
             Ok((quote!({ let desc = #desc_expr; #call; }), RustType::None))
         } else if desc.is_data() {
-            let class_name = self.classes.entries[concrete].statement.name.as_str();
+            let class_name = self.classes.entries[concrete].name.as_str();
             let message = format!("attribute '{name}' of '{class_name}' objects is not deletable");
             let error = quote!(rt::Exception::raised(
                 rt::ExceptionKind::AttributeError,

@@ -60,6 +60,7 @@ pub struct ClassDataclass {
     pub frozen: bool,
     pub slots: bool,
     pub generated: Vec<Dunder>,
+    pub names: Vec<ExprHandle>,
 }
 
 impl ClassDataclass {
@@ -74,6 +75,15 @@ impl ClassDataclass {
     pub fn field(&self, name: &str) -> Option<&DataclassField> {
         self.fields.iter().find(|field| field.name == name)
     }
+
+    /// Return the fields that `__init__` accepts as parameters (positional
+    /// fields first, then keyword-only fields).
+    pub fn parameters(&self) -> impl Iterator<Item = &DataclassField> {
+        self.fields
+            .iter()
+            .filter(|field| !field.keyword_only)
+            .chain(self.fields.iter().filter(|field| field.keyword_only))
+    }
 }
 
 /// Pure enumeration metadata for a class inheriting from `enum.Enum`.
@@ -81,6 +91,7 @@ impl ClassDataclass {
 pub struct ClassEnum {
     pub variants: Vec<EnumVariant>,
     pub generated: Vec<Dunder>,
+    pub names: Vec<ExprHandle>,
 }
 
 impl ClassEnum {
@@ -94,6 +105,12 @@ impl ClassEnum {
     #[must_use]
     pub fn variant(&self, name: &str) -> Option<&EnumVariant> {
         self.variants.iter().find(|variant| variant.name == name)
+    }
+
+    /// Return all variants of this enumeration.
+    #[must_use]
+    pub fn members(&self) -> &[EnumVariant] {
+        &self.variants
     }
 }
 
@@ -121,6 +138,7 @@ pub struct ClassEntry {
     pub is_exception_group: bool,
     pub exceptions: Vec<&'static str>,
     pub holds_undeclared: bool,
+    pub weakrefable: bool,
     pub undeclared_slots: Vec<String>,
     pub declared_slots: HashSet<String>,
     pub names: Vec<String>,
@@ -182,6 +200,55 @@ impl ClassTable {
     #[must_use]
     pub fn scope(&self, class: usize) -> ClassScope {
         self.entries[class].scope
+    }
+
+    /// Return the C3 method resolution order of `class`, if known.
+    #[must_use]
+    pub fn resolution_order(&self, class: usize) -> Option<&[ClassBase]> {
+        self.entries[class].mro.as_deref()
+    }
+
+    /// Report whether instances of `class` support weak references.
+    #[must_use]
+    pub fn weakrefable(&self, class: usize) -> bool {
+        self.entries[class].weakrefable
+    }
+
+    /// Report whether objects of the class at `class` have no hash, since the
+    /// first class with an `__eq__` in its method resolution order comes
+    /// before any `__hash__`.
+    #[must_use]
+    pub fn unhashable(&self, class: usize) -> bool {
+        let binds = |class: usize, name: Dunder| {
+            let mut members = self.entries[class].members.iter();
+            members.any(|member| member.dunder == Some(name)) || self.generates(class, name)
+        };
+        self.entries[class]
+            .line
+            .iter()
+            .copied()
+            .find(|&class| binds(class, Dunder::Eq) || binds(class, Dunder::Hash))
+            .is_some_and(|class| !binds(class, Dunder::Hash))
+    }
+
+    /// The attribute name and role of a function in the body of `class`.
+    #[must_use]
+    pub fn role_of(
+        &self,
+        class: usize,
+        def: FunctionDefHandle,
+        fallback_name: &str,
+    ) -> (String, Role) {
+        self.entries[class]
+            .members
+            .iter()
+            .find_map(|member| match member.kind {
+                HirMemberKind::Function(found, role) if found == def => {
+                    Some((member.name.clone(), role))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| (fallback_name.to_owned(), Role::Decorated))
     }
 
     /// Report whether any class defines an ordering/equality method.
@@ -333,6 +400,20 @@ impl ClassTable {
     #[must_use]
     pub fn defined(&self, class: usize, dunder: Dunder) -> Option<usize> {
         self.method_owner(class, dunder.as_str())
+    }
+
+    /// Return the defining class and function handle of special method `dunder`
+    /// on `class`, if defined by a function statement.
+    #[must_use]
+    pub fn defined_fn(&self, class: usize, dunder: Dunder) -> Option<(usize, FunctionDefHandle)> {
+        match self.lookup(class, dunder.as_str()) {
+            HirLookup::Function {
+                owner,
+                def: Some(def),
+                ..
+            } => Some((owner, def)),
+            _ => None,
+        }
     }
 
     /// Return the class in `class`'s MRO that defines method `name`, if any.

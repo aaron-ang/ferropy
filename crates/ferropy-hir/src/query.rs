@@ -9,6 +9,8 @@ use crate::handles::{
     FunctionDefHandle, GeneratorHandle, LambdaHandle, NameHandle, ParamWithDefaultHandle,
 };
 use crate::library::Function;
+use crate::metadata::ClassTable;
+use crate::ops::BuiltinOp;
 use crate::ops::{HirCmpOp, HirOperator, Side};
 use crate::rust_type::RustType;
 use crate::span::{Offset, Span};
@@ -354,6 +356,14 @@ pub enum IterKind {
     Typed(RustType, Span),
 }
 
+impl IterKind {
+    /// Report whether this iteration walks a dictionary's `.items()` view.
+    #[must_use]
+    pub fn is_dict_items(&self) -> bool {
+        matches!(self, Self::View(method) if method == "items")
+    }
+}
+
 /// An operation that calls methods of its operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperatorOperation {
@@ -372,6 +382,99 @@ pub struct OperatorAttempt {
     pub concrete: usize,
     pub other: Option<usize>,
     pub defers: bool,
+}
+
+impl OperatorOperation {
+    /// The methods that objects of the classes `left` and `right` have for the
+    /// operation, whatever the earlier ones return: the side, the class of the
+    /// object and the method.
+    pub fn candidates(
+        self,
+        classes: &ClassTable,
+        left: Option<usize>,
+        right: Option<usize>,
+    ) -> impl Iterator<Item = (Side, usize, Dunder)> {
+        let (forward, reflected) = match self {
+            Self::Binary(op) | Self::Augmented(op) => {
+                (Some(op.dunder()), Some(op.reflected_dunder()))
+            }
+            Self::Ordering(op) => op.ordering_dunders().unzip(),
+        };
+        let in_place = match self {
+            Self::Augmented(op) => Some(op.in_place_dunder()),
+            Self::Binary(_) | Self::Ordering(_) => None,
+        };
+        [
+            (Side::Left, left, in_place),
+            (Side::Left, left, forward),
+            (Side::Right, right, reflected),
+        ]
+        .into_iter()
+        .filter_map(|(side, class, dunder)| {
+            let (class, dunder) = class.zip(dunder)?;
+            classes.defined(class, dunder)?;
+            Some((side, class, dunder))
+        })
+    }
+
+    /// The operation that `CPython` itself performs on operands of the types
+    /// `left` and `right`, or `None` when it has none for them.
+    #[must_use]
+    pub fn builtin(
+        self,
+        classes: &ClassTable,
+        left: RustType,
+        right: RustType,
+    ) -> Option<BuiltinOp> {
+        use crate::ops::{
+            BuiltinOp as Builtin,
+            HirOperator::{Add, BitAnd, BitOr, BitXor, LShift, Mult, RShift, Sub},
+        };
+        let (op, in_place) = match self {
+            Self::Binary(op) => (op, false),
+            Self::Augmented(op) => (op, true),
+            Self::Ordering(_) => return None,
+        };
+        let number = |ty| matches!(ty, RustType::Bool | RustType::Int | RustType::Number);
+        let counts = |ty| {
+            number(ty)
+                || matches!(ty, RustType::Object(class)
+                    if classes.defined(class.index, Dunder::Index).is_some())
+        };
+        Some(match (op, left, right) {
+            (Add, RustType::List, _) if in_place => Builtin::ExtendList,
+            (Mult, RustType::List, count) if in_place && counts(count) => Builtin::RepeatList,
+            (BitOr, RustType::Dict, _) if in_place => Builtin::UpdateDict,
+            (BitOr, RustType::Dict, RustType::Dict) => Builtin::MergeDicts,
+            (BitOr | BitAnd | BitXor | Sub, set, other) if set.is_set() && other.is_set() => {
+                if in_place && set == RustType::Set {
+                    Builtin::UpdateSet(op)
+                } else {
+                    Builtin::CombineSets(op)
+                }
+            }
+            (BitOr | BitAnd | BitXor | Sub, RustType::DictView, _) if !in_place => {
+                Builtin::CombineDictView(op, Side::Left)
+            }
+            (BitOr | BitAnd | BitXor | Sub, _, RustType::DictView) if !in_place => {
+                Builtin::CombineDictView(op, Side::Right)
+            }
+            (Add, _, _) if left == right && left.is_sequence() => Builtin::Concatenate,
+            (Mult, sequence, count) if sequence.is_sequence() && counts(count) => {
+                Builtin::Repeat(Side::Right)
+            }
+            (Mult, count, sequence) if counts(count) && sequence.is_sequence() => {
+                Builtin::Repeat(Side::Left)
+            }
+            (BitOr | BitAnd | BitXor | LShift | RShift, _, _) if number(left) && number(right) => {
+                Builtin::Bitwise(op)
+            }
+            _ if op.is_arithmetic() && left.is_numeric() && right.is_numeric() => {
+                Builtin::Arithmetic(op)
+            }
+            _ => return None,
+        })
+    }
 }
 
 /// Pure, `'static` description of the element types an ordering query inspects.

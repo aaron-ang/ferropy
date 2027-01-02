@@ -15,11 +15,11 @@ use super::{
     expr::{self, Typed},
     state::Kind,
 };
-use crate::hir::nodes::{CallNode, ExprNode, KeywordNode};
-use crate::hir::span::{Offset, Spanned};
-use crate::rust_type::RustType;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::{Offset, Spanned};
+use ferropy_hir::syntax::{CallNode, ExprNode, KeywordNode};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // The parameter each argument binds, in the order Python evaluates the
     // arguments, and which parameters the call gives. The first `captured`
     // parameters take no argument, and the positional arguments from the
@@ -96,6 +96,159 @@ impl Emitter<'_, '_> {
         self.invoke_on(call, sig, name, &Receiver::None)
     }
 
+    // Call a function with keyword arguments only (e.g. `__init_subclass__`).
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn invoke_keywords(
+        &mut self,
+        start: Offset,
+        keywords_in: &[KeywordNode<'_>],
+        mut sig: Signature,
+        name: &str,
+        receiver: &Receiver,
+    ) -> Result<Typed> {
+        let invalid =
+            || Mismatch::error(format!("{}: invalid call to {name}", self.location(start)));
+        let captured = sig.captures.len() + receiver.count();
+        let keywords_param = sig.variadic(Kind::Keywords);
+        let mut bound = Vec::with_capacity(keywords_in.len());
+        for &keyword in keywords_in {
+            let Some(arg) = keyword.arg() else {
+                return Err(invalid());
+            };
+            if matches!(&sig.class_parameter, Some((param, Kind::Positional)) if param == arg) {
+                return Err(invalid());
+            }
+            let index = sig.keyword(arg).or(keywords_param).ok_or_else(invalid)?;
+            bound.push((index, keyword.value()));
+        }
+        let mut given = vec![false; sig.params.len()];
+        given[..captured].fill(true);
+        for &(index, _) in &bound {
+            let again = mem::replace(&mut given[index], true);
+            if again && Some(index) != keywords_param {
+                return Err(invalid());
+            }
+        }
+        for (index, &was_given) in given.iter().enumerate() {
+            if !was_given
+                && sig.defaults[index].is_none()
+                && !matches!(sig.names[index], Some((_, Kind::Variadic | Kind::Keywords)))
+            {
+                return Err(invalid());
+            }
+        }
+        let mut temporaries = Sequence::default();
+        let mut arguments = self.capture_arguments(&mut sig, start)?;
+        let mut reachable = vec![true; sig.params.len()];
+        let mut sources = vec![None; sig.params.len()];
+        let mut emitted = Vec::new();
+        let mut keywords = Vec::new();
+        for &(index, arg) in &bound {
+            if let Some((_, Kind::Keywords)) = sig.names[index] {
+                let value = (self.collected(arg)?, RustType::Value);
+                emitted.push((index, arg, TokenStream::new(), value));
+                continue;
+            }
+            sources[index] = Some(arg);
+            if self.resolve().is_unreachable(arg.range()) {
+                reachable[index] = false;
+                arguments[index] = Some((arg.start(), (quote!(unreachable!()), sig.params[index])));
+                continue;
+            }
+            let (setup, value) = self.argument(&sig, index, arg)?;
+            emitted.push((index, arg, setup, value));
+        }
+        for (position, (index, arg, setup, mut value)) in emitted.into_iter().enumerate() {
+            temporaries.run(setup);
+            let kind = sig.names[index].as_ref().map(|&(_, kind)| kind);
+            let temporary = match kind {
+                Some(Kind::Variadic | Kind::Keywords) => format!("v{position}"),
+                _ => format!("a{index}"),
+            };
+            value = temporaries.hold_operand(self.stable(arg), &temporary, value);
+            let shared = matches!(kind, Some(Kind::Variadic | Kind::Keywords))
+                || !sig.borrowed[index] && !matches!(sig.params[index], RustType::Callable(_));
+            if matches!(receiver, Receiver::Statement(_))
+                && self.classes.finalizes()
+                && !self.stable(arg)
+                && shared
+            {
+                let held = &value.0;
+                value.0 = quote!(#held.clone());
+            }
+            if matches!(kind, Some(Kind::Keywords)) {
+                let kw_name = keywords_in
+                    .iter()
+                    .find(|kw| kw.value().range() == arg.range())
+                    .and_then(|kw| kw.arg())
+                    .expect("a named keyword passes the argument");
+                let v = &value.0;
+                keywords.push(quote!((Value::Str(#kw_name.to_owned()), #v)));
+            } else {
+                arguments[index] = Some((arg.start(), value));
+            }
+        }
+        if let Receiver::Statement(body) = receiver {
+            temporaries.run(body.clone());
+        }
+        collect(&sig, start, &[], &keywords, &mut arguments);
+        for (index, was_given) in given.iter().enumerate() {
+            if !was_given && sig.defaults[index].is_some() {
+                arguments[index] = Some((start, self.fallback(&sig, index, start)?));
+            }
+        }
+        let (code, ty) = self.call_copy(sig, arguments, &reachable, &sources)?;
+        if let Receiver::Statement(_) = receiver {
+            return Ok((temporaries.block(quote!(#code;)), RustType::None));
+        }
+        Ok((temporaries.value(code), ty))
+    }
+
+    // Call a function with no arguments, as when `raise C` instantiates `C()`.
+    pub(super) fn invoke_empty(
+        &mut self,
+        node: &impl Spanned,
+        mut sig: Signature,
+        name: &str,
+        receiver: &Receiver,
+    ) -> Result<Typed> {
+        let captured = sig.captures.len() + receiver.count();
+        for index in captured..sig.params.len() {
+            if sig.defaults[index].is_none()
+                && !matches!(sig.names[index], Some((_, Kind::Variadic | Kind::Keywords)))
+            {
+                let missing = sig.names[index]
+                    .as_ref()
+                    .map_or("argument", |(param, _)| param.as_str());
+                return Err(Unsupported::operation(
+                    node,
+                    format!("calling `{name}` without required argument `{missing}`"),
+                ));
+            }
+        }
+        let mut temporaries = Sequence::default();
+        let mut arguments = self.capture_arguments(&mut sig, node.start())?;
+        let reachable = vec![true; sig.params.len()];
+        let sources = vec![None; sig.params.len()];
+        if let Receiver::This(value) = receiver {
+            arguments[captured - 1] = Some((node.start(), value.clone()));
+        }
+        collect(&sig, node.start(), &[], &[], &mut arguments);
+        for index in captured..sig.params.len() {
+            if sig.defaults[index].is_some() {
+                arguments[index] = Some((node.start(), self.fallback(&sig, index, node.start())?));
+            }
+        }
+        if let &Receiver::New(class) = receiver {
+            temporaries.run(created(class));
+            temporaries.run(self.created_with(class, &[], false));
+            let (code, object) = self.built(node, class, sig, arguments, &reachable, &sources)?;
+            return Ok((temporaries.value(code), object));
+        }
+        let (code, ty) = self.call_copy(sig, arguments, &reachable, &sources)?;
+        Ok((temporaries.value(code), ty))
+    }
+
     // Call a function that takes `receiver` before the arguments.
     pub(super) fn invoke_on(
         &mut self,
@@ -139,7 +292,7 @@ impl Emitter<'_, '_> {
         // unless they are stable.
         let ordered = bound
             .iter()
-            .filter(|(_, arg)| !self.stable(arg.as_ast()))
+            .filter(|(_, arg)| !self.stable(arg))
             .is_sorted_by_key(|&(index, _)| index);
         let mut temporaries = Sequence::default();
         let mut arguments = self.capture_arguments(&mut sig, call.start())?;
@@ -192,7 +345,7 @@ impl Emitter<'_, '_> {
                     Some(Kind::Variadic | Kind::Keywords) => format!("v{position}"),
                     _ => format!("a{index}"),
                 };
-                value = temporaries.hold_operand(self.stable(arg.as_ast()), &temporary, value);
+                value = temporaries.hold_operand(self.stable(arg), &temporary, value);
             }
             // A class statement holds its arguments until the class exists, so the
             // hook that takes them cannot drop the last reference.
@@ -200,7 +353,7 @@ impl Emitter<'_, '_> {
                 || !sig.borrowed[index] && !matches!(sig.params[index], RustType::Callable(_));
             if matches!(receiver, Receiver::Statement(_))
                 && self.classes.finalizes()
-                && !self.stable(arg.as_ast())
+                && !self.stable(arg)
                 && shared
             {
                 let held = &value.0;
@@ -227,7 +380,7 @@ impl Emitter<'_, '_> {
         if let &Receiver::New(class) = receiver {
             temporaries.run(created(class));
             temporaries.run(self.created_with(class, &passed, false));
-            let (code, object) = self.built(call, class, sig, arguments, &reachable, &sources)?;
+            let (code, object) = self.built(&call, class, sig, arguments, &reachable, &sources)?;
             return Ok((temporaries.value(code), object));
         }
         let (code, ty) = self.call_copy(sig, arguments, &reachable, &sources)?;
@@ -257,7 +410,7 @@ impl Emitter<'_, '_> {
         } else if !object.is_name() {
             Ok(value)
         } else {
-            self.expr(object.as_ast())
+            self.expr(object)
         }
     }
 
@@ -275,8 +428,8 @@ impl Emitter<'_, '_> {
         {
             return Ok(None);
         }
-        Ok(Some(if self.stable(arg.as_ast()) {
-            self.boxed(arg.as_ast())?
+        Ok(Some(if self.stable(arg) {
+            self.boxed(arg)?
         } else {
             expr::boxed((quote!(#value.clone()), *ty))
         }))
@@ -286,14 +439,14 @@ impl Emitter<'_, '_> {
     // `sig`, before `arguments`.
     pub(super) fn built(
         &mut self,
-        call: CallNode<'_>,
+        call: &impl Spanned,
         class: usize,
         sig: Signature,
         mut arguments: Vec<Option<(Offset, Typed)>>,
         reachable: &[bool],
         sources: &[Option<ExprNode<'_>>],
     ) -> Result<Typed> {
-        let object = self.program.classes.exact(class);
+        let object = self.classes.exact(class);
         let first = sig.captures.len();
         let passed = if sig.borrowed[first] {
             quote!(object)
@@ -319,31 +472,31 @@ impl Emitter<'_, '_> {
                 (setup, (function, sig.params[index]))
             }
             RustType::Iterable => (TokenStream::new(), self.iterable(&Operand::from_node(arg))?),
-            RustType::Function if matches!(self.ty(&arg), Ok(RustType::Class)) => {
-                let function = self.expected(arg.as_ast(), RustType::Function)?;
+            RustType::Function if matches!(self.ty(arg), Ok(RustType::Class)) => {
+                let function = self.expected(arg, RustType::Function)?;
                 (TokenStream::new(), (function, RustType::Function))
             }
             RustType::Function if self.builtin_function(arg) => {
-                (TokenStream::new(), self.expr(arg.as_ast())?)
+                (TokenStream::new(), self.expr(arg)?)
             }
             // A value without a native representation cannot be passed to a type variable.
-            _ if self.ty(&arg).is_err() => return Err(unrepresented(&arg)),
-            _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg.as_ast())?),
-            _ => (TokenStream::new(), self.expr(arg.as_ast())?),
+            _ if self.ty(arg).is_err() => return Err(unrepresented(&arg)),
+            _ if sig.borrowed[index] => (TokenStream::new(), self.borrowed(arg)?),
+            _ => (TokenStream::new(), self.expr(arg)?),
         })
     }
 
     // Evaluate an argument that the call collects or binds as a tagged value.
     pub(super) fn collected(&mut self, arg: ExprNode<'_>) -> Result<TokenStream> {
         if !self.resolve().is_unreachable(arg.range())
-            && matches!(self.ty(&arg), Err(_) | Ok(RustType::Iterable))
+            && matches!(self.ty(arg), Err(_) | Ok(RustType::Iterable))
         {
             return Err(Unsupported::planned(
                 &arg,
                 "passing an `Iterable` to `*args`, to `**kwargs` or after a starred argument",
             ));
         }
-        self.boxed(arg.as_ast())
+        self.boxed(arg)
     }
 
     // Call the copy of `sig` that takes `arguments`, one for each parameter.
@@ -400,7 +553,7 @@ impl Emitter<'_, '_> {
                             .as_name()
                             .is_some_and(|name| self.stored(name).is_some()) =>
                 {
-                    self.expr(arg.as_ast())?
+                    self.expr(arg)?
                 }
                 _ => value,
             };

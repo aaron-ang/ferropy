@@ -6,7 +6,7 @@ use ty_module_resolver::{Db, Module, ResolverFile, SearchPath};
 use ty_python_semantic::types::Type;
 
 pub(crate) use ferropy_hir::library::{
-    Conversion, Function, Item, Kind, MODULES, Operation, Parameter, function, item,
+    Conversion, Function, Item, MODULES, Operation, function, item,
 };
 
 use crate::analysis::{Model, aliases::InferredType};

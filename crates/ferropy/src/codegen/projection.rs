@@ -5,9 +5,9 @@ use super::{
     Emitter, Unsupported,
     expr::{self, Typed},
 };
-use crate::hir::resolve::projection::{self, ProjectionError};
-use crate::hir::span::Spanned;
-use crate::rust_type::RustType;
+use ferropy_hir::query::{ProjectionError, proj_covers};
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
 
 #[derive(Clone, Copy)]
 pub(super) enum Consumption {
@@ -24,7 +24,7 @@ impl Consumption {
         inferred: RustType,
         available: RustType,
     ) -> Result<RustType> {
-        if projection::covers(inferred, available) {
+        if proj_covers(inferred, available) {
             return Ok(inferred);
         }
         // ty narrows an item typed `Callable` to the class stored last, and the
@@ -56,7 +56,7 @@ impl Consumption {
     }
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     pub(super) fn projection_error(&self, error: ProjectionError) -> anyhow::Error {
         match error {
             ProjectionError::MissingType(at) => anyhow!("{}: missing type", self.location(at)),

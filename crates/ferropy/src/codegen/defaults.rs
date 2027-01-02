@@ -13,12 +13,11 @@ use super::{
     state::{Capture, Fallback},
     stmt,
 };
-use crate::hir::decl::HirProgram;
-use crate::hir::nodes::ExprNode;
-use crate::hir::span::{Offset, Spanned};
-use crate::rust_type::RustType;
+use ferropy_hir::decl::HirProgram;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::{Offset, Spanned};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Find how a call takes a parameter's default, whose type can widen the
     // parameter's type `ty`. The def stores a default that is not constant in
     // `local`, which a nested function adds to its captures.
@@ -103,10 +102,7 @@ impl Emitter<'_, '_> {
                     continue;
                 };
                 let optional = matches!(sig.annotated[index].0, RustType::Optional(_));
-                if !takes_given(
-                    Some(&Operand::Expr(ExprNode::from_ast(self.arena.expr(default)))),
-                    optional,
-                ) {
+                if !takes_given(Some(&Operand::Expr(self.syntax.expr(default))), optional) {
                     continue;
                 }
                 let at = default.range().start();

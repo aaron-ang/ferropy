@@ -19,7 +19,6 @@ pub(crate) mod managers;
 pub(crate) mod named;
 pub(crate) mod narrowing;
 pub(crate) mod operators;
-pub(crate) use ferropy_hir::ownership;
 pub(crate) mod rebinding;
 pub(crate) mod unwinding;
 

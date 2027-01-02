@@ -13,12 +13,10 @@ use super::{
     projection::Consumption,
     state::{Awaiting, Coroutine, FunctionKey},
 };
-use crate::hir::ops::HirPythonVersion;
-use crate::hir::span::Spanned;
-use crate::{
-    hir::resolve::{AsyncKind as Kind, InferredType},
-    rust_type::RustType,
-};
+use ferropy_hir::ops::HirPythonVersion;
+use ferropy_hir::query::{AsyncKind as Kind, TypedNode};
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
 
 // What an `await` gives.
 enum Awaited {
@@ -28,12 +26,12 @@ enum Awaited {
     Value(TokenStream),
 }
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     /// Run the body of the function that `operand` calls as part of the one that
     /// awaits it, or await the value that the operand gives.
     pub(super) fn awaited(
         &mut self,
-        node: &impl InferredType,
+        node: impl Into<TypedNode> + Copy,
         operand: &Operand,
         inferred: RustType,
         consumption: Consumption,

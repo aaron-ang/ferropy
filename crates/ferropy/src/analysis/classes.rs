@@ -262,7 +262,7 @@ pub(crate) enum Lookup<'a> {
     /// A property that the body of the class at `owner` defines.
     Property { owner: usize },
     /// What the built-in exception with this name defines.
-    Exception(&'static str),
+    Exception(#[allow(dead_code)] &'static str),
     /// Any other binding.
     Other,
 }

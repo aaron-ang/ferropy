@@ -3,8 +3,8 @@
 //!
 //! Statement-level exits (`return`, `break`, `continue`, `raise`) and loop
 //! labels needed across `try`/`with`/`finally` blocks are routed directly on
-//! [`HirBody`](crate::hir::body::HirBody) during emission using
-//! [`HirUnwind`](crate::hir::unwind::HirUnwind). This pass only rewrites
+//! [`HirBody`](ferropy_hir::body::HirBody) during emission using
+//! [`HirUnwind`](ferropy_hir::unwind::HirUnwind). This pass only rewrites
 //! expression-level `?` operators (and any helper `return Err(...)`) inside
 //! `'tryN` and `'finallyN` blocks.
 

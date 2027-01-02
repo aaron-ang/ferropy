@@ -6,18 +6,14 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use super::{description, hooks, nests, variant};
-use crate::{
-    codegen::{
-        Shared, class_values, containers, enums,
-        module::{identifiers, runtime_imports},
-    },
-    hir::{
-        decl::HirProgram,
-        dunder::Dunder,
-        resolve::{Base, Classes, Program},
-    },
-    rust_type::{Class, RustType},
+use crate::codegen::{
+    Shared, class_values, containers, enums,
+    module::{identifiers, runtime_imports},
 };
+use ferropy_hir::decl::HirProgram;
+use ferropy_hir::dunder::Dunder;
+use ferropy_hir::metadata::{ClassBase as Base, ClassTable as Classes, ProgramMeta as Program};
+use ferropy_hir::rust_type::{Class, RustType};
 
 // Emit the module that holds the struct of each class.
 pub(in crate::codegen) fn define(
@@ -82,7 +78,7 @@ pub(in crate::codegen) fn define(
         });
         let weakrefs = weakrefable.then(|| quote!(weakrefs: rt::WeakRefs,));
         let (id, description) = (format_ident!("C{index}"), format_ident!("D{index}"));
-        let name = class.statement.name.as_str();
+        let name = class.name.as_str();
         let module = &program.modules[class.module].name;
         let doc = format!(" `{module}.{name}`");
         let description_item = description_item(program, classes, shared, index);
@@ -173,7 +169,7 @@ fn description_item(
 ) -> TokenStream {
     let class = &classes.entries[index];
     let description = format_ident!("D{index}");
-    let name = class.statement.name.as_str();
+    let name = class.name.as_str();
     let module = &program.modules[class.module].name;
     let bases = bases(classes, index);
     let construct = class_values::constructor_path(shared, class.module, index);
@@ -224,7 +220,7 @@ fn bases(classes: &Classes, class: usize) -> Vec<TokenStream> {
                     descriptions.push(quote!(rt::ExceptionKind::Exception.class()));
                 }
             }
-            Base::External(_) | Base::Unknown => {}
+            Base::External | Base::Unknown => {}
         }
     }
     descriptions

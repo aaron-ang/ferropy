@@ -6,31 +6,27 @@ use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 
 use super::{ClassGuard, description, narrow, reads_as_value};
-use crate::{
-    analysis::ownership::Operations,
-    codegen::{
-        Emitter, Unsupported, class_values, dispatch, exceptions,
-        expr::{self, Typed},
-        imports,
-        operands::Operand,
-        projection::Consumption,
-        stmt::{self, Source},
-    },
-    hir::{
-        nodes::{AttrNode, AugAssignNode, ExprNode},
-        resolve::{Descriptor, ExceptionAttribute as Attribute, Lookup, Role},
-        span::Spanned,
-    },
-    rust_type::{self, Class, Receivers, RustType, Union},
+use crate::codegen::{
+    Emitter, Unsupported, class_values, dispatch, exceptions,
+    expr::{self, Typed},
+    imports,
+    operands::Operand,
+    projection::Consumption,
+    stmt::{self, Source},
 };
+use ferropy_hir::ownership::Operations;
+use ferropy_hir::query::{Descriptor, ExceptionAttribute as Attribute, HirLookup as Lookup, Role};
+use ferropy_hir::rust_type::{Class, Receivers, RustType, Union};
+use ferropy_hir::span::Spanned;
+use ferropy_hir::syntax::{AttrNode, AugAssignNode, ExprNode};
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Report whether the instances of every subclass of `class` alone hold
     // the attribute `name`, which one field then stores.
     fn uniform(&self, class: &'static Class, name: &str) -> bool {
         let home = self.classes.home(class.index, name);
         !class.extended
-            || self.program.classes.family(class.index).all(|class| {
+            || self.classes.family(class.index).all(|class| {
                 self.classes.declares(class, name)
                     && matches!(self.classes.lookup(class, name), Lookup::Instance)
                     && self.classes.home(class, name) == home
@@ -47,7 +43,7 @@ impl Emitter<'_, '_> {
         name: &str,
     ) -> Result<Typed> {
         let builtin = |class| matches!(self.classes.lookup(class, name), Lookup::Exception(_));
-        if self.program.classes.family(class.index).all(builtin) {
+        if self.classes.family(class.index).all(builtin) {
             return exceptions::inherited(&(receiver.clone(), RustType::Object(class)), name);
         }
         if !self.uniform(class, name) {
@@ -63,7 +59,10 @@ impl Emitter<'_, '_> {
                 },
             );
         }
-        let ty = self.resolve().class_attribute_type(class.index, name);
+        let ty = self
+            .frontend
+            .class_attribute_rust_type(self.ctx(), class.index, name)
+            .transpose()?;
         let Some(ty) = ty else {
             // Only other subclasses of the pattern's class set the attribute.
             let missing = quote!(rt::Exception::raised(
@@ -72,9 +71,6 @@ impl Emitter<'_, '_> {
             ));
             return Ok((expr::raised(&missing, RustType::Value), RustType::Value));
         };
-        let scope = self.program.classes.scope(Some(class.index));
-        let environment = self.model.program_environment();
-        let ty = rust_type::to_rust_type(self.model.db(), &environment, scope, ty)?;
         self.read_member(node, (receiver, class), name, ty, Consumption::Tagged)
     }
 
@@ -280,7 +276,7 @@ impl Emitter<'_, '_> {
                     self.read_descriptor_class(&attr, class, &name, desc, narrowed, consumption)
                 } else {
                     let (object, _) = self.this(&attr, false)?;
-                    let RustType::Object(exact) = self.program.classes.exact(class) else {
+                    let RustType::Object(exact) = self.classes.exact(class) else {
                         unreachable!("a class has objects");
                     };
                     self.read_descriptor_instance(
@@ -410,7 +406,7 @@ impl Emitter<'_, '_> {
             return Ok(());
         }
         // An instance's own value hides the one its class has.
-        for class in self.program.classes.family(class.index).collect::<Vec<_>>() {
+        for class in self.classes.family(class.index).collect::<Vec<_>>() {
             match self.classes.lookup(class, name) {
                 Lookup::Value { owner, .. } => {
                     self.class_value(owner, name, value.1);
@@ -554,7 +550,7 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         let value = match source {
             Source::Typed(ty) => (value, ty),
-            Source::Boxed => expr::unbox(value, self.ty(&attr)?)?,
+            Source::Boxed => expr::unbox(value, self.ty(attr)?)?,
         };
         let Some(target) = self.target(attr)? else {
             return Ok(());
@@ -574,7 +570,7 @@ impl Emitter<'_, '_> {
                 return Ok(());
             };
             let name = scope.classes.mangled(scope.defining, attr.attr());
-            let narrowed = scope.ty(&attr)?;
+            let narrowed = scope.ty(attr)?;
             scope.check_attribute(attr)?;
             let (target, left) = match target {
                 Target::Class(class) => {
@@ -730,7 +726,7 @@ impl Emitter<'_, '_> {
             self.push(quote!(#code;));
             return Ok(());
         }
-        let ty = self.ty(&node).unwrap_or(RustType::None);
+        let ty = self.ty(node).unwrap_or(RustType::None);
         let (id, _) = self.attribute_storage(class.index, name, ty);
         self.push(if class.extended {
             quote!({ let object = &#receiver; object.#id().delete(object.class(), #name)?; })

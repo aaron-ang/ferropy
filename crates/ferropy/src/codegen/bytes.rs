@@ -7,11 +7,11 @@ use quote::{format_ident, quote};
 use super::arguments::{Arguments, KeywordArg};
 use super::expr::{self, Typed};
 use super::{Emitter, Unsupported, operands::Operand};
-use crate::hir::builtins;
-use crate::hir::span::Spanned;
-use crate::rust_type::RustType;
+use ferropy_hir::builtins;
+use ferropy_hir::rust_type::RustType;
+use ferropy_hir::span::Spanned;
 
-impl Emitter<'_, '_> {
+impl Emitter<'_> {
     // Emit `bytes.fromhex` or `bytes.maketrans`.
     pub(super) fn bytes_class_method(
         &mut self,

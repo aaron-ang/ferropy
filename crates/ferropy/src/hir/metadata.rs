@@ -118,6 +118,7 @@ fn build_classes<'a>(
                 frozen: dc.frozen,
                 slots: dc.slots,
                 generated: dc.generated.clone(),
+                names: dc.names.iter().map(|e| arena.intern_expr(e)).collect(),
             });
 
             let enumeration = class.enumeration.as_ref().map(|en| ClassEnum {
@@ -135,6 +136,7 @@ fn build_classes<'a>(
                     })
                     .collect(),
                 generated: en.generated.clone(),
+                names: en.names.iter().map(|e| arena.intern_expr(e)).collect(),
             });
 
             let mut descriptors = HashMap::new();
@@ -180,6 +182,7 @@ fn build_classes<'a>(
                 is_exception_group: classes.is_exception_group(index),
                 exceptions: classes.exceptions(index),
                 holds_undeclared: classes.holds_undeclared(index),
+                weakrefable: classes.weakrefable(index),
                 undeclared_slots: classes.undeclared_slots(index).into_iter().collect(),
                 declared_slots,
                 names: classes.names(index).into_iter().collect(),

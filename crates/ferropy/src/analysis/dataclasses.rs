@@ -180,6 +180,7 @@ impl<'a> Dataclass<'a> {
 
     /// The fields that the parameters of `__init__` set, in the order of the
     /// parameters.
+    #[allow(dead_code)]
     pub(crate) fn parameters(&self) -> impl Iterator<Item = &Field<'a>> {
         let keyword_only = self.fields.iter().filter(|field| field.keyword_only);
         self.positional().chain(keyword_only)
