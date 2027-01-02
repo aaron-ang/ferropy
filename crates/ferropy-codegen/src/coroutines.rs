@@ -100,19 +100,17 @@ impl Emitter<'_> {
     // Await the call `operand` in place if it advances or ends an asynchronous
     // iterator, and give the tagged result.
     fn async_operation(&mut self, operand: &Operand) -> Result<Option<TokenStream>> {
-        let Some((call_range, has_keywords, kind, iterator, arguments)) =
-            self.async_operation_operand(operand)
-        else {
+        let Some(op) = self.async_operation_operand(operand) else {
             return Ok(None);
         };
-        if has_keywords {
+        if op.has_keywords {
             return Err(Unsupported::operation(
-                &call_range,
+                &op.range,
                 "a call with keyword arguments",
             ));
         }
-        let iterator = self.boxed_operand(&iterator)?;
-        Ok(Some(match (kind, arguments.as_slice()) {
+        let iterator = self.boxed_operand(&op.iterator)?;
+        Ok(Some(match (op.kind, op.arguments.as_slice()) {
             (Kind::Next, []) => {
                 quote!(({ let iterator = #iterator; yields.anext(iterator).await? }))
             }
@@ -152,7 +150,7 @@ impl Emitter<'_> {
             })),
             _ => {
                 let construct = "this call of a method of an asynchronous generator";
-                return Err(Unsupported::operation(&call_range, construct));
+                return Err(Unsupported::operation(&op.range, construct));
             }
         }))
     }

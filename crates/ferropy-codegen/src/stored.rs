@@ -695,7 +695,7 @@ impl Emitter<'_> {
         let mut setup = TokenStream::new();
         let mut parameters = Vec::new();
         let positional = lambda.posonly_count();
-        for (index, parameter) in lambda.non_variadic_params().into_iter().enumerate() {
+        for (index, parameter) in lambda.non_variadic_params().enumerate() {
             let kind = if index < positional {
                 Kind::PositionalOnly
             } else {

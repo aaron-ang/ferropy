@@ -436,7 +436,7 @@ impl Emitter<'_> {
     }
 
     fn lambda_body(&mut self, lambda: LambdaNode<'_>, args: Vec<Typed>) -> Result<Body> {
-        let parameters = lambda.non_variadic_params();
+        let parameters: Vec<_> = lambda.non_variadic_params().collect();
         if parameters.len() != args.len() {
             return Err(Mismatch::error(format!(
                 "{}: invalid lambda",

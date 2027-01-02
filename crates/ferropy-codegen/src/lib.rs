@@ -57,7 +57,12 @@ mod strings;
 mod unpacking;
 mod unwind;
 
-use std::{collections::HashMap, error::Error, fmt, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    fmt,
+    rc::Rc,
+};
 
 use anyhow::Result;
 use proc_macro2::TokenStream;
@@ -80,8 +85,11 @@ use self::state::{Emitter, Shared, Signature};
 /// cannot see: the types of its operands or the names bound before it.
 #[derive(Debug)]
 pub struct Unsupported {
+    /// Byte span of the rejected Python construct in its source module.
     pub range: Span,
+    /// Stable diagnostic code (`unsupported-operation` or `possibly-unbound`).
     pub code: &'static str,
+    /// Human-readable description of the unsupported construct.
     pub construct: ferropy_hir::Unsupported,
 }
 
@@ -143,8 +151,11 @@ impl Error for Mismatch {}
 
 /// Output of emitting a program's HIR into Rust tokens plus diagnostics.
 pub struct Emission {
+    /// Generated Rust token stream for the entire crate.
     pub code: TokenStream,
+    /// Per-module statements rejected during emission, as `(module_index, error)`.
     pub rejected: Vec<(usize, Unsupported)>,
+    /// Per-module spans whose errors are silenced by an earlier rejection.
     pub silenced: Vec<(usize, Span)>,
 }
 
@@ -173,7 +184,6 @@ fn release(version: HirPythonVersion) -> TokenStream {
 /// # Errors
 ///
 /// Returns an error if an internal emission invariant fails.
-#[allow(clippy::too_many_lines)]
 pub fn emit(
     frontend: &dyn Frontend,
     program: &ProgramMeta,
@@ -251,15 +261,35 @@ pub fn emit(
         let used = identifiers(&body);
         bodies.push((body, used));
     }
+    let mut code = classes::define(program, classes, hir, &shared)?;
+    if kind.is_library() {
+        code.extend(library::root(program, hir, &shared.signatures[0]));
+    }
+    assemble_modules(
+        program,
+        python_version,
+        kind.is_library(),
+        bodies,
+        &mut code,
+    );
+    Ok(Emission {
+        code,
+        rejected,
+        silenced,
+    })
+}
+
+fn assemble_modules(
+    program: &ProgramMeta,
+    python_version: HirPythonVersion,
+    library: bool,
+    bodies: Vec<(TokenStream, HashSet<String>)>,
+    code: &mut TokenStream,
+) {
     let uses_python = bodies.iter().any(|(_, used)| used.contains("PYTHON"));
     // Operations whose results changed between releases read this constant.
     // A library's root holds only public items, so its entry module keeps it.
     let python = uses_python.then(|| release(python_version));
-    let library = kind.is_library();
-    let mut code = classes::define(program, classes, hir, &shared)?;
-    if library {
-        code.extend(library::root(program, hir, &shared.signatures[0]));
-    }
     for (index, (body, used)) in bodies.into_iter().enumerate() {
         let imports = runtime_imports(&used);
         if index == 0 && !library {
@@ -289,9 +319,4 @@ pub fn emit(
             });
         }
     }
-    Ok(Emission {
-        code,
-        rejected,
-        silenced,
-    })
 }

@@ -243,7 +243,10 @@ pub enum HirBinding {
 
 /// A user-defined descriptor bound as a class attribute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "models the five independent Python descriptor protocol hooks on one class"
+)]
 pub struct Descriptor {
     /// The class whose body binds the descriptor.
     pub owner: usize,

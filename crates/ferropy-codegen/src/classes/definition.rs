@@ -77,7 +77,7 @@ impl Emitter<'_> {
             .defined_by(class.handle())
             .expect("class statement must be registered");
         // Record each rejection and go on, so one run reports them all.
-        if let Err(error) = self.check_markers(&class.decorators()) {
+        if let Err(error) = self.check_markers(class.decorators()) {
             self.rejected.push(error.downcast()?);
         }
         self.check_library_names(index)?;
@@ -134,7 +134,7 @@ impl Emitter<'_> {
         }
         let assign_target = stmt
             .as_assign()
-            .and_then(|assign| assign.targets().first().map(Spanned::range));
+            .and_then(|assign| assign.targets().next().map(|target| target.range()));
         if self.member_statement(class, assign_target)? {
             return Ok(None);
         }
@@ -147,7 +147,7 @@ impl Emitter<'_> {
             if self.resolve().is_overload_def(def) {
                 return self.function_definition(def).map(|()| None);
             }
-            self.check_markers(&def.decorators())?;
+            self.check_markers(def.decorators())?;
             let (name, role) = self.resolve().method_role_of(class, def);
             let owner = &self.classes.entries[class].key;
             let key = method_key(owner, &name, role);
@@ -162,9 +162,10 @@ impl Emitter<'_> {
                 .store_method_value(class, def, &name, role)
                 .map(|()| None);
         } else if let Some(assign) = stmt.as_assign()
-            && let [target] = assign.targets().as_slice()
+            && assign.targets().len() == 1
+            && let Some(target) = assign.targets().next()
         {
-            (*target, Operand::from_node(assign.value()))
+            (target, Operand::from_node(assign.value()))
         } else if let Some((target, _, value)) = stmt.as_ann_assign() {
             match value {
                 Some(value) => match field {

@@ -19,6 +19,11 @@ use ferropy_hir::rust_type::RustType;
 use ferropy_hir::span::{Offset, Spanned};
 use ferropy_hir::syntax::{CallNode, ExprNode, KeywordNode};
 
+struct BoundKeywords<'k> {
+    bound: Vec<(usize, ExprNode<'k>)>,
+    given: Vec<bool>,
+}
+
 impl Emitter<'_> {
     // The parameter each argument binds, in the order Python evaluates the
     // arguments, and which parameters the call gives. The first `captured`
@@ -96,19 +101,16 @@ impl Emitter<'_> {
         self.invoke_on(call, sig, name, &Receiver::None)
     }
 
-    // Call a function with keyword arguments only (e.g. `__init_subclass__`).
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn invoke_keywords(
-        &mut self,
+    fn bind_keyword_arguments<'k>(
+        &self,
         start: Offset,
-        keywords_in: &[KeywordNode<'_>],
-        mut sig: Signature,
+        keywords_in: &[KeywordNode<'k>],
+        sig: &Signature,
         name: &str,
-        receiver: &Receiver,
-    ) -> Result<Typed> {
+        captured: usize,
+    ) -> Result<BoundKeywords<'k>> {
         let invalid =
             || Mismatch::error(format!("{}: invalid call to {name}", self.location(start)));
-        let captured = sig.captures.len() + receiver.count();
         let keywords_param = sig.variadic(Kind::Keywords);
         let mut bound = Vec::with_capacity(keywords_in.len());
         for &keyword in keywords_in {
@@ -137,6 +139,21 @@ impl Emitter<'_> {
                 return Err(invalid());
             }
         }
+        Ok(BoundKeywords { bound, given })
+    }
+
+    // Call a function with keyword arguments only (e.g. `__init_subclass__`).
+    pub(super) fn invoke_keywords(
+        &mut self,
+        start: Offset,
+        keywords_in: &[KeywordNode<'_>],
+        mut sig: Signature,
+        name: &str,
+        receiver: &Receiver,
+    ) -> Result<Typed> {
+        let captured = sig.captures.len() + receiver.count();
+        let BoundKeywords { bound, given } =
+            self.bind_keyword_arguments(start, keywords_in, &sig, name, captured)?;
         let mut temporaries = Sequence::default();
         let mut arguments = self.capture_arguments(&mut sig, start)?;
         let mut reachable = vec![true; sig.params.len()];

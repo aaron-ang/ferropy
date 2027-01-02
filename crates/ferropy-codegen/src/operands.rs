@@ -282,6 +282,14 @@ pub(super) enum IterForm<'e> {
     Value,
 }
 
+pub(super) struct AsyncOperation<'a> {
+    pub(super) range: Span,
+    pub(super) has_keywords: bool,
+    pub(super) kind: AsyncKind,
+    pub(super) iterator: Operand<'a>,
+    pub(super) arguments: Vec<Operand<'a>>,
+}
+
 impl<'a> Emitter<'a> {
     pub(super) fn operand_type(&self, operand: &Operand) -> Result<RustType> {
         match operand {
@@ -1080,24 +1088,23 @@ impl<'a> Emitter<'a> {
         self.admitted(*expr)
     }
 
-    #[allow(clippy::type_complexity)]
     pub(super) fn async_operation_operand(
         &self,
         operand: &Operand<'_>,
-    ) -> Option<(Span, bool, AsyncKind, Operand<'a>, Vec<Operand<'a>>)> {
+    ) -> Option<AsyncOperation<'a>> {
         let Operand::Expr(expr) = operand else {
             return None;
         };
         let call = expr.as_call()?;
         let (kind, iterator, arguments) = self.resolve().async_operation(call)?;
         let arguments = arguments.into_iter().map(Operand::Expr).collect();
-        Some((
-            call.range(),
-            call.has_keywords(),
+        Some(AsyncOperation {
+            range: call.range(),
+            has_keywords: call.has_keywords(),
             kind,
-            Operand::Expr(iterator),
+            iterator: Operand::Expr(iterator),
             arguments,
-        ))
+        })
     }
 
     pub(super) fn asyncio_awaited_operand(

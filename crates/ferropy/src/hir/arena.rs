@@ -87,7 +87,6 @@ impl<T: Copy, K: Eq + Hash> Slot<T, K> {
 /// Pointer-deduplicating arena for borrowed `ruff_python_ast` nodes, populated
 /// in lockstep with a `'static` [`SyntaxArena`].
 #[derive(Default)]
-#[allow(dead_code)]
 pub(crate) struct NodeArena<'a> {
     syntax: SyntaxArena,
     exprs: Slot<&'a Expr>,
@@ -150,14 +149,20 @@ pub(crate) struct NodeArena<'a> {
 
 macro_rules! impl_arena_slot {
     ($field:ident, $intern:ident, $get:ident, $ast:ty, $handle:ty) => {
-        #[allow(dead_code)]
+        #[allow(
+            dead_code,
+            reason = "macro generates symmetric intern/get accessors for every AST slot"
+        )]
         pub(crate) fn $intern(&mut self, node: &'a $ast) -> $handle {
             let key = ptr::from_ref(node).addr();
             let id = self.$field.intern(key, node);
             <$handle>::from_raw(id, Span::from_text_range(node.range()))
         }
 
-        #[allow(dead_code)]
+        #[allow(
+            dead_code,
+            reason = "macro generates symmetric intern/get accessors for every AST slot"
+        )]
         pub(crate) fn $get(&self, handle: $handle) -> &'a $ast {
             self.$field.get(handle.raw_id())
         }
@@ -166,7 +171,10 @@ macro_rules! impl_arena_slot {
 
 macro_rules! impl_syntax_slot {
     ($field:ident, $intern:ident, $get:ident, $find:ident, $ast:ty, $handle:ty, $placeholder:expr, $lower:ident) => {
-        #[allow(dead_code)]
+        #[allow(
+            dead_code,
+            reason = "macro generates symmetric intern/get/find accessors for every syntax slot"
+        )]
         pub(crate) fn $intern(&mut self, node: &'a $ast) -> $handle {
             let key = ptr::from_ref(node).addr();
             let (id, is_new) = self.$field.reserve(key, node);
@@ -178,12 +186,18 @@ macro_rules! impl_syntax_slot {
             <$handle>::from_raw(id, Span::from_text_range(node.range()))
         }
 
-        #[allow(dead_code)]
+        #[allow(
+            dead_code,
+            reason = "macro generates symmetric intern/get/find accessors for every syntax slot"
+        )]
         pub(crate) fn $get(&self, handle: $handle) -> &'a $ast {
             self.$field.get(handle.raw_id())
         }
 
-        #[allow(dead_code)]
+        #[allow(
+            dead_code,
+            reason = "macro generates symmetric intern/get/find accessors for every syntax slot"
+        )]
         pub(crate) fn $find(&self, node: &$ast) -> Option<$handle> {
             let key = ptr::from_ref(node).addr();
             self.$field
@@ -822,7 +836,6 @@ impl<'a> NodeArena<'a> {
         lower_bytes
     );
 
-    #[allow(dead_code)]
     pub(crate) fn intern_stmt_slice(&mut self, stmts: &'a [Stmt]) -> StmtSliceHandle {
         let range = match (stmts.first(), stmts.last()) {
             (Some(first), Some(last)) => Span::new(
@@ -841,7 +854,6 @@ impl<'a> NodeArena<'a> {
         StmtSliceHandle::from_raw(id, range)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn stmt_slice(&self, handle: StmtSliceHandle) -> &'a [Stmt] {
         self.stmt_slices.get(handle.raw_id())
     }

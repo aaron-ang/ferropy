@@ -83,7 +83,6 @@ impl Emitter<'_> {
         {
             let aliases: Vec<_> = import
                 .names()
-                .into_iter()
                 .map(|alias| {
                     let (bound, range) = alias.bound_ident();
                     (alias.name(), bound, range)
@@ -284,8 +283,11 @@ impl Emitter<'_> {
 
     // Check that the names of the typing decorators in `decorators` are bound.
     // Nothing else about them runs.
-    pub(super) fn check_markers(&mut self, decorators: &[DecoratorNode<'_>]) -> Result<()> {
-        for &decorator in decorators {
+    pub(super) fn check_markers<'d>(
+        &mut self,
+        decorators: impl IntoIterator<Item = DecoratorNode<'d>>,
+    ) -> Result<()> {
+        for decorator in decorators {
             if self.resolve().is_marker_decorator(decorator) {
                 // A class body can bind the name too, but only later.
                 let body = self.class_body.take();
